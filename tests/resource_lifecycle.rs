@@ -1076,6 +1076,62 @@ fn preserves_resource_kvp_across_live_stop_and_restart() -> Result<()> {
 }
 
 #[test]
+fn distinguishes_missing_and_empty_resource_names() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['observer', 'demo']\n",
+    )?;
+    resource(&resources, "demo", "print('DEMO-BOOT')")?;
+    resource(
+        &resources,
+        "observer",
+        r#"
+RegisterCommand('snapshot', function(_, args)
+    print(('SNAP|%s|%s|%s'):format(
+        args[1], GetResourceState('demo'), GetResourceState('')
+    ))
+end, false)
+"#,
+    )?;
+    let path = root.join("server.log");
+    let (mut server, mut input) = launch(root)?;
+    let mut previous = wait_for_log(&mut server, &path, |log| {
+        log.contains("HTTP status listening")
+    })?;
+    for verb in ["start", "stop", "ensure", "restart"] {
+        let empty = match verb {
+            "ensure" | "restart" => Some("Couldn't find resource ."),
+            _ => None,
+        };
+        for (case, suffix, expected) in [
+            (
+                "missing",
+                "",
+                Some("Argument count mismatch (passed 0, wanted 1)"),
+            ),
+            ("empty", " \"\"", empty),
+            ("space", " \" \"", Some("Couldn't find resource  .")),
+        ] {
+            let id = format!("{verb}-{case}");
+            writeln!(input, "{verb}{suffix}; snapshot {id}")?;
+            let marker = format!("SNAP|{id}|started|missing");
+            let log = wait_for_log(&mut server, &path, |log| log.contains(&marker))?;
+            let delta = &log[previous.len()..];
+            let diagnostics = delta.lines().filter(|line| {
+                line.contains("Argument count mismatch") || line.contains("Couldn't find resource")
+            });
+            assert!(diagnostics.eq(expected), "{id}: {delta}");
+            assert!(!delta.contains("DEMO-BOOT"), "{id}: {delta}");
+            previous = log;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn refreshes_starts_stops_and_restarts_from_the_resource_console() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
