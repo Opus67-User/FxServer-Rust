@@ -13,7 +13,6 @@ use crate::{config::StartupState, hash::rage_hash};
 use super::script_events::{MAX_EVENT_NAME, MAX_LATENT_EVENT_PAYLOAD};
 
 const MAX_EVENT_BYTES: usize = 2 + MAX_EVENT_NAME + 1 + MAX_LATENT_EVENT_PAYLOAD;
-const MAX_OUTGOING: usize = 17;
 const MAX_PENDING_BYTES: usize = 2 * MAX_EVENT_BYTES;
 const MAX_COMPLETED: usize = 8192;
 const DEFAULT_BPS: u32 = 25_000;
@@ -209,6 +208,7 @@ pub(super) struct LatentPeer {
     pending_count: usize,
     pending_bytes: usize,
     sending: VecDeque<Sending>,
+    sending_bytes: usize,
     next_cleanup: Instant,
     legacy_budget: Bucket,
     data_budget: Bucket,
@@ -225,6 +225,7 @@ impl Default for LatentPeer {
             pending_count: 0,
             pending_bytes: 0,
             sending: VecDeque::new(),
+            sending_bytes: 0,
             next_cleanup: now + CLEANUP_INTERVAL,
             legacy_budget: Bucket::default(),
             data_budget: Bucket::default(),
@@ -356,14 +357,8 @@ impl LatentPeer {
     }
 
     pub(super) fn enqueue(&mut self, id: u64, bytes: Arc<[u8]>, bps: i32, now: Instant) {
-        if self.sending.len() == MAX_OUTGOING
-            || self
-                .sending
-                .iter()
-                .map(|event| event.bytes.len())
-                .sum::<usize>()
-                + bytes.len()
-                > MAX_PENDING_BYTES
+        if self.sending.len() >= MAX_SEND_PER_TICK
+            || bytes.len() > MAX_PENDING_BYTES - self.sending_bytes
         {
             return;
         }
@@ -372,6 +367,7 @@ impl LatentPeer {
             .filter(|bps| *bps > 0)
             .unwrap_or(DEFAULT_BPS);
         let pieces = vec![SentPiece::Pending; bytes.len().div_ceil(Version::V2.fragment_size())];
+        self.sending_bytes += bytes.len();
         self.sending.push_back(Sending {
             id,
             interval: Duration::from_millis(
@@ -422,8 +418,13 @@ impl LatentPeer {
                 }
             });
         }
-        self.sending
-            .retain(|event| event.remaining != 0 && !event.expired(now));
+        self.sending.retain(|event| {
+            let keep = event.remaining != 0 && !event.expired(now);
+            if !keep {
+                self.sending_bytes -= event.bytes.len();
+            }
+            keep
+        });
         enabled && !self.sending.is_empty()
     }
 
