@@ -553,6 +553,9 @@ fn find_streams(
         let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() {
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
             find_streams(root, &path, depth + 1, streams, snapshot)?;
         } else if kind.is_file() {
             if snapshot.len() <= index::MAX_SNAPSHOT_FILES {
@@ -586,7 +589,17 @@ fn stream_extension(path: &Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "ydd" | "ytd" | "ymt" | "yft" | "ydr" | "ybn" | "ycd" | "ytyp" | "ymap" | "ymf"
+                "ydd"
+                    | "ytd"
+                    | "ymt"
+                    | "yft"
+                    | "ydr"
+                    | "ybn"
+                    | "ycd"
+                    | "ytyp"
+                    | "ymap"
+                    | "ymf"
+                    | "ypt"
             )
         })
 }
@@ -769,6 +782,42 @@ mod tests {
         assert_eq!(custom.stream_revision(), 0);
         assert!(custom.download("assets", "outside.data").is_none());
         assert!(custom.download("assets", "large.data").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn streams_particles_and_skips_dot_directories_across_restarts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("effects");
+        let stream = root.join("stream");
+        fs::create_dir_all(stream.join("nested/.hidden"))?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'",
+        )?;
+        let particle = b"RSC7\xa5\0\0\0\x02\0\0\0\x03\0\0\0spark.ypt";
+        fs::write(stream.join("nested/spark.ypt"), particle)?;
+        fs::write(stream.join("nested/.hidden/inside.ytd"), b"hidden")?;
+        fs::write(stream.join("base.ytd"), b"base")?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let definition = catalog.resource("effects").unwrap();
+        for expected in [b"base".as_slice(), b"base", b"edited"] {
+            if expected == b"edited" {
+                fs::write(stream.join("base.ytd"), expected)?;
+            }
+            let mut custom = CustomResources::new(directory.path(), true);
+            custom.start("effects", definition)?;
+            let config = serde_json::to_value(custom.configuration(&[]).next().unwrap())?;
+            let files = config["streamFiles"].as_object().unwrap();
+            assert_eq!(files.len(), 2);
+            assert!(custom.download("effects", "inside.ytd").is_none());
+            for (name, bytes) in [("base.ytd", expected), ("spark.ypt", particle.as_slice())] {
+                assert_eq!(files[name]["hash"], sha1_hex(bytes));
+                assert_eq!(files[name]["size"], bytes.len());
+                let download = custom.download("effects", name).unwrap();
+                assert_eq!(download.bytes().await?.as_ref(), bytes);
+            }
+        }
         Ok(())
     }
 
