@@ -86,6 +86,23 @@ Reproduce each case on Windows FXServer 38781 and Rust with the same inputs befo
 - [ ] Nest 1,025 scopes in [Profiler::enter and exit](src/profiler.rs). Inspect JSON nesting at the depth limit. Track rejected depth if an unmatched exit closes a valid outer scope.
 - [ ] In an isolated process, make [report](src/diagnostics.rs) fail its first file write, restore the directory and retry. Check whether the reporting guard needs resetting after failure. Verify exactly one valid JSON report and no recursive reporting.
 
+### Shutdown, diagnostics and resource startup
+
+- [ ] Inject HTTP listener and game transport failures separately in [server run](src/server/mod.rs). Check whether early error returns bypass `stop_all`. Route failures through shared cleanup if needed. Preserve the original error, release ports and deliver exactly one stop event to each running resource.
+- [ ] Run the server twice in one test process with idle piped stdin. Check whether the first [console reader](src/server/mod.rs) keeps the lock or consumes the next command. If confirmed, give one reader explicit ownership and verify commands reach only the active run.
+- [ ] Fill an unread stderr pipe in a child process with a stalled script. Check whether [watchdog report](src/watchdog.rs) can still exit with code 70 by the configured deadline. Isolate termination from blocked output if necessary. Retest diagnostics with a working reader.
+- [ ] Emit 32 [structured trace records](src/structured_trace.rs) then quit immediately. Compare descriptor 3 output, ordering and exit time with a fast reader and a blocked reader. Try a bounded drain on normal shutdown if records are lost.
+- [ ] Compare colored and plain warning output in [render](src/console.rs) using `^3Warning: próba` on stderr. Check classification and ANSI resets. If needed, classify the message before ANSI conversion while skipping leading color codes.
+- [ ] Make `shouldBuild` always return true and invoke `finish(true)` after `Wait(0)`. Count calls across [BuildTasks::poll](src/scripting/natives/build_tasks.rs) and [start_one](src/scripting/lifecycle.rs) with a bounded test timeout. If successful completion starts another build, consume readiness once for that start attempt. Verify subsequent restarts still build.
+
+### Lua callbacks and world events
+
+- [ ] Return a large local HTTP response near the Lua memory ceiling. [complete](src/scripting/natives/outbound_http.rs) removes the pending entry before converting values. Check callbacks and awaiting coroutines for unresolved requests. Test a bounded error path and verify exactly one completion and no retained request.
+- [ ] Resolve a Lua export, replace its implementation in the same running resource and resolve it again. Compare new lookups with retained function references. Check [generation tracking](src/scripting/natives/references.rs) and invalidate [cached lookups](src/scripting/natives/exports.lua) if stock exposes the replacement.
+- [ ] Compare `#vector4(3000, 0, 0.7, 0.7)` and nearby inputs on both runtimes. Check accumulation order in [Len](src/scripting/natives/vectors.rs) against [dot](src/scripting/natives/vectors/math.rs). Change rounding only if it improves the reference match across vector sizes.
+- [ ] Sustain 4,096 membership changes per sample and trigger a later shape in [Shapes::sample](src/scripting/natives/colshapes.rs). Check delivery and event order across ticks. Test a rotating cursor if the last shape starves, keeping the per-sample cap.
+- [ ] Fill the server event queue before [RemoveBlip](src/scripting/natives/blips.rs), then drain it. Verify disappearance on a connected client and after reconnect. Test a bounded retry for failed sends without removing a replacement blip.
+
 ## FiveM performance experiments
 
 Use repeated release trials on the same host. Record baseline and candidate CPU, elapsed time and peak memory alongside the correctness checks below. Keep changes only when the measured benefit justifies the complexity.
@@ -125,6 +142,18 @@ Use repeated release trials on the same host. Record baseline and candidate CPU,
 - [ ] Trace serialization of 500 KiB query results through [oxmysql complete and dispatch](src/scripting/oxmysql.js). Try retaining validated serialized results across batching. Compare latency, binary values, errors and batch limits.
 - [ ] Count `GetPlayerName` calls per join in [the monitor menu](tools/portable/monitor/menu.lua) with several admins. Try one lookup per player and verify the same per-admin events and permissions.
 - [ ] Reuse the UTF-8 validation result in [load_file](src/config/startup.rs) for large valid configs. Compare startup time and verify unchanged handling of malformed lines.
+
+### Lua I/O, callbacks and diagnostics
+
+- [ ] Run 100 delayed requests against a local endpoint. Compare [PerformHttpRequestAwait](src/scripting/natives/outbound_http.lua) polling every tick with resuming on completion. Measure scheduler p95 and check response values, out-of-order completion and resource shutdown.
+- [ ] Read 10,000 short lines with `f:lines()` through [the Lua VFS](src/scripting/natives/resource_files/vfs.rs). Count opens and reads. Try reusing buffered input while preserving cursor behavior, file replacement detection and access checks.
+- [ ] Trace [numeric reads](src/scripting/natives/resource_files/vfs.lua) on a 200-byte file of numbers with and without leading whitespace. Avoid repeating a short read at the same offset when no whitespace was consumed. Compare values, file offsets and EOF behavior with 38781.
+- [ ] Use `pcall` to look up exports from 10,000 missing resources. Measure Lua memory after collection. Try inserting [per-resource cache tables](src/scripting/natives/exports.lua) only after successful resolution. Check identical errors and later successful registration.
+- [ ] Compare per-component allocations in [vector formatting](src/scripting/natives/vectors.rs) with writing to a single reserved string. Measure repeated Lua `tostring` calls and compare output bytes with 38781, including negative zero.
+- [ ] Poll many delayed [build tasks](src/scripting/natives/build_tasks.rs). Compare allocations and tick time when checking unfinished jobs in place instead of removing and reinserting them. Preserve cancellation and callback reentrancy.
+- [ ] Record 1 MiB followed by 1,499 one-byte writes in [console output](src/scripting/natives/console_output.rs). Compare repeated front drains with tracking a start offset. Verify identical retained bytes and record limits, including split UTF-8 input.
+- [ ] Profile [watchdog resource labels](src/watchdog.rs) with many empty callbacks. Compare shared resource names and static tick labels with per-call string creation. Count allocations and compare stalled-callback diagnostics.
+- [ ] Send nested 500 KiB JSON through [script_event and emit](src/structured_trace.rs). Compare intermediate JSON values with borrowed serialization. Measure allocations and verify identical records and size-limit behavior.
 
 ## Two-client checks
 
