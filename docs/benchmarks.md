@@ -2,6 +2,64 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## Private panel cache on Windows
+
+The [observations](observations/2026-12-17/windows-txadmin-cache.json) compare two Windows 38790 packages on the same Ryzen 5 5500 host described [below](#windows-portable-startup-on-december-17). The baseline was built from `19996c23`, which has the same server sources as `064f00a3`. The updated package comes from `04d16762`. It includes the [CFG change](#startup-configuration-aliases) from `a8709a76` and parallelizes static compression during private dashboard startup. The profile uses no CFG aliases. Both versions already skip the startup public IP lookup.
+
+The monitor still checks its input paths and limits and reads the selected files in order. It now runs up to four instances of its own gzip compressor concurrently, retaining the original file order. It waits for the entire cache before serving it. No assets are written to disk by the hook. A missing or ambiguous replacement site, a compression error or an exceeded scan deadline fails preparation.
+
+The driver installed each executable once in a separate disposable directory, then started the same installations in 12 pairs, reversing the order every pair. No restart downloaded anything. The launcher used three setup workers, a local profile, automatic game startup, verbose monitor output and game startup profiling. Times for the panel and game start at launcher process creation. Two HTTP clients read the full responses and require a successful txAdmin page and the expected game resource list. The static cache time comes from the monitor log. These intervals overlap.
+
+| Restart metric | Baseline median ms | Updated median ms | Change | Updated faster |
+| --- | ---: | ---: | ---: | ---: |
+| Setup | 110 | 110 | 0% | 2/12 |
+| Prepare 69 static files | 226.5 | 169 | −25.4% | 12/12 |
+| Panel `/` | 1,109.5 | 1,070.5 | −3.5% | 11/12 |
+| Game `/info.json` | 1,266 | 1,219 | −3.7% | 8/12 |
+
+The panel medians were the same in both orders. The median within-pair saving was 46 ms. Game readiness varied by order, from 1,266 → 1,273.5 ms with the baseline first to 1,273.5 → 1,125 ms with the update first. Windows polling times are quantized at roughly 16 ms. This measures a local HTTP client, without browser rendering or a signed FiveM join.
+
+The single fresh installation of each build took 6,590 → 8,420 ms for setup, 16,906 → 18,110 ms through the panel and 17,375 → 18,453 ms through the game. The Cfx download took 1,557 → 2,291 ms and extraction took 2,468 → 4,095 ms. These two observations show no fresh-install speedup. The timed restart series excludes fresh downloads, a diagnostic that timed out during compilation and an interrupted trial in which the HTTP client received its own request. The driver now closes self-connected sockets before sending a request.
+
+After the two installation measurements the driver fetched all 69 allowed static files with identity and gzip encoding, 138 responses per build. Every body matched its installed source after decoding. The SHA-256 over the ordered response digests also matched across builds, including the compressed bytes. The game advertised txAdmin 8.1.3 and `hardcap`, `monitor` and `rust_spawn` in all 26 launches.
+
+### Game-only controls
+
+The [two launch orders](observations/2026-12-17/windows-txadmin-controls.json) used 18 Lua and 14 HTTP observations per case and build. All 13 Lua checksums matched across both orders. Median batches of 500 named calls took 0.8205 → 0.7778 ms and 500 hashed calls took 0.9438 → 0.8894 ms. The combined registry probe took 20.320 → 20.192 ms. The arithmetic control rose from 0.0859 to 0.0943 ms.
+
+| Local HTTP workload | Requests/s before → after | p95 ms before → after |
+| --- | ---: | ---: |
+| Keep-alive, 1 worker | 5,910 → 5,841 | 0.190 → 0.187 |
+| Keep-alive, 8 workers | 7,391 → 7,434 | 2.007 → 2.050 |
+| Keep-alive, 32 workers | 7,067 → 7,090 | 9.380 → 9.392 |
+| Fresh TCP, 1 worker | 1,078 → 1,110 | 0.519 → 0.568 |
+| Fresh TCP, 8 workers | 4,309 → 4,237 | 2.584 → 2.626 |
+| Fresh TCP, 32 workers | 4,261 → 4,272 | 11.356 → 11.436 |
+
+These controls exercise the embedded game host directly. They bypass the monitor and are sensitive to host and client scheduling.
+
+### Startup configuration aliases
+
+[Ten alternating pairs per case](observations/2026-12-17/windows-cfg-aliases.json) used the two packages' embedded game hosts directly. Each `+exec` names the same 950 KiB file with another leading `./`. A deliberately invalid TCP endpoint after all commands ends each process at validation, before networking. The driver distinguishes that endpoint error from the earlier byte-limit error. Bytes are Windows process read counters, including any other reads, and elapsed time includes process startup.
+
+| Names | Baseline bytes | Updated bytes | Median ms before → after | Validation reached |
+| ---: | ---: | ---: | ---: | --- |
+| 0 | 0 | 0 | 90.25 → 92.62 | Both |
+| 1 | 972,800 | 972,800 | 101.63 → 96.09 | Both |
+| 8 | 7,782,400 | 972,800 | 102.98 → 95.16 | Both |
+| 9 | 8,388,609 | 972,800 | 107.58 → 96.25 | Updated only |
+
+The old loader read one byte beyond its 8 MiB budget to detect overflow. Every ninth alias failed there. The new loader validates each requested path before reusing parsed commands by canonical path. Only the first read consumes the file's byte budget. The 1 MiB per-file limit, 8 MiB total, name count, replay command count, depth and cycle checks remain in force. The startup tests verify all nine interleaved markers and nine file commands in order, a cycle through another spelling, a restricted resource reference after a permitted read, one oversized input and nine distinct files. The nine-name timings include different validation outcomes.
+
+Use the [Windows build instructions](#windows-portable-startup-on-december-17) for both revisions. Copy the two embedded `package\escrow-host.exe` files to `before.exe` and `update.exe` for direct game tests.
+
+```powershell
+python -B tools/benchmarks/portable_install.py restarts.json .\update\FXServer.exe --restart-baseline .\before\FXServer.exe --rounds 12
+python -B tools/benchmarks/runtime_paths.py cfg.json .\before.exe .\update.exe --rounds 10 --cases aliases0 aliases1 aliases8 aliases9
+python -B tools/benchmarks/rust_pair_benchmark.py forward.json .\before.exe .\update.exe
+python -B tools/benchmarks/rust_pair_benchmark.py reverse.json .\update.exe .\before.exe
+```
+
 ## Windows portable startup on December 17
 
 The [Windows measurements](observations/2026-12-17/windows-portable.json) compare packaged Rust launchers built from `51e6690d` (Windows 38781, txAdmin 8.1.2) and `19996c23` (38790, 8.1.3). The machine ran Windows 11 Pro 10.0.26300 on a Ryzen 5 5500 with 12 logical processors. Both packages used Rust 1.100.1 in release mode. The unlicensed local profile used OneSync, eight slots and a disposable administrator. No browser, signed client, database, Escrow or live server data participated.
@@ -660,6 +718,79 @@ For the separate Lua and HTTP control, run `tools/benchmarks/rust_pair_benchmark
 | Fresh TCP p95, ms | 1.490 → 1.521 | 1.787 → 1.764 |
 
 The resource registry probe was 14–19% slower in both orders. Single-worker fresh TCP throughput also decreased (15,359 → 14,716 and 16,189 → 15,894 requests/s). Named and hashed native timings and keep-alive throughput changed direction with launch order.
+
+### Windows repeat with shared CPUs
+
+The [December 17 Windows runs](observations/2026-12-17/windows-udp-bursts.json) tested the parent `a023c24b` and the UDP isolation and session index change `417e242d` using the same Rust 1.100.1 release compiler and locked dependencies from each revision. The driver came from the current checkout. The driver, 32 download workers and server shared all 12 logical CPUs of a Ryzen 5 5500 without affinity settings. This repeats the workload from the Linux comparison above on a different OS and CPU. All rows used synthetic ENet peers on loopback and the same OneSync dictionary.
+
+Each 30-second burst used 1,000 peers in groups of 16. The original 99% movement ACK threshold, per-peer movement and sequence checks, ordered Lua replies, damage forwards, active transfer window, exact file lengths and SHA-1 checks were left enabled. The rows below follow execution order. Each run checked 9,000 files totaling 8,396,800,000 bytes. Counts include the driver's two-second drain.
+
+| Release | Movement ACKs / 600,000 | Lua replies / 60,000 | Damage / 30,000 | Lua p95 ms | Last pack s | MB/s | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `a023c24b` | 125,468 | 20,605 | 12,856 | 19,398.8 | 1.627 | 5,161.03 | Failed |
+| `417e242d` | 600,000 | 60,000 | 30,000 | 232.0 | 2.230 | 3,765.19 | Passed |
+| `417e242d` | 600,000 | 60,000 | 30,000 | 99.4 | 1.951 | 4,303.48 | Passed |
+| `a023c24b` | 140,372 | 26,550 | 15,593 | 17,893.5 | 1.988 | 4,224.15 | Failed |
+| `04d16762` | 600,000 | 60,000 | 30,000 | 113.1 | 2.041 | 4,114.17 | Passed |
+| `04d16762` | 600,000 | 60,000 | 30,000 | 91.7 | 1.570 | 5,347.26 | Passed |
+
+The isolated version transferred 27.0% fewer bytes per second in the first order and 1.9% more in the reverse order. Both parent runs failed the per-peer completion check and were well below the ACK threshold. At about four seconds the parent had acknowledged 22,379 of 80,000 movements and 22,606 of 71,000. The isolated version had acknowledged 79,475 and 79,190 of 80,000. Among those four trials the fastest download coincided with the fewest ACKs. These results give no consistent transfer penalty for isolation on this host.
+
+The driver itself lagged its schedule by up to 1.60 s in the historical pairs. The ACK counts use the original unnumbered movement workload. The Windows host UDP error counter did not increase in either pair. It cannot measure drops on one socket or distinguish queued work from lost traffic. Latencies cover received replies only, so the two incomplete rows omit many requests.
+
+The two final rows used the embedded game host from the measured `04d16762` package without the dashboard. Each completed all ordered replies and damage events with zero sequence gaps. Several server changes separate this build from `417e242d`, so these rows only check current behavior.
+
+#### Download concurrency control
+
+We repeated the two historical launch orders with eight download workers and the same 1,000 peers, file volume, duration and checks. Only the driver's worker count changed.
+
+| Release | Movement ACKs / 600,000 | Lua replies / 60,000 | Damage / 30,000 | Max driver delay ms | Lua p95 ms | MB/s | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `a023c24b` | 127,723 | 21,286 | 13,409 | 33 | 20,120.9 | 4,737.50 | Failed |
+| `417e242d` | 600,000 | 60,000 | 30,000 | 55 | 69.3 | 3,695.67 | Passed |
+| `417e242d` | 600,000 | 60,000 | 30,000 | 42 | 59.5 | 4,574.86 | Passed |
+| `a023c24b` | 133,345 | 23,766 | 14,603 | 34 | 19,291.2 | 4,441.11 | Failed |
+
+At eight workers the largest send delay fell to 55 ms across all four runs. The parent still failed both gameplay checks. The transfer difference again changed sign, from −22.0% with the parent first to +3.0% with the isolated version first. Both versions verified all 9,000 files in every run. With only two observations per setting, the results support keeping the UDP isolation and give no basis for a production bandwidth cap.
+
+### Separating registry calls from Lua path matching
+
+The original registry probe mixes six server operations with a Lua pattern that extracts the last path component. The pair driver now uses equal-length directory names independent of executable names and the isolated probes use equal-length roots too. The new `registry_path_equal` case reads the path on every iteration and compares it with a saved value. The existing `registry_cached_path` case runs the pattern on that saved value without a native call in the loop.
+
+[Four alternating pairs](observations/2026-12-17/windows-registry.json) followed an unmeasured pair. Each launch checked eight batch checksums and reported the median of the final seven times using the millisecond game timer. The table shows medians of the four reported values. For the long-path repeat, run the first four cases again with Python's temporary directory under a new `TemporaryDirectory()` and a child named with 32 copies of `x`. This added 45 characters to the path.
+
+| Batch, ms | Parent | Isolated | Parent, longer path | Isolated, longer path |
+| --- | ---: | ---: | ---: | ---: |
+| 5,000 combined operations | 22 | 23 | 47 | 49 |
+| 25,000 path reads and Lua matches | 82 | 85 | 207.5 | 218.5 |
+| 25,000 Lua matches on a saved path | 70 | 73 | 194 | 204 |
+| 25,000 path reads with equality | 12 | 12 | 13 | 13 |
+
+On the short path, the entire 3 ms difference also appeared when only Lua pattern matching ran. On the long path, that control accounted for 10 ms of an 11 ms difference. The metadata count batch rose from 8 to 9 ms. Metadata reads stayed at 12 ms, resource count at 2 ms and the invalid index probe at 5 ms. The game name batch went from 1.5 to 1 ms. The combined workload is sensitive to path length even with identical native timings. The results do not isolate the cause of the earlier Linux difference and do not justify a server-side registry change.
+
+The [full Lua and HTTP control](observations/2026-12-17/windows-udp-controls.json) matched all 13 checksums. Registry times rose from 19.797 to 20.471 ms with the parent first and 19.922 to 20.821 ms in reverse order. Those changes of 3.4% and 4.5% are smaller than the earlier Linux observation. Pooled medians of 500 named and hashed calls rose from 0.769 to 0.780 ms and 0.901 to 0.922 ms. Eight keep-alive workers measured 7,428 → 7,458 requests/s with p95 of 2.005 → 2.014 ms. Fresh TCP at eight workers measured 4,307 → 4,304 requests/s with p95 of 2.624 → 2.605 ms. Keep-alive throughput fell with one worker (5,202 → 4,924) and 32 workers (7,070 → 6,894).
+
+#### Reproducing the Windows comparisons
+
+Build each historical revision in a separate archive directory with `cargo build --release --locked --bin fxserver-rust`. Name the executables after the short revisions. Run the following in a PowerShell session with `FX_ONESYNC_DICTIONARY` pointing to the same dictionary. Use the same release test executable across trials, without other builds or benchmarks running concurrently. For the current package, repeat the 32-worker command twice with `LOAD_EXECUTABLE` set to the absolute path of `package\escrow-host.exe`. Set `LOAD_WORKERS` to 8 and repeat the historical sequence for the concurrency control.
+
+```powershell
+$env:LOAD_PLAYERS = '1000'
+$env:LOAD_GROUP = '16'
+$env:LOAD_SECONDS = '30'
+$env:LOAD_BURST = '1'
+$env:LOAD_DOWNLOAD_ROUNDS = '1'
+$env:LOAD_WORKERS = '32'
+foreach ($name in 'a023c24b','417e242d','417e242d','a023c24b') {
+    $env:LOAD_EXECUTABLE = (Resolve-Path ".\$name.exe").Path
+    cargo test --release --locked --test server_administration active_onesync_streaming -- --ignored --nocapture
+}
+$a = '.\a023c24b.exe'
+$b = '.\417e242d.exe'
+python -B tools/benchmarks/rust_pair_benchmark.py ab.json $a $b
+python -B tools/benchmarks/rust_pair_benchmark.py ba.json $b $a
+python -B tools/benchmarks/resource_performance.py registry.json $a $b --rounds 4 --cases registry_combined registry_path registry_cached_path registry_path_equal registry_metadata_count registry_metadata registry_game registry_count registry_index
+```
 
 ### Simulated network conditions
 

@@ -66,6 +66,7 @@ REGISTRY_PROBES = {
 REGISTRY_PROBES["registry_combined"] = (
     PROBES["registry"].operation, sum(expected for _, expected in REGISTRY_PROBES.values())
 )
+REGISTRY_PROBES["registry_path_equal"] = ("(GetResourcePath(resource) == path and 1 or 0)", 1)
 REGISTRY_PROBES["registry_cached_path"] = ("#path:match('[^/\\\\]+$')", len("probe000"))
 
 
@@ -375,8 +376,8 @@ def main():
         return
     data = {}
     with tempfile.TemporaryDirectory() as directory:
-        for case in args.cases:
-            root = Path(directory) / case
+        for index, case in enumerate(args.cases):
+            root = Path(directory) / (f"registry{index:03d}" if case in REGISTRY_PROBES else case)
             names, hashes = fixture(root, case)
             rows = data[case] = {p.stem: [] for p in binaries}
             for i in range(args.rounds + 1):
