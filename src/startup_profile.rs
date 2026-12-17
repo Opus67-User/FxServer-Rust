@@ -28,6 +28,8 @@ pub(crate) fn finish() {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stage {
+    Discovery,
+    Streams,
     Assets,
     Manifest,
     Vm,
@@ -40,7 +42,7 @@ impl Stage {
         ACTIVE.with_borrow(|active| {
             let profile = active.as_ref()?;
             Some(Timer {
-                name,
+                name: Some(name),
                 stage: self,
                 previous: profile.totals.total(),
                 started: Instant::now(),
@@ -50,18 +52,25 @@ impl Stage {
 }
 
 pub(crate) struct Timer<'a> {
-    name: &'a str,
+    name: Option<&'a str>,
     stage: Stage,
     previous: Duration,
     started: Instant,
 }
 
+impl Timer<'_> {
+    pub(crate) fn cancel(mut self) {
+        self.name = None;
+    }
+}
+
 impl Drop for Timer<'_> {
     fn drop(&mut self) {
+        let Some(name) = self.name else { return };
         let elapsed = self.started.elapsed();
         ACTIVE.with_borrow_mut(|active| {
             if let Some(profile) = active {
-                profile.record(self.name, self.stage, self.previous, elapsed);
+                profile.record(name, self.stage, self.previous, elapsed);
             }
         });
     }
@@ -104,6 +113,8 @@ impl fmt::Display for Profile {
 
 #[derive(Default)]
 struct Timings {
+    discovery: Duration,
+    streams: Duration,
     assets: Duration,
     manifest: Duration,
     vm: Duration,
@@ -114,6 +125,8 @@ struct Timings {
 impl Timings {
     fn add(&mut self, stage: Stage, elapsed: Duration) {
         match stage {
+            Stage::Discovery => self.discovery += elapsed,
+            Stage::Streams => self.streams += elapsed,
             Stage::Assets => self.assets += elapsed,
             Stage::Manifest => self.manifest += elapsed,
             Stage::Vm => self.vm += elapsed,
@@ -123,7 +136,13 @@ impl Timings {
     }
 
     fn total(&self) -> Duration {
-        self.assets + self.manifest + self.vm + self.natives + self.scripts
+        self.discovery
+            + self.streams
+            + self.assets
+            + self.manifest
+            + self.vm
+            + self.natives
+            + self.scripts
     }
 }
 
@@ -131,12 +150,14 @@ impl fmt::Display for Timings {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             out,
-            "total_ms={:.3} manifest_ms={:.3} vm_ms={:.3} natives_ms={:.3} scripts_ms={:.3} assets_ms={:.3}",
+            "total_ms={:.3} discovery_ms={:.3} manifest_ms={:.3} vm_ms={:.3} natives_ms={:.3} scripts_ms={:.3} streams_ms={:.3} assets_ms={:.3}",
             self.total().as_secs_f64() * 1000.0,
+            self.discovery.as_secs_f64() * 1000.0,
             self.manifest.as_secs_f64() * 1000.0,
             self.vm.as_secs_f64() * 1000.0,
             self.natives.as_secs_f64() * 1000.0,
             self.scripts.as_secs_f64() * 1000.0,
+            self.streams.as_secs_f64() * 1000.0,
             self.assets.as_secs_f64() * 1000.0,
         )
     }
@@ -165,6 +186,7 @@ mod tests {
             )?;
             fs::write(path.join("test.lua"), script)?;
         }
+        fs::create_dir(root.path().join("no_manifest"))?;
         let mut config = ServerConfig::default();
         config.start_resources.push("parent".into());
         assert!(Stage::Manifest.start("idle").is_none());
@@ -175,6 +197,7 @@ mod tests {
         assert_eq!(runtime.names().count(), 2);
         assert_eq!(profile.resources.len(), 3);
         for (name, times) in &profile.resources {
+            assert!(!times.discovery.is_zero());
             assert!(!times.manifest.is_zero());
             assert_eq!(times.vm.is_zero(), name == "idle");
             assert_eq!(times.natives.is_zero(), name == "idle");
@@ -203,10 +226,12 @@ mod tests {
         profile.record("parent", Stage::Scripts, ms(3), ms(20));
         profile.record("parent", Stage::Scripts, ms(23), ms(2));
         assert_eq!(profile.resources["parent"].scripts, ms(10));
-        assert_eq!(profile.totals.total(), ms(25));
+        profile.record("parent", Stage::Streams, ms(25), ms(4));
+        profile.record("parent", Stage::Assets, ms(25), ms(6));
+        assert_eq!(profile.totals.total(), ms(31));
         assert_eq!(
             profile.totals.to_string(),
-            "total_ms=25.000 manifest_ms=3.000 vm_ms=5.000 natives_ms=7.000 scripts_ms=10.000 assets_ms=0.000"
+            "total_ms=31.000 discovery_ms=0.000 manifest_ms=3.000 vm_ms=5.000 natives_ms=7.000 scripts_ms=10.000 streams_ms=4.000 assets_ms=2.000"
         );
     }
 
