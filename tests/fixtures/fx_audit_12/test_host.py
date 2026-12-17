@@ -26,6 +26,7 @@ class ManagedAttributes(unittest.TestCase):
                 (managed / "Core.cs", core),
                 (managed / "Host.cs", "Host.exe"),
                 (fixture / "Probe.cs", "Probe.net.dll"),
+                (fixture.parent / "managed_denied.cs", "Denied.net.dll"),
             ):
                 options = ["/target:library"] if output.endswith(".dll") else []
                 if output != core:
@@ -34,27 +35,39 @@ class ManagedAttributes(unittest.TestCase):
                     [compiler, "/nologo", *options, "/out:" + output, source],
                     cwd=directory, check=True, timeout=30,
                 )
-            image = (Path(directory) / "Probe.net.dll").read_bytes()
+            root = Path(directory)
+            (root / "denied.txt").write_text("private", encoding="utf-8")
+            denied = subprocess.run(
+                [root / "Host.exe", "demo"], cwd=root,
+                input=packet((root / "Denied.net.dll").read_bytes()),
+                stdout=subprocess.PIPE, timeout=10,
+            )
+            self.assertEqual(denied.returncode, 1, denied.stdout)
+            self.assertEqual(denied.stdout.strip(), b"ERROR SecurityException")
+            image = (root / "Probe.net.dll").read_bytes()
             for value in ("one", "two"):
                 frames = b",".join(
                     b":" + encode(name) + b":0:" + encode(name + " " + value) + b":" + encode(value)
                     for name in ("open12", "lock12")
                 )
                 result = subprocess.run(
-                    [Path(directory) / "Host.exe", "demo"],
+                    [root / "Host.exe", "demo"], cwd=root,
                     input=packet(image) + packet(b"") * 2 + bytes([2]) + packet(frames),
-                    stdout=subprocess.PIPE, check=True, timeout=10,
+                    stdout=subprocess.PIPE, timeout=10,
                 )
+                self.assertEqual(result.returncode, 0, result.stdout)
                 lines = result.stdout.splitlines()
                 self.assertEqual(len(lines), 4, lines)
                 self.assertCountEqual(lines[:2], [
                     b"QUERY command " + encode("0open12"),
                     b"QUERY command " + encode("1lock12"),
                 ])
-                self.assertEqual(lines[2], b"OK ")
-                self.assertEqual(
+                self.assertEqual(lines[2], b"TICK ")
+                self.assertTrue(lines[3].startswith(b"OK "), lines)
+                self.assertCountEqual(
                     base64.b64decode(lines[3].split()[1]).decode().splitlines(),
-                    [f"open 0 open12 {value}", f"locked {value}", f"event {value}"],
+                    [f"open 0 open12 {value}", f"locked {value}", f"event {value}",
+                     f"private {value}", f"static12 {value}", "tick12"],
                 )
 
 
