@@ -2,7 +2,7 @@ use mlua::{Function, Lua, MultiValue};
 use tokio::sync::mpsc;
 
 use super::{
-    arguments::scalar_argument,
+    arguments::ScalarArgument,
     entity_rpc::{entity_handle, words},
 };
 use crate::server::{EntityCreation, EntityCreationRpc, ScriptWorld, ServerEvent, SpawnKind};
@@ -16,7 +16,7 @@ pub(super) fn register(
 ) -> mlua::Result<()> {
     let objects = world.clone();
     let object_events = send.cloned();
-    let scalar = scalar_argument(lua, 0x2f7a_a05c)?;
+    let scalar = ScalarArgument::new(lua, 0x2f7a_a05c)?;
     let object = lua.create_function(move |_, args: MultiValue| {
         let [model, x, y, z, networked, mission, door, ..] = words(args, &scalar, 7)?;
         let (Some(world), Some(send)) = (&objects, &object_events) else {
@@ -44,7 +44,7 @@ pub(super) fn register(
     raw.push((0x2f7a_a05c, object));
 
     let peds = world.clone();
-    let scalar = scalar_argument(lua, 0x0389_ef71)?;
+    let scalar = ScalarArgument::new(lua, 0x0389_ef71)?;
     let ped = lua.create_function(move |_, args: MultiValue| {
         let [_, model, x, y, z, heading, ..] = words(args, &scalar, 8)?;
         let transform = [x, y, z, heading].map(|word| f32::from_bits(word as u32));
@@ -57,7 +57,7 @@ pub(super) fn register(
 
     let vehicles = world.clone();
     let vehicle_events = send.cloned();
-    let scalar = scalar_argument(lua, 0x3000_f092)?;
+    let scalar = ScalarArgument::new(lua, 0x3000_f092)?;
     let inside = lua.create_function(move |_, args: MultiValue| {
         let [vehicle, ped_type, model, seat, networked, host, ..] = words(args, &scalar, 6)?;
         let (Some(world), Some(send)) = (&vehicles, &vehicle_events) else {

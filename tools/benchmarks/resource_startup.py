@@ -71,7 +71,7 @@ def verify_archive(conn, count, payload):
     return digest
 
 
-def measure(binary, root, case, node, inputs):
+def measure(binary, root, case, node, inputs, process_memory=False):
     names, markers, payload = inputs
     config = (
         'bind="127.0.0.1:0"\nlocal_game=true\nresources_dir=' + json.dumps(str(root / "resources"))
@@ -84,7 +84,14 @@ def measure(binary, root, case, node, inputs):
         work = root / binary.stem
         work.mkdir(exist_ok=True)
     lines = []
-    with running(binary, root, names, case, workdir=work, toml=config, startup_lines=lines) as (_, conn, _, row):
+    with running(binary, root, names, case, workdir=work, toml=config, startup_lines=lines) as (proc, conn, _, row):
+        if process_memory:
+            import psutil
+
+            memory = psutil.Process(proc.pid).memory_full_info()
+            row.update(rss_mib=memory.rss / 1048576, uss_mib=memory.uss / 1048576)
+            if hasattr(memory, "private"):
+                row["private_mib"] = memory.private / 1048576
         log = b"".join(lines)
         assert Counter(s.decode() for s in re.findall(rb"AUDITED_(probe\d+)", log)) == Counter(markers)
         assert b"could not load script" not in log and b"Couldn't start" not in log
@@ -206,11 +213,15 @@ def main():
     parser.add_argument("--streams", nargs="+", type=Path, help="Copy and profile trusted local stream resources")
     parser.add_argument("--node", type=Path)
     parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--process-memory", action="store_true",
+                        help="Measure the server process at readiness with psutil, excluding child processes")
     parser.add_argument("--cases", choices=CASES, nargs="+", default=CASES)
     args = parser.parse_args()
     binaries = [path.resolve(strict=True) for path in args.binaries]
     os.environ["FXSERVER_STARTUP_PROFILE"] = "1"
     if args.streams:
+        if args.process_memory:
+            parser.error("--process-memory is only available for paired startup trials")
         if (not __debug__ or len(binaries) != 1 or args.rounds < 1 or len(args.streams) > 10
                 or len({p.name for p in args.streams}) != len(args.streams)):
             parser.error("Use assertions, positive rounds, one binary and up to ten distinct resources")
@@ -229,7 +240,7 @@ def main():
             inputs = fixture(root, case)
             for i in range(args.rounds + 1):
                 for binary in binaries if i % 2 else binaries[::-1]:
-                    row = measure(binary, root, case, args.node, inputs)
+                    row = measure(binary, root, case, args.node, inputs, args.process_memory)
                     if i:
                         series[binary.stem].append(row)
         if case.startswith("rpf"):

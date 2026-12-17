@@ -1,6 +1,6 @@
 use mlua::{Lua, LuaString, Table, Value};
 
-use super::super::arguments::{c_string, convert_string, scalar_argument, string_argument};
+use super::super::arguments::{ScalarArgument, c_string, convert_string, string_argument};
 use super::super::players::player_id;
 use super::entity;
 use crate::server::ScriptWorld;
@@ -48,11 +48,11 @@ pub(super) fn register(
     )?;
 
     let read = world.clone();
-    let handle_slot = scalar_argument(lua, 0x3ac9_0869)?;
+    let handle_slot = ScalarArgument::new(lua, 0x3ac9_0869)?;
     globals.raw_set(
         "DoesEntityExist",
         lua.create_function(move |_, handle: Value| {
-            let handle = handle_slot.call::<i32>(handle)?;
+            let handle = handle_slot.word(handle)?;
             let exists = read
                 .as_ref()
                 .is_some_and(|world| world.entity_exists(handle));
@@ -65,11 +65,11 @@ pub(super) fn register(
     )?;
 
     let read = world.clone();
-    let slot = scalar_argument(lua, 0x4a55_7117)?;
+    let slot = ScalarArgument::new(lua, 0x4a55_7117)?;
     globals.raw_set(
         "GetVehicleLockOnTarget",
         lua.create_function(move |_, handle: Value| {
-            let handle = slot.call::<i32>(handle)?;
+            let handle = slot.word(handle)?;
             let target = entity(read.as_ref(), handle)?
                 .and_then(|entity| {
                     let target = entity.flags.aircraft_lock_on.target;
@@ -81,11 +81,11 @@ pub(super) fn register(
     )?;
 
     let read = world.clone();
-    let id_slot = scalar_argument(lua, 0x5b91_2c3f)?;
+    let id_slot = ScalarArgument::new(lua, 0x5b91_2c3f)?;
     globals.raw_set(
         "NetworkGetEntityFromNetworkId",
         lua.create_function(move |_, id: Value| {
-            let id = id_slot.call::<i32>(id)?;
+            let id = id_slot.word(id)?;
             Ok(u16::try_from(id)
                 .ok()
                 .and_then(|id| read.as_ref()?.entity_for_object(id))

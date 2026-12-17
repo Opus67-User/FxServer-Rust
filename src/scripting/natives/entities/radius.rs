@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use mlua::{Function, Lua, LuaString, Table, Value};
 
-use super::super::arguments::scalar_argument;
+use super::super::arguments::ScalarArgument;
 use super::ENTITIES_IN_RADIUS;
 use crate::server::ScriptWorld;
 
@@ -13,7 +13,7 @@ pub(super) fn register(
     globals: &Table,
     world: &Option<ScriptWorld>,
 ) -> mlua::Result<Function> {
-    let slot = scalar_argument(lua, ENTITIES_IN_RADIUS)?;
+    let slot = ScalarArgument::new(lua, ENTITIES_IN_RADIUS)?;
     let named_slot = slot.clone();
     let read = world.clone();
     globals.raw_set(
@@ -54,7 +54,7 @@ pub(super) fn register(
             Option<LuaString>,
             Value,
         )| {
-            let length = slot.call::<i32>(length)? as u32 as usize;
+            let length = slot.word(length)? as u32 as usize;
             let models = bytes.as_ref().and_then(|bytes| {
                 let bytes = bytes.as_bytes();
                 let data = bytes.get(..length)?;
@@ -106,19 +106,15 @@ fn radius_models_from_table(value: Value) -> mlua::Result<BTreeSet<i32>> {
 
 fn radius_query(
     world: Option<&ScriptWorld>,
-    convert: &Function,
+    convert: &ScalarArgument,
     (x, y, z, radius, kind, sort): RadiusArguments,
     models: &BTreeSet<i32>,
 ) -> mlua::Result<Vec<i32>> {
-    let float = |value| {
-        convert
-            .call::<i32>(value)
-            .map(|bits| f32::from_bits(bits as u32))
-    };
+    let float = |value| convert.word(value).map(|bits| f32::from_bits(bits as u32));
     let origin = [float(x)?, float(y)?, float(z)?];
     let radius = float(radius)?;
-    let kind = convert.call::<i32>(kind)?;
-    let sort = convert.call::<i32>(sort)? as u8 != 0;
+    let kind = convert.word(kind)?;
+    let sort = convert.word(sort)? as u8 != 0;
     Ok(world.map_or_else(Vec::new, |world| {
         world.entities_in_radius(origin, radius, kind, sort, models)
     }))

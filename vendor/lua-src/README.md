@@ -21,6 +21,9 @@ ordinary dispatch when the second instruction would call a hook.
 It can also evaluate one-argument numeric calls to the original
 `math.floor` and `math.sqrt` functions without creating a C call frame.
 Other callable values and call or return hooks use ordinary dispatch.
+The numeric floor shortcut truncates a float in the integer range
+and subtracts one for a negative fraction. Values outside that range
+still use the math library.
 
 Integer numeric loops can batch iterations of an accumulation with a
 constant multiplier and a positive constant remainder. The interpreter
@@ -35,7 +38,11 @@ functions for that block, since the optimized operations cannot call
 user code or allocate. A guard miss resumes normal dispatch at the
 unexecuted instruction. The prototype retains loop control and register
 values and charges the original instruction count, including merged
-table reads.
+table reads. When a square immediately overwrites a positive-constant
+remainder in the same register, the VM can compute both in one step.
+It converts the integer remainder to a Lua number before squaring it.
+A separate destination keeps both results. A failed integer check
+resumes at the remainder instruction.
 
 For a nonnegative dividend and positive divisor that both fit in 32 bits,
 the prototype computes the integer quotient with a reciprocal rounded

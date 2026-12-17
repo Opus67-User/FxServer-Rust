@@ -1248,11 +1248,12 @@ enum { NumericLoopMaxOps = 24, NumericLoopMaxBatch = 64 };
 
 typedef enum {
   LOOP_COPY, LOOP_SQRT, LOOP_FLOOR, LOOP_ADD, LOOP_MUL, LOOP_MOD,
-  LOOP_SQUARE, LOOP_SHIFT, LOOP_XOR
+  LOOP_SQUARE, LOOP_SHIFT, LOOP_XOR, LOOP_MOD_SQUARE
 } NumericLoopKind;
 
 typedef struct NumericLoopOp {
   NumericLoopKind kind;
+  int offset;
   const Instruction *pc;
   StkId dest;
   const TValue *left;
@@ -1261,7 +1262,6 @@ typedef struct NumericLoopOp {
     uint64_t reciprocal;
     int shift;
   } operand;
-  int offset;
 } NumericLoopOp;
 
 static const TValue *loopconstant (const NumericLoopOp *ops, int count,
@@ -1340,9 +1340,15 @@ static int decodenumericloop (lua_State *L, LClosure *cl, StkId base,
         if (code == OP_MODK)
           op->operand.reciprocal =
               (UINT64_C(1) << 32) / l_castS2U(ivalue(op->right));
-        if (code == OP_POWK &&
-            (!ttisnumber(op->right) || nvalue(op->right) != 2))
-          return 0;
+        if (code == OP_POWK) {
+          if (!ttisnumber(op->right) || nvalue(op->right) != 2)
+            return 0;
+          if (count > 0 && ops[count - 1].kind == LOOP_MOD &&
+              ops[count - 1].dest == op->dest && RB(i) == op->dest) {
+            ops[count - 1].kind = LOOP_MOD_SQUARE;
+            continue;
+          }
+        }
         break;
       case OP_ADD: case OP_BXOR:
         op->kind = code == OP_ADD ? LOOP_ADD : LOOP_XOR;
@@ -1429,7 +1435,7 @@ static const Instruction *runnumericloop (lua_State *L, CallInfo *ci,
             goto bailout;
           break;
         }
-        case LOOP_MOD: {
+        case LOOP_MOD: case LOOP_MOD_SQUARE: {
           lua_Integer a, b, result;
           if (!ttisinteger(x))
             goto bailout;
@@ -1447,7 +1453,12 @@ static const Instruction *runnumericloop (lua_State *L, CallInfo *ci,
           }
           else
             result = luaV_mod(L, a, b);
-          setivalue(out, result);
+          if (op->kind == LOOP_MOD_SQUARE) {
+            lua_Number value = cast_num(result);
+            setfltvalue(out, luai_numpow(L, value, 2));
+          }
+          else
+            setivalue(out, result);
           L->top.p = ci->top.p;
           break;
         }

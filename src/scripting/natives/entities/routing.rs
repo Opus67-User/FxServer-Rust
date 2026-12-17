@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use mlua::{Error, Function, Lua, LuaString, Table, Value};
 
-use super::super::arguments::{c_string, convert_string, scalar_argument, string_argument};
+use super::super::arguments::{ScalarArgument, c_string, convert_string, string_argument};
 use super::super::players::player_id;
 use super::{entity, int};
 use crate::scripting::ScriptResources;
@@ -18,12 +18,12 @@ pub(super) fn register(
     let write = world.clone();
     let bus = Rc::clone(events);
     let stringify = string_argument(lua)?;
-    let bucket_slot = scalar_argument(lua, 0x6504_eb38)?;
+    let bucket_slot = ScalarArgument::new(lua, 0x6504_eb38)?;
     globals.raw_set(
         "SetPlayerRoutingBucket",
         lua.create_function(move |_, (id, bucket): (Value, Value)| {
             let text = stringify.call::<Option<LuaString>>(id)?;
-            let bucket = bucket_slot.call::<i32>(bucket)?;
+            let bucket = bucket_slot.word(bucket)?;
             if let Some(text) = text
                 && let Some(id) = player_id(&text.as_bytes())
                 && let Some(world) = &write
@@ -41,12 +41,12 @@ pub(super) fn register(
 
     let write = world.clone();
     let bus = Rc::clone(events);
-    let value_slot = scalar_argument(lua, 0x635e_5289)?;
+    let value_slot = ScalarArgument::new(lua, 0x635e_5289)?;
     globals.raw_set(
         "SetEntityRoutingBucket",
         lua.create_function(move |_, (handle, bucket): (Value, Value)| {
-            let handle = value_slot.call::<i32>(handle)?;
-            let bucket = value_slot.call::<i32>(bucket)?;
+            let handle = value_slot.word(handle)?;
+            let bucket = value_slot.word(bucket)?;
             let found = entity(write.as_ref(), handle)?;
             if let (Some(world), Some(found)) = (&write, found) {
                 if bucket >= 0 {
@@ -62,10 +62,10 @@ pub(super) fn register(
     )?;
 
     let write = world.clone();
-    let radius_slot = scalar_argument(lua, 0x8a2f_bad4)?;
+    let radius_slot = ScalarArgument::new(lua, 0x8a2f_bad4)?;
     let player_radius =
         lua.create_function(move |_, (id, radius): (Option<LuaString>, Value)| {
-            let radius = f32::from_bits(radius_slot.call::<i32>(radius)? as u32);
+            let radius = f32::from_bits(radius_slot.word(radius)? as u32);
             let Some(id) = id.and_then(|text| player_id(&text.as_bytes())) else {
                 return Ok(0);
             };
@@ -84,10 +84,10 @@ pub(super) fn register(
     )?;
 
     let write = world.clone();
-    let value_slot = scalar_argument(lua, 0xd3a1_83a3)?;
+    let value_slot = ScalarArgument::new(lua, 0xd3a1_83a3)?;
     let entity_radius = lua.create_function(move |_, (handle, radius): (Value, Value)| {
-        let handle = value_slot.call::<i32>(handle)?;
-        let radius = f32::from_bits(value_slot.call::<i32>(radius)? as u32);
+        let handle = value_slot.word(handle)?;
+        let radius = f32::from_bits(value_slot.word(radius)? as u32);
         if let Some(world) = &write
             && entity(Some(world), handle)?.is_some()
         {
@@ -103,11 +103,11 @@ pub(super) fn register(
     )?;
 
     let write = world.clone();
-    let slot = scalar_argument(lua, 0x9f7f_8d36)?;
+    let slot = ScalarArgument::new(lua, 0x9f7f_8d36)?;
     let override_control_filter =
         lua.create_function(move |_, (handle, ignore): (Value, Value)| {
-            let handle = slot.call::<i32>(handle)?;
-            let ignore = slot.call::<i32>(ignore)? as u8 != 0;
+            let handle = slot.word(handle)?;
+            let ignore = slot.word(ignore)? as u8 != 0;
             let Some(world) = &write else { return Ok(0) };
             if handle == 0 {
                 return Ok(0);
@@ -133,12 +133,12 @@ pub(super) fn register(
     raw.push((0x9f7f_8d36, override_control_filter));
 
     let write = world.clone();
-    let bucket_slot = scalar_argument(lua, 0xce51_ac2c)?;
+    let bucket_slot = ScalarArgument::new(lua, 0xce51_ac2c)?;
     globals.raw_set(
         "SetRoutingBucketPopulationEnabled",
         lua.create_function(move |_, (bucket, enabled): (Value, Value)| {
-            let bucket = bucket_slot.call::<i32>(bucket)?;
-            let enabled = bucket_slot.call::<i32>(enabled)? != 0;
+            let bucket = bucket_slot.word(bucket)?;
+            let enabled = bucket_slot.word(enabled)? != 0;
             if let Some(world) = &write
                 && bucket >= 0
             {
@@ -148,12 +148,12 @@ pub(super) fn register(
         })?,
     )?;
     let write = world.clone();
-    let bucket_slot = scalar_argument(lua, 0xa0f2_201f)?;
+    let bucket_slot = ScalarArgument::new(lua, 0xa0f2_201f)?;
     let stringify = string_argument(lua)?;
     globals.raw_set(
         "SetRoutingBucketEntityLockdownMode",
         lua.create_function(move |_, (bucket, mode): (Value, Value)| {
-            let bucket = bucket_slot.call::<i32>(bucket)?;
+            let bucket = bucket_slot.word(bucket)?;
             let mode = convert_string(&stringify, mode, 0xa0f2_201f, 1)?;
             if let Some(world) = &write {
                 world.set_lockdown(bucket, c_string(&mode.as_bytes()));

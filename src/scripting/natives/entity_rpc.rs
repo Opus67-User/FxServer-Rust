@@ -2,7 +2,7 @@ use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
 use tokio::sync::mpsc;
 
 use super::{
-    arguments::{c_string, scalar_argument, string_argument},
+    arguments::{ScalarArgument, c_string, string_argument},
     vectors::Vector,
 };
 use crate::server::{EntityRpc, EntityRpcOperation, ScriptWorld, ServerEvent};
@@ -423,7 +423,7 @@ pub(super) fn register(
     ] {
         let script_world = world.clone();
         let send = send.cloned();
-        let scalar = scalar_argument(lua, hash)?;
+        let scalar = ScalarArgument::new(lua, hash)?;
         let mut function = lua.create_function(move |_, args: MultiValue| {
             let words = words(args, &scalar, limit)?;
             if let (Some(world), Some(send)) = (&script_world, &send)
@@ -580,9 +580,9 @@ fn register_animation_rpc(
 ) -> mlua::Result<Function> {
     let world = world.clone();
     let send = send.cloned();
-    let scalar = scalar_argument(lua, hash as u32)?;
+    let scalar = ScalarArgument::new(lua, hash as u32)?;
     let dispatch = lua.create_function(move |_, mut args: MultiValue| {
-        let handle = scalar.call::<i32>(args.pop_front().unwrap_or(Value::Nil))?;
+        let handle = scalar.word(args.pop_front().unwrap_or(Value::Nil))?;
         let (Some(world), Some(send)) = (&world, &send) else {
             return Ok(None);
         };
@@ -668,9 +668,9 @@ fn register_plate_rpc(
 ) -> mlua::Result<Function> {
     let world = world.clone();
     let send = send.cloned();
-    let scalar = scalar_argument(lua, VEHICLE_PLATE_HASH as u32)?;
+    let scalar = ScalarArgument::new(lua, VEHICLE_PLATE_HASH as u32)?;
     let dispatch = lua.create_function(move |_, (handle, text): (Value, Option<LuaString>)| {
-        let handle = scalar.call::<i32>(handle)?;
+        let handle = scalar.word(handle)?;
         let (Some(world), Some(send)) = (&world, &send) else {
             return Ok(false);
         };
@@ -721,7 +721,7 @@ pub(super) fn entity_handle(world: &ScriptWorld, handle: i32) -> Option<i32> {
 
 pub(super) fn words(
     args: MultiValue,
-    scalar: &Function,
+    scalar: &ScalarArgument,
     limit: usize,
 ) -> mlua::Result<[i32; MAX_RPC_WORDS]> {
     let mut output = [0; MAX_RPC_WORDS];
@@ -737,7 +737,7 @@ pub(super) fn words(
                 *slot = component.to_bits() as i32;
             }
         } else if let Some(slot) = slots.next() {
-            *slot = scalar.call(argument)?;
+            *slot = scalar.word(argument)?;
         }
     }
     Ok(output)

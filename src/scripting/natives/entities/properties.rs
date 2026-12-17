@@ -2,7 +2,7 @@ use std::sync::Once;
 
 use mlua::{Lua, Table, Value};
 
-use super::super::arguments::scalar_argument;
+use super::super::arguments::ScalarArgument;
 use super::super::vectors::Vector;
 use super::entity;
 use crate::server::{ScriptEntity, ScriptWorld};
@@ -146,11 +146,11 @@ pub(super) fn register_integers(
         }),
     ] {
         let world = world.clone();
-        let handle_slot = scalar_argument(lua, hash)?;
+        let handle_slot = ScalarArgument::new(lua, hash)?;
         globals.raw_set(
             name,
             lua.create_function(move |_, handle: Value| {
-                let handle = handle_slot.call::<i32>(handle)?;
+                let handle = handle_slot.word(handle)?;
                 Ok(entity(world.as_ref(), handle)?.map_or(0, query))
             })?,
         )?;
@@ -253,11 +253,11 @@ pub(super) fn register_flags(
         }),
     ] {
         let read = world.clone();
-        let slot = scalar_argument(lua, hash)?;
+        let slot = ScalarArgument::new(lua, hash)?;
         globals.raw_set(
             name,
             lua.create_function(move |_, handle: Value| {
-                let handle = slot.call::<i32>(handle)?;
+                let handle = slot.word(handle)?;
                 let result = entity(read.as_ref(), handle)?.is_some_and(query);
                 Ok(if result {
                     Value::Integer(1)
@@ -287,11 +287,11 @@ pub(super) fn register_vectors_and_floats(
         ("GetEntityRotation", 0x8ff4_5b04, |entity| entity.rotation),
     ] {
         let read = world.clone();
-        let slot = scalar_argument(lua, hash)?;
+        let slot = ScalarArgument::new(lua, hash)?;
         globals.raw_set(
             name,
             lua.create_function(move |_, handle: Value| {
-                let handle = slot.call::<i32>(handle)?;
+                let handle = slot.word(handle)?;
                 let components = entity(read.as_ref(), handle)?.map_or([0.0; 3], query);
                 Ok(Vector::xyz(components))
             })?,
@@ -374,11 +374,11 @@ pub(super) fn register_vectors_and_floats(
         }),
     ] {
         let read = world.clone();
-        let slot = scalar_argument(lua, hash)?;
+        let slot = ScalarArgument::new(lua, hash)?;
         globals.raw_set(
             name,
             lua.create_function(move |_, handle: Value| {
-                let handle = slot.call::<i32>(handle)?;
+                let handle = slot.word(handle)?;
                 Ok(entity(read.as_ref(), handle)?.map_or(0.0, query))
             })?,
         )?;

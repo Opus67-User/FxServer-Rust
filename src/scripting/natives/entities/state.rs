@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use mlua::{Lua, Table, Value};
 
-use super::super::arguments::{c_string, scalar_argument};
+use super::super::arguments::{ScalarArgument, c_string};
 use super::super::vectors::Vector;
 use super::entity;
 use crate::scripting::ScriptResources;
@@ -14,11 +14,11 @@ pub(super) fn register_script(
     resources: &Rc<ScriptResources>,
 ) -> mlua::Result<()> {
     let registry = Rc::clone(resources);
-    let slot = scalar_argument(lua, 0xb7f7_0784)?;
+    let slot = ScalarArgument::new(lua, 0xb7f7_0784)?;
     globals.raw_set(
         "GetEntityScript",
         lua.create_function(move |lua, handle: Value| {
-            let handle = slot.call::<i32>(handle)?;
+            let handle = slot.word(handle)?;
             let script = entity(registry.world.as_ref(), handle)?
                 .and_then(|entity| entity.flags.script_hash)
                 .and_then(|hash| registry.name_for_script_hash(hash));
@@ -36,11 +36,11 @@ pub(super) fn register(
     world: &Option<ScriptWorld>,
 ) -> mlua::Result<()> {
     let read = world.clone();
-    let slot = scalar_argument(lua, 0xe852_2d58)?;
+    let slot = ScalarArgument::new(lua, 0xe852_2d58)?;
     globals.raw_set(
         "GetVehicleNumberPlateText",
         lua.create_function(move |lua, handle: Value| {
-            let handle = slot.call::<i32>(handle)?;
+            let handle = slot.word(handle)?;
             entity(read.as_ref(), handle)?
                 .map(|entity| lua.create_string(c_string(&entity.appearance.plate)))
                 .transpose()
@@ -48,11 +48,11 @@ pub(super) fn register(
     )?;
 
     let read = world.clone();
-    let slot = scalar_argument(lua, 0xfe15_89f9)?;
+    let slot = ScalarArgument::new(lua, 0xfe15_89f9)?;
     globals.raw_set(
         "GetEntityAttachedTo",
         lua.create_function(move |_, handle: Value| {
-            let handle = slot.call::<i32>(handle)?;
+            let handle = slot.word(handle)?;
             let target = entity(read.as_ref(), handle)?
                 .and_then(|entity| entity.flags.attachment_target)
                 .and_then(|object| read.as_ref()?.entity_for_object(object));
@@ -65,11 +65,11 @@ pub(super) fn register(
         ("GetPedSourceOfDeath", 0x84ad_f9eb, true),
     ] {
         let read = world.clone();
-        let slot = scalar_argument(lua, hash)?;
+        let slot = ScalarArgument::new(lua, hash)?;
         globals.raw_set(
             name,
             lua.create_function(move |_, handle: Value| {
-                let handle = slot.call::<i32>(handle)?;
+                let handle = slot.word(handle)?;
                 let result = entity(read.as_ref(), handle)?
                     .filter(|entity| !only_dead || entity.health.current <= 0)
                     .and_then(|entity| {
@@ -82,12 +82,12 @@ pub(super) fn register(
     }
 
     let read = world.clone();
-    let slot = scalar_argument(lua, 0xac4e_f23d)?;
+    let slot = ScalarArgument::new(lua, 0xac4e_f23d)?;
     globals.raw_set(
         "IsVehicleWindowIntact",
         lua.create_function(move |_, (handle, index): (Value, Value)| {
-            let handle = slot.call::<i32>(handle)?;
-            let index = slot.call::<i32>(index)?;
+            let handle = slot.word(handle)?;
+            let index = slot.word(index)?;
             let intact = entity(read.as_ref(), handle)?.is_some_and(|entity| {
                 entity.kind == 2
                     && (0..8).contains(&index)
@@ -102,26 +102,26 @@ pub(super) fn register(
     )?;
 
     let read = world.clone();
-    let slot = scalar_argument(lua, 0x7f45_63d3)?;
+    let slot = ScalarArgument::new(lua, 0x7f45_63d3)?;
     globals.raw_set(
         "GetPedSpecificTaskType",
         lua.create_function(move |_, (handle, index): (Value, Value)| {
-            let handle = slot.call::<i32>(handle)?;
-            let index = slot.call::<i32>(index)?;
+            let handle = slot.word(handle)?;
+            let index = slot.word(index)?;
             Ok(entity(read.as_ref(), handle)?
                 .map_or(0, |entity| entity.ped_script_task().specific_type(index)))
         })?,
     )?;
 
     let read = world.clone();
-    let slot = scalar_argument(lua, 0x48c8_0210)?;
+    let slot = ScalarArgument::new(lua, 0x48c8_0210)?;
     globals.raw_set(
         "IsVehicleTyreBurst",
         lua.create_function(
             move |_, (handle, index, completely): (Value, Value, Value)| {
-                let handle = slot.call::<i32>(handle)?;
-                let index = slot.call::<i32>(index)?;
-                let completely = slot.call::<i32>(completely)? != 0;
+                let handle = slot.word(handle)?;
+                let index = slot.word(index)?;
+                let completely = slot.word(completely)? != 0;
                 let expected = if completely { 2 } else { 1 };
                 let burst = entity(read.as_ref(), handle)?.is_some_and(|entity| {
                     !entity.health.tyres_fine
@@ -140,11 +140,11 @@ pub(super) fn register(
     )?;
 
     let read = world.clone();
-    let slot = scalar_argument(lua, 0x1647_f1cb)?;
+    let slot = ScalarArgument::new(lua, 0x1647_f1cb)?;
     globals.raw_set(
         "GetEntityCoords",
         lua.create_function(move |_, handle: Value| {
-            let handle = slot.call::<i32>(handle)?;
+            let handle = slot.word(handle)?;
             let position = read
                 .as_ref()
                 .and_then(|world| world.entity_coordinates(handle))
@@ -154,21 +154,21 @@ pub(super) fn register(
     )?;
 
     let read = world.clone();
-    let slot = scalar_argument(lua, 0x23b2_a641)?;
+    let slot = ScalarArgument::new(lua, 0x23b2_a641)?;
     globals.raw_set(
         "GetNetTypeFromEntity",
         lua.create_function(move |_, handle: Value| {
-            let handle = slot.call(handle)?;
+            let handle = slot.word(handle)?;
             Ok(entity(read.as_ref(), handle)?.map_or(-1, |entity| i32::from(entity.net_type)))
         })?,
     )?;
 
     let read = world.clone();
-    let slot = scalar_argument(lua, 0xa273_060e)?;
+    let slot = ScalarArgument::new(lua, 0xa273_060e)?;
     globals.raw_set(
         "GetVehicleType",
         lua.create_function(move |_, handle: Value| {
-            let handle = slot.call(handle)?;
+            let handle = slot.word(handle)?;
             Ok(
                 match entity(read.as_ref(), handle)?.map(|entity| entity.net_type) {
                     Some(0) => Some("automobile"),
