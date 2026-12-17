@@ -6,6 +6,7 @@ import json
 import random
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -138,6 +139,11 @@ def fixture(root, case):
 
 
 def peak_mib(process):
+    if sys.platform == "linux":
+        for line in Path(f"/proc/{process.pid}/status").read_text(encoding="ascii", errors="replace").splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) / 1024
+        raise RuntimeError("Missing peak resident memory in /proc status")
     counters = (ctypes.c_size_t * 12)()
     if not ctypes.windll.psapi.GetProcessMemoryInfo(
             ctypes.c_void_p(int(process._handle)), ctypes.byref(counters), ctypes.sizeof(counters)):
@@ -160,7 +166,7 @@ def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovere
         config.write_text(toml)
         start = time.perf_counter()
         proc = subprocess.Popen(args, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+                                stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         connection = None
         try:
             port, count = pool.submit(listening, proc, case in PATTERNS, startup_lines).result(timeout=60)
@@ -174,11 +180,11 @@ def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovere
                 assert set(info["resources"]) == set(names) | {"hardcap"}
             else:
                 assert set(names) == {n for n in info["resources"] if n.startswith("probe")}
-            yield proc, connection, pool, {
-                "ready_ms": ready,
-                "ready_mcycles": process_cycles(proc.pid) / 1e6,
-                "peak_mib": peak_mib(proc),
-            }
+            row = {"ready_ms": ready}
+            if sys.platform == "win32":
+                row["ready_mcycles"] = process_cycles(proc.pid) / 1e6
+            row["peak_mib"] = peak_mib(proc)
+            yield proc, connection, pool, row
         finally:
             if connection:
                 connection.close()
