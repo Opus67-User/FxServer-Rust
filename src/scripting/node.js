@@ -166,12 +166,14 @@ async function main() {
             let state = 'starting';
             let id = 0;
             const remote = new Set();
-            function listen(event, handler, net) {
+            function listen(event, handler, net, raw = false) {
                 if (typeof event !== 'string' || typeof handler !== 'function') throw Error('Invalid event registration');
                 const first = !listeners.has(event);
                 if ((first && listeners.size >= 256) || (net && !remote.has(event) && remote.size >= 256))
                     throw Error('Node listener limit exceeded');
-                if (!localOnly && (first || (net && !remote.has(event)))) call('listen', event, net, first);
+                if (!localOnly && (first || raw || (net && !remote.has(event)))) {
+                    call('listen', event, net, first, raw);
+                }
                 if (net) remote.add(event);
                 if (first) listeners.set(event, []);
             }
@@ -193,7 +195,7 @@ async function main() {
                     super.removeListener(event, handler);
                     if (!this.listenerCount(event)) {
                         this.#warned.delete(event);
-                        releaseListener(event);
+                        releaseListener(event, true);
                     }
                     return this;
                 }
@@ -202,12 +204,12 @@ async function main() {
                     super.removeAllListeners(...args);
                     for (const event of names) {
                         this.#warned.delete(event);
-                        releaseListener(event);
+                        releaseListener(event, true);
                     }
                     return this;
                 }
                 on(event, handler) {
-                    listen(event, handler, false);
+                    listen(event, handler, false, !this.listenerCount(event));
                     super.on(event, handler);
                     if (this.#max && this.listenerCount(event) > this.#max && !this.#warned.has(event)) {
                         this.#warned.add(event);
@@ -227,8 +229,12 @@ async function main() {
                 if (!localOnly) call('listen', event, true, false);
                 remote.add(event);
             }
-            function releaseListener(event) {
-                if (listeners.get(event)?.length !== 0 || rawEmitter.listenerCount(event)) return;
+            function releaseListener(event, removedRaw = false) {
+                if (rawEmitter.listenerCount(event) || !listeners.has(event)) return;
+                if (listeners.get(event).length) {
+                    if (removedRaw && !localOnly) call('unlistenRaw', event);
+                    return;
+                }
                 if (!localOnly) call('unlisten', event);
                 listeners.delete(event);
             }
@@ -240,13 +246,13 @@ async function main() {
                     releaseListener(event);
                 }
             }
-            function deliver(event, source, args, payload) {
+            function deliver(event, source, args, payload, wire) {
                 const previous = globalThis.source;
                 globalThis.source = source;
                 try {
                     if (rawEmitter.listenerCount(event)) {
                         try {
-                            rawEmitter.emit(event, payload ?? pack(args), source);
+                            rawEmitter.emit(event, wire ?? payload ?? pack(args), source);
                         } catch (error) {
                             log('error', ['Unhandled error during running raw event listeners', reason(error)]);
                         }
@@ -422,7 +428,9 @@ async function main() {
                 return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
             }
             function fromHex(hex) {
-                return Uint8Array.from(hex.match(/../g) || [], pair => parseInt(pair, 16));
+                const bytes = new Uint8Array(hex.length / 2);
+                for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+                return bytes;
             }
             function unpack(bytes) {
                 if (bytes instanceof Uint8Array && bytes.length <= 32000) {
@@ -657,7 +665,9 @@ async function main() {
                         if (index.ok) pending?.resolve(incoming(source, args)[0]);
                         else pending?.reject(Error('Resource callback failed'));
                     } else if (typeof index === 'object' && typeof index?.event === 'string') {
-                        deliver(index.event, source, incoming(args, raw), index.payload && fromHex(index.payload));
+                        for (const path of index.binary || []) restore(args, path, hex => fromHex(hex).buffer);
+                        deliver(index.event, source, incoming(args, raw), index.payload && fromHex(index.payload),
+                            index.wire === undefined ? undefined : fromHex(index.wire));
                     } else if (typeof index === 'object' && index?.state) {
                         stateHandlers.get(index.state)(...source);
                     } else if (index === 0) {

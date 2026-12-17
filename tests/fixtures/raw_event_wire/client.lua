@@ -1,0 +1,5 @@
+RegisterCommand('raw_wire', function()
+    local payload = string.char(0xdc, 0, 2, 0xcd, 0, 7, 0xc4, 3, 0, 255, 65)
+    TriggerServerEventInternal('probe:private', payload, #payload)
+    TriggerServerEventInternal('probe:raw', payload, #payload)
+end, false)

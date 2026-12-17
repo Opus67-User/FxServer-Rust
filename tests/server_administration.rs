@@ -391,11 +391,15 @@ where
     }
 
     fn send_event(&mut self, name: &str, args: impl serde::Serialize) -> Result<()> {
+        self.send_event_bytes(name, &rmp_serde::to_vec(&args)?)
+    }
+
+    fn send_event_bytes(&mut self, name: &str, payload: &[u8]) -> Result<()> {
         let mut packet = rage_hash("msgServerEvent").to_le_bytes().to_vec();
         packet.extend_from_slice(&u16::try_from(name.len() + 1)?.to_le_bytes());
         packet.extend_from_slice(name.as_bytes());
         packet.push(0);
-        packet.extend(rmp_serde::to_vec(&args)?);
+        packet.extend_from_slice(payload);
         self.host
             .peer_mut(self.peer)
             .send(0, &Packet::reliable(packet))?;
@@ -1789,6 +1793,39 @@ fn node_resource_files_and_loopback_network_match_stock() -> Result<()> {
         fs::remove_dir_all(probe.join("nested"))?;
         fs::remove_file(probe.join("renamed.bin"))?;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_raw_events_keep_network_bytes_and_source() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let resources =
+        toml::Value::String(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures").into());
+    let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind = '127.0.0.1:0'\nlocal_game = true\nnode_executable = {node}\nresources_dir = {resources}\nstart_resources = ['raw_event_wire']\n"
+        ),
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let mut peer = PlayerPeer::connect(tcp, udp, 424242)?;
+    let payload = [0xdc, 0, 2, 0xcd, 0, 7, 0xc4, 3, 0, 255, 65];
+    peer.send_event_bytes("probe:private", &payload)?;
+    peer.send_event_bytes("probe:raw", &payload)?;
+    server.wait_for(root, "argc|2")?;
+    let log = server.wait_for(root, &format!("decoded|{}|7|0,255,65", peer.id))?;
+    let expected = format!("wire|{0}|{0}|220,0,2,205,0,7,196,3,0,255,65", peer.id);
+    assert_eq!(log.matches(&expected).count(), 1, "{log}");
+    assert!(log.find(&expected) < log.find("decoded|"), "{log}");
+    assert!(!log.contains("unexpected private delivery"), "{log}");
+    server.send("quit verification")?;
+    assert!(server.exit()?.success());
     Ok(())
 }
 
