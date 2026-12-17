@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     time::Instant,
 };
 
@@ -197,6 +198,7 @@ impl ScriptWorld {
         world.handles.insert(handle, object_id);
         if player && let Some(state) = world.players.get_mut(&owner) {
             state.ped = Some(object_id);
+            state.last_ped = None;
         }
         world.events.push_back(WorldEvent::Creating(handle));
         self.0.changed.notify_one();
@@ -241,8 +243,12 @@ impl ScriptWorld {
         let mut world = self.read();
         world.server_spawns.remove(&object_id);
         if let Some(mut entity) = world.entities.remove(&object_id) {
-            entity.coordinates.position = world.entity_position(&entity);
             world.update_seat(entity.handle, entity.coordinates.seat, None);
+            if entity.player {
+                entity = world.freeze_ped(entity);
+            } else {
+                entity.coordinates.position = world.entity_position(&entity);
+            }
             if entity.kind == 2 {
                 world
                     .vehicle_seats
@@ -272,6 +278,7 @@ impl ScriptWorld {
                 && player.ped == Some(object_id)
             {
                 player.ped = None;
+                player.last_ped = Some(Arc::new(entity));
             }
             if world.events.len() < MAX_PENDING_EVENTS {
                 if entity.state == CloneState::Removed {

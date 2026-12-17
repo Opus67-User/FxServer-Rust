@@ -105,6 +105,7 @@ local function rememberPed(entry)
     local ped = GetPlayerPed(entry.id)
     if ped == 0 or not DoesEntityExist(ped) then return end
     local pos = GetEntityCoords(ped)
+    entry.handle = ped
     entry.snapshot = {
         position = {pos.x, pos.y, pos.z},
         GetEntityHeading = GetEntityHeading(ped),
@@ -283,7 +284,7 @@ request = function(input)
                 return encode(departing.snapshot[value])
             end
             local result = playerNatives[value](unpack(args, 4))
-            if value == "GetPlayerPed" then
+            if value == "GetPlayerPed" and not (departing and departing.id == tostring(args[4])) then
                 local id = tostring(args[4])
                 tracked[id] = {id = id, handle = result}
                 pcall(rememberPed, tracked[id])
@@ -342,7 +343,8 @@ if startup.core then
     end)
     AddEventHandler("playerDropped", function(reason)
         local id = tostring(source)
-        departing, tracked[id] = tracked[id], nil
+        departing, tracked[id] = tracked[id] or {id = id}, nil
+        pcall(rememberPed, departing)
         local ok, err = pcall(dispatch, encode({0, source, reason}), request)
         departing = nil
         if not ok then error(err) end

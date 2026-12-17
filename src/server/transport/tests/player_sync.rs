@@ -156,6 +156,7 @@ async fn drive_positions(
     mut client: Host<StdUdpSocket>,
     peer: PeerID,
     width: usize,
+    remove_before_drop: bool,
 ) -> Result<Vec<String>> {
     next_kind(&mut client, HANDSHAKE).await;
     let (_, ids) = next_kind(&mut client, packet_type("msgObjectIds")).await;
@@ -236,6 +237,13 @@ async fn drive_positions(
         sync_player(&mut client, peer, object, width, nodes).await?;
         rows.extend(query(&mut client, peer, stage).await?);
     }
+    if remove_before_drop {
+        send_clones(&mut client, peer, &[(3, 3), (width, object), (16, 14)])?;
+        next_kind(&mut client, packet_type("msgPackedAcks")).await;
+        let removed = query(&mut client, peer, "removed").await?;
+        assert_eq!(removed[0], "PLAYER-SYNC|removed|player-ped|false");
+    }
+    client.peer_mut(peer).disconnect_now(0);
     Ok(rows)
 }
 
@@ -270,7 +278,7 @@ async fn drives_stock_player_sync_positions() -> Result<()> {
         13
     };
     let (client, peer) = connect_client(server, token, guid).await;
-    let rows = drive_positions(client, peer, width).await?;
+    let rows = drive_positions(client, peer, width, false).await?;
     for row in &rows {
         println!("{row}");
     }
@@ -281,22 +289,25 @@ async fn drives_stock_player_sync_positions() -> Result<()> {
 #[tokio::test]
 async fn exposes_player_sync_positions_through_clone_updates() -> Result<()> {
     for width in [13, 16] {
-        assert_eq!(
-            run_rust_probe(width).await?,
-            EXPECTED.lines().collect::<Vec<_>>(),
-            "{width}-bit clone IDs"
-        );
+        for remove_before_drop in [false, true] {
+            assert_eq!(
+                run_rust_probe(width, remove_before_drop).await?,
+                EXPECTED.lines().collect::<Vec<_>>(),
+                "{width}-bit clone IDs, prior removal {remove_before_drop}"
+            );
+        }
     }
     Ok(())
 }
 
-async fn run_rust_probe(width: usize) -> Result<Vec<String>> {
+async fn run_rust_probe(width: usize, remove_before_drop: bool) -> Result<Vec<String>> {
     use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
 
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/player-sync-positions");
     let mut config = ServerConfig::default();
     config.start_resources.push("player_sync_probe".into());
+    config.start_resources.push("drop_position".into());
     let catalog = ResourceCatalog::discover(&fixture)?;
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let address = socket.local_addr()?;
@@ -315,15 +326,15 @@ async fn run_rust_probe(width: usize) -> Result<Vec<String>> {
         state.clone(),
         Some(sessions.clone()),
         Some(server_events),
-        Some(world),
+        Some(world.clone()),
     )?;
     let transport = tokio::spawn(
-        Transport::new(sessions)
+        Transport::new(sessions.clone())
             .with_onesync(Some(onesync))
             .with_script_events(Some(GameEvents {
                 incoming,
                 outgoing,
-                state,
+                state: state.clone(),
             }))
             .run(socket, Discovery::new("OneSync", "", "", "1".into(), 0)),
     );
@@ -332,7 +343,17 @@ async fn run_rust_probe(width: usize) -> Result<Vec<String>> {
     let (_http, http_rx) = mpsc::channel(1);
     let client = async {
         let (client, peer) = connect_client(address, &token, 42).await;
-        let result = drive_positions(client, peer, width).await;
+        let result = async {
+            let rows = drive_positions(client, peer, width, remove_before_drop).await?;
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while sessions.player_name(1).is_some() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await?;
+            Ok::<_, anyhow::Error>(rows)
+        }
+        .await;
         commands
             .send(CommandRequest::Terminal("quit".into()))
             .await?;
@@ -350,5 +371,17 @@ async fn run_rust_probe(width: usize) -> Result<Vec<String>> {
         ),
     );
     transport.abort();
-    records
+    let rows = records?;
+    let drop = StartupState::read(&state).text_convar("drop_position_result");
+    let fields = drop.split('|').collect::<Vec<_>>();
+    ensure!(fields.len() == 4, "missing playerDropped result: {drop}");
+    assert_eq!(fields[0], "1");
+    let handle = fields[1].parse::<i32>()?;
+    assert_ne!(handle, 0, "{drop}");
+    assert_eq!(fields[2], "true");
+    assert_eq!(fields[3], "-108.000,162.000,163.000");
+    assert_eq!(world.player_ped(1), None);
+    assert!(world.script_entity(handle).is_none());
+    assert_eq!(world.entity_coordinates(handle), None);
+    Ok(rows)
 }

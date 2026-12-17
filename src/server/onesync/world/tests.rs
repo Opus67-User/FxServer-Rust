@@ -337,3 +337,66 @@ fn client_state_bag_writes_follow_current_ownership_and_entity_lifetime() {
     assert!(!world.apply_client_state_bag_write(previous_session));
     assert_eq!(world.state_bag_value(b"player:2", b"test"), None);
 }
+
+#[test]
+fn departing_ped_keeps_vehicle_position_across_removal_and_object_reuse() {
+    let world = ScriptWorld::default();
+    world.add_player(1);
+    assert!(world.snapshot_player_ped(1).is_none());
+    let vehicle = [700.0, -16.0, 1.5];
+    let create = |id, kind, position, seat| {
+        let data = EntityData {
+            coordinates: Coordinates {
+                has_position: true,
+                position,
+                seat,
+            },
+            ..Default::default()
+        };
+        world.add_entity(id, 1, kind, 0, data).unwrap();
+        let handle = world.entity_for_object(id).unwrap().handle;
+        assert!(world.resolve_creation(handle, true));
+        handle
+    };
+    create(2, 0, vehicle, None);
+    let handle = create(
+        3,
+        11,
+        [12.0; 3],
+        Some(VehicleSeat {
+            vehicle: 2,
+            index: 0,
+        }),
+    );
+    assert_eq!(world.entity_coordinates(handle), Some(vehicle));
+    let before = world.snapshot_player_ped(1).unwrap();
+    world.remove_entity(3);
+    world.notify_scope(2, 1, false);
+    let removed = world.snapshot_player_ped(1).unwrap();
+    let scope = world
+        .events()
+        .into_iter()
+        .find_map(|event| match event {
+            WorldEvent::Scope { departing, .. } => departing,
+            _ => None,
+        })
+        .unwrap();
+    world.remove_entity(2);
+    world.remove_player(1);
+    world.add_player(1);
+    assert!(world.snapshot_player_ped(1).is_none());
+    create(2, 0, [99.0; 3], None);
+    let replacement = create(3, 11, [46.0; 3], None);
+    for snapshot in [before, removed, scope] {
+        world.with_departing_player(snapshot, || {
+            assert_eq!(world.player_ped(1), Some(handle));
+            assert!(world.entity_exists(handle));
+            assert_eq!(world.entity_coordinates(handle), Some(vehicle));
+            assert!(world.rpc_target(handle).is_none());
+            assert_eq!(world.entity_for_object(3).unwrap().handle, replacement);
+        });
+        assert!(!world.entity_exists(handle));
+        assert_eq!(world.player_ped(1), Some(replacement));
+        assert_eq!(world.entity_coordinates(replacement), Some([46.0; 3]));
+    }
+}

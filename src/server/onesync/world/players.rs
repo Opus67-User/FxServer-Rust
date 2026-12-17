@@ -1,5 +1,6 @@
 use super::{
-    BagId, CameraFocus, Player, PlayerModifiers, PlayerProtection, PlayerWanted, ScriptWorld,
+    Arc, BagId, CameraFocus, Entity, Player, PlayerModifiers, PlayerProtection, PlayerWanted,
+    ScriptWorld,
 };
 
 impl ScriptWorld {
@@ -31,9 +32,28 @@ impl ScriptWorld {
             .retain(|_, pending| pending.owner != Some(id));
     }
 
-    pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
+    pub(in crate::server::onesync) fn snapshot_player_ped(&self, id: u16) -> Option<Arc<Entity>> {
         let world = self.read();
-        Some(world.entity(world.players.get(&player)?.ped?)?.handle)
+        let player = world.players.get(&id)?;
+        let Some(object) = player.ped else {
+            return player.last_ped.clone();
+        };
+        Some(Arc::new(world.freeze_ped(world.entity(object)?)))
+    }
+
+    pub(crate) fn with_departing_player<T>(
+        &self,
+        ped: Arc<Entity>,
+        dispatch: impl FnOnce() -> T,
+    ) -> T {
+        let previous = self.read().departing.replace(ped);
+        let result = dispatch();
+        self.read().departing = previous;
+        result
+    }
+
+    pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
+        Some(self.read().player_entity(player)?.handle)
     }
 
     pub(crate) fn player_protection(&self, player: u16) -> Option<PlayerProtection> {

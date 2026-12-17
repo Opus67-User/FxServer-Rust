@@ -67,6 +67,7 @@ pub(super) struct World {
     pending_removed_handles: BTreeSet<i32>,
     events: VecDeque<WorldEvent>,
     removing: Option<Box<RemovedEntity>>,
+    departing: Option<Arc<Entity>>,
     pending_client_bag_writes: usize,
     next_player_generation: u64,
     pending_script_deletions: Vec<i32>,
@@ -94,6 +95,7 @@ impl Default for World {
             pending_removed_handles: BTreeSet::new(),
             events: VecDeque::new(),
             removing: None,
+            departing: None,
             pending_client_bag_writes: 0,
             next_player_generation: 0,
             pending_script_deletions: Vec::new(),
@@ -146,6 +148,7 @@ struct Player {
     initial_bag_revision: u64,
     bucket: i32,
     ped: Option<u16>,
+    last_ped: Option<Arc<Entity>>,
     culling_radius_squared: f32,
 }
 
@@ -629,6 +632,7 @@ pub(crate) enum WorldEvent {
         observer: u16,
         player: u16,
         entered: bool,
+        departing: Option<Arc<Entity>>,
     },
     StateBagWrite(ClientStateBagWrite),
 }
@@ -644,15 +648,33 @@ pub(crate) struct ClientStateBagWrite {
 }
 
 impl World {
-    fn player_focus_position(&self, player: u16) -> Option<[f32; 3]> {
-        let entity = self.entity(self.players.get(&player)?.ped?)?;
+    fn player_entity(&self, player: u16) -> Option<&Entity> {
+        self.departing
+            .as_deref()
+            .filter(|ped| ped.owner == player)
+            .or_else(|| self.entities.get(&self.players.get(&player)?.ped?))
+    }
+
+    fn freeze_ped(&self, mut ped: Entity) -> Entity {
+        ped.coordinates.position = self.entity_position(&ped);
+        ped.coordinates.seat = None;
+        ped.player_sync.position = self.player_sync_position(&ped);
+        ped.player_sync.vehicle = None;
+        ped
+    }
+
+    fn player_sync_position(&self, entity: &Entity) -> [f32; 3] {
         let sync = entity.player_sync;
-        let position = || {
-            sync.vehicle
-                .and_then(|vehicle| self.entity(vehicle))
-                .filter(|entity| entity.kind != 1 && entity.state != CloneState::Removed)
-                .map_or(sync.position, |vehicle| vehicle.coordinates.position)
-        };
+        sync.vehicle
+            .and_then(|vehicle| self.entity(vehicle))
+            .filter(|entity| entity.kind != 1 && entity.state != CloneState::Removed)
+            .map_or(sync.position, |vehicle| vehicle.coordinates.position)
+    }
+
+    fn player_focus_position(&self, player: u16) -> Option<[f32; 3]> {
+        let entity = self.player_entity(player)?;
+        let sync = entity.player_sync;
+        let position = || self.player_sync_position(entity);
         Some(match sync.camera.focus {
             CameraFocus::Player => position(),
             CameraFocus::Absolute(point) => point,
@@ -741,7 +763,10 @@ impl World {
         {
             return Some(&removed.entity);
         }
-        self.live_entity(handle)
+        self.departing
+            .as_deref()
+            .filter(|ped| ped.handle == handle)
+            .or_else(|| self.live_entity(handle))
     }
 
     fn live_entity(&self, handle: i32) -> Option<&Entity> {
@@ -906,10 +931,19 @@ impl ScriptWorld {
     pub(super) fn notify_scope(&self, observer: u16, player: u16, entered: bool) {
         let mut world = self.read();
         if world.events.len() < MAX_PENDING_EVENTS {
+            let departing = if entered {
+                None
+            } else {
+                world
+                    .players
+                    .get(&player)
+                    .and_then(|state| state.last_ped.clone())
+            };
             world.events.push_back(WorldEvent::Scope {
                 observer,
                 player,
                 entered,
+                departing,
             });
             self.0.changed.notify_one();
         }

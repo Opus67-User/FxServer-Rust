@@ -1,11 +1,11 @@
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use tokio::sync::mpsc;
 
 use super::event_limits::{Bucket, Limit};
 use crate::config::{SharedStartupState, StartupState};
 
-use super::{PlayerSnapshot, Sessions};
+use super::{PlayerSnapshot, ScriptEntity, Sessions};
 
 pub(crate) const MAX_EVENT_NAME: usize = 1024;
 pub(crate) const MAX_EVENT_PAYLOAD: usize = 384 * 1024;
@@ -41,6 +41,7 @@ pub(crate) enum IncomingEvent {
 pub(crate) struct PlayerDrop {
     sessions: Sessions,
     player: PlayerSnapshot,
+    pub(crate) ped: Option<Arc<ScriptEntity>>,
     pub(crate) reason: String,
     pub(crate) resource: &'static str,
     pub(crate) code: u32,
@@ -50,6 +51,7 @@ impl PlayerDrop {
     pub(super) fn new(
         sessions: Sessions,
         player: PlayerSnapshot,
+        ped: Option<Arc<ScriptEntity>>,
         reason: String,
         resource: &'static str,
         code: u32,
@@ -57,6 +59,7 @@ impl PlayerDrop {
         Self {
             sessions,
             player,
+            ped,
             reason,
             resource,
             code,

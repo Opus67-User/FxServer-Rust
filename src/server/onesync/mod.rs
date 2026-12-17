@@ -172,6 +172,10 @@ impl OneSync {
         occupied
     }
 
+    pub(super) fn snapshot_player_ped(&self, player: u16) -> Option<Arc<ScriptEntity>> {
+        self.replication.snapshot_player_ped(player)
+    }
+
     pub(super) fn player_ped(&self, player: u16) -> Option<i32> {
         self.replication.player_ped(player)
     }

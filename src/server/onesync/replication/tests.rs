@@ -556,6 +556,7 @@ fn scope_events(world: &ScriptWorld) -> Vec<(u16, u16, bool)> {
                 observer,
                 player,
                 entered,
+                ..
             } => Some((observer, player, entered)),
             _ => None,
         })
