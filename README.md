@@ -4,7 +4,7 @@ Run a **local FiveM Freeroam server** with OneSync, Mumble voice and Lua resourc
 This experimental port targets GTA V Legacy build 3889. Public server listing and
 full FXServer compatibility are still in development.
 
-[Setup guide](docs/guide.md) · [MySQL](docs/local-mysql.md) · [Compatibility](docs/native-compatibility.md) · [Roadmap](TODO.md)
+[Setup guide](docs/guide.md) · [MySQL](docs/local-mysql.md) · [Compatibility](docs/native-compatibility.md) · [Roadmap](TODO.md) · [FiveM client tests](testing.md)
 
 ## Set up a local FiveM server on Windows
 
@@ -57,6 +57,8 @@ Stock authenticated its license during startup and closed some keep-alive connec
 [Results and reproduction steps](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust) · [Raw measurements](docs/observations/2026-12-14/preview15.json)
 
 ## Resource startup and runtime performance
+
+The [Linux release experiments](docs/benchmarks.md#linux-release-experiments) include reproduction commands for 256-peer vehicle replay, admission and HTTP throttling. The queue index reduced median enqueue time for 1,024 requests from 6.34 to 1.12 ms. In six pairs after compilation, median time for the full 1,000-peer test was 882 ms with the scan and 905 ms with the index. Ordered HTTP eviction sped up saturated inserts and slowed ordinary updates. Both production paths retain the scan.
 
 ### December roadmap comparison
 

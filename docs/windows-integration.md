@@ -32,6 +32,8 @@ Run `cargo test --locked --bin fxserver-rust` with the following filters to repe
 | `colshapes::tests` | With a budget of 4,096 changes per sample, the later shape receives entry on sample two and exit on sample five. The previous scan missed it across eight saturated samples. |
 | `linked_sidecars` | Changing the first 16 bytes of a linked header while preserving size and modification time previously yielded cached version 16 versus clean version 18. Both now return 18. Windows error 1314 required the hard link fallback. Symbolic link redirection remains unverified on this machine. |
 
+A later Linux run of `cargo test --locked --bin fxserver-rust linked_sidecars` used actual symbolic links with both a single file and the pack threshold. The cached and clean reads both returned 18 after a same-size edit with the old timestamp. Both rejected a redirected target outside the resource on cached restart. Repeat with Windows symbolic link privileges to cover the platform-specific path checks.
+
 ## Synthetic OneSync traffic
 
 Run `cargo test --release --locked --bin fxserver-rust mass_migration_tick -- --ignored --nocapture`. The two-vehicle test assigns one vehicle to the peer with one free slot and the second to the other eligible peer within the same tick, respecting the 256-entity limit. Over 101 measured ticks after three warmups, the old planner completed 101 transfers and the new planner completed 25,755. Median tick duration rose from 56.8 to 124.8 µs and p95 from 72.3 to 169.2 µs. The work per tick changed substantially. These timings describe a correctness fix under simulated load.
