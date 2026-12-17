@@ -46,6 +46,9 @@ jobs:
         run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - name: Run debug tests
         run: cargo +stable test --workspace --locked
+      - name: Verify Windows stream cache with real symbolic links
+        if: runner.os == 'Windows'
+        run: cargo +stable test --locked --bin fxserver-rust symbolically_linked_sidecars -- --ignored
       - name: Smoke test Lua resource startup
         shell: bash
         run: |
