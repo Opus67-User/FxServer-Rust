@@ -835,7 +835,25 @@ mod tests {
     }
 
     #[test]
-    fn linked_sidecars_match_clean_restarts_after_target_edits() -> Result<()> {
+    fn hard_linked_sidecars_match_clean_restarts() -> Result<()> {
+        check_linked_sidecars(|target, link| fs::hard_link(target, link), false)
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    #[cfg_attr(windows, ignore = "requires permission to create symbolic links")]
+    fn symbolically_linked_sidecars_match_clean_restarts_and_reject_redirection() -> Result<()> {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+        check_linked_sidecars(|target, link| symlink(target, link), true)
+    }
+
+    fn check_linked_sidecars(
+        link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+        symbolic: bool,
+    ) -> Result<()> {
         for count in [1, PACK_FILE_THRESHOLD] {
             let (directory, catalog) = stream_fixture(count)?;
             let definition = catalog.resource("assets").unwrap();
@@ -843,15 +861,8 @@ mod tests {
             let raw = definition.root.join("stream/0.ytd.stream_raw");
             let mut header = *b"RSC7\x10\0\0\0\x01\0\0\0\x02\0\0\0";
             fs::write(&target, header)?;
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&target, &raw)?;
-            #[cfg(windows)]
-            if let Err(error) = std::os::windows::fs::symlink_file(&target, &raw) {
-                if error.raw_os_error() != Some(1314) {
-                    return Err(error.into());
-                }
-                fs::hard_link(&target, &raw)?;
-            }
+            link(&target, &raw)?;
+            assert_eq!(raw.is_symlink(), symbolic);
             let start = |mut resources: CustomResources| -> Result<u32> {
                 resources.start("assets", definition)?;
                 Ok(resources.streams["assets"].entries["0.ytd"]
@@ -872,15 +883,14 @@ mod tests {
             let clean = start(CustomResources::default())?;
             assert_eq!(clean, 18);
             assert_eq!(cached()?, clean);
-            if raw.is_symlink() {
+            if symbolic {
                 fs::remove_file(&target)?;
                 let outside = directory.path().join("outside.bin");
                 fs::write(&outside, header)?;
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(outside, target)?;
-                #[cfg(windows)]
-                std::os::windows::fs::symlink_file(outside, target)?;
-                assert!(format!("{:#}", cached().unwrap_err()).contains("outside its resource"));
+                link(&outside, &target)?;
+                for restart in [cached(), start(CustomResources::default())] {
+                    assert!(format!("{:#}", restart.unwrap_err()).contains("outside its resource"));
+                }
             }
         }
         Ok(())
