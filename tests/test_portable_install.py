@@ -2,8 +2,9 @@ from http.client import HTTPConnection
 from importlib.util import find_spec
 from pathlib import Path
 import sys
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 LOG = """
@@ -65,6 +66,49 @@ class PortableInstallTests(unittest.TestCase):
                     finally:
                         client.close()
             self.assertEqual(link.received, 0)
+
+    def test_restarts_alternate_existing_installations_after_comparing_assets(self):
+        expected = dict(txadmin="8.1.3", assets=dict(files=69, sha256="identical"), downloads={})
+        with (
+            patch.object(self.benchmark, "profile"),
+            patch.object(self.benchmark, "launch", return_value=expected) as launch,
+        ):
+            runs = list(self.benchmark.compare_restarts(Path("old"), Path("new"), 2))
+        self.assertEqual([(i, label) for i, label, _ in runs], [
+            (0, "baseline"), (0, "current"), (1, "baseline"), (1, "current"), (2, "current"), (2, "baseline"),
+        ])
+        for i, call in enumerate(launch.call_args_list):
+            self.assertTrue(call.kwargs["verbose"])
+            self.assertEqual(call.kwargs.get("check_files", False), i < 2)
+            if i >= 2:
+                self.assertEqual(call.args[1], call.args[0] / "FXServer.exe")
+
+    def test_readiness_ignores_a_loopback_connection_to_its_own_source_port(self):
+        process = Mock()
+        process.poll.return_value = None
+        endpoint = ("127.0.0.1", 50123)
+        with patch("txadmin_startup.HTTPConnection") as factory:
+            conn = factory.return_value
+            conn.sock.getpeername.return_value = endpoint
+            conn.sock.getsockname.side_effect = [endpoint, ("127.0.0.1", 50124)]
+            conn.getresponse.return_value.status = 200
+            conn.getresponse.return_value.read.return_value = b"ready"
+            _, body = self.benchmark.wait_for(process, time.monotonic(), endpoint[1], "/")
+        self.assertEqual(body, b"ready")
+        self.assertEqual(conn.close.call_count, 2)
+        conn.request.assert_called_once_with("GET", "/")
+
+    def test_restarts_reject_different_assets_or_repeated_downloads(self):
+        good = dict(txadmin="8.1.3", assets=dict(files=69, sha256="identical"), downloads={})
+        for rows in ([good, dict(good, assets={"files": 69, "sha256": "different"})],
+                     [good, good, dict(good, downloads={"Node.js": [{}]})]):
+            with (
+                self.subTest(count=len(rows)),
+                patch.object(self.benchmark, "profile"),
+                patch.object(self.benchmark, "launch", side_effect=rows),
+                self.assertRaises(ValueError),
+            ):
+                list(self.benchmark.compare_restarts(Path("old"), Path("new"), 1))
 
 
 if __name__ == "__main__":

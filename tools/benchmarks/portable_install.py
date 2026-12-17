@@ -1,6 +1,8 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, wait
+import gzip
 import hashlib
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
@@ -107,12 +109,41 @@ def observe(process, start, ports, link):
                 resources=sorted(status["resources"]), peaks=peaks(samples, link))
 
 
-def launch(root, binary, ports, workers, link=None):
+def check_static_files(root, port):
+    monitor = root / "txRuntime/citizen/system_resources/monitor"
+    files = (Path(__file__).resolve().parents[1] / "portable/panel-files.txt").read_text().splitlines()
+    files.remove("panel/manifest.json")
+    files.extend(["panel/index.html", "panel/index-lfmle4vp.v800.js.map",
+                  "web/public/css/dark.css.map", "web/public/css/dark.scss"])
+    digest = hashlib.sha256()
+    conn = HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        for name in sorted(files):
+            route = name.removeprefix("panel").removeprefix("web/public")
+            original = (monitor / name).read_bytes()
+            for encoding in ("identity", "gzip"):
+                conn.request("GET", route, headers={"Accept-Encoding": encoding})
+                response = conn.getresponse()
+                body = response.read()
+                if response.status != 200 or response.getheader("Content-Encoding", "identity") != encoding:
+                    raise ValueError(f"Unexpected {encoding} response for {name}, HTTP {response.status}")
+                if (gzip.decompress(body) if encoding == "gzip" else body) != original:
+                    raise ValueError(f"Unexpected {encoding} content for {name}")
+                digest.update(hashlib.sha256(body).digest())
+    finally:
+        conn.close()
+    return dict(files=len(files), sha256=digest.hexdigest())
+
+
+def launch(root, binary, ports, workers, link=None, *, check_files=False, verbose=False):
     exe = root / "FXServer.exe"
-    shutil.copyfile(binary, exe)
+    if binary != exe:
+        shutil.copyfile(binary, exe)
     env = {k: v for k, v in os.environ.items()
            if k != "CFX_BENCH_LICENSE_KEY" and not k.startswith(("TXDEV_", "TXHOST_"))}
     env.update(FXSERVER_STARTUP_PROFILE="1", FXSERVER_SETUP_WORKERS=str(workers), NO_COLOR="1")
+    if verbose:
+        env["TXDEV_VERBOSE"] = "true"
     if link:
         env.update(HTTPS_PROXY=f"http://127.0.0.1:{link.server_port}", NO_PROXY="localhost,127.0.0.1")
     with tempfile.TemporaryFile() as output:
@@ -122,6 +153,8 @@ def launch(root, binary, ports, workers, link=None):
                                creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             observation = observe(process, start, ports, link)
+            if check_files:
+                observation["assets"] = check_static_files(root, ports[0])
         finally:
             stop(process)
         output.seek(0)
@@ -134,6 +167,11 @@ def launch(root, binary, ports, workers, link=None):
     if "total_ms" not in timings or int(profile[1]) == 0:
         raise ValueError("Empty game startup profile")
     setup = parse_setup(log, workers)
+    if verbose:
+        cache = re.search(r"Cached (\d+) static files .*? in (\d+)ms", log)
+        if not cache or int(cache[1]) != 69:
+            raise ValueError("Missing or incomplete txAdmin 8.1.3 static cache")
+        observation["cache_ms"] = int(cache[2])
     if link:
         downloads = setup["downloads"]
         if set(downloads) != {"Cfx runtime", "OneSync dictionary", "Node.js"}:
@@ -173,12 +211,36 @@ def install_sequence(root, case):
         yield label, row
 
 
+def compare_restarts(baseline, current, rounds):
+    with tempfile.TemporaryDirectory() as directory:
+        servers = {}
+        assets = None
+        for label, binary in (("baseline", baseline), ("current", current)):
+            root = Path(directory) / f"case-{len(servers)}"
+            root.mkdir()
+            ports = profile(root)
+            row = launch(root, binary, ports, 3, check_files=True, verbose=True)
+            if row["txadmin"] != "8.1.3" or (assets is not None and row["assets"] != assets):
+                raise ValueError("The dashboard version or static responses differ")
+            assets = row["assets"]
+            servers[label] = root, ports
+            yield 0, label, row
+        for number in range(1, rounds + 1):
+            for label in servers if number % 2 else reversed(servers):
+                root, ports = servers[label]
+                row = launch(root, root / "FXServer.exe", ports, 3, verbose=True)
+                if row["downloads"] or row["txadmin"] != "8.1.3":
+                    raise ValueError("Unexpected installation change on restart")
+                yield number, label, row
+
+
 def main():
     parser = argparse.ArgumentParser(description="Measure private Windows package setup through game readiness")
     parser.add_argument("output", type=Path)
     parser.add_argument("current", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--previous", type=Path)
+    mode.add_argument("--restart-baseline", type=Path, help="Compare private 8.1.3 launches in alternating order")
     mode.add_argument("--compare-workers", type=int, metavar="MIB_S",
                       help="Compare clean installs at this shared download limit and without it")
     parser.add_argument("--rounds", type=int, default=1)
@@ -189,13 +251,20 @@ def main():
     previous = args.previous.resolve(strict=True) if args.previous else None
     results = dict(current=sha256(current), previous=sha256(previous) if previous else None, runs=[])
 
-    def record(label, row, workers, limit=None):
+    def record(number, label, row, workers, limit=None):
         link = "direct" if limit is None else f"{limit} MiB/s" if limit else "uncapped"
-        print(f"Round {i + 1} {label} with {workers} workers ({link}), txAdmin {row['txadmin']}, "
-              f"setup {row['setup_ms']} ms, panel {row['panel_ms']} ms, game {row['game_ms']} ms", flush=True)
-        results["runs"].append(dict(round=i + 1, case=label, workers=workers, limit_mib_s=limit, **row))
+        cache = f", static cache {row['cache_ms']} ms" if "cache_ms" in row else ""
+        print(f"Round {number} {label} with {workers} workers ({link}), txAdmin {row['txadmin']}, "
+              f"setup {row['setup_ms']} ms{cache}, panel {row['panel_ms']} ms, game {row['game_ms']} ms", flush=True)
+        results["runs"].append(dict(round=number, case=label, workers=workers, limit_mib_s=limit, **row))
         args.output.write_text(json.dumps(results, indent=2) + "\n")
 
+    if args.restart_baseline:
+        baseline = args.restart_baseline.resolve(strict=True)
+        results["baseline"] = sha256(baseline)
+        for number, label, row in compare_restarts(baseline, current, args.rounds):
+            record(number, label, row, 3)
+        return
     for i in range(args.rounds):
         if args.compare_workers:
             trials = [(rate, count) for rate in (args.compare_workers, 0) for count in (2, 3)]
@@ -203,7 +272,7 @@ def main():
                 with tempfile.TemporaryDirectory() as directory, download_link(limit) as link:
                     root = Path(directory)
                     row = launch(root, current, profile(root), workers, link)
-                    record("fresh", row, workers, limit)
+                    record(i + 1, "fresh", row, workers, limit)
             continue
         cases = [[("fresh", current), ("restart", current)]]
         if previous:
@@ -211,7 +280,7 @@ def main():
         for case in reversed(cases) if i % 2 else cases:
             with tempfile.TemporaryDirectory() as directory:
                 for label, row in install_sequence(Path(directory), case):
-                    record(label, row, 3)
+                    record(i + 1, label, row, 3)
 
 
 if __name__ == "__main__":

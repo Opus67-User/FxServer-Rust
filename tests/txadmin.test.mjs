@@ -120,24 +120,90 @@ test('the portable host loads the installed monitor with only its server metadat
     assert.equal(host.GetConvar('sv_licenseKey', 'missing'), 'missing');
 });
 
-test('private startup skips only the public IP wait in the pinned core', async () => {
+const startup = 'Promise.allSettled([getPublicIp(),getOSMessage(),awaitMasterPin,awaitHttp,awaitDatabase])';
+const readStatic = 'const fileData=await getCompressedFile(entryPathAbs);';
+const gzipSize = 'const gzSize=scanState.files.reduce(';
+
+async function privateLoader() {
     const { load, cwd, deregistered } = await loadMonitor(undefined, undefined, {
         FXSERVER_PRIVATE_PANEL: '1', TXHOST_TXA_PORT: '40121',
     });
-    const core = win32.join(cwd, 'citizen', 'system_resources', 'monitor', 'core', 'index.js');
-    const startup = 'Promise.allSettled([getPublicIp(),getOSMessage(),awaitMasterPin,awaitHttp,awaitDatabase])';
-    const diagnostic = 'const ip=await getPublicIp()';
-    const result = { format: 'commonjs', source: Buffer.from(startup + ';' + diagnostic) };
-    assert.equal(load('other.js', {}, () => result), result);
-    const changed = load(core, {}, () => result);
-    assert.equal(changed.format, result.format);
-    assert.equal(changed.source, 'Promise.allSettled([false,getOSMessage(),awaitMasterPin,awaitHttp,awaitDatabase]);' + diagnostic);
     assert.equal(deregistered, true);
-    for (const source of [diagnostic, startup + startup]) {
-        assert.throws(() => load(core, {}, () => ({ source })), /Unexpected txAdmin/);
+    const core = win32.join(cwd, 'citizen', 'system_resources', 'monitor', 'core', 'index.js');
+    return (result, url = core) => load(url, {}, () => result);
+}
+
+test('private startup keeps all readiness checks and rejects missing or duplicate markers', async () => {
+    const load = await privateLoader();
+    const diagnostic = 'const ip=await getPublicIp()';
+    const markers = [startup, readStatic, gzipSize];
+    const result = { format: 'commonjs', source: Buffer.from(markers.join(';') + ';' + diagnostic) };
+    assert.equal(load(result, 'other.js'), result);
+    const changed = load(result);
+    assert.equal(changed.format, result.format);
+    assert.ok(changed.source.startsWith('Promise.allSettled([false,getOSMessage(),awaitMasterPin,awaitHttp,awaitDatabase]);'));
+    assert.ok(changed.source.endsWith(diagnostic));
+    for (const marker of markers) {
+        const source = result.source.toString();
+        assert.throws(() => load({ source: source.replace(marker, '') }), /Unexpected txAdmin/);
+        assert.throws(() => load({ source: source + marker }), /Unexpected txAdmin/);
     }
     const exposed = await loadMonitor();
     assert.equal(exposed.load, undefined);
+});
+
+async function staticCache() {
+    const load = await privateLoader();
+    const source = `
+        async function start() { return ${startup}; }
+        async function prepare(names, compressGzip, opts) {
+            const scanState = { files: [], tsStart: Date.now() };
+            for (const entryPathAbs of names) {
+                ${readStatic}
+                scanState.files.push({ name: entryPathAbs, ...fileData });
+            }
+            ${gzipSize}(bytes, file) => bytes + file.gz.length, 0);
+            return { files: scanState.files, gzSize };
+        }
+        prepare
+    `;
+    return runInNewContext(load({ source }).source, {
+        require(name) {
+            assert.equal(name, 'node:fs/promises');
+            return { readFile: async path => Buffer.from(path) };
+        },
+        ScanLimitError: Error,
+    });
+}
+
+test('the private static cache bounds concurrent compression and preserves file order and bytes', async () => {
+    const prepare = await staticCache();
+    const names = Array.from({ length: 11 }, (_, i) => String(i));
+    let active = 0;
+    let peak = 0;
+    const cache = await prepare(names, async raw => {
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, raw.toString() === '0' ? 20 : 1));
+        active--;
+        return Buffer.from('gz:' + raw);
+    }, { limits: {} });
+    assert.equal(peak, 4);
+    assert.equal(active, 0);
+    assert.equal(cache.gzSize, names.join('').length + 3 * names.length);
+    assert.deepEqual(Array.from(cache.files, f => [f.name, f.raw.toString(), f.gz.toString()]),
+        names.map(name => [name, name, 'gz:' + name]));
+});
+
+test('compression errors and scan deadlines prevent publishing the private cache', async () => {
+    const prepare = await staticCache();
+    let calls = 0;
+    await assert.rejects(prepare(['a', 'b', 'c', 'd', 'e'], async () => {
+        calls++;
+        throw new Error('compression failed');
+    }, { limits: {} }), /compression failed/);
+    assert.equal(calls, 4);
+    await assert.rejects(prepare(['a'], () => new Promise(resolve => setTimeout(resolve, 20)),
+        { limits: { MAX_TIME: 1 } }), /MAX_TIME/);
 });
 
 test('the Windows monitor supplies pidtree and pidusage data without WMIC', {
