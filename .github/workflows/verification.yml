@@ -33,6 +33,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Verify restricted classic C# callbacks and file denial
+        if: runner.os == 'Windows'
+        run: python -B tests/fixtures/fx_audit_12/test_host.py
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Check formatting
@@ -46,6 +49,9 @@ jobs:
         run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - name: Run debug tests
         run: cargo +stable test --workspace --locked
+      - name: Verify managed command permissions and restart
+        if: runner.os == 'Windows'
+        run: python -B tests/fixtures/fx_audit_12/check_server.py target/debug/fxserver-rust.exe
       - name: Verify Windows stream cache with real symbolic links
         if: runner.os == 'Windows'
         run: cargo +stable test --locked --bin fxserver-rust symbolically_linked_sidecars -- --ignored

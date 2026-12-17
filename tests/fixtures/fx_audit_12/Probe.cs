@@ -1,5 +1,6 @@
 using CitizenFX.Core;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 public sealed class Probe : BaseScript
 {
@@ -15,6 +16,20 @@ public sealed class Probe : BaseScript
         Debug.WriteLine("private " + value);
     }
 
+    [EventHandler("audit12")]
+    private static void HiddenStatic(string value)
+    {
+        Debug.WriteLine("static12 " + value);
+    }
+
+    [Tick]
+    private Task Once()
+    {
+        Tick -= Once;
+        Debug.WriteLine("tick12");
+        return Task.FromResult(0);
+    }
+
     [Command("open12")]
     public void Open(int source, List<object> args, string raw)
     {
@@ -23,7 +38,7 @@ public sealed class Probe : BaseScript
     }
 
     [Command("lock12", Restricted = true)]
-    public static void Locked(string[] args)
+    private static void Locked(string[] args)
     {
         Debug.WriteLine("locked " + args[0]);
     }

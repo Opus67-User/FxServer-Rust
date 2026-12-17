@@ -229,7 +229,8 @@ namespace CitizenFX.Core
 
         public void RegisterHandlers()
         {
-            foreach (var method in GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.Static))
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            foreach (var method in GetType().GetMethods(flags))
             {
                 var target = method.IsStatic ? null : this;
                 if (method.IsDefined(typeof(TickAttribute), true))

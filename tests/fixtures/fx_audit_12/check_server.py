@@ -72,7 +72,10 @@ def check(binary, root):
                 send("remove_principal system.console group.audit12")
                 send(f"lock12 allowed_{phase}")
                 wait_for(f"locked allowed_{phase}")
-                expected.extend([f"open 0 open12 {phase}", f"event {phase}", f"locked allowed_{phase}"])
+                expected.extend([
+                    f"open 0 open12 {phase}", f"event {phase}", f"private {phase}",
+                    f"static12 {phase}", f"locked allowed_{phase}",
+                ])
             send("quit")
             if server.wait(timeout=15):
                 raise AssertionError(log.read_text(errors="replace"))
@@ -84,8 +87,9 @@ def check(binary, root):
         raise AssertionError(result)
     if any(result.count(marker) != 1 for marker in expected) or "locked denied_" in result:
         raise AssertionError(result)
-    print("Matched two starts, six callbacks and two restricted command denials")
-    print("Private callbacks:", sum(result.count(f"private {phase}") for phase in ("before", "after")))
+    if result.count("tick12") != 2:
+        raise AssertionError(result)
+    print("Matched two starts, twelve callbacks and two restricted command denials")
 
 
 if __name__ == "__main__":
