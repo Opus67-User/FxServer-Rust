@@ -367,8 +367,10 @@ fn node_resource_exports() -> Result<()> {
         ),
     )?;
     let config = ServerConfig::load(&config_path)?;
-    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
-    assert_eq!(runtime.names().collect::<Vec<_>>(), ["oxmysql", "probe"]);
+    let catalog = ResourceCatalog::discover(root)?;
+    let mut runtime = ScriptRuntime::start(&catalog, &config)?;
+    assert_eq!(catalog.names().collect::<Vec<_>>(), ["oxmysql", "probe"]);
+    assert!(runtime.names().eq(catalog.registry_names()));
     let probe = Rc::clone(&runtime.lifecycle.resources.borrow()[1]);
     probe
         .test_lua()
@@ -815,7 +817,8 @@ fn node_resource_lifecycle() -> Result<()> {
     let config = ServerConfig::load(&config_path)?;
     let mut runtime = ScriptRuntime::start(&catalog, &config)?;
     for command in ["restart demo", "stop demo"] {
-        assert_eq!(runtime.names().collect::<Vec<_>>(), ["demo", "provider"]);
+        assert_eq!(catalog.names().collect::<Vec<_>>(), ["demo", "provider"]);
+        assert!(runtime.names().eq(catalog.registry_names()));
         let old = runtime
             .lifecycle
             .resources
