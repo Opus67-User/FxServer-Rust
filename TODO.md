@@ -1,8 +1,12 @@
 # FxServer-Rust roadmap
 
-Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · [Native inventory](docs/server-native-inventory.csv) · [Windows integration checks](docs/windows-integration.md) | [Windows roadmap measurements](docs/windows-roadmap-checks.md)
+The portable runtime targets Windows FXServer 38790. Earlier comparisons retain their 38781 reference. [Compatibility](docs/native-compatibility.md) · [Native inventory](docs/server-native-inventory.csv) · [Windows integration checks](docs/windows-integration.md) | [Windows roadmap measurements](docs/windows-roadmap-checks.md)
 
 Use the [FiveM client checklist](testing.md) for live tests, fixture commands and the evidence to collect on both servers.
+
+## Windows 38790 and txAdmin 8.1.3
+
+- [ ] Verify a packaged upgrade and a fresh installation with a signed FiveM client using the [txAdmin checklist](testing.md#signed-accounts-and-external-services). Recheck the in-game server log, moderation and Escrow after restart. Keep these results separate from the 38781 captures.
 
 ## Follow-up from 15 compatibility reviews
 

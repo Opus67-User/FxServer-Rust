@@ -21,7 +21,7 @@ ESCROW.CMD
   resources\[local]. Add ensure "your resource name" to server.cfg and
   supply sv_licenseKey there or use the CFX_BENCH_LICENSE_KEY environment
   variable. Keep your key private. Double-click escrow.cmd.
-  First launch downloads the official 38781 archive, verifies SHA-256 and
+  First launch downloads the official 38790 archive, verifies SHA-256 and
   installs the DLLs and data in escrowRuntime. The game and worker run on
   Rust. Use a signed FiveM client on loopback. Trusted Lua resources require
   escrow_lua_resources in TOML. This launcher runs separately from txAdmin.
@@ -30,7 +30,7 @@ ESCROW.CMD
 TXADMIN.CMD
   Stop the standalone server first. Double-click txAdmin.cmd or FXServer.exe.
   Use FXServer.exe +set txAdminPort 40121 to choose another port. First use
-  downloads the official Windows artifact 38781 from Cfx.re and verifies it.
+  downloads the official Windows artifact 38790 from Cfx.re and verifies it.
   The dashboard host runs in txRuntime and starts the Rust server as its
   FXServer.exe child. No existing FXServer installation is modified.
   On first launch choose Local or Online. In Online mode the setup checks

@@ -1,6 +1,6 @@
 fx_version 'cerulean'
 game 'gta5'
-version '8.1.2'
+version '8.1.3'
 server_scripts {
     'server.lua',
     'resource/shared.lua',

@@ -2,6 +2,8 @@
 
 [Windows FXServer 38781](https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z) · [Native inventory](server-native-inventory.csv) · [Open work](../TODO.md)
 
+The portable runtime and manifest `/server` requirement now use Windows Legacy 38790. Running `python -B tools/native_inventory.py --archive PATH_TO_SERVER_7Z` on both Windows 38781 and 38790 reproduced the checked-in CSV exactly, with 385 hashes, four aliases and 78 RPC entries. Use a libarchive tar with 7z support. Historical behavior captures below still refer to the indicated builds. A matching inventory does not establish runtime parity.
+
 | Area | Verified scope and limits |
 | --- | --- |
 | [Lua](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/native-compatibility.md#port-status) | 385 of 385 names, 385 hashes and 4 aliases registered. Behavioral comparisons cover the scenarios below. |

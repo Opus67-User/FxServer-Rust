@@ -1,6 +1,6 @@
 # FiveM client testing
 
-These checks still need a FiveM client. Use the same resources, startup order, OneSync settings, accounts and game build on Windows FXServer **38781** and the Rust revision under test. Start with **GTA V Legacy 3889**. Record any other build separately. The [roadmap](TODO.md) tracks server-side investigations and [earlier measurements](docs/windows-roadmap-checks.md) give the local baselines.
+These checks still need a FiveM client. Use the same resources, startup order, OneSync settings, accounts and game build on Windows FXServer **38790** and the Rust revision under test. Use **38781** for the earlier comparison fixtures and label each build separately. Start with **GTA V Legacy 3889**. Record any other build separately. The [roadmap](TODO.md) tracks server-side investigations and [earlier measurements](docs/windows-roadmap-checks.md) give the local baselines.
 
 ## Set up a run
 
@@ -42,6 +42,7 @@ For a quick first pass, run **Disconnect position** and **Raw Node events** with
 
 ## Signed accounts and external services
 
+- [ ] **38790 upgrade and fresh profile** · Compare a clean Windows dev build with a disposable copy of a 38781 installation. Launch through txAdmin 8.1.3, start the Rust server, join with a signed FiveM client and open `/tx`. Check the server log page, a permitted teleport and rejection of an invalid target. Verify that a regular player cannot use the action. Restart from txAdmin, reconnect and check saved settings and a licensed resource. Keep the 38781 runtime backups separate.
 - [ ] **txAdmin isolation** · Use the [signed moderation procedure](docs/txadmin.md#signed-moderation-and-restart) with two accounts, A admin and B regular. Check menu rendering and nested server log, join deferrals and a 196,608-byte WebPipe reply with reassembly on and off. Change admin membership while requests are pending. Count exactly one terminal response per request, check for a hung panel and verify B cannot see A's data. Warn one player and schedule a two-minute restart. Check the recipient, announcements, disconnects and persisted history after restart.
 - [ ] **Signed admission and bans** · Compare linked and unlinked accounts and provider-issued server identity before and after key rotation. With a disposable account, record temporary ban issue time, denial before expiry and the first allowed reconnect. Verify the other account can still join.
 - [ ] **Frameworks** · Use isolated ESX, QBCore, Qbox and ox profiles. Create different characters, join together, change inventory or state, disconnect in reverse order and reconnect. Check ownership, persistence, duplicate-session handling and client voice scripts. For ESX, QBCore and Qbox start [framework_characters](tests/fixtures/framework_characters) after the framework. Run `audit_characters es_extended 1 2 ox_inventory` on the server with the real IDs, substituting `qb-core` or `qbx_core` as needed. Omit the inventory name if unavailable. For ox Core, move immediately before disconnect, compare the saved position with the server’s last synchronized sample and verify the spawn location on reconnect.

@@ -6,9 +6,9 @@
 
 The default launcher installs runtime dependencies and license notices. txAdmin manages the profile, `server.cfg` and resources. The launcher leaves existing server files alone. Standalone commands and `--setup` still install the starter files. Setup can reuse an exact SHA-256 match for Node 26 from `Program Files\nodejs`. To upgrade, stop the game and dashboard, keep `txRuntime` and `txData`, and replace only the top-level EXE.
 
-If an older launcher reports `tar.exe: LZMA codec is unsupported`, replace the top-level EXE with a [current dev build](guide.md#developer-commands) and run it again. The launcher downloads files over HTTPS using its built-in libcurl, verifies the SHA-256 of the official build 38781 `server.7z` and extracts it in Rust for both txAdmin and Escrow. It installs the runtime only after extraction succeeds. The console setup uses Windows PowerShell. The standalone base resources and optional WMIC installer use .NET for ZIP extraction.
+If an older launcher reports `tar.exe: LZMA codec is unsupported`, replace the top-level EXE with a [current dev build](guide.md#developer-commands) and run it again. The launcher downloads files over HTTPS using its built-in libcurl, verifies the SHA-256 of the official build 38790 `server.7z` and extracts it in Rust for both txAdmin and Escrow. It installs the runtime only after extraction succeeds. The console setup uses Windows PowerShell. The standalone base resources and optional WMIC installer use .NET for ZIP extraction.
 
-The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on the Node 22 runtime from build 38781. The private panel stays on loopback and skips the startup public IP checks. Later diagnostics and HTTPS requests use normal routing. The game and [Asset Escrow](asset-escrow.md) still run in a separate Rust process.
+The Rust launcher verifies txAdmin 8.1.3 and runs its original entry point on the Node 22 runtime from build 38790. The private panel stays on loopback. A temporary Node module loader hook replaces the single startup public IP lookup in the verified core with its unavailable result. This avoids five staggered probes while preserving the database, HTTP and administrator readiness checks. The hook is removed after loading, leaves the files untouched and checks that the expected startup expression occurs exactly once. Later diagnostics, public dashboards and HTTPS requests use normal routing. The game and [Asset Escrow](asset-escrow.md) still run in a separate Rust process.
 
 | Launch | Purpose |
 | --- | --- |
@@ -20,6 +20,10 @@ The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on th
 | `FXServer.exe --escrow` | Run standalone with licensed assets |
 
 ## Portable setup progress and recovery
+
+The [Cfx.re version feed](https://changelogs-live.fivem.net/api/changelog/versions/win32/server) listed 38790 with txAdmin 8.1.3 as the latest Windows Legacy build on December 17, 2026. Its recommended channel still listed 38435 with 8.1.2. The dev launcher pins the [38790 archive](https://cfx-downloads.akamaized.net/prod/01a260ac-f333-769c-9376-ad0c8e680179/server.7z) at SHA-256 `871075af90455c0ac78ae1af7b77e68c49d58f57616d52270c2e0c7ea9ab5406`. The 155 monitor files matched the official [8.1.3 release](https://github.com/citizenfx/txAdmin/releases/tag/v8.1.3). The two solid archive blocks can extract concurrently on a multicore host after verification.
+
+For the upgrade, stop both processes and back up your installation. Leave room for both versions. The launcher recognizes the previous dashboard by its 38781 host hash and standalone Escrow by its 38781 server instance DLL hash. Setup stages the replacement in the same parent directory. When ready, it renames the corresponding old directory to `txRuntime.38781` or `escrowRuntime.38781`. It stops on an existing backup and attempts to restore the previous directory if publishing fails. Move a conflicting backup somewhere safe before retrying. Each runtime upgrades when used. Custom files inside the old runtime remain in the backup and are not loaded by the new runtime. Keep custom resources in your profile. Keep the saved `txData` backup if you plan to roll back.
 
 The [installer](../src/portable/setup.rs) identifies each component in the console. During a transfer it reports bytes received, MiB/s and elapsed time. The percentage appears only when the total is known. Verification and Cfx archive extraction report processed bytes even for short operations. Transfer errors identify the component and the HTTP and curl status codes without printing the download address, query string or ETag.
 
@@ -67,7 +71,7 @@ When txAdmin enables `txAdmin-checkPlayerJoin`, the Rust game host asks the loca
 
 The Rust host checks before dispatching the resource handlers. This keeps the panel decision separate from the framework's card even if the framework expects a custom monitor patch. The resource may still print its own patch warning. Both the join check and the monitor player list receive the hardware tokens from signed admission. The list is empty for tickets without hardware claims. Client-supplied form fields cannot override it. The host makes one request with a two-second timeout. The stock 38781 Lua monitor retries and runs its own deferral.
 
-Run `cargo test --locked txadmin_and_framework_must_both_allow_a_signed_join` for a loopback panel fixture with a signed test ticket. For the Windows check, run txAdmin 8.1.2 with a disposable local profile, the packaged game host and `tests/fixtures/admission_card`. Use the test server ID and public key from the signed admission test with the linked ticket in `tests/fixtures/audit-ticket.json`. With ban checks on and the panel whitelist disabled, accepting the resource card admitted the test identity and declining it rejected the connection. In separate `adminOnly` and `approvedLicense` profiles the panel rejected the identity before any card appeared. These HTTP checks used a test resource and a test identity. See the signed test below for moderation after admission.
+Run `cargo test --locked txadmin_and_framework_must_both_allow_a_signed_join` for a loopback panel fixture with a signed test ticket. For the Windows check, run txAdmin 8.1.3 with a disposable local profile, the packaged game host and `tests/fixtures/admission_card`. Use the test server ID and public key from the signed admission test with the linked ticket in `tests/fixtures/audit-ticket.json`. With ban checks on and the panel whitelist disabled, accepting the resource card admitted the test identity and declining it rejected the connection. In separate `adminOnly` and `approvedLicense` profiles the panel rejected the identity before any card appeared. These HTTP checks used a test resource and a test identity. See the signed test below for moderation after admission.
 
 ## OneSync and the in-game panel
 
@@ -89,7 +93,7 @@ A local Lua callback probe returned the expected byte lengths for all 66 files a
 
 ### Signed moderation and restart
 
-Use a disposable local txAdmin 8.1.2 profile, the packaged Windows 38781 bridge and a test admin linked to the signed client. Start [txadmin_signed](../tests/fixtures/txadmin_signed) alongside the monitor, connect a FiveM build 3889 client, then start a second instance with `-cl2` and connect it too. Inspect only the counts in the test output. Issue a test warning to the first slot from the dashboard, schedule a temporary restart for two minutes later and check the player's history after the game process returns.
+Use a disposable local txAdmin 8.1.3 profile, the packaged Windows 38790 bridge and a test admin linked to the signed client. Start [txadmin_signed](../tests/fixtures/txadmin_signed) alongside the monitor, connect a FiveM build 3889 client, then start a second instance with `-cl2` and connect it too. Inspect only the counts in the test output. Issue a test warning to the first slot from the dashboard, schedule a temporary restart for two minutes later and check the player's history after the game process returns.
 
 Two sessions on one account joined as slots 1 and 2. Both reported six tokens in Lua and six entries on the panel, and both received positive admin authentication. Only slot 1 acknowledged receipt of the warning event. Both clients received announcements at 120 and 60 seconds. The shutdown event preceded both disconnects and the next ready message. The warning remained in the panel history and the disposable player database after restart. The two slots shared a license and thus the same history. This does not establish independent account isolation or visual menu rendering. The live run measured the player list. The subsequent join-check change was verified by the payload and loopback tests.
 
@@ -99,7 +103,7 @@ The Node dashboard provides synchronous `GetPasswordHash` and `VerifyPasswordHas
 
 To check the bindings on Windows, set `TXADMIN_TEST_BINARY` to the absolute path of the new package's `package/escrow-host.exe` and run `node --test tests/txadmin.test.mjs`. Without that variable the real binary test is skipped.
 
-For the packaged check, use a fresh, disposable local profile. Launch with `TXHOST_DEFAULT_ACCOUNT=LocalTest:1234567` to exercise txAdmin 8.1.2 master creation with a generated temporary password. Stop the dashboard and unset that variable. In the disposable fixture, set a known test password hash and remove the temporary flag before restarting. The local dashboard accepted the master login and password change, accepted the new password in a fresh session and rejected the old one. This check covers the account store and password routes. It excludes the external Cfx.re OAuth flow.
+For the packaged check, use a fresh, disposable local profile. Launch with `TXHOST_DEFAULT_ACCOUNT=LocalTest:1234567` to exercise txAdmin 8.1.3 master creation with a generated temporary password. Stop the dashboard and unset that variable. In the disposable fixture, set a known test password hash and remove the temporary flag before restarting. The local dashboard accepted the master login and password change, accepted the new password in a fresh session and rejected the old one. This check covers the account store and password routes. It excludes the external Cfx.re OAuth flow.
 
 ## Resource configuration
 
@@ -121,6 +125,8 @@ A missing file usually means the resource name, path or selected profile is wron
 `[fxserver-rust]` identifies the server, `[resources]` marks starts and stops, and `[script:NAME]` identifies script output. Use `^7` to reset script colors. Set `NO_COLOR` before launch to disable ANSI styling.
 
 ## Windows setup checks
+
+For offline archive checks set `CFX_RUNTIME_ARCHIVE` to the official 38790 `server.7z` and `CFX_PREVIOUS_ARCHIVE` to the [38781 archive](https://cfx-downloads.akamaized.net/prod/01a23106-605f-79a2-9698-d124285a9e03/server.7z). Run `cargo test --release --locked --bin portable-setup verified_ -- --ignored --nocapture`. The tests cover a new dashboard, a 38781 dashboard, a standalone Escrow fixture with the old instance DLL, backup retention and a second run without the cached archive. They do not execute Windows DLLs.
 
 Run `cargo test --locked --bin portable-setup` to check a solid LZMA2/BCJ archive, a mismatched digest and a ZIP with square brackets in its paths. To check the packaged EXE, start it in a fresh directory, select Local and request the dashboard twice, restarting between requests. Test `--setup` in a separate directory.
 

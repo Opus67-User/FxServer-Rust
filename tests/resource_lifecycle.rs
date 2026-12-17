@@ -1351,7 +1351,7 @@ fn resolves_dependencies_and_admission_from_real_startup_and_restart() -> Result
             "dependent",
             "cerulean",
             "gta5",
-            "dependencies { 'dependency', '/server:38781', '/native:0x4039b485' }",
+            "dependencies { 'dependency', '/server:38790', '/native:0x4039b485' }",
         ),
         ("cycle_a", "bodacious", "gta5", "dependency 'cycle_b'"),
         ("cycle_b", "adamant", "gta5", "dependency 'cycle_a'"),
@@ -1360,7 +1360,7 @@ fn resolves_dependencies_and_admission_from_real_startup_and_restart() -> Result
             "server_too_low",
             "cerulean",
             "gta5",
-            "dependency '/server:38782'",
+            "dependency '/server:38791'",
         ),
         (
             "onesync_required",
@@ -1408,7 +1408,7 @@ end)
     assert_eq!(&begins[5..], ["alias_consumer", "done"]);
     for diagnostic in [
         "Could not find dependency absent_entry",
-        "server needs to be 38782 or higher",
+        "server needs to be 38791 or higher",
         "OneSync needs to be enabled",
         "does not support the current game (gta5)",
         "does not specify an `fx_version`",

@@ -191,7 +191,7 @@ class Server:
             encoding="utf-8",
             errors="replace",
             env={k: v for k, v in os.environ.items() if k != "CFX_BENCH_LICENSE_KEY"},
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self.reader = threading.Thread(target=self.read_output, daemon=True)
         self.reader.start()

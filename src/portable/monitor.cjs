@@ -1,5 +1,4 @@
 const path = require('node:path');
-const https = require('node:https');
 const children = require('node:child_process');
 const { spawnSync, spawn } = children;
 
@@ -46,14 +45,14 @@ const monitor = path.join(runtime, 'citizen', 'system_resources', 'monitor');
 const convars = new Map([
     ['monitorMode', 'true'],
     ['citizen_root', runtime + path.sep],
-    ['version', 'FXServer-master SERVER v1.0.0.38781 win32'],
+    ['version', 'FXServer-master SERVER v1.0.0.38790 win32'],
 ]);
 
 globalThis.IsDuplicityVersion = () => true;
 globalThis.GetConvar = (name, fallback) => convars.get(name) ?? fallback;
 globalThis.GetCurrentResourceName = () => 'monitor';
 globalThis.GetResourceMetadata = (name, key, index) =>
-    name === 'monitor' && key === 'version' && index === 0 ? '8.1.2' : null;
+    name === 'monitor' && key === 'version' && index === 0 ? '8.1.3' : null;
 globalThis.GetResourcePath = name => name === 'monitor' ? monitor : null;
 
 function passwordRequest(request) {
@@ -70,21 +69,28 @@ function passwordRequest(request) {
 globalThis.GetPasswordHash = password => passwordRequest({ Hash: password });
 globalThis.VerifyPasswordHash = (password, hash) => passwordRequest({ Verify: [password, hash] }) === true;
 
-const startupIpChecks = new Set([
-    'api.ipify.org', 'api.myip.com', 'ipv4.jsonip.com', 'api.my-ip.io', 'www.l2.io',
-]);
-
-class LoopbackDashboardAgent extends https.Agent {
-    createConnection(options, callback) {
-        if (!privatePanel && options.localAddress !== '127.0.0.1') return super.createConnection(options, callback);
-        if (startupIpChecks.delete(options.host)) {
-            queueMicrotask(() => callback(new Error('Loopback dashboard does not need a public IP')));
-            return;
-        }
-        return super.createConnection(options.localAddress === '127.0.0.1'
-            ? { ...options, localAddress: undefined } : options, callback);
-    }
+function privateStartup() {
+    const { registerHooks } = require('node:module');
+    const { pathToFileURL } = require('node:url');
+    const core = pathToFileURL(require.resolve(path.join(monitor, 'core', 'index.js'))).href;
+    const startup = 'Promise.allSettled([getPublicIp(),getOSMessage(),awaitMasterPin,awaitHttp,awaitDatabase])';
+    return registerHooks({
+        load(url, context, nextLoad) {
+            const result = nextLoad(url, context);
+            if (url !== core) return result;
+            const source = result.source.toString();
+            const index = source.indexOf(startup);
+            if (index < 0 || index !== source.lastIndexOf(startup)) {
+                throw new Error('Unexpected txAdmin 8.1.3 startup sequence');
+            }
+            return { ...result, source: source.replace(startup, startup.replace('getPublicIp()', 'false')) };
+        },
+    });
 }
 
-https.globalAgent = new LoopbackDashboardAgent(https.globalAgent.options);
-require(path.join(monitor, 'entrypoint.js'));
+const hook = privatePanel && privateStartup();
+try {
+    require(path.join(monitor, 'entrypoint.js'));
+} finally {
+    if (hook) hook.deregister();
+}

@@ -18,7 +18,7 @@ if GetConvar('txAdminServerMode', 'false') == 'true' then
             locale = locale == 'custom' and 'en' or locale,
             localeData = false,
             switchPageKey = GetConvar('txAdmin-menuPageKey', 'Tab'),
-            txAdminVersion = GetConvar('txAdmin-version', '8.1.2'),
+            txAdminVersion = GetConvar('txAdmin-version', '8.1.3'),
             alignRight = not not GetConvarBool('txAdmin-menuAlignRight', false),
             announceNotiPos = position
         }

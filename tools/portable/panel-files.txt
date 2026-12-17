@@ -5,7 +5,7 @@ panel/favicon_partial.svg
 panel/img/discord.png
 panel/img/zap_login.png
 panel/img/zap_main.png
-panel/index-dwavp5le.v800.js
+panel/index-lfmle4vp.v800.js
 panel/index-l7rafwnv.v800.css
 panel/inter-cyrillic-ext-wght-normal-hbfcwph7.v800.woff2
 panel/inter-cyrillic-wght-normal-ilish7di.v800.woff2

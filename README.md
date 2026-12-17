@@ -12,9 +12,9 @@ full FXServer compatibility are still in development.
 2. Double-click it, enter `n` for Local and set up [txAdmin](docs/txadmin.md) at http://127.0.0.1:40120. First launch needs internet.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
-The launcher downloads and unpacks the txAdmin runtime without external `curl.exe`, `tar.exe` or 7-Zip.
+The current **dev build** uses [Windows Legacy 38790](https://cfx-downloads.akamaized.net/prod/01a260ac-f333-769c-9376-ad0c8e680179/server.7z) and [txAdmin 8.1.3](https://github.com/citizenfx/txAdmin/releases/tag/v8.1.3). The Beta 5 download above predates this update. [Build the new launcher](docs/guide.md#developer-commands) to use it. It downloads and unpacks the verified runtime without external `curl.exe`, `tar.exe` or 7-Zip.
 
-To upgrade from Beta 4 or Beta 3, stop the server and txAdmin, back up your installation and server data, then replace only `FXServer.exe`. The launcher backs up recognized older monitor scripts in `txRuntime` as `monitor-before-beta4.lua` or `menu-before-latent.lua`. A retry can reuse a byte-identical backup. Customized scripts and conflicting backups are preserved.
+Stop txAdmin and the game server, back up your installation and server data, then replace only the top-level `FXServer.exe`. The dev launcher saves recognized 38781 installations as `txRuntime.38781` and `escrowRuntime.38781` when each is first upgraded. It keeps `txData` and your server configuration in place. See [upgrade and recovery](docs/txadmin.md#portable-setup-progress-and-recovery) for custom runtime files.
 
 On first launch, choose [Local or Online](docs/txadmin.md#network-setup) in the console. Enter `y` for Online or `n` for Local. Use the txAdmin wizard to create or select your server data. Online binds the game to `0.0.0.0`. Remote dashboard access and port forwarding require separate choices.
 
@@ -59,6 +59,21 @@ Stock authenticated its license during startup and closed some keep-alive connec
 ## Resource startup and runtime performance
 
 The [Linux release experiments](docs/benchmarks.md#linux-release-experiments) include reproduction commands for 256-peer vehicle replay, admission and HTTP throttling. The queue index reduced median enqueue time for 1,024 requests from 6.34 to 1.12 ms. In six pairs after compilation, median time for the full 1,000-peer test was 882 ms with the scan and 905 ms with the index. Ordered HTTP eviction sped up saturated inserts and slowed ordinary updates. Both production paths retain the scan.
+
+### Private txAdmin startup
+
+With a fresh profile on Linux and Node 22.24.0, median time from launching txAdmin to the Rust game's first successful `/info.json` response fell from **926 ms on 38781 with 8.1.2 to 849 ms on 38790 with 8.1.3**. The panel itself took 728 → 735 ms. Waiting for the staggered IP checks in 8.1.3 took the game to 2,450 ms. The private launcher skips that lookup. A separate test with the 38790 archive already downloaded reduced setup from 2,579 to 2,455 ms. Neither test timed a Windows installation or a FiveM join.
+
+Standalone controls showed mixed results. Named and hashed Lua batches took 0.690 → 0.628 ms and 0.759 → 0.767 ms. Eight persistent HTTP connections delivered 8,579 → 8,377 requests/s with p95 latency of 1.944 → 2.158 ms. All 13 Lua checksums matched.
+
+[Measurements, inputs and commands](docs/benchmarks.md#private-txadmin-startup-on-december-17) · [Windows setup](docs/txadmin.md#portable-setup-progress-and-recovery)
+
+```sh
+CFX_RUNTIME_ARCHIVE="$archive" cargo test --release --locked --bin portable-setup installs_verified_dashboard_from_real_archive -- --ignored --nocapture
+python3 -B tools/benchmarks/txadmin_startup.py "$work/txRuntime" target/release/fxserver-rust "$work/onesync-dictionary.bin" --node "$node22"
+python3 -B tools/benchmarks/rust_pair_benchmark.py forward.json "$before" "$after"
+python3 -B tools/benchmarks/rust_pair_benchmark.py reverse.json "$after" "$before"
+```
 
 ### December roadmap comparison
 
