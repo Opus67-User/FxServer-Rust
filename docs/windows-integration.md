@@ -30,9 +30,13 @@ Run `cargo test --locked --bin fxserver-rust` with the following filters to repe
 | `build_tests` | With an always-true build predicate and completion after `Wait(0)`, the predicate, build and completion run once each on start and again on restart. |
 | `completion_tests` | A loopback reply exceeding available Lua memory or the event size limit completes the callback and await variants once with status zero. The fallback still needs enough Lua memory for a small error response. |
 | `colshapes::tests` | With a budget of 4,096 changes per sample, the later shape receives entry on sample two and exit on sample five. The previous scan missed it across eight saturated samples. |
-| `linked_sidecars` | Changing the first 16 bytes of a linked header while preserving size and modification time previously yielded cached version 16 versus clean version 18. Both now return 18. Windows error 1314 required the hard link fallback. Symbolic link redirection remains unverified on this machine. |
+| `linked_sidecars` | Changing the first 16 bytes of a linked header while preserving size and modification time previously yielded cached version 16 versus clean version 18. Both now return 18. Windows error 1314 required the hard link fallback. The later CI run below covers redirection. |
 
-A later Linux run of `cargo test --locked --bin fxserver-rust linked_sidecars` used actual symbolic links with both a single file and the pack threshold. The cached and clean reads both returned 18 after a same-size edit with the old timestamp. Both rejected a redirected target outside the resource on cached restart. Repeat with Windows symbolic link privileges to cover the platform-specific path checks.
+### Linked stream headers
+
+At `a9371b8`, the [Windows Server 2022 verification job, step 8](https://github.com/Pandatean/FxServer-Rust/actions/runs/50118282119/job/154533330187#step:8:1) passed the dedicated symbolic link test. Linux also passed both link types. The test runs with one stream and again at the 512-file pack threshold. The sidecar points to a file outside `stream/` but inside the resource. After a same-size edit with the old modification time, cached and clean restarts both read header version 18 instead of 16. Redirecting the target through a second symbolic link to an identical header outside the resource caused both restarts to reject the file.
+
+Run `cargo test --locked --bin fxserver-rust linked_sidecars -- --include-ignored` with permission to create symbolic links. The hard link test runs separately. The Windows symbolic link test requires explicit selection and fails on a permission error. The verification workflow selects it on every Windows run.
 
 ## Synthetic OneSync traffic
 

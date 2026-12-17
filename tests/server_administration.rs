@@ -1553,6 +1553,55 @@ fn matches_stock_live_convar_permissions_and_listener_cleanup() -> Result<()> {
     Ok(())
 }
 
+fn check_connection_metrics(log: &str, first: u16, second: u16) -> Result<()> {
+    let rows = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("DROP-METRICS|"))
+        .collect::<Vec<_>>();
+    let stages = [
+        ("connecting", None),
+        ("previous", None),
+        ("joined", Some(first)),
+        ("connecting", None),
+        ("previous", None),
+        ("joined", Some(second)),
+        ("dropped", Some(second)),
+        ("after", Some(second)),
+    ];
+    assert_eq!(rows.len(), stages.len(), "{log}");
+    let mut temporary = None;
+    for (row, (stage, player)) in rows.into_iter().zip(stages) {
+        println!("DROP-METRICS|{row}");
+        let fields = row.split('|').collect::<Vec<_>>();
+        let [phase, id, named, ping, raw_ping, age, raw_age] = fields[..] else {
+            anyhow::bail!("unexpected metrics row: {row}");
+        };
+        assert_eq!(phase, stage);
+        let id = id.parse::<u32>()?;
+        if let Some(player) = player {
+            assert_eq!(id, u32::from(player));
+        } else if stage == "connecting" {
+            assert!(id > u32::from(u16::MAX));
+            temporary = Some(id);
+        } else {
+            assert_eq!(temporary.take(), Some(id));
+        }
+        assert_eq!(
+            named.parse::<bool>()?,
+            !matches!(stage, "previous" | "after")
+        );
+        for (ping, age) in [(ping, age), (raw_ping, raw_age)] {
+            let pair = (ping.parse::<i32>()?, age.parse::<i32>()?);
+            if matches!(stage, "joined" | "dropped") {
+                assert!(matches!(pair, (-1..=1000, 0..=8000)), "{row}");
+            } else {
+                assert_eq!(pair, (0, i32::MAX), "{row}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn hides_departing_player_from_enumeration_before_clearing_player_details() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1561,11 +1610,15 @@ fn hides_departing_player_from_enumeration_before_clearing_player_details() -> R
     fs::create_dir_all(&resource)?;
     fs::write(
         resource.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'roster.lua'\n",
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'roster.lua', 'metrics.lua'}\n",
     )?;
     fs::copy(
         Path::new(FIXTURES).join("roster.lua"),
         resource.join("roster.lua"),
+    )?;
+    fs::write(
+        resource.join("metrics.lua"),
+        include_str!("fixtures/player-sync-positions/drop_position/metrics.lua"),
     )?;
     fs::write(
         root.join("server.toml"),
@@ -1601,6 +1654,10 @@ fn hides_departing_player_from_enumeration_before_clearing_player_details() -> R
     server.wait_for(root, &dropped)?;
     server.send(&format!("roster_after {}", second.id))?;
     server.wait_for(root, &format!("ROSTER|after|{}|1|false|false", second.id))?;
+
+    server.send(&format!("drop_metrics {}", second.id))?;
+    let log = server.wait_for(root, "DROP-METRICS|after|")?;
+    check_connection_metrics(&log, first.id, second.id)?;
 
     let reconnected = PlayerPeer::connect(tcp, udp, 424242)?;
     let log = server.wait_for(

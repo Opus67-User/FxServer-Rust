@@ -10,12 +10,12 @@ Use the [FiveM client checklist](testing.md) for live tests, fixture commands an
 
 ## Follow-up from 15 compatibility reviews
 
-See the [source references and Rust observations](docs/fxserver-38781-audit.md#follow-up-reviews). These are open comparisons against Windows build 38781. Run matching profiles before changing behavior. The [event probe](tests/fixtures/audit_38781_events) covers several cases without a game client.
+See the [source references and Rust observations](docs/fxserver-38781-audit.md#follow-up-reviews). These are open comparisons against Windows build 38781. Run matching profiles before changing behavior. Use the [17 startup observations and HTTP timings](docs/fxserver-38781-audit.md#repeat-the-startup-and-http-comparison) to compare the event fixture without a game client.
 
 ### Players and OneSync
 
 - [ ] Verify [disconnect position](testing.md#single-client-checks) on foot and in a vehicle. Compare ordinary quit, timeout, script kick and server shutdown. Record the last synchronized coordinates, ped validity and event order. Check `playerLeftScope` separately using `data.player`.
-- [ ] Compare `GetPlayerPing` and `GetPlayerLastMsg` in `playerConnecting` by name and hash. Rust treats valid temporary IDs like missing players. Repeat after join and after disconnect.
+- [ ] Capture the [five connection stages](docs/fxserver-38781-audit.md#connection-metrics) on Windows 38781 with `drop_position`. Compare `GetPlayerPing` and `GetPlayerLastMsg` by name and hash. Rust returns missing-player values for a valid temporary ID.
 - [ ] Transfer a client-scripted mission ped and a vehicle from A to B with default orphan mode. Leave A connected outside scope and disconnect B with no other candidate. Check if stock returns each entity to A where Rust removes it.
 - [ ] Compare a takeover before B receives the first create frame with one after B acknowledges it. Rust requires visibility. Retain ownership validation pending the paired result.
 - [ ] After a recipient sees replicated A, set the same bag key locally to B, then replicate B. Check whether the existing recipient gets B. Also record a new recipient's value before the last write.
@@ -28,7 +28,7 @@ See the [source references and Rust observations](docs/fxserver-38781-audit.md#f
 - [ ] Compare `ClearTimeout(id + 0x100000000)` then `ClearTimeout(id)` in one callback. The reference narrows the bookmark to a 32-bit integer.
 - [ ] Verify local and network filtering for Lua `__cfx_internal:commandFallback`. The reference excludes this internal event from network registration. Keep it private during testing.
 - [ ] Compare manifest availability of `coroutine` and `json.decode`. Check legitimate calls and retain execution budgets and file restrictions.
-- [ ] Check strict JS listeners' `this` value and `globalThis.source` after dispatch, including nested events and asynchronous reads.
+- [ ] Confirm [six JS listener differences](docs/fxserver-38781-audit.md#repeat-the-startup-and-http-comparison) on the full Windows 38781 host. Check strict `this` and `globalThis.source` through nested dispatch and asynchronous reads.
 - [ ] Compare Lua `Entity` and `Player` proxy inputs, numeric string IDs, assignment errors and MessagePack tags 41 and 42. Check object identity after round trips.
 - [ ] Compare console `toggle` with one and three arguments and buffered `vstr`, `+vstr` and `-vstr`. These commands are absent in Rust. Verify order and caller permissions.
 - [ ] Verify whether the stock raw KVP setters are callable through their hashes. Check explicit byte lengths and readback in a disposable store.
@@ -81,7 +81,6 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 ### Asset downloads and cache correctness
 
-- [ ] Repeat the [linked sidecar regression](docs/windows-integration.md) with Windows symbolic link privileges. Verify cached and clean restarts agree for a target outside stream/ but inside the resource and reject redirection outside the resource. Windows hard link coverage passed.
 - [ ] Compare [authenticated RPF downloads](tests/rpf_if_range_probe.py) with 38781. The [selected built-in archive](src/server/client_resources.rs) currently has no ETag. Check matching and stale If-Range, 200/206 responses and exact body bytes for built-in and custom archives. Use the selected archive's hash where required.
 
 ## Server and scripting
