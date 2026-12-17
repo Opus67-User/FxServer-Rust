@@ -45,7 +45,15 @@ impl Probe {
         if let Some(peer) = peers.get(&ip) {
             assert!(self.index.remove(&(updated(peer), ip)));
         } else if peers.len() == 4000 {
-            let (_, oldest) = self.index.pop_first().unwrap();
+            let &(time, mut oldest) = self.index.first().unwrap();
+            if self.index.iter().nth(1).is_some_and(|next| next.0 == time) {
+                oldest = *peers
+                    .iter()
+                    .find(|(_, peer)| updated(peer) == time)
+                    .unwrap()
+                    .0;
+            }
+            assert!(self.index.remove(&(time, oldest)));
             assert!(peers.remove(&oldest).is_some());
         }
     }
@@ -78,4 +86,26 @@ impl Probe {
             );
         }
     }
+}
+
+#[test]
+fn ordered_eviction_preserves_scan_order_for_equal_timestamps() {
+    let now = Instant::now();
+    let mut peers: HashMap<_, _> = (0..4000).map(|i| (address(i), now)).collect();
+    let mut probe = Probe::new();
+    probe.ordered = true;
+    for &ip in peers.keys() {
+        probe.record(ip, now);
+    }
+    for i in 4000..5000 {
+        let ip = address(i);
+        let oldest = *peers.iter().min_by_key(|(_, time)| **time).unwrap().0;
+        probe.prepare(&mut peers, ip, |time| *time);
+        assert!(!peers.contains_key(&oldest));
+        assert!(!probe.index.contains(&(now, oldest)));
+        let later = now + Duration::from_secs(1);
+        peers.insert(ip, later);
+        probe.record(ip, later);
+    }
+    assert_eq!(peers.len(), probe.index.len());
 }
