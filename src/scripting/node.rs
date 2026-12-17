@@ -791,6 +791,29 @@ fn collect_binary(
     Some(())
 }
 
+fn raw_event(
+    _: &Lua,
+    (name, source, payload): (String, Value, mlua::LuaString),
+) -> mlua::Result<(Option<String>, Option<String>)> {
+    let source = match source {
+        Value::Integer(id) => serde_json::Value::from(id),
+        _ => serde_json::Value::from(""),
+    };
+    let bytes = payload.as_bytes();
+    let wire = packet_hex(&bytes);
+    let mut paths = Vec::new();
+    if let Ok(mut values) = rmpv::decode::read_value_with_max_depth(&mut bytes.as_ref(), 128)
+        && values.is_array()
+        && collect_binary(&mut values, &mut Vec::new(), &mut paths).is_some()
+    {
+        let event = serde_json::json!({"event": name, "wire": wire, "binary": paths});
+        if let Ok(message) = serde_json::to_string(&(event, source, values)) {
+            return Ok((Some(message), None));
+        }
+    }
+    Ok((None, Some(wire)))
+}
+
 fn messagepack(operation: &str, request: &serde_json::Value) -> Option<String> {
     let value = &request[1];
     if operation == "pack" {
@@ -1164,6 +1187,9 @@ impl Worker {
                         Ok(STANDARD.encode(data.as_bytes()))
                     })?,
                     lua.create_function(project_callbacks)?,
+                    lua.named_registry_value::<Function>("add_node_event_handler")?,
+                    lua.create_function(raw_event)?,
+                    lua.named_registry_value::<Table>("raw_node_events")?,
                 ))?,
         );
         Ok(())

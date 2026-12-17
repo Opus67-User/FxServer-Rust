@@ -1,4 +1,4 @@
-local dispatch, readBag, extraNatives, encodeBody, projectCallbacks = ...
+local dispatch, readBag, extraNatives, encodeBody, projectCallbacks, addNodeHandler, rawEvent, rawListeners = ...
 local decode, jsonEncode, unpack, null = json.decode, json.encode, table.unpack, json.null
 local options = {pretty = false, vectorarray = true, empty_table_as_array = true}
 local function encode(value)
@@ -206,19 +206,32 @@ request = function(input)
         end or nil)
     elseif op == "listen" then
         if value then RegisterNetEvent(key) end
+        if args[5] then rawListeners[key] = true end
         if args[4] then
-            listenerHandles[key] = AddEventHandler(key, function(...)
+            listenerHandles[key] = addNodeHandler(key, function(payload, ...)
                 if emitting and emitting.event == key and source == "" then
                     local packet = emitting
                     emitting = nil
                     dispatch(encode({packet, "", {}, {}}), request)
                     return
                 end
+                local packet = {event = key}
+                if payload then
+                    local message
+                    message, packet.wire = rawEvent(key, source or "", payload)
+                    if message then
+                        dispatch(message, request)
+                        return
+                    end
+                end
                 local values, refs = arguments(key, ...)
-                dispatch(encode({{event = key}, source or "", values, refs}), request)
+                dispatch(encode({packet, source or "", values, refs}), request)
             end)
         end
+    elseif op == "unlistenRaw" then
+        rawListeners[key] = nil
     elseif op == "unlisten" then
+        rawListeners[key] = nil
         RemoveEventHandler(listenerHandles[key])
         listenerHandles[key] = nil
     elseif op == "export" then

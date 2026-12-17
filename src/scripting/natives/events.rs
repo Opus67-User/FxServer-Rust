@@ -32,6 +32,7 @@ struct Route {
     resource: Rc<str>,
     handler: Function,
     network_names: Table,
+    raw_node_events: Table,
     active: Rc<Cell<bool>>,
 }
 
@@ -39,6 +40,7 @@ struct Receiver {
     deliver: Function,
     subscriptions: Table,
     network_names: Table,
+    raw_node_events: Table,
     active: Rc<Cell<bool>>,
 }
 
@@ -95,6 +97,7 @@ impl Events {
             resource: Rc::clone(resource),
             handler: receiver.deliver.clone(),
             network_names: receiver.network_names.clone(),
+            raw_node_events: receiver.raw_node_events.clone(),
             active: Rc::clone(&receiver.active),
         });
         Ok(())
@@ -378,7 +381,18 @@ impl Route {
         } else {
             (messagepack::unpack(&lua, payload)?, None)
         };
-        self.deliver_arguments(&lua, event, name, args, count, source.map(u32::from))
+        let payload = self
+            .raw_node_events
+            .contains_key(&name)?
+            .then(|| lua.create_string(payload))
+            .transpose()?;
+        self.deliver_arguments(
+            &lua,
+            event,
+            name,
+            (args, count, payload),
+            source.map(u32::from),
+        )
     }
 
     fn deliver_internal(&self, event: &[u8], payload: &[u8], source: u32) -> mlua::Result<()> {
@@ -389,14 +403,7 @@ impl Route {
             return Ok(());
         };
         let args = messagepack::unpack(&lua, payload)?;
-        self.deliver_arguments(
-            &lua,
-            event,
-            lua.create_string(event)?,
-            args,
-            None,
-            Some(source),
-        )
+        self.deliver_arguments(&lua, event, lua.create_string(event)?, args, Some(source))
     }
 
     fn deliver_connecting(
@@ -417,8 +424,7 @@ impl Route {
             &lua,
             event,
             lua.create_string(event)?,
-            Value::Table(arguments),
-            Some(3),
+            (arguments, 3),
             Some(source),
         )
     }
@@ -428,8 +434,7 @@ impl Route {
         lua: &Lua,
         event: &[u8],
         name: LuaString,
-        args: Value,
-        count: Option<usize>,
+        args: impl mlua::IntoLuaMulti,
         source: Option<u32>,
     ) -> mlua::Result<()> {
         let globals = lua.globals();
@@ -453,7 +458,7 @@ impl Route {
         let _watch = crate::watchdog::resource(&self.resource, || {
             format!("event:{}", String::from_utf8_lossy(event))
         });
-        let result = self.handler.call::<()>((name, args, count));
+        let result = self.handler.call::<()>((name, args));
         let restore = globals.raw_set("source", previous);
         result.and(restore)
     }
@@ -660,7 +665,9 @@ pub(super) fn register(
         Ok(())
     })?;
     let network_names = lua.create_table()?;
-    let (add, remove, deliver, net, resolve_export): (
+    let raw_node_events = lua.create_table()?;
+    let (add, remove, deliver, net, resolve_export, add_node): (
+        Function,
         Function,
         Function,
         Function,
@@ -669,6 +676,8 @@ pub(super) fn register(
     ) = builtin::EVENTS
         .load(lua)?
         .call((run_handler, register_event, &network_names))?;
+    lua.set_named_registry_value("raw_node_events", &raw_node_events)?;
+    lua.set_named_registry_value("add_node_event_handler", add_node)?;
     lua.set_named_registry_value("resolve_event_export", resolve_export)?;
     globals.raw_set("AddEventHandler", add)?;
     globals.raw_set("RemoveEventHandler", remove)?;
@@ -678,6 +687,7 @@ pub(super) fn register(
         deliver,
         subscriptions: lua.create_table()?,
         network_names,
+        raw_node_events,
         active: Rc::new(Cell::new(true)),
     });
     Ok(())

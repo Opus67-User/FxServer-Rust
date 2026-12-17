@@ -27,17 +27,17 @@ const end = source.indexOf('})(bridge);', start) + '})(bridge);'.length;
 const host = source.slice(start, end).replace('${createEvents}', emitterSource);
 const hex = '92c40300ff4107';
 for (const isolated of [true, false]) {
-    let registrations = 0;
+    const registrations = [];
     const logs = [];
     const context = vm.createContext({
         resourceName: 'probe', managed: false, pump: () => false,
         bridge(input, messages) {
             if (messages) logs.push(...JSON.parse(messages));
-            const [op, key, value, first] = JSON.parse(input);
+            const [op, key, value] = JSON.parse(input);
             if (op === 'names') return '["GetResourceState"]';
-            if (op === 'listen') {
-                assert.deepEqual([key, value, first], ['probe:raw11', false, true]);
-                registrations++;
+            if (['listen', 'unlistenRaw', 'unlisten'].includes(op)) {
+                assert.equal(key, 'probe:raw11');
+                registrations.push(JSON.parse(input));
             } else if (op === 'pack') {
                 assert.deepEqual([key, value], [['00ff41', 7], [[1]]]);
                 return JSON.stringify(hex);
@@ -60,12 +60,22 @@ for (const isolated of [true, false]) {
         const alias = addRawEventListener === addRawEventHandler;
         const first = addRawEventListener('probe:raw11', raw('a'));
         const second = addRawEventHandler('probe:raw11', raw('b'));
-        on('probe:raw11', (bytes, n) => seen.push(['decoded', Array.from(new Uint8Array(bytes)), n, source]));
+        const decoded = (bytes, n) => seen.push(['decoded', Array.from(new Uint8Array(bytes)), n, source]);
+        on('probe:raw11', decoded);
         emit('probe:raw11', Uint8Array.of(0, 255, 65).buffer, 7);
+        emitter.removeAllListeners('probe:raw11');
+        addRawEventListener('probe:raw11', raw('c'));
+        removeEventListener('probe:raw11', decoded);
+        emitter.removeAllListeners();
         JSON.stringify([alias, first === emitter, second === emitter, seen]);
     `, context);
     const bytes = Array.from(Buffer.from(hex, 'hex'));
-    assert.equal(registrations, 1);
+    assert.deepEqual(registrations, [
+        ['listen', 'probe:raw11', false, true, true],
+        ['unlistenRaw', 'probe:raw11'],
+        ['listen', 'probe:raw11', false, false, true],
+        ['unlisten', 'probe:raw11']
+    ]);
     assert.deepEqual(JSON.parse(result), [true, true, true, [
         ['a', bytes, '', ''], ['b', bytes, '', ''], ['decoded', [0, 255, 65], 7, '']
     ]]);
