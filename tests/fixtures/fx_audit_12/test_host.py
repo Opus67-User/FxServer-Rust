@@ -27,6 +27,7 @@ class ManagedAttributes(unittest.TestCase):
                 (managed / "Host.cs", "Host.exe"),
                 (fixture / "Probe.cs", "Probe.net.dll"),
                 (fixture.parent / "managed_denied.cs", "Denied.net.dll"),
+                (fixture / "Permissions.cs", "Permissions.net.dll"),
             ):
                 options = ["/target:library"] if output.endswith(".dll") else []
                 if output != core:
@@ -44,6 +45,13 @@ class ManagedAttributes(unittest.TestCase):
             )
             self.assertEqual(denied.returncode, 1, denied.stdout)
             self.assertEqual(denied.stdout.strip(), b"ERROR SecurityException")
+            permissions = subprocess.run(
+                [root / "Host.exe", "demo"], cwd=root,
+                input=packet((root / "Permissions.net.dll").read_bytes()),
+                stdout=subprocess.PIPE, timeout=10,
+            )
+            self.assertEqual(permissions.returncode, 0, permissions.stdout)
+            self.assertEqual(permissions.stdout.strip(), b"OK " + encode("restricted\n"))
             image = (root / "Probe.net.dll").read_bytes()
             for value in ("one", "two"):
                 frames = b",".join(

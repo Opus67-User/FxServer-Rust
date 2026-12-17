@@ -140,6 +140,7 @@ internal static class Host
             }
             var grants = new PermissionSet(PermissionState.None);
             grants.AddPermission(new SecurityPermission(SecurityPermissionFlag.Execution));
+            grants.AddPermission(new ReflectionPermission(ReflectionPermissionFlag.RestrictedMemberAccess));
             if (args.Length == 2)
             {
                 var discovery = new FileIOPermission(PermissionState.None);
