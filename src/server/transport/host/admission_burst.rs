@@ -1,9 +1,13 @@
 use super::super::*;
-use super::token_hash;
+use super::{control, token_hash};
 use std::net::Ipv4Addr;
 
 async fn fixture(size: usize) -> GameHost {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    host_with_socket(socket, size)
+}
+
+fn host_with_socket(socket: UdpSocket, size: usize) -> GameHost {
     GameHost::new(
         Arc::from([socket]),
         Discovery::new("Test", "", "", size.to_string(), 0),
@@ -229,4 +233,78 @@ async fn invalidated_session_at_activation_releases_address_for_rejoin() {
     let retry = prepare(&mut game, 0);
     game.queue_connect(PeerID(0), retry.as_bytes());
     assert_eq!(game.waiting_order, [PeerID(0)]);
+}
+
+#[tokio::test]
+async fn failed_handshake_send_and_missing_slot_allow_immediate_retry() {
+    for invalid_slot in [false, true] {
+        let occupied = if invalid_slot {
+            usize::from(control::HIGHEST_SLOT)
+        } else {
+            0
+        };
+        let mut game = fixture(occupied + 1).await;
+        if invalid_slot {
+            game.onesync = Some(OneSync::for_test(control::HIGHEST_SLOT.into()));
+            for guid in 1..=occupied {
+                game.sessions
+                    .admit(Ipv4Addr::LOCALHOST.into(), guid as u64, guid.to_string())
+                    .unwrap();
+            }
+            assert!(control::slot_id((occupied + 1) as u16, false).is_none());
+        }
+        let peer = PeerID(occupied);
+        let body = prepare(&mut game, occupied);
+        game.queue_connect(peer, body.as_bytes());
+        assert_eq!(game.waiting_order, [peer]);
+        game.release_waiters();
+        assert_eq!(game.sessions.connected_count(), 0);
+        assert!(game.peers.is_empty());
+        assert!(game.player_peers.is_empty());
+        assert!(game.waiting_order.is_empty());
+        let retry = prepare(&mut game, occupied);
+        game.queue_connect(peer, retry.as_bytes());
+        assert_eq!(game.waiting_order, [peer]);
+    }
+}
+
+#[tokio::test]
+async fn active_address_is_reserved_until_disconnect() {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let mut game = host_with_socket(socket, 2);
+    let token = game
+        .sessions
+        .admit(address.ip(), 1, "First".into())
+        .unwrap();
+    let client = tokio::spawn(async move {
+        let (mut client, _) =
+            crate::server::transport::tests::connect_client(address, &token, 1).await;
+        client.flush();
+        client
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while game.sessions.connected_count() == 0 {
+            game.service().unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let _client = client.await.unwrap();
+    let original = game.player_peers[&1];
+    let remote = game.peers[&original].address;
+    let other = PeerID(1);
+    assert_ne!(original, other);
+    let body = prepare(&mut game, other.0);
+    game.peers.get_mut(&other).unwrap().address = remote;
+    game.queue_connect(other, body.as_bytes());
+    assert!(!game.peers.contains_key(&other));
+    assert_eq!(game.sessions.connected_count(), 1);
+    game.disconnect(original);
+    assert_eq!(game.sessions.connected_count(), 0);
+    let body = prepare(&mut game, other.0);
+    game.peers.get_mut(&other).unwrap().address = remote;
+    game.queue_connect(other, body.as_bytes());
+    assert_eq!(game.waiting_order, [other]);
 }

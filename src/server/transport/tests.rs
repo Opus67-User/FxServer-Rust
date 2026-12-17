@@ -87,7 +87,7 @@ async fn next_packet(client: &mut Host<StdUdpSocket>) -> (u8, Packet) {
     .unwrap()
 }
 
-async fn connect_client(
+pub(super) async fn connect_client(
     server_address: SocketAddr,
     token: &str,
     guid: u64,
