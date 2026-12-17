@@ -2537,3 +2537,59 @@ end)
     )?;
     Ok(())
 }
+
+mod resource_http_limits {
+    use super::*;
+
+    #[test]
+    fn rejects_excess_requests_before_dispatching_to_lua() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let resource = root.join("resources/probe");
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            resource.join("probe.lua"),
+            "local calls = 0
+            SetHttpHandler(function(req, res)
+                calls = calls + 1
+                res.send(tostring(calls))
+            end)",
+        )?;
+        fs::write(
+            root.join("server.toml"),
+            "bind = '127.0.0.1:0'
+            start_resources = ['probe']
+            [convars]
+            sv_proxyIPRanges = ''
+            rateLimiter_http_probe_rate = '0.02'
+            rateLimiter_http_probe_burst = '2'",
+        )?;
+        let log_path = root.join("stdout.log");
+        let log = File::create(&log_path)?;
+        let mut server = ServerProcess(
+            Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+                .current_dir(root)
+                .stdin(Stdio::piped())
+                .stdout(log.try_clone()?)
+                .stderr(log)
+                .spawn()?,
+        );
+        let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+        for (status, body) in [
+            (200, "1"),
+            (200, "2"),
+            (429, "Rate limit exceeded."),
+            (200, "3"),
+        ] {
+            assert_eq!(
+                request_http(address, "GET", "/probe/test", "", "")?,
+                (status, body.as_bytes().to_vec())
+            );
+        }
+        Ok(())
+    }
+}
