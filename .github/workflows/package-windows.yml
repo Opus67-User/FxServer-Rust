@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [dev]
-    paths: ['.github/workflows/package-windows.yml']
+    paths: ['.github/workflows/package-windows.yml', 'tools/benchmarks/portable_startup.ps1']
 
 permissions:
   contents: read

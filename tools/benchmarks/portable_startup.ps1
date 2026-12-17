@@ -46,12 +46,31 @@ function Measure-Game([string]$Label, [string]$Binary) {
             $line = $read.Result
             if ($null -eq $line) { throw "$Label game exited before transport readiness" }
             if ($line -match 'Startup profile resources=1 .+') { $profileLine = $Matches[0] }
-            if ($line -match 'Game transport ready in [0-9.]+s') {
-                $elapsed = $watch.Elapsed.TotalMilliseconds
+            if ($line -match 'UDP discovery listening on 127\.0\.0\.1:(\d+)') {
+                $gamePort = [int]$Matches[1]
                 if (!$profileLine) { throw "$Label missing single-resource startup profile" }
+                $udp = [Net.Sockets.UdpClient]::new()
+                try {
+                    $udp.Connect([Net.IPAddress]::Loopback, $gamePort)
+                    $udp.Client.ReceiveTimeout = 5000
+                    $challenge = [guid]::NewGuid().ToString('N').Substring(0, 8)
+                    [byte[]]$query = @(255,255,255,255) + [Text.Encoding]::ASCII.GetBytes("getinfo $challenge")
+                    [void]$udp.Send($query, $query.Length)
+                    $remote = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+                    $reply = $udp.Receive([ref]$remote)
+                    $elapsed = $watch.Elapsed.TotalMilliseconds
+                    if ($reply.Length -lt 4 -or [BitConverter]::ToUInt32($reply, 0) -ne [uint32]::MaxValue) {
+                        throw "$Label invalid UDP reply header"
+                    }
+                    $text = [Text.Encoding]::ASCII.GetString($reply, 4, $reply.Length - 4)
+                    if (!$text.StartsWith("infoResponse`n") -or !$text.Contains("\challenge\$challenge\")) {
+                        throw "$Label invalid UDP getinfo reply"
+                    }
+                } finally {
+                    $udp.Dispose()
+                }
                 "$Label $profileLine"
-                "$Label $($Matches[0])"
-                "{0} isolated game launch to transport ready {1:F2} ms" -f $Label,$elapsed
+                "{0} isolated game launch to UDP getinfo reply {1:F2} ms" -f $Label,$elapsed
                 return
             }
         }
