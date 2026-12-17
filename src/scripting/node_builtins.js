@@ -45,6 +45,7 @@ function installBuiltins(context) {
 }
 
 function resourceFilesystem(resourceRoot) {
+    const path = require('node:path');
     const { isUtf8 } = require('node:buffer');
     const { fileURLToPath } = require('node:url');
     const stripPrefix = value => value.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, '');
