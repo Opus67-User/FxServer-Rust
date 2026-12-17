@@ -16,9 +16,46 @@ The Rust transport previously queued the notification, then removed the clone be
 
 Run `cargo test --locked --bin fxserver-rust -- departing_ped exposes_player_sync_positions --nocapture`. The historical stock position rows end before the disconnect. Follow [testing.md](../testing.md#single-client-checks) for the new live comparison. Read the ped and coordinates before yielding. A player who never synchronized a ped has no snapshot. The ox_core bridge also tries to refresh its saved ped when the handler begins. Its previous polling interval was 250 ms. Verify the persisted character position on a signed profile. `playerLeftScope` reports a change in visibility and may occur independently of disconnect. The fix preserves existing event emission rules.
 
+### Connection metrics
+
+Run `cargo test --locked --test server_administration hides_departing_player -- --nocapture`. The two loopback peers use HTTP admission and ENet. [metrics.lua](../tests/fixtures/player-sync-positions/drop_position/metrics.lua) prints the stage, player ID, whether a name resolves, ping by name and hash, then last-message age by name and hash. The raw calls take the ID as a string and use `Citizen.ResultAsInteger()`. The test checks the temporary ID handoff and records eight rows across two joins and one departure before reconnecting.
+
+| Stage | Name resolves | Ping, named and 0xFF1290D4 | Last message, named and 0x427E8E6A |
+|---|---|---|---|
+| Connecting, temporary ID | Yes | 0 | 2147483647 |
+| Joining, previous ID | No | 0 | 2147483647 |
+| Joining, assigned ID | Yes | 3 ms | 0 ms |
+| Dropped, assigned ID | Yes | 3 ms | 0 ms |
+| After dispatch, assigned ID | No | 0 | 2147483647 |
+
+These are Linux loopback samples. Active timings vary between runs. Follow the [FiveM checklist](../testing.md#single-client-checks) on both hosts. The temporary ID is the unresolved comparison. The script only logs whether the player name exists.
+
+### Repeat the startup and HTTP comparison
+
+Use an isolated [audit_38781_events](../tests/fixtures/audit_38781_events) resource with Node enabled. Start it once per log. The Rust command creates a temporary profile with an ephemeral loopback port and uses Node from PATH. On 38781, start the resource with the same files, save the server log as `stock.log` and supply the game port to the timing command. Use UTF-8 logs.
+
+```sh
+python -B tests/audit_38781.py --rust target/release/fxserver-rust.exe > rust.log
+python -B tests/audit_38781.py --port 30120
+python -B tests/audit_38781.py --compare stock.log rust.log
+```
+
+The comparator checks 11 Lua and six JS rows, including listener order. Missing, duplicate and malformed rows fail the comparison. Compare HTTP timings separately. The timer starts immediately before sending the request and measures complete headers and the two-byte body. Both responses must have status 202 and body `ok`.
+
+Linux debug and release agreed on 17/17 startup rows with Node 24.22.3. On release the HTTP/1.0 headers and body arrived at 1.0 and 1008.7 ms. HTTP/1.1 took 1.0 and 1019.1 ms. The manifest could neither resume a coroutine nor decode a JSON object. The proxy probes decoded tags 41 and 42 as strings. Both fresh proxies packed as hex `90` and lost their IDs. Both accepted an extra field.
+
+For an isolated JS control, the following commands load the three hash-checked files from the extracted Windows 38781 artifact. A Node VM supplies an empty local sender, synchronous event forwarding and no-op boundary hooks. The bundled event dispatcher, MessagePack library and EventEmitter2 run unchanged. This control omits the native Windows host.
+
+```sh
+node tests/node_listener_reference.cjs PATH_TO_38781 > listeners.log
+python -B tests/audit_38781.py --compare listeners.log rust.log --listeners-only
+```
+
+The six stages ran in the same order. **0/6 rows matched**. The strict outer and inner receivers were null in the bundled dispatcher and undefined on Rust. Both observed an empty source string on entry. After the inner event the dispatcher cleared source to null and Rust restored the empty string. Immediately after the outer emit, in the promise continuation and in the immediate callback, source was null in the dispatcher and undefined on Rust. Confirm these results on the full Windows executable before changing dispatch.
+
 ### Scripting and network observations
 
-Start [audit_38781_events](../tests/fixtures/audit_38781_events) in a disposable profile with Node enabled. Save the `AUDIT38781` lines. Run an ordinary local join to reach `playerConnecting`. The Lua `clear`, `proxy` and `player-tag` rows include the success flag from `pcall` before the reported values. Compare the resource HTTP route with `curl --http1.0 --trace-time --trace-ascii - http://127.0.0.1:30120/audit_38781_events/` and repeat with `--http1.1`.
+The original observations below predate the expanded fixture. The Lua `check` rows include the success flag from `pcall` before the reported values.
 
 | Case | Pinned reference | Rust evidence |
 |---|---|---|

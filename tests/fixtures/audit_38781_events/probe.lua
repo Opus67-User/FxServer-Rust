@@ -13,6 +13,7 @@ end
 
 local name = GetCurrentResourceName()
 record('manifest', GetResourceMetadata(name, 'probe_coroutine', 0), GetResourceMetadata(name, 'probe_json', 0))
+record('manifest-call', GetResourceMetadata(name, 'probe_resume', 0), GetResourceMetadata(name, 'probe_decode', 0))
 check('clear', function()
     local id = SetTimeout(60000, function() end)
     local high = ClearTimeout(id + 0x100000000)
@@ -22,10 +23,30 @@ check('proxy', function()
     local writable = pcall(function() Player(7).x = 1 end)
     return Entity('7') == '7', Player('007').__data, writable
 end)
-check('player-tag', function()
-    local decoded = msgpack.unpack(string.char(0xd4, 42, 55))
-    return type(decoded), msgpack.unpack(msgpack.pack(Player(7))).__data
+check('proxy-input', function()
+    local input = {}
+    return Entity(input) == input, Player(input) == input, Player('invalid').__data
 end)
+
+local function proxyCases(label, object, tag)
+    check(label .. '-tag', function()
+        local decoded = msgpack.unpack(string.char(0xd4, tag, 55))
+        return type(decoded), type(decoded) == 'table' and decoded.__data or nil, decoded == object
+    end)
+    check(label .. '-roundtrip', function()
+        local packed = msgpack.pack(object)
+        local decoded = msgpack.unpack(packed)
+        local hex = packed:gsub('.', function(byte) return ('%02x'):format(byte:byte()) end)
+        return hex, type(decoded) == 'table' and decoded.__data or nil, decoded == object
+    end)
+    check(label .. '-write', function()
+        local ok, reason = pcall(function() object.extra = 1 end)
+        return ok, not ok and tostring(reason):match('([^:]+)$') or nil, object.extra
+    end)
+end
+
+proxyCases('entity', Entity(0), 41)
+proxyCases('player', Player('007'), 42)
 
 AddEventHandler('playerConnecting', function()
     record('connecting', GetPlayerName(source) ~= nil, GetPlayerPing(source), GetPlayerLastMsg(source))
