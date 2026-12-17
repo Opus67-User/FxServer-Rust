@@ -334,6 +334,29 @@ def collect_lifecycle(proc, case):
     raise RuntimeError("Incomplete lifecycle workload")
 
 
+def exec_aliases(binary, root, count):
+    args = [binary]
+    for i in range(count):
+        args.extend(["+exec", "./" * i + "large.cfg"])
+    args.extend(["+endpoint_add_tcp", "probe-end"])
+    start = time.perf_counter()
+    with subprocess.Popen(
+        args, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    ) as proc:
+        try:
+            output = proc.communicate(timeout=15)[0]
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise
+        elapsed = (time.perf_counter() - start) * 1000
+        limit = b"startup config byte limit exceeded" in output
+        reached_validation = b'invalid TCP endpoint "probe-end"' in output
+        assert proc.returncode != 0 and limit != reached_validation
+        return dict(read_bytes=reads(proc), byte_limit=int(limit), elapsed_ms=elapsed)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Alternate Windows builds and check resource runtime paths")
     parser.add_argument("output", type=Path)
@@ -370,6 +393,10 @@ def main():
         "distributed",
         "dynamic512",
         "warmpack",
+        "aliases0",
+        "aliases1",
+        "aliases8",
+        "aliases9",
     ]
     parser.add_argument("--cases", nargs="+", choices=cases, default=cases[:4] + cases[7:9])
     args = parser.parse_args()
@@ -392,7 +419,9 @@ def main():
                 results[case] = warm_pack(bins, root, args.rounds)
                 args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
                 continue
-            if case in ("config", "pack"):
+            if case.startswith("aliases"):
+                (root / "large.cfg").write_bytes(b"ensure from_file\n#".ljust(950 * 1024, b"a"))
+            elif case in ("config", "pack"):
                 names, hashes = fixture(root, case)
             elif case == "largeconfig":
                 names = ["probe000"]
@@ -426,7 +455,9 @@ def main():
                         measure_hosts(group, root, names, toml, args.seconds, rows)
                     continue
                 for binary in bins if i % 2 == 0 else bins[::-1]:
-                    if case in ("config", "pack", "largeconfig"):
+                    if case.startswith("aliases"):
+                        row = exec_aliases(binary, root, int(case.removeprefix("aliases")))
+                    elif case in ("config", "pack", "largeconfig"):
                         row = assets(binary, root, names, hashes, case, args.batches)
                     elif case == "dynamic512":
                         with running(binary, root, names, case, workdir=root, **options) as (_, _, _, row):

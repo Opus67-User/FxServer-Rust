@@ -6,6 +6,7 @@ use std::{
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -180,7 +181,7 @@ struct ConfigFile {
     commands: Vec<Command>,
 }
 
-type Files = HashMap<String, Option<ConfigFile>>;
+type Files = HashMap<String, Option<Rc<ConfigFile>>>;
 
 #[cfg(test)]
 fn configure(config: &mut ServerConfig, arguments: &[OsString], root: &Path) -> Result<()> {
@@ -457,6 +458,7 @@ fn load_files(
 
     let mut pending: VecDeque<_> = exec_names(commands).cloned().collect();
     let mut files = Files::new();
+    let mut loaded = HashMap::<PathBuf, Rc<ConfigFile>>::new();
     let mut catalog = None;
     let mut bytes_remaining = MAX_TOTAL_BYTES;
     while let Some(name) = pending.pop_front() {
@@ -470,26 +472,33 @@ fn load_files(
         if name.starts_with('@') && catalog.is_none() {
             catalog = Some(Box::new(StartupCatalog::discover(config)?));
         }
-        let file = load_file(
+        let Some(path) = resolve_file(
             root,
             catalog.as_ref().map(|startup| &startup.catalog),
             &name,
-            &mut bytes_remaining,
-        )?;
-        if let Some(file) = &file {
+        )?
+        else {
+            files.insert(name, None);
+            continue;
+        };
+        let file = if let Some(file) = loaded.get(&path) {
+            Rc::clone(file)
+        } else {
+            let file = Rc::new(load_file(path, &name, &mut bytes_remaining)?);
             pending.extend(exec_names(&file.commands).cloned());
-        }
-        files.insert(name, file);
+            loaded.insert(file.path.clone(), Rc::clone(&file));
+            file
+        };
+        files.insert(name, Some(file));
     }
     Ok((files, catalog))
 }
 
-fn load_file(
+fn resolve_file(
     root: &Path,
     catalog: Option<&ResourceCatalog>,
     name: &str,
-    bytes_remaining: &mut u64,
-) -> Result<Option<ConfigFile>> {
+) -> Result<Option<PathBuf>> {
     if name.is_empty() {
         return Ok(None);
     }
@@ -522,6 +531,10 @@ fn load_file(
         return Ok(None);
     }
     ensure!(path.is_file(), "not a regular configuration file: {name}");
+    Ok(Some(path))
+}
+
+fn load_file(path: PathBuf, name: &str, bytes_remaining: &mut u64) -> Result<ConfigFile> {
     let limit = MAX_FILE_BYTES.min(*bytes_remaining);
     let mut bytes = Vec::new();
     File::open(&path)
@@ -559,7 +572,7 @@ fn load_file(
             "too many commands in config {name}"
         );
     }
-    Ok(Some(ConfigFile { path, commands }))
+    Ok(ConfigFile { path, commands })
 }
 
 fn expand<'a>(
