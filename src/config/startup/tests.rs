@@ -104,6 +104,55 @@ fn line_comments_end_command_splitting_without_changing_quoted_values() {
 }
 
 #[test]
+fn exec_aliases_share_the_read_budget_and_replay_each_command_in_order() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut large = b"ensure from_file\n#".to_vec();
+    large.resize(950 * 1024, b'a');
+    fs::write(root.path().join("large.cfg"), &large)?;
+    let mut arguments = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..9 {
+        let alias = format!("{}large.cfg", "./".repeat(i));
+        arguments.extend(["+ensure", &i.to_string(), "+exec", &alias].map(OsString::from));
+        expected.extend([i.to_string(), "from_file".to_owned()]);
+    }
+    let mut config = ServerConfig::default();
+    configure(&mut config, &arguments, root.path())?;
+    let actual: Vec<_> = config
+        .startup_commands
+        .iter()
+        .map(|command| match command {
+            StartupCommand::Console(input) if input.name == "ensure" => input.args[0].as_str(),
+            _ => panic!("unexpected command"),
+        })
+        .collect();
+    assert_eq!(actual, expected);
+    fs::write(root.path().join("large.cfg"), "exec ./large.cfg")?;
+    let error = configure(&mut config, &arguments, root.path()).unwrap_err();
+    assert!(error.to_string().contains("cyclic exec"));
+    Ok(())
+}
+
+#[test]
+fn exec_budget_still_limits_distinct_files_and_single_large_inputs() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let data = vec![b' '; MAX_FILE_BYTES as usize + 1];
+    let mut arguments = Vec::new();
+    let mut config = ServerConfig::default();
+    for i in 0..9 {
+        let name = format!("{i}.cfg");
+        fs::write(root.path().join(&name), &data[..950 * 1024])?;
+        arguments.extend(["+exec", &name].map(OsString::from));
+    }
+    let error = configure(&mut config, &arguments, root.path()).unwrap_err();
+    assert!(error.to_string().contains("byte limit exceeded: 8.cfg"));
+    fs::write(root.path().join("0.cfg"), data)?;
+    let error = configure(&mut config, &arguments[..2], root.path()).unwrap_err();
+    assert!(error.to_string().contains("byte limit exceeded: 0.cfg"));
+    Ok(())
+}
+
+#[test]
 fn exec_resource_cfg_replays_nested_commands_before_start() -> Result<()> {
     let root = tempfile::tempdir()?;
     let resources = root.path().join("custom");
@@ -162,6 +211,16 @@ fn missing_and_nonlocal_resource_configs_are_not_executed() -> Result<()> {
         resources_dir: root.path().into(),
         ..Default::default()
     };
+    configure(
+        &mut config,
+        &["+exec", "outside.cfg", "+exec", "@menu/../outside.cfg"].map(OsString::from),
+        root.path(),
+    )?;
+    assert!(matches!(
+        config.startup_commands.as_slice(),
+        [StartupCommand::Set { .. }, StartupCommand::Notice { message, .. }]
+            if message == "No such config file: @menu/../outside.cfg"
+    ));
     for path in [
         "@missing/file.cfg",
         "@menu/missing.cfg",

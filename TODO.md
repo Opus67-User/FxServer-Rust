@@ -134,7 +134,6 @@ Reproduce each case on Windows FXServer 38781 and Rust with the same inputs befo
 - [ ] Queue two writes in [Writable](src/scripting/node_stream.js) and fail the first. Compare error, close and callback order. Drain queued callbacks with the correct error exactly once on destruction.
 - [ ] Call [resourceFiles.readdirSync](src/scripting/node.js) with buffer encoding and non-ASCII names. Compare returned types and filename bytes, including directory entries, before adding encoding handling.
 - [ ] Send the same parameter table containing byte 0xFF twice through [databaseStrings](src/scripting/node.lua). Compare both bound binary values. Try mapping each visited table to its converted copy and test nested references.
-- [ ] Execute a 950 KiB file through nine relative aliases in [load_files](src/config/startup.rs). Measure reads and command order. Consider canonical cache keys while preserving path containment, repeated execution, cycle detection and the byte budget.
 
 ### Lua callbacks, world events and file reads
 
