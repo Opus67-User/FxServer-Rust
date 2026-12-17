@@ -11,9 +11,14 @@ RegisterCommand('drop_position', function(id)
     if id ~= 0 then sample('live', id) end
 end, false)
 
-AddEventHandler('playerDropped', function()
+RegisterCommand('drop_position_kick', function(caller, args)
+    if caller == 0 and args[1] then DropPlayer(args[1], 'Position probe') end
+end, true)
+
+AddEventHandler('playerDropped', function(_, _, code)
     local row = sample('dropped', source)
     SetConvar('drop_position_result', row)
+    SetConvar('drop_position_code', tostring(code))
 end)
 
 AddEventHandler('playerLeftScope', function(data)

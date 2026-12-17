@@ -274,6 +274,7 @@ pub(super) fn register_administration(
     let owner = resource.to_owned();
     let sessions = resources.players.sessions.clone();
     let events = Rc::clone(&resources.events);
+    let world = resources.world.clone();
     let drop = lua.create_function(move |_, (id, reason): (LuaString, Option<LuaString>)| {
         let Some(sessions) = &sessions else {
             return Ok((0, false));
@@ -292,7 +293,14 @@ pub(super) fn register_administration(
                 [] => b"Dropped.".to_vec(),
                 reason => reason.to_vec(),
             };
-            events.trigger_player_drop(u32::from(id), &reason, &owner, 1);
+            let dispatch = || events.trigger_player_drop(u32::from(id), &reason, &owner, 1);
+            if let Some(world) = &world
+                && let Some(ped) = world.last_removed_player_ped(id)
+            {
+                world.with_departing_player(ped, dispatch);
+            } else {
+                dispatch();
+            }
             sessions.finish_drop(player, reason);
         }
         Ok((1, false))
