@@ -2,6 +2,79 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## Linux release experiments
+
+The starting point was `dev` at `f18199c`. Tests ran on the same shared Linux host. The server still scans for duplicate joins and limiter eviction. These experiments isolate the queue and limiter cost. Neither measures HTTP throughput or Lua native execution speed.
+
+### Admission queue
+
+The temporary candidate maintained a socket address set for waiting and active peers, a token set for waiting peers and a FIFO deque with cancellation by position. Activation released the waiting token. Rejections, timeouts and disconnects released the relevant reservations. Both builds passed the five admission checks covering duplicate rejection, tail rejoin, invalidated sessions, handshake send and slot failures, and reuse of a connected peer's address after disconnect.
+
+At 1,024 requests, median enqueue time over five trials fell from 6,337 to 1,123 µs. Cancelling alternate requests took 1,136 and 1,161 µs respectively. Five alternating pairs of full ENet runs took 1.81, 1.83, 1.26, 1.10 and 2.16 s for the scan versus 1.45, 1.93, 1.87, 2.47 and 1.75 s for the index. Every run verified 1,000 connected peers and 4,000 distinct object grants. Compilers were also active. The faster isolated enqueue did not translate into a consistent reduction in total elapsed time.
+
+After compilation finished, another six pairs alternated launch order with the same executables. All 12 trials passed. Median elapsed time from process start to exit was 882.3 ms for the scan and 905.5 ms for the index. Median CPU time was 303.4 versus 317.7 ms and median peak RSS was 35,672 versus 35,982 KiB. Measurements used a monotonic clock and Linux `wait4` around each test binary.
+
+```sh
+cargo test --locked --bin fxserver-rust admission_burst
+cargo test --release --locked --bin fxserver-rust measure_admission_burst -- --ignored --nocapture
+cargo test --release --locked --bin fxserver-rust big_mode_thousand_enet_connections -- --ignored
+```
+
+The retained burst probe measures the scan and the alternative data structures separately. The full admission test uses the production queue. Only the temporary build integrated the alternative in the host.
+
+### HTTP peer eviction
+
+The ordered probe now falls back to the first peer in hash map iteration order when multiple peers have the oldest timestamp. A separate test checked 1,000 tied replacements. The timed run used distinct timestamps, 4,000 inserts, 1,000 refreshes and 1,000 new addresses at capacity. Both limiters retained exactly the expected 4,000 of 5,000 addresses. The resource route returned 200 with body `1`, 200 with `2`, 429 with `Rate limit exceeded.` and 200 with `3`. Rejection skipped Lua execution.
+
+| Time inside the guard, median p50 / p95 in ns | Scan | Ordered |
+|---|---:|---:|
+| Metrics fill | 60 / 150 | 140 / 290.5 |
+| Metrics refresh | 80 / 215 | 260 / 441 |
+| Metrics eviction | 43,294 / 69,808 | 310 / 536 |
+| Resource HTTP fill | 350.5 / 490.5 | 461 / 761.5 |
+| Resource HTTP refresh | 375.5 / 501 | 596 / 901 |
+| Resource HTTP eviction | 8,873 / 14,521 | 696.5 / 987 |
+
+Measurements exclude acquisition and release of the metrics mutex and the resource startup state read guard. Across ten pairs with alternating launch order, the two probes together took median child CPU times of 77.305 and 21.801 ms, wall times of 100.126 and 34.897 ms, and peak RSS of 14,724 and 15,098 KiB. These use Linux `wait4` and monotonic elapsed time around the test executable, excluding Cargo. Other builds ran concurrently. The ordered index helped saturated churn and added time to every ordinary update.
+
+```sh
+cargo test --locked --test native_startup resource_http_limits
+cargo test --release --locked --bin fxserver-rust ordered_eviction_preserves_scan_order
+unset FX_TEST_ORDERED_EVICTION
+cargo test --release --locked --bin fxserver-rust profile_peer_eviction -- --ignored --nocapture --test-threads=1
+FX_TEST_ORDERED_EVICTION=1 cargo test --release --locked --bin fxserver-rust profile_peer_eviction -- --ignored --nocapture --test-threads=1
+```
+
+### Vehicle replay
+
+Set `FX_ONESYNC_DICTIONARY` to the absolute path of the pinned dictionary. Run the synthetic load on loopback with default assets.
+
+```sh
+export LOAD_PLAYERS=256 LOAD_GROUP=16 LOAD_SECONDS=8 LOAD_VEHICLES=1
+cargo test --release --locked --test server_administration active_onesync_load -- --ignored --nocapture
+LOAD_WALK=1 LOAD_WORKERS=4 cargo test --release --locked --test server_administration active_onesync_streaming -- --ignored --nocapture
+cargo test --release --locked --bin fxserver-rust only_removals_newer_than_the_vehicle_update_reach_observers
+```
+
+Both workloads exercised removal before creation, a generation change, ownership transfer and return, and a delayed takeover. Dropping the first removal acknowledgment produced exactly two observed removals. The final generation and sector pairs were 15 / 413 and 14 / 412 with ownership restored. The walking run also verified 40,960 movement acknowledgments, 4,096 Lua replies, 2,048 damage events and 2,304 files. The separate replication test inspected the pending removals directly in both modes. A wrong generation left the retry queued and the correct acknowledgment drained it. [Client coordinates and visible removal](../testing.md#two-clients-and-a-late-join) still need live comparison.
+
+### Portable and resource startup
+
+On Windows run the following from the repository root with packaged builds and trusted copies of the two clothing packs. Repeat in reverse worker order on both slow and fast connections. Collect process CPU, disk and network peaks separately.
+
+```powershell
+foreach ($workers in 2, 3) {
+    $env:FXSERVER_SETUP_WORKERS = "$workers"
+    pwsh -File tools/benchmarks/portable_startup.ps1 -Executable .\current\FXServer.exe -Previous .\previous\FXServer.exe
+}
+Remove-Item Env:FXSERVER_SETUP_WORKERS
+python -B tools/benchmarks/resource_startup.py startup.json .\target\release\fxserver-rust.exe --streams .\pack1 .\pack2 --rounds 3
+```
+
+With two workers the dictionary and Node downloads run sequentially alongside runtime setup. The default three allow both to overlap. Use each attempt's bytes written, starting offset and elapsed time to distinguish retries from completed size. Preserve verification, extraction and dashboard logs. The isolated game readiness measurement runs separately from dashboard HTTP startup.
+
+The resource profile ranks per-resource path checks and registry work separately from manifest reading, fingerprinting and evaluation. Shared directory enumeration is outside these per-resource times. Script initialization adds VM creation, native registration and scripts. Stream preparation includes scanning and pack/index work and is excluded from other asset time. The same stream command works on Linux. It reads peak resident memory from `VmHWM` in `/proc` and omits the Windows-only cycle count. A Linux release run used two synthetic resources, each with a startup script and 513 four-byte `.ydd` files. Three clean and reused rounds kept all 1,026 entries and the pack timestamps on reuse. Editing one file per pack changed the expected content. Deleting one per pack left 1,024 entries and returned 404 for both removed files. Peak RSS at readiness ranged from 18.14 to 18.66 MiB. These tiny files exercise cache behavior. Timings for the real clothing packs on Windows remain open.
+
 ## Windows mixed load on December 16
 
 The [measurements](observations/2026-12-16/windows-load.json) include both five-minute series and executable hashes. All traffic stayed on a Windows 11 Core i7-13700H machine. The synthetic ENet peers exercised the game transport, Lua events and authenticated HTTP downloads. They do not measure GTA rendering, real internet capacity, player admission through Cfx or the txAdmin dashboard.

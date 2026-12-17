@@ -11,6 +11,20 @@
 | [Mumble](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/local-mumble-voice.md) | Both clients negotiated UDP. Synthetic audio decoded over UDP and TLS. Live spatial playback remains unverified. |
 | [Server access](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/server-audit-comparisons.md) | Local gameplay only. Public listing and internet play are pending. |
 
+## Node event bytes and callback lifetime
+
+Local Linux checks used Node 24.22.3. Run `node tests/node_events.cjs` for raw listener order, removal, re-registration and warnings. Run `python -B tests/node_raw_across.py target/debug/fxserver-rust` for the cross-resource case. Two encodings of the same arguments (6 and 11 bytes) now arrive unchanged at both raw listeners. The earlier run shortened the second to six bytes. The decoded listener received 7 and a string containing a NUL in both cases.
+
+Set `NODE_EXECUTABLE` to an absolute Node path and run `cargo test --locked --test server_administration node_raw_events_keep_network_bytes_and_source -- --ignored`. One loopback ENet sender delivered the original 11-byte array to the raw callback before JS decoded the number 7 and binary bytes 0, 255, 65. The sender argument and global source matched the peer. Lua saw two arguments. The unregistered network event stayed private. The [FiveM procedure](../testing.md#single-client-checks) uses the same payload. Stock and live-client results remain open.
+
+For the [export callback probe](../tests/fixtures/node_callback_lifetime), copy both resource directories into the test profile and execute the supplied `server.cfg` with Node enabled. Start from a clean process for each log. Wait for both initial batches, restart `lifetime_js` for the first log and `lifetime_lua` for the second, and wait for the restarted batch before quitting. Repeat on 38781. Compare with the following command.
+
+```sh
+python -B tests/node_callback_lifetime.py rust-js.log rust-lua.log --stock stock-js.log stock-lua.log
+```
+
+The two Rust logs contained 18 observations. Each direction retained the first callback after 511 additional calls and lost it after 512 at startup and after resource restart. Fresh callbacks worked throughout. The previous owner's handle failed after each restart. The comparator checks success and returned values independently of runtime error wording. The eviction rule remains unchanged pending paired logs.
+
 ## Qbox resource startup
 
 The reference was the original Windows FXServer 38781 on loopback. A multiline JSON array in a CFG retained its CRLFs, including string data containing comment markers and semicolons. Invalid single-quoted lists still split into commands. In the Rust replay, both seven-item loot lists from the [Qbox recipe](https://github.com/Qbox-project/txAdminRecipe/tree/0a12aa7) decoded in the consuming resource. The three warnings for networked sounds, networked script entity states and request control filtering also occur with the stock defaults of true, true and 0.
@@ -146,6 +160,22 @@ For a stock comparison, follow the [fixture setup](https://github.com/Pandatean/
 On Windows 38781 with OneSync on, create a ped with `CreatePed` and an automobile with `CreateVehicleServerSetter`. Call `GetMount` and `IsPedOnMount` on each handle, zero and 999999 in a fresh session. The first three return integer zero and boolean false respectively. The invalid handle raises an invalid-entity error for each call. The GTA V replication model has no horse relationship. The Rust queries use the normal entity argument and handle validation before returning the GTA V unmounted values. RedM still needs actual horse state and object resolution.
 
 Run `cargo test --locked exposes_replicated_peds_and_vehicles_through_lua_entity_pools` for named calls, integer hash results and invalid handles. The Rust fixture uses a replicated player in a vehicle. Stock used a server-created pedestrian. These checks cover eight named outcomes across equivalent entity categories. The hash assertions are Rust-only.
+
+## Linux resource and admission probes
+
+The Linux checks on `dev` through `091d80a` used the release binary with local HTTP clients. Run these from the checkout root.
+
+```sh
+python3 -B tests/rpf_if_range_probe.py target/release/fxserver-rust
+python3 -B tests/stream_extensions_probe.py target/release/fxserver-rust
+python3 -B tests/join_interruption_probe.py target/release/fxserver-rust
+```
+
+- All eight archive bodies matched the requested full or partial contents. The built-in archive omitted the ETag on all four responses and returned 200 for a matching If-Range. The custom archive returned 206 for a match and 200 for a stale validator. The four built-in responses differ from the probe's advertised-hash expectation. A paired 38781 comparison remains open.
+- Two runs verified sizes, SHA-1 hashes and bytes for 11 synthetic stream types and received 404 for two hidden files and one unsupported extension. Use `--particle` with an actual YPT sample for the asset comparison.
+- The admission probe checked three combinations of pure mode, enhanced host and ScriptHook. After interrupting the transfer at 4,096 bytes, a second identity was denied the only slot immediately and could join at the next check 122 seconds later. The exact release time and [game client behavior](../testing.md#single-client-checks) remain unmeasured.
+
+The combined workspace passed 652 tests in each of debug and release with 124 ignored per profile. Separate runs passed 25 optional Node tests, 38 Python tests and all 63 local Lua startup cases across six groups. The inventory verified 385 hashes, four aliases and 78 RPC mappings. These counts describe local coverage. No new stock comparisons were made in this run.
 
 ## Local integration checks
 
