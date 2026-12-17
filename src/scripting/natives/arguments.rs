@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use mlua::{Error, Function, Lua, LuaString, Table, Value, ffi};
 
 unsafe extern "C-unwind" {
@@ -65,26 +67,61 @@ pub(super) fn c_string(bytes: &[u8]) -> &[u8] {
 }
 
 pub(super) fn scalar_argument(lua: &Lua, hash: u32) -> mlua::Result<Function> {
-    argument_factory(lua, "Native scalar argument", scalar_factory)?.call(i64::from(hash))
+    scalar_factory(lua)?.call(hash)
+}
+
+struct ScalarFallback(Rc<Function>);
+
+#[derive(Clone)]
+pub(super) struct ScalarArgument {
+    hash: u32,
+    convert: Rc<Function>,
+}
+
+impl ScalarArgument {
+    pub(super) fn new(lua: &Lua, hash: u32) -> mlua::Result<Self> {
+        if let Some(fallback) = lua.app_data_ref::<ScalarFallback>() {
+            return Ok(Self {
+                hash,
+                convert: Rc::clone(&fallback.0),
+            });
+        }
+        let convert = Rc::new(scalar_factory(lua)?.call::<Function>(())?);
+        lua.set_app_data(ScalarFallback(Rc::clone(&convert)));
+        Ok(Self { hash, convert })
+    }
+
+    pub(super) fn word(&self, value: Value) -> mlua::Result<i32> {
+        if matches!(value, Value::Nil) {
+            return Ok(0);
+        }
+        match scalar_slot(&value) {
+            Some(word) => Ok(word),
+            None => self.convert.call((value, self.hash)),
+        }
+    }
+}
+
+fn scalar_slot(value: &Value) -> Option<i32> {
+    match value {
+        Value::Boolean(value) => Some(i32::from(*value)),
+        Value::Integer(value) => Some(*value as i32),
+        Value::Number(value) => Some((*value as f32).to_bits() as i32),
+        Value::String(_) => Some(0x7fed_cafe),
+        _ => None,
+    }
 }
 
 fn scalar_factory(lua: &Lua) -> mlua::Result<Function> {
-    let scalar_slot = lua.create_function(|_, value: Value| {
-        Ok(match value {
-            Value::Boolean(false) => Some(0),
-            Value::Boolean(true) => Some(1),
-            Value::Integer(value) => Some(value as i32),
-            Value::Number(value) => Some((value as f32).to_bits() as i32),
-            Value::String(_) => Some(0x7fed_cafe),
-            _ => None,
-        })
-    })?;
-    crate::scripting::builtin::load!(
-        lua,
-        "Native scalar argument",
-        include_str!("scalar_argument.lua")
-    )?
-    .call((scalar_slot, data_metafield(lua)?))
+    argument_factory(lua, "Native scalar argument", |lua| {
+        let scalar_slot = lua.create_function(|_, value: Value| Ok(scalar_slot(&value)))?;
+        crate::scripting::builtin::load!(
+            lua,
+            "Native scalar argument",
+            include_str!("scalar_argument.lua")
+        )?
+        .call((scalar_slot, data_metafield(lua)?))
+    })
 }
 
 pub(super) fn data_metafield(lua: &Lua) -> mlua::Result<Function> {
@@ -94,4 +131,34 @@ pub(super) fn data_metafield(lua: &Lua) -> mlua::Result<Function> {
             .map(|metatable| metatable.raw_get::<Value>("__data"))
             .transpose()
     })
+}
+
+#[test]
+fn scalar_words_match_bound_lua_arguments_and_share_one_fallback_per_vm() -> mlua::Result<()> {
+    let lua = Lua::new();
+    let health = ScalarArgument::new(&lua, 0x8e32_22b7)?;
+    let kind = ScalarArgument::new(&lua, 0x0b1b_d08d)?;
+    assert!(Rc::ptr_eq(&health.convert, &kind.convert));
+    let other = Lua::new();
+    let other_health = ScalarArgument::new(&other, health.hash)?;
+    assert!(!Rc::ptr_eq(&health.convert, &other_health.convert));
+    let bound = scalar_argument(&lua, health.hash)?;
+    for (value, expected) in [
+        (Value::Nil, 0),
+        (Value::Boolean(false), 0),
+        (Value::Boolean(true), 1),
+        (Value::Integer(0x1_8000_0001), i32::MIN + 1),
+        (Value::Integer(-1), -1),
+        (Value::Number(-0.0), i32::MIN),
+        (Value::Number(1.0), 1.0_f32.to_bits() as i32),
+        (Value::Number(1.25), 1.25_f32.to_bits() as i32),
+        (
+            Value::String(lua.create_string([0xff, 0, b'x'])?),
+            0x7fed_cafe,
+        ),
+    ] {
+        assert_eq!(bound.call::<i32>(value.clone())?, expected);
+        assert_eq!(health.word(value)?, expected);
+    }
+    Ok(())
 }

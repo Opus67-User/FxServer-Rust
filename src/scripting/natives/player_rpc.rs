@@ -4,7 +4,7 @@ use mlua::{Function, Lua, LuaString, Table, Value};
 use tokio::sync::mpsc;
 
 use super::{
-    arguments::scalar_argument,
+    arguments::ScalarArgument,
     players::{Players, player_id, wrap_query},
 };
 use crate::{
@@ -42,7 +42,7 @@ pub(super) fn register(
     let mut raw = Vec::with_capacity(bindings.len());
 
     for (name, hash, length, operation) in bindings {
-        let scalar = scalar_argument(lua, hash)?;
+        let scalar = ScalarArgument::new(lua, hash)?;
         let send = send.cloned();
         let players = Rc::clone(players);
         let lookup =
@@ -50,8 +50,8 @@ pub(super) fn register(
                 if let Some(target) =
                     player_id(&id.as_bytes()).and_then(|id| players.connected_snapshot(id))
                 {
-                    let first = if length > 0 { scalar.call(first)? } else { 0 };
-                    let second = if length > 1 { scalar.call(second)? } else { 0 };
+                    let first = if length > 0 { scalar.word(first)? } else { 0 };
+                    let second = if length > 1 { scalar.word(second)? } else { 0 };
                     let operation = operation(first, second);
                     if let Some(send) = &send {
                         let _ = send.try_send(ServerEvent::PlayerRpc {

@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn scalar_native_arguments_preserve_metamethods_and_error_hashes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let resource = root.path().join("arguments");
+    fs::create_dir(&resource)?;
+    write_manifest(resource.join("fxmanifest.lua"), "server_script 'test.lua'")?;
+    fs::write(
+        resource.join("test.lua"),
+        r#"
+local hits = 0
+local obj = setmetatable({}, {
+    __metatable = false,
+    __data = function()
+        hits = hits + 1
+        assert(GetEntityType(0) == 0)
+        return 0
+    end
+})
+assert(GetEntityHealth(obj) == 0 and hits == 1)
+assert(Citizen.InvokeNative(0x8e3222b7, obj, Citizen.ResultAsInteger()) == 0 and hits == 2)
+assert(SetVehicleColours(obj, obj, obj) == false and hits == 5)
+assert(GetBlipSprite(obj) == 0 and hits == 6)
+obj.__data = false
+assert(GetEntitySpeed(obj) == 0 and hits == 6)
+assert(IsEntityVisible(nil) == false)
+assert(GetEntityVelocity(0) == vector3(0, 0, 0))
+local function check(fn, value, expected)
+    local ok, message = pcall(fn, value)
+    assert(not ok and tostring(message):match("^[^\n]+") == expected, tostring(message))
+end
+check(GetEntityHealth, {}, "native 000000008e3222b7: invalid table argument")
+check(GetEntityType, {}, "native 000000000b1bd08d: invalid table argument")
+check(SetVehicleColours, function() end, "native 0000000057f24253: invalid lua type: function")
+check(GetBlipSprite, setmetatable({}, {__data = {}}), "native 0000000072ff2e73: invalid lua type in __data")
+check(function(value) return GetConvarInt("missing", value) end, {}, "native 00000000935c0ab2: invalid table argument")
+local recursive = setmetatable({}, {__data = function()
+    check(GetEntityType, {}, "native 000000000b1bd08d: invalid table argument")
+    return {}
+end})
+check(GetEntityHealth, recursive, "native 000000008e3222b7: invalid lua type in __data")
+fixture_verified = true
+"#,
+    )?;
+    let catalog = ResourceCatalog::discover(root.path())?;
+    let runtime = start_scripts(&catalog, &["arguments"])?;
+    verify_resource_assertions(&runtime)
+}
+
+#[test]
 fn builtin_helpers_keep_debug_info_and_resource_local_state() -> Result<()> {
     let root = tempfile::tempdir()?;
     let names = ["first", "second"];

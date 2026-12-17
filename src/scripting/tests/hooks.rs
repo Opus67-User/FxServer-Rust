@@ -16,6 +16,14 @@ fn math_library_accepts_numbers_and_preserves_argument_conversion() -> Result<()
             local nan = math.sqrt(-1)
             assert(nan ~= nan)
             local sqrt, floor = math.sqrt, math.floor
+            for _, value in ipairs({0.0, -0.0, -1.25, 1.25, -2.0, -1e-300, -0x1p63,
+                                    -0x1.0000000000001p63, 0x1.fffffffffffffp62, 0x1p63,
+                                    math.huge, -math.huge, nan}) do
+                local fast = floor(value)
+                local regular = floor(value, false)
+                assert(math.type(fast) == math.type(regular))
+                assert(fast == regular or (fast ~= fast and regular ~= regular))
+            end
             local function evaluate(value)
                 return math.floor(math.sqrt(value)) + 1
             end
@@ -166,6 +174,9 @@ fn numeric_loop_batches_preserve_count_hook_locals() -> Result<()> {
         "local original = math\nmath = setmetatable({}, {__index = original})\nlocal sum = 0\nfor i = 1, 600 do\n sum = (sum + math.floor(math.sqrt((i % 17)^2) * 1.5) + (i ~ (i >> 2))) % 4399\nend\nreturn sum",
         "local sum = 0\nfor i = 1, 600 do\n sum = (sum + math.floor(math.sqrt(i) * 1e40)) % 997\nend\nreturn math.type(sum) == 'float' and 1 or 0",
         "local sum = 2147483645\nfor i = 4294967095, 4294967495, 1 do\n sum = (sum + math.floor(math.sqrt((i % 31)^2 + (i % 65537)^2))) % 2147483647\nend\nreturn sum",
+        "local sum = 0\nfor i = -600, -1 do\n sum = (sum + math.floor(math.sqrt((i % 9007199254740997)^2))) % 1699\nend\nreturn sum",
+        "local sum = 0\nfor i = 1, 600 do\n local remainder = i % 31\n sum = (sum + math.floor(math.sqrt(remainder^2)) + remainder) % 1699\nend\nreturn sum",
+        "local sum = 0.25\nfor i = 1, 600 do\n sum = (math.sqrt((sum % 37)^2) + i) % 1699\nend\nreturn math.floor(sum)",
     ] {
         for interval in [1, 4, 5, 7, 8, 9, 15, 16, 17, 19, 20, 23, 61, 1000, 2047] {
             let (batched, batched_frames) = run(source, interval, false, false)?;

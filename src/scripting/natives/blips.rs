@@ -2,7 +2,7 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 use tokio::sync::mpsc;
 
 use super::{
-    arguments::scalar_argument,
+    arguments::ScalarArgument,
     entity_rpc::{MAX_RPC_WORDS, entity_handle, words},
 };
 use crate::server::{BLIP_HANDLE_BASE, BlipOperation, BlipRpc, ScriptWorld, ServerEvent};
@@ -61,7 +61,7 @@ pub(super) fn register(
     ] {
         let world = world.clone();
         let send = send.cloned();
-        let scalar = scalar_argument(lua, hash)?;
+        let scalar = ScalarArgument::new(lua, hash)?;
         let add = lua.create_function(move |_, args: MultiValue| {
             let arguments = words(args, &scalar, creation.arguments())?;
             let (Some(world), Some(send)) = (&world, &send) else {
@@ -90,11 +90,11 @@ pub(super) fn register(
     }
 
     let sprite_world = world.clone();
-    let scalar = scalar_argument(lua, 0x72ff_2e73)?;
+    let scalar = ScalarArgument::new(lua, 0x72ff_2e73)?;
     globals.raw_set(
         "GetBlipSprite",
         lua.create_function(move |_, argument: Value| {
-            let token = token(scalar.call(argument)?);
+            let token = token(scalar.word(argument)?);
             Ok(sprite_world
                 .as_ref()
                 .map_or(0, |world| world.blip_sprite(token)))
@@ -103,7 +103,7 @@ pub(super) fn register(
 
     let sprite_world = world.clone();
     let sprite_send = send.cloned();
-    let scalar = scalar_argument(lua, 0x8dbb_b0b9)?;
+    let scalar = ScalarArgument::new(lua, 0x8dbb_b0b9)?;
     globals.raw_set(
         "SetBlipSprite",
         lua.create_function(move |_, args: MultiValue| {

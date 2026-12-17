@@ -134,9 +134,32 @@ def measure_downloads(binaries):
         return rows
 
 
+LUA_PROBES = {
+    **server_benchmark.PROBES,
+    "entity": server_benchmark.LuaWorkload(
+        "GetEntityHealth(0) + GetEntityType(0) + (IsEntityVisible(0) and 0 or 1) + GetEntitySpeed(0)",
+        iterations=5000,
+    ),
+    "entitytable": server_benchmark.LuaWorkload(
+        "1 + GetEntityHealth(raw) + GetEntityType(raw)",
+        iterations=5000,
+        setup="local raw = {__data=0}\n",
+    ),
+    "entitymeta": server_benchmark.LuaWorkload(
+        "1 + GetEntityHealth(wrapped) + GetEntityType(wrapped)",
+        iterations=5000,
+        setup="local wrapped = setmetatable({}, {__data=function() return 0 end})\n",
+    ),
+    "entityrpc": server_benchmark.LuaWorkload(
+        "(SetVehicleColours(0, 1, 2) and 0 or 1) + (SetVehicleBodyHealth(0, 995.5) and 0 or 1)",
+        iterations=5000,
+    ),
+}
+
+
 def measure_lua(binaries, native_iterations=None, cases=None):
     cases = cases or ("arithmetic", "simulation", "named", "hashed")
-    probes = {name: server_benchmark.PROBES[name] for name in cases}
+    probes = {name: LUA_PROBES[name] for name in cases}
     if native_iterations is not None:
         for name in probes.keys() & {"named", "hashed"}:
             probes[name] = replace(probes[name], iterations=native_iterations)
@@ -185,7 +208,7 @@ def main():
     group.add_argument("--lua-control", action="store_true", help="Repeat short Lua probes in isolated processes")
     group.add_argument("--startup", action="store_true", help="Separate readiness, connection and request times")
     parser.add_argument("--native-iterations", type=int, help="Override the named and hashed Lua batch size")
-    parser.add_argument("--lua-cases", nargs="+", choices=server_benchmark.PROBES,
+    parser.add_argument("--lua-cases", nargs="+", choices=LUA_PROBES,
                         help="Run selected Lua workloads in isolated processes")
     args = parser.parse_args()
     if args.lua_cases and not args.lua_control:

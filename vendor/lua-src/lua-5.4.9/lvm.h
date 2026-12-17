@@ -145,13 +145,15 @@ l_sinline void luaV_numericfloor (TValue *out, const TValue *argument) {
     setivalue(out, ivalue(argument));
   }
   else {
-    lua_Number result = l_mathop(floor)(fltvalue(argument));
+    lua_Number value = fltvalue(argument);
     lua_Integer integer;
-    if (lua_numbertointeger(result, &integer)) {
+    if (lua_numbertointeger(value, &integer)) {
+      if (value < 0 && cast_num(integer) > value)
+        --integer;
       setivalue(out, integer);
     }
     else {
-      setfltvalue(out, result);
+      setfltvalue(out, l_mathop(floor)(value));
     }
   }
 }

@@ -254,7 +254,20 @@ fn request_paranoia_setting(value: &[u8]) -> Option<i32> {
 }
 
 pub(crate) fn console_decimal(value: &[u8]) -> Option<i32> {
-    console_decimal_prefix(value)?.parse().ok()
+    let (value, sign) = decimal_start(value)?;
+    let mut negative = 0_i32;
+    for &byte in &value[sign..] {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            break;
+        }
+        negative = negative.checked_mul(10)?.checked_sub(i32::from(digit))?;
+    }
+    if value[0] == b'-' {
+        Some(negative)
+    } else {
+        negative.checked_neg()
+    }
 }
 
 fn latent_pending_count(value: &[u8]) -> Option<usize> {
@@ -266,19 +279,21 @@ fn auth_threshold(value: &[u8]) -> Option<i32> {
     console_decimal(value).filter(|level| (1..=5).contains(level))
 }
 
-pub(crate) fn console_decimal_prefix(value: &[u8]) -> Option<&str> {
+fn decimal_start(value: &[u8]) -> Option<(&[u8], usize)> {
     let start = value
         .iter()
         .position(|byte| !matches!(byte, b'\x09'..=b'\x0d' | b' '))?;
     let value = &value[start..];
     let sign = usize::from(matches!(value.first(), Some(b'+' | b'-')));
+    value.get(sign)?.is_ascii_digit().then_some((value, sign))
+}
+
+pub(crate) fn console_decimal_prefix(value: &[u8]) -> Option<&str> {
+    let (value, sign) = decimal_start(value)?;
     let digits = value[sign..]
         .iter()
         .take_while(|digit| digit.is_ascii_digit())
         .count();
-    if digits == 0 {
-        return None;
-    }
     std::str::from_utf8(&value[..sign + digits]).ok()
 }
 
@@ -286,6 +301,30 @@ pub(crate) fn console_decimal_prefix(value: &[u8]) -> Option<&str> {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn decimal_values_preserve_signed_limits_and_byte_prefixes() {
+        for (input, expected) in [
+            (b"".as_slice(), None),
+            (b" \x0b\t\r\n\x0c", None),
+            (b"+", None),
+            (b"- 5", None),
+            (b"\x0b\t+00024units", Some(24)),
+            (b"\x0c-17\xff", Some(-17)),
+            (b"00000000000000000000-1", Some(0)),
+            (b"2147483647\0x", Some(i32::MAX)),
+            (b"-2147483648suffix", Some(i32::MIN)),
+            (b"2147483648", None),
+            (b"-2147483649", None),
+            (b"99999999999999999999999", None),
+        ] {
+            assert_eq!(console_decimal(input), expected);
+            assert_eq!(
+                console_decimal_prefix(input).and_then(|s| s.parse().ok()),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn latent_pending_limits_use_the_admission_settings() -> Result<()> {
