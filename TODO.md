@@ -77,7 +77,6 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 ### Restarts and sustained load
 
 - [ ] Run the [split startup profile](docs/benchmarks.md#portable-and-resource-startup) with both real clothing packs on Windows. Rank discovery, manifest loading, script initialization and stream preparation per resource with clean and reused caches. Asset preparation, edit and deletion checks are recorded in the [Windows measurements](docs/windows-roadmap-checks.md).
-- [ ] Investigate the [resource registry slowdown](docs/benchmarks.md#udp-isolation-during-download-bursts) and lower shared-CPU download throughput. Repeat both launch orders and preserve the movement ACK, ordered event and file integrity checks.
 - [ ] Isolate the [Windows CPU variation](docs/benchmarks.md#one-hour-in-one-area), [single-connection HTTP regression](docs/benchmarks.md#december-16-lua-and-http-controls) and [stream batch slowdown](docs/benchmarks.md#clothing-pack-downloads) with independent load and server machines. Repeat the one-hour test on the packaged release with per-socket UDP tracing. The Windows host counter cannot isolate socket drops.
 
 ### Asset downloads and cache correctness

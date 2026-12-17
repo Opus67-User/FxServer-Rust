@@ -33,9 +33,9 @@ def main():
     with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
         servers = {}
         results = {}
-        for binary in binaries:
+        for index, binary in enumerate(binaries):
             name = binary.stem
-            root = Path(directory) / name
+            root = Path(directory) / f"case-{index}"
             names = benchmark.write_fixtures(root, benchmark.PROBES)
             server, _ = benchmark.launch(stack, binary, root, names, "unused-local-marker", False)
             servers[name] = server

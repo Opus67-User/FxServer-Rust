@@ -30,6 +30,8 @@ Run `FX_ONESYNC_DICTIONARY="$PWD/server-data/onesync-dictionary.bin" cargo test 
 
 [Mixed gameplay and download tests](docs/benchmarks.md#stream-downloads-during-gameplay) add authenticated clothing, vehicle and map downloads. With 1,000 simulated players and 32 download workers, movement ACKs rose from 93.36% to 99.68–100% on a shared host. File throughput fell by 5–9% in these runs. With [separate CPU budgets](docs/benchmarks.md#udp-isolation-during-download-bursts), both updated runs delivered all 600,000 movement ACKs, 60,000 Lua replies and 30,000 damage events with zero server socket drops. Each run verified 9,000 synthetic files.
 
+In the [Windows repeat with shared CPUs](docs/benchmarks.md#windows-repeat-with-shared-cpus), the transfer difference changed direction with launch order at both 8 and 32 download workers. All four runs before UDP isolation failed the gameplay checks. All four runs after isolation and both runs of the current embedded game host passed. The [registry controls](docs/benchmarks.md#separating-registry-calls-from-lua-path-matching) show why comparisons need equal path lengths.
+
 To repeat the 30-second burst, use the command above with `active_onesync_streaming` as the filter and set `LOAD_BURST=1 LOAD_WORKERS=32 LOAD_SECONDS=30`. For [simulated player links](docs/benchmarks.md#simulated-network-conditions) with jitter, packet loss and download limits, add `LOAD_WAN=1` and use `LOAD_SECONDS=60`. The updated run with separate CPU budgets recorded 99.90% movement ACKs and zero server socket drops.
 
 ## Large streaming resources
@@ -61,6 +63,18 @@ Stock authenticated its license during startup and closed some keep-alive connec
 The [Linux release experiments](docs/benchmarks.md#linux-release-experiments) include reproduction commands for 256-peer vehicle replay, admission and HTTP throttling. The queue index reduced median enqueue time for 1,024 requests from 6.34 to 1.12 ms. In six pairs after compilation, median time for the full 1,000-peer test was 882 ms with the scan and 905 ms with the index. Ordered HTTP eviction sped up saturated inserts and slowed ordinary updates. Both production paths retain the scan.
 
 ### Packaged Windows startup
+
+On Windows 11 with a Ryzen 5 5500, preparing the private txAdmin 8.1.3 panel's 69 static files took **226.5 → 169 ms** with up to four concurrent gzip operations. Over 12 alternating restart pairs the median time to the first successful panel response fell from **1,109.5 to 1,070.5 ms** and game readiness from 1,266 to 1,219 ms. The panel was faster in 11 pairs. The single fresh panel run was slower at 16.91 → 18.11 s including setup. All 69 responses matched byte for byte with and without gzip.
+
+The startup loader now reads a 950 KiB CFG once when nine relative paths resolve to it, preserving the nine executions. The old loader exhausted its 8 MiB budget on the ninth name. In standalone controls, 500 named and hashed Lua calls took 0.821 → 0.778 ms and 0.944 → 0.889 ms respectively. All 13 checksums matched. Eight keep-alive workers served 7,391 → 7,434 requests/s with p95 latency of 2.007 → 2.050 ms. Fresh TCP throughput at eight workers fell from 4,309 to 4,237 requests/s.
+
+See [Windows measurements and reproduction steps](docs/benchmarks.md#private-panel-cache-on-windows). Use two 38790 packages and the same host for both. The restart driver downloads the runtime and dependencies once for each installation.
+
+```powershell
+python -B tools/benchmarks/portable_install.py restarts.json .\update\FXServer.exe --restart-baseline .\before\FXServer.exe --rounds 12
+```
+
+#### Earlier Windows builds and upgrades
 
 On Windows 11 with a Ryzen 5 5500, the 38790 package with txAdmin 8.1.3 reached the first game `/info.json` response in **12.48 s on a fresh install, 2.42 s on restart and 9.80 s on upgrade** from 38781. The panel responded in 11.92, 2.28 and 9.31 s respectively. These are medians of three local launches per case with a prepared profile and automatic game startup. The 38781 package took 14.08 s fresh and 2.48 s on restart. The 38790 setup phase alone took 0.31 s longer on a fresh install.
 
