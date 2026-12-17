@@ -332,6 +332,9 @@ impl GameHost {
             self.pending_drops.push_back(PlayerDrop::new(
                 self.sessions.clone(),
                 snapshot,
+                self.onesync
+                    .as_ref()
+                    .and_then(|sync| sync.snapshot_player_ped(player.id)),
                 reason.to_owned(),
                 resource,
                 code,

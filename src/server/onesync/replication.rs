@@ -409,6 +409,10 @@ impl Replication {
             .collect()
     }
 
+    pub(super) fn snapshot_player_ped(&self, player: u16) -> Option<Arc<super::ScriptEntity>> {
+        self.script_world.as_ref()?.snapshot_player_ped(player)
+    }
+
     pub(in crate::server::onesync) fn player_ped(&self, player: u16) -> Option<i32> {
         self.script_world.as_ref()?.player_ped(player)
     }

@@ -55,15 +55,22 @@ impl ScriptRuntime {
         }
     }
 
-    pub(crate) fn player_dropped(&self, notice: PlayerDrop) {
+    pub(crate) fn player_dropped(&self, mut notice: PlayerDrop) {
         self.lifecycle.reset_budgets();
         if let Some(source) = notice.source() {
-            self.registry.events.trigger_player_drop(
-                source.into(),
-                notice.reason.as_bytes(),
-                notice.resource,
-                notice.code,
-            );
+            let dispatch = || {
+                self.registry.events.trigger_player_drop(
+                    source.into(),
+                    notice.reason.as_bytes(),
+                    notice.resource,
+                    notice.code,
+                )
+            };
+            if let (Some(world), Some(ped)) = (&self.registry.world, notice.ped.take()) {
+                world.with_departing_player(ped, dispatch);
+            } else {
+                dispatch();
+            }
         }
     }
 
@@ -291,12 +298,18 @@ impl ScriptRuntime {
                     observer,
                     player,
                     entered,
+                    departing,
                 } => {
-                    if let Err(error) = self
-                        .registry
-                        .events
-                        .trigger_scope(observer, player, entered)
-                    {
+                    let dispatch = || {
+                        self.registry
+                            .events
+                            .trigger_scope(observer, player, entered)
+                    };
+                    let result = match departing {
+                        Some(ped) => world.with_departing_player(ped, dispatch),
+                        None => dispatch(),
+                    };
+                    if let Err(error) = result {
                         crate::console::error!("could not dispatch player scope event: {error:#}");
                     }
                 }

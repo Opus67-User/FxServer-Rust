@@ -72,6 +72,15 @@ impl ScriptWorld {
         Some(entity.state == CloneState::Removed || entity.population == 5)
     }
 
+    pub(crate) fn entity_exists(&self, handle: i32) -> bool {
+        let world = self.read();
+        world.live_entity(handle).is_some()
+            || world
+                .departing
+                .as_ref()
+                .is_some_and(|ped| ped.handle == handle)
+    }
+
     pub(crate) fn entity_for_handle(&self, handle: i32) -> Option<Entity> {
         self.read().rpc_entity(handle)
     }
