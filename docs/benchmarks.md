@@ -2,6 +2,162 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## Lua resource memory on Windows
+
+The [measurements](observations/2026-12-17/windows-lua-memory.json) compare `18659eda` and `c67ef736` on Windows 11 Pro 10.0.26300, Ryzen 5 5500, Rust 1.100.1, Python 3.12.14, psutil 7.2.2 and Node 26.15.0. Both are release builds of the game server. The tests use temporary local fixtures without txAdmin, connected players or a production database.
+
+The affected entity, blip and RPC handlers convert primitive arguments in Rust. Each resource VM retains one Lua function for the remaining argument types. Each call supplies its native hash, including when a metamethod calls another native. Lua wrappers that require a bound converter still receive one. The converter stays in its owning VM.
+
+An intermediate build reduced memory but took 5.481 ms for 100,000 iterations of the Lua math workload against 4.546 ms for the baseline with fixed CPU affinity. A run with two copies of each build reproduced the slowdown in shorter batches. The final VM uses a smaller operation record for its existing numeric loop batches. It combines a remainder and a square only when the square consumes and overwrites that same register. It preserves the original count-hook positions. The numeric floor path truncates representable values and corrects negative fractions. The [vendored Lua notes](../vendor/lua-src/README.md) describe the guards.
+
+In the next intermediate build, 50,000 calls to `GetConvarInt` took 14.362 ms, up from 13.818 ms with fixed affinity. The final integer parser reads the digits once, accumulating a nonpositive value with checked arithmetic to represent `i32::MIN` exactly. It shares the whitespace, sign and leading digit checks with the prefix parser. No configuration values are cached.
+
+To isolate the Lua heap, a separate run loaded 16 server-only resources named `probe000` through `probe015`. Each declared one script with the following body. After startup, the driver ran each resource name once as a console command. All 16 readings were 401,285 bytes before and 366,906 bytes after, a saving of **33.6 KiB per VM** (8.6%). This measures Lua allocations after collection. The process measurements below also include other allocations and the executable.
+
+```lua
+local name = GetCurrentResourceName()
+RegisterCommand(name, function()
+    collectgarbage("collect")
+    print("HEAP_" .. name .. "=" .. math.floor(collectgarbage("count") * 1024))
+end, false)
+```
+
+The startup driver discarded one warm-up pair and reversed the launch order after each pair. It verified all 128 resource markers and the resource list returned by `/info.json`. Peak working set covers launch until this request. The additional memory sample follows the response. USS counts resident pages unique to the process. Private bytes measure committed private memory, including pages outside the working set.
+
+The driver ran two series in opposite starting orders, with 12 measured pairs per series. The last row comes from two more series of ten pairs using two resources. Each run required all 100 stop/start cycles to load the child successfully.
+
+| Median | Baseline | Updated | Change | Lower in pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Peak working set, MiB | 78.10 | 73.37 | -6.1% | 24/24 |
+| Working set at readiness, MiB | 78.10 | 73.37 | -6.1% | 24/24 |
+| USS, MiB | 66.81 | 62.00 | -7.2% | 24/24 |
+| Private bytes, MiB | 69.98 | 64.93 | -7.2% | 24/24 |
+| Time to first response, ms | 692.92 | 669.44 | -3.4% | 19/24 |
+| Process cycles to first response, millions | 2,061.48 | 1,995.25 | -3.2% | 19/24 |
+| Native registration, ms | 309.05 | 297.72 | -3.7% | 19/24 |
+| Script loading, ms | 184.31 | 175.49 | -4.8% | 20/24 |
+| 100 resource restarts, ms | 397.55 | 373.89 | -6.0% | 16/20 |
+
+The update saved 4.31–5.11 MiB of USS in individual startup pairs. The readiness improvement was smaller than the variation between individual runs. Two copies of the baseline executable produced 553 and 595 ms medians over four pairs in an earlier control. Some phases preceding native registration took longer on the updated build. Median discovery went from 28.30 to 29.04 ms and manifest loading from 10.54 to 10.98 ms. VM creation took 15.52 and 15.40 ms.
+
+Both restart series had lower medians. Restart CPU cycles fell from 1,416 to 1,315 million per 100 cycles. This restart fixture has two resources, so its peak working set changed much less, from 15.20 to 15.13 MiB.
+
+In a separate mixed workload, 80 Lua resources created temporary strings and five Node workers started. Two workers also parsed large string tables. After two seconds, the driver measured the six processes, then required replies from all five JavaScript commands and one Lua command. Across eight alternating pairs, Rust USS fell from 48.01 to 44.65 MiB and combined USS from 125.46 to 122.19 MiB. Both fell in all eight pairs. Node USS was 77.53 and 77.52 MiB. Total private bytes fell from 163.17 to 159.84 MiB. Median startup to the UDP listener fell from 1,860 to 1,788 ms.
+
+### Native and Lua controls
+
+The six isolated workloads ran in 12 process pairs. Each process contributed nine measured batches of 5,000 iterations per case. The times below are medians of all 108 batches. The pair counts compare per-process medians. Checksums matched across both builds in every batch.
+
+The entity probes pass handle zero. They cover argument conversion, lookup and the unavailable-target path. They do not measure RPC delivery or client replication. The first prototype checked tables twice and increased the time for a combined raw-field and metamethod probe from 5.899 to 6.340 ms. The final implementation avoids that second check and tests the two cases separately.
+
+| Probe | Baseline ms | Updated ms | Time change | Faster pairs | Checksum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Health, type, visibility and speed | 5.365 | 1.538 | -71.3% | 12/12 | 5000 |
+| Two queries with a raw `__data` field | 4.827 | 3.730 | -22.7% | 12/12 | 5000 |
+| Two queries with a `__data` method | 10.200 | 8.809 | -13.6% | 11/12 | 5000 |
+| Vehicle colours and body health | 6.653 | 2.135 | -67.9% | 12/12 | 10000 |
+| Standard named calls | 9.401 | 9.443 | +0.4% | 7/12 | 909119189 |
+| Standard hash calls | 11.010 | 10.827 | -1.7% | 8/12 | 909124189 |
+
+The standard pair benchmark ran twice in opposite launch orders. The paired column pools 18 batches per build. The follow-up repeated selected cases across 12 separate process pairs, giving 108 batches per build. Named and hashed probes here use 500 iterations. All 13 standard checksums agreed. Elapsed times come from the driver receiving the begin and end markers, so short batches include scheduling and pipe delivery.
+
+| Workload | Paired ms | Follow-up ms | Checksum |
+| --- | ---: | ---: | ---: |
+| arithmetic | 0.1409 → 0.1520 (+7.9%) | 0.1472 → 0.1490 (+1.3%) | 1097952912 |
+| hash | 3.0887 → 3.1326 (+1.4%) | — | 249328651 |
+| convar | 10.0245 → 8.2827 (-17.4%) | 8.1399 → 7.7381 (-4.9%) | 600000 |
+| state | 3.0844 → 2.8203 (-8.6%) | — | 25000 |
+| simulation | 1.7108 → 1.2765 (-25.4%) | 1.2805 → 1.2980 (+1.4%) | 1420646235 |
+| named | 1.1632 → 0.9580 (-17.6%) | 0.9361 → 0.9163 (-2.1%) | 735157013 |
+| hashed | 1.1664 → 1.2630 (+8.3%) | 1.0520 → 1.0468 (-0.5%) | 735157513 |
+| registry | 28.3886 → 26.1902 (-7.7%) | — | 155000 |
+| kvp | 5.3407 → 5.0861 (-4.8%) | — | 165000 |
+| kvpmutation | 18.0583 → 17.6308 (-2.4%) | — | 2001000 |
+| kvpscan | 4.4907 → 4.0305 (-10.2%) | 3.7188 → 3.6359 (-2.2%) | 1493693568 |
+| files | 436.1119 → 442.9684 (+1.6%) | — | 22000 |
+| password | 325.0340 → 327.4271 (+0.7%) | — | 3 |
+
+The 500-iteration hash probe rose 8.3% in the standard suite and fell 0.5% in the repeat. Arithmetic remained 1.3% slower in that repeat. The file and password medians also rose slightly in the standard suite. A separate TCP control collects another set of 13 Lua checksums at startup. They all matched. Those startup samples are kept separately in the observations.
+
+Two longer series used the same three logical CPUs in opposite starting orders. Each probe below contributed 216 batches per build. The larger math slowdown of the intermediate build did not persist. Named calls were 0.22% slower, with each build faster in 12 of 24 process pairs.
+
+| Probe | Iterations | Baseline ms | Updated ms | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Simulation | 100,000 | 4.563 | 4.558 | 11/24 |
+| GetConvarInt | 50,000 | 13.784 | 13.384 | 20/24 |
+| Named | 5,000 | 7.594 | 7.611 | 12/24 |
+| Hashed | 5,000 | 8.814 | 8.753 | 13/24 |
+| KVP scan | 900 | 9.473 | 9.371 | 16/24 |
+
+### Loopback HTTP controls
+
+Each standard case combines 14 trials per build from both launch orders. Latency is the median of the individual trial p95 values.
+
+| Connection mode and workers | Requests/s | p95 ms |
+| --- | ---: | ---: |
+| keep_alive/1 | 4,707 → 4,721 | 0.256 → 0.267 |
+| keep_alive/8 | 6,103 → 6,189 | 2.446 → 2.396 |
+| keep_alive/32 | 5,600 → 5,546 | 11.573 → 11.538 |
+| new_tcp/1 | 243 → 223 | 15.613 → 15.693 |
+| new_tcp/8 | 3,283 → 3,563 | 3.255 → 3.135 |
+| new_tcp/32 | 3,470 → 3,433 | 14.614 → 14.529 |
+
+Keeping already established connections open across 32 measured trials per build gave 4,620 → 4,564 requests/s with one worker, 5,657 → 5,660 with eight and 5,324 → 5,314 with 32. The corresponding p95 latencies were 0.248 → 0.251, 2.712 → 2.691 and 11.433 → 11.404 ms. At eight workers the fresh TCP control with 200 requests per worker measured 3,486 → 3,505 requests/s and p95 of 3.223 → 3.273 ms.
+
+Opening a new connection for every request with one worker was slower in both standard launch orders. A separate 16-trial check on empty servers also saw a drop, from 204 to 174 requests/s. Median trial p95 for connection setup alone was 14.898 → 14.906 ms and total p95 was 15.668 → 15.725 ms. The p95 after connecting moved in opposite directions between the two runs, 0.853 → 0.916 and 0.888 → 0.862 ms.
+
+The single-worker drop did not repeat in a four-process control. Two byte-identical copies of the baseline measured 163.5 and 168.5 requests/s, and two of the update measured 180 and 161. Pooled medians were 165.5 → 169 requests/s with total p95 of 15.853 → 15.740 ms. Post-connect p95 was 0.933 → 0.943 ms. The RAM reduction is consistent across the tested fixtures. The HTTP measurements do not establish a general speedup or rule out a slowdown for short-lived connections.
+
+### Behavior checks
+
+All 676 enabled Rust tests passed in both debug and release, with 136 ignored in each profile. The 48 Python tests, native inventory, format check and Clippy also passed. The count-hook tests compare results, lines and local variables with ordinary dispatch at 15 hook intervals. Additional cases include a large positive modulus with negative input, a live remainder in a separate register and fractional input. The floor tests compare the numeric shortcut with a two-argument call that uses the ordinary Lua math library. They cover signed zero, negative fractions, the integer limits, infinity and NaN. A separate local check compared the result type and value of 20,000 double bit patterns from a deterministic generator, treating two NaNs as equal.
+
+The release builds matched all 63 records and all six completion groups in `tests/native-parity.toml`. This was a comparison between Rust builds. A comparison against the baseline integer parser also matched 265,793 inputs for both the numeric result and the recognized prefix. It covered the empty input, all one- and two-byte inputs and 200,000 generated byte strings with signs, whitespace, overflow and binary suffixes. Additional startup tests cover VM isolation, recursive metamethods, native error hashes, signed integer truncation, float bits and binary strings.
+
+### Reproduce the memory comparison
+
+Build each revision with `cargo build --release --locked --bin fxserver-rust` and save the two executables as `before.exe` and `update.exe`. Run the updated drivers from the repository root with Node on PATH and psutil installed. Keep assertions enabled. Both processes must use the same OneSync dictionary if one is configured.
+
+```powershell
+python -B tools/benchmarks/resource_startup.py memory.json before.exe update.exe --cases lua128 --rounds 12 --process-memory
+python -B tools/benchmarks/runtime_paths.py restart.json before.exe update.exe --cases restart --rounds 10
+python -B tools/benchmarks/http_stability.py calls.json before.exe update.exe --lua-control --lua-cases entity entitytable entitymeta entityrpc named hashed --native-iterations 5000
+python -B tools/benchmarks/rust_pair_benchmark.py forward.json before.exe update.exe
+python -B tools/benchmarks/rust_pair_benchmark.py reverse.json update.exe before.exe
+python -B tools/benchmarks/node_memory.py before.exe update.exe --rounds 8
+python -B tools/benchmarks/http_stability.py established.json before.exe update.exe --established
+python -B tools/benchmarks/runtime_paths.py restart-reverse.json update.exe before.exe --cases restart --rounds 10
+python -B tools/benchmarks/resource_startup.py memory-reverse.json update.exe before.exe --cases lua128 --rounds 12 --process-memory
+python -B tools/benchmarks/rust_pair_benchmark.py tcp.json update.exe before.exe --tcp-control
+python -B tools/benchmarks/http_stability.py stable-reverse.json update.exe before.exe --established
+python -B tools/benchmarks/http_stability.py extra-lua.json update.exe before.exe --lua-control --lua-cases arithmetic convar simulation named hashed kvpscan
+python -B tools/benchmarks/http_stability.py fresh.json before.exe update.exe
+python -B tools/benchmarks/http_stability.py fresh-reverse.json update.exe before.exe
+```
+
+For the identical-build controls, copy `before.exe` to `mirror.exe`. Run the paired startup command with four rounds and the restart command with three rounds. Run the standard pair benchmark once with those same two files. For the four-process control, also copy `update.exe` to `latest.exe`. Run `python -B tools/benchmarks/http_stability.py tcp-copies.json before.exe update.exe latest.exe mirror.exe`.
+
+The longer Lua control used a separate Python process with affinity restricted to logical CPUs 6, 8 and 10. Run this from the repository root on Windows with those logical CPUs available. The two passes reverse the starting order. The combined result contains 216 batches per build and probe.
+
+```python
+import json
+import sys
+from dataclasses import replace
+from pathlib import Path
+import psutil
+
+sys.path.insert(0, "tools/benchmarks")
+import http_stability as controls
+
+psutil.Process().cpu_affinity([6, 8, 10])
+for key, n in {"simulation": 100000, "convar": 50000, "kvpscan": 900}.items():
+    controls.LUA_PROBES[key] = replace(controls.LUA_PROBES[key], iterations=n)
+binaries = [Path(name).resolve() for name in ("before.exe", "update.exe")]
+for index, order in enumerate((binaries, binaries[::-1])):
+    result = controls.measure_lua(order, 5000, ["simulation", "convar", "named", "hashed", "kvpscan"])
+    Path(f"fixed-{index}.json").write_text(json.dumps(result))
+```
+
 ## Private panel cache on Windows
 
 The [observations](observations/2026-12-17/windows-txadmin-cache.json) compare two Windows 38790 packages on the same Ryzen 5 5500 host described [below](#windows-portable-startup-on-december-17). The baseline was built from `19996c23`, which has the same server sources as `064f00a3`. The updated package comes from `04d16762`. It includes the [CFG change](#startup-configuration-aliases) from `a8709a76` and parallelizes static compression during private dashboard startup. The profile uses no CFG aliases. Both versions already skip the startup public IP lookup.
