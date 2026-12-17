@@ -251,12 +251,16 @@ impl ResourceCatalog {
                     }
                 }
 
+                let discovery_timer = Stage::Discovery.start(&name);
                 if self.resources.remove(&name).is_some() {
                     self.registry_order.remove(&name);
                     self.discovery_names.retain(|entry| entry != &name);
                 }
                 self.registry_order.insert(name.clone());
                 let Some(manifest) = find_manifest(&path)? else {
+                    if let Some(timer) = discovery_timer {
+                        timer.cancel();
+                    }
                     self.registry_order.remove(&name);
                     continue;
                 };
@@ -289,6 +293,7 @@ impl ResourceCatalog {
                             });
                         }
                         self.discovery_names.push(name.clone());
+                        drop(discovery_timer);
                         self.resources.insert(name, resource);
                     }
                     Err(error) => {
@@ -323,7 +328,6 @@ impl ResourceCatalog {
         name: &str,
         discovery: Lookup<'_>,
     ) -> Result<Rc<ResourceDefinition>> {
-        let _timer = Stage::Manifest.start(name);
         let root = path
             .canonicalize()
             .with_context(|| format!("could not resolve resource directory {}", path.display()))?;
@@ -347,6 +351,7 @@ impl ResourceCatalog {
             scan_path.trim_end_matches('/'),
             relative.to_string_lossy().replace('\\', "/")
         );
+        let _timer = Stage::Manifest.start(name);
         let source = manifest::source(&manifest)?;
         let fingerprint = startup::fingerprint(&manifest, &source);
         if fingerprint.is_some()

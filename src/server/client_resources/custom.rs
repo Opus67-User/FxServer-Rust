@@ -214,6 +214,7 @@ fn build(
 ) -> Result<(Resource, Streams)> {
     let root = &definition.root;
     let mut remaining = budget;
+    let stream_timer = crate::startup_profile::Stage::Streams.start(name);
     let mut candidates = Vec::new();
     let mut snapshot_paths = Vec::new();
     find_streams(
@@ -307,6 +308,7 @@ fn build(
         (Some(configuration), assets)
     };
     streams.pending_paths.clear();
+    drop(stream_timer);
     let archive_budget = remaining;
 
     let manifest = if definition.metadata.entries(b"is_cfxv2").is_empty() {
@@ -362,6 +364,7 @@ fn build(
     let archive = read_archive(root, files)?;
     let archive_hash = sha1_hex(&archive);
     if let Some(((location, snapshot), assets)) = index.zip(snapshot).zip(index_update) {
+        let _timer = crate::startup_profile::Stage::Streams.start(name);
         location.save(snapshot, assets).ok();
     }
 

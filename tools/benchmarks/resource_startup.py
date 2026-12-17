@@ -151,7 +151,13 @@ def profile_streams(binary, root, labels, output, rounds):
                         match = re.search(rb'Startup profile resource="(probe\d+)"', line)
                         if match:
                             label = labels[match[1].decode()]
-                            timings[label] = {k.decode(): float(v) for k, v in re.findall(rb"(\w+_ms)=([\d.]+)", line)}
+                            times = {k.decode(): float(v) for k, v in re.findall(rb"(\w+_ms)=([\d.]+)", line)}
+                            if not {"discovery_ms", "streams_ms"} <= times.keys():
+                                raise ValueError("Binary lacks separate discovery and stream timings")
+                            times["script_init_ms"] = round(
+                                times["vm_ms"] + times["natives_ms"] + times["scripts_ms"], 3
+                            )
+                            timings[label] = times
                     assert not any(b"could not load script" in line or b"Couldn't start" in line for line in lines)
                     assert set(timings) == set(labels.values()), timings
                     snapshot = stream_snapshot(conn, files, removed)
@@ -169,12 +175,14 @@ def profile_streams(binary, root, labels, output, rounds):
                 rows.append(row)
                 output.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
                 print(row, flush=True)
-    print("manifest_ms includes resource loading during discovery. assets_ms includes archive preparation.")
+    print("discovery_ms covers per-resource lookup and path checks. assets_ms excludes stream preparation.")
     for phase in ("clean", "reused"):
-        for stage in ("manifest_ms", "vm_ms", "natives_ms", "scripts_ms", "assets_ms"):
+        for stage in ("discovery_ms", "manifest_ms", "script_init_ms", "streams_ms",
+                      "vm_ms", "natives_ms", "scripts_ms", "assets_ms"):
             times = {label: median(row["resources"][label][stage] for row in rows if row["phase"] == phase)
                      for label in labels.values()}
-            print(phase, stage, sorted(times.items(), key=lambda item: -item[1]))
+            ranked = sorted(times.items(), key=lambda item: -item[1])
+            print(phase, stage, [(label, round(value, 4)) for label, value in ranked])
 
 
 def stream_cases(binary, directories, output, rounds):
