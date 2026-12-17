@@ -4,6 +4,40 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 Use the [FiveM client checklist](testing.md) for live tests, fixture commands and the evidence to collect on both servers.
 
+## Follow-up from 15 compatibility reviews
+
+See the [source references and Rust observations](docs/fxserver-38781-audit.md#follow-up-reviews). These are open comparisons against Windows build 38781. Run matching profiles before changing behavior. The [event probe](tests/fixtures/audit_38781_events) covers several cases without a game client.
+
+### Players and OneSync
+
+- [ ] Verify [disconnect position](testing.md#single-client-checks) on foot and in a vehicle. Compare ordinary quit, timeout, script kick and server shutdown. Record the last synchronized coordinates, ped validity and event order. Check `playerLeftScope` separately using `data.player`.
+- [ ] Compare `GetPlayerPing` and `GetPlayerLastMsg` in `playerConnecting` by name and hash. Rust treats valid temporary IDs like missing players. Repeat after join and after disconnect.
+- [ ] Transfer a client-scripted mission ped and a vehicle from A to B with default orphan mode. Leave A connected outside scope and disconnect B with no other candidate. Check if stock returns each entity to A where Rust removes it.
+- [ ] Compare a takeover before B receives the first create frame with one after B acknowledges it. Rust requires visibility. Retain ownership validation pending the paired result.
+- [ ] After a recipient sees replicated A, set the same bag key locally to B, then replicate B. Check whether the existing recipient gets B. Also record a new recipient's value before the last write.
+- [ ] Verify `onPedHealthChanged` and `onPedDeath` on player and NPC peds. Rust currently updates health without emitting these callbacks. Capture argument order, armour-only updates, lethal damage and unchanged repeats.
+- [ ] Keep two vehicles ownerless and queue 256 paced RPCs for one followed by a distinct RPC for the other. Compare delivery on first ownership. Rust shares a 256-entry queue across entities.
+- [ ] Check the 8,193rd blip after paced creation and removal cycles. Rust exhausts a lifetime counter even when old blips have been removed. Compare stock handles, client visibility and replay.
+
+### Scripts and console
+
+- [ ] Compare `ClearTimeout(id + 0x100000000)` then `ClearTimeout(id)` in one callback. The reference narrows the bookmark to a 32-bit integer.
+- [ ] Verify local and network filtering for Lua `__cfx_internal:commandFallback`. The reference excludes this internal event from network registration. Keep it private during testing.
+- [ ] Compare manifest availability of `coroutine` and `json.decode`. Check legitimate calls and retain execution budgets and file restrictions.
+- [ ] Check strict JS listeners' `this` value and `globalThis.source` after dispatch, including nested events and asynchronous reads.
+- [ ] Compare Lua `Entity` and `Player` proxy inputs, numeric string IDs, assignment errors and MessagePack tags 41 and 42. Check object identity after round trips.
+- [ ] Compare console `toggle` with one and three arguments and buffered `vstr`, `+vstr` and `-vstr`. These commands are absent in Rust. Verify order and caller permissions.
+- [ ] Verify whether the stock raw KVP setters are callable through their hashes. Check explicit byte lengths and readback in a disposable store.
+- [ ] Compare `FindKvp` with an iterator passed from a short resource name to a longer one. Check the returned key, error path and whether the cursor advances.
+- [ ] Compare two classic C# handlers on one event when the first awaits a delay. Check execution order and exception handling.
+- [ ] Verify cross-resource classic C# exports with a provider and a consumer. The restricted host currently rejects the resource indexer for another resource.
+
+### HTTP and voice
+
+- [ ] Compare `/info.json` bursts from a non-proxy address with a proxy control. Record 200, 429 and cooldown disconnects. Check the separate `http_info` limiter.
+- [ ] Call `writeHead(202)` and delay the body by one second. Compare first header arrival for HTTP/1.0 and HTTP/1.1 on both servers.
+- [ ] Verify Mumble `ServerSync.max_bandwidth` and audio accounting. Compare 72,000 and 144,000 bit/s, transport overhead, refill after idle and the effect of packets rejected over budget.
+
 ## FXServer 38781 comparison priorities
 
 The [30-area audit](docs/fxserver-38781-audit.md#comparison-by-area) links the pinned source and Rust implementation for each numbered case. Confirm source differences with matching fixtures before changing behavior. Record counts and remaining differences in the compatibility notes.
@@ -29,7 +63,7 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 - [ ] 13, 17, 18 — Compare player snapshots and throttling, real DNS-SD timing and simultaneous endpoint capacity. Keep local-only profiles private.
 - [ ] 19, 20 — Compare latent delivery on a connected client and ACK headers for repeated and absent frame indices on stock. Record any difference at the bounded queue limit.
-- [ ] 21–23 — Compare retained client entities with server spawns, scope transitions at 424 and 450 m and late-join state after a local overwrite. Verify both client views before changing ownership or replication rules.
+- [ ] 21–23 — Compare retained client entities with server spawns, scope transitions at 424 and 450 m and the local overwrite case in the follow-up reviews. Verify both client views before changing ownership or replication rules.
 - [ ] 25, 26 — Compare Mumble permission replies over TLS and actual admin roles. Check signed txAdmin deferrals and large WebPipe replies in game with reassembly on and off.
 - [ ] 27 — Check whether the documented Escrow bridge can distinguish entitlement denial from invalid package data. Preserve rejection and avoid guessing the failure reason.
 - [ ] 28 — Exchange profiler MessagePack files with stock in both directions. Check memory counters, event kinds and thread metadata.
