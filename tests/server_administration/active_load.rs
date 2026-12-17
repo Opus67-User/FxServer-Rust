@@ -204,7 +204,7 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
         }
         if kind == rage_hash("msgPackedAcks") {
             if bot.vehicle_owner
-                && (10..=17).contains(&(u64::from_le_bytes(b[4..12].try_into()?) >> 8))
+                && (10..=22).contains(&(u64::from_le_bytes(b[4..12].try_into()?) >> 8))
             {
                 continue;
             }
@@ -255,7 +255,7 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
                 match read(3) {
                     v @ (1 | 2) => {
                         let object_id = read(16);
-                        read(16);
+                        let owner = read(16);
                         if v == 1 {
                             read(36);
                         }
@@ -269,7 +269,7 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
                         let size = read(12);
                         let mut remaining = 8 * size as usize;
                         if let Some(replay) = &mut bot.replay {
-                            replay.observe(object_id, uniqifier, v == 1, &mut |width| {
+                            replay.observe(object_id, owner, uniqifier, v == 1, &mut |width| {
                                 remaining -= width;
                                 read(width)
                             })?;
@@ -631,6 +631,9 @@ fn drive(stream_assets: bool) -> Result<()> {
     if std::env::var_os("LOAD_VEHICLES").is_some() {
         ensure!(!numbered, "vehicle frames require unnumbered movement");
         bots[0].vehicle_owner = true;
+        if g >= 4 && n >= 4 {
+            bots[2].vehicle_owner = true;
+        }
         bots[1].replay = Some(Replay::new(bots[0].object_id + 1));
     }
     let mut sample = 0;
@@ -677,8 +680,14 @@ fn drive(stream_assets: bool) -> Result<()> {
         }
         cycles += 1;
         let (owner, observers) = bots.split_at_mut(1);
-        if let Some(replay) = &mut observers[0].replay {
-            replay.advance(&mut owner[0].p)?;
+        if let Some((observer, others)) = observers.split_first_mut()
+            && let Some(replay) = &mut observer.replay
+        {
+            let recipient = others
+                .first_mut()
+                .filter(|bot| bot.vehicle_owner)
+                .map(|bot| &mut bot.p);
+            replay.advance(&mut owner[0].p, recipient)?;
         }
         for (i, bot) in bots.iter_mut().enumerate() {
             service(bot, &mut stats, start).with_context(|| {
@@ -803,7 +812,7 @@ fn drive(stream_assets: bool) -> Result<()> {
             .unwrap_or("missing")
     );
     if let Some(replay) = &bots[1].replay {
-        replay.verify()?;
+        replay.verify(bots[0].p.id)?;
     }
     ensure!(count["clients"] == n);
     ensure!(

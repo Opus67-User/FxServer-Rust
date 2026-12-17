@@ -136,7 +136,28 @@ fn only_removals_newer_than_the_vehicle_update_reach_observers() {
         assert!(sync.replication.entities.contains_key(&2));
         sync.route(1, &clone_wire(&[ClientClone::Frame(13), remove(2, 14)]))
             .unwrap();
-        assert!(received(&mut sync, 2).contains(&WireRecord::Remove(2, 14)));
+        let removal = WireRecord::Remove(2, 14);
+        assert!(received(&mut sync, 2).contains(&removal));
+        let retry = 2 + if arq { 1 } else { REMOVAL_RETRY_FRAMES };
+        for frame in 3..retry {
+            assert!(!received(&mut sync, frame).contains(&removal));
+        }
+        assert!(received(&mut sync, retry).contains(&removal));
+        assert_eq!(
+            sync.replication.players[&2].pending_removals[&(2, 14)].last_sent,
+            Some(retry)
+        );
+        for generation in [15, 14] {
+            let mut bits = BitOutput::default();
+            bits.write(3, 3);
+            bits.write(13, 2);
+            bits.write(16, generation);
+            sync.route(2, &client_wire("netacks", bits));
+            assert_eq!(
+                sync.replication.players[&2].pending_removals.is_empty(),
+                generation == 14
+            );
+        }
     }
 }
 
