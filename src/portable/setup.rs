@@ -55,7 +55,7 @@ impl<'a> Progress<'a> {
             .map(|n| format!("  {:.0}%", 100.0 * done as f64 / n as f64))
             .unwrap_or_default();
         format!(
-            "[>>] {}  {done} bytes{percent}  {rate:.2} MiB/s  {elapsed:.2}s",
+            "[>>] {}  {done} bytes{percent}  {rate:.2} MiB/s  {elapsed:.4}s",
             self.label
         )
     }
@@ -108,7 +108,7 @@ fn phase<T>(name: &str, action: impl FnOnce() -> Result<T>) -> Result<T> {
     let result = action();
     let state = if result.is_ok() { "OK" } else { "FAIL" };
     setup_status(&format!(
-        "[{state}] {name}  {:.2}s",
+        "[{state}] {name}  {:.4}s",
         start.elapsed().as_secs_f64()
     ));
     result
@@ -262,6 +262,13 @@ fn transfer(url: &str, path: &Path, name: &str) -> Result<()> {
             })?;
             t.perform()
         };
+        setup_status(&format!(
+            "[>>] {name} attempt={} written_bytes={} offset={} elapsed_ms={}",
+            attempt + 1,
+            progress.bytes,
+            progress.offset,
+            progress.started.elapsed().as_millis()
+        ));
         if let Some(e) = error {
             return Err(e.into());
         }
@@ -490,16 +497,19 @@ fn dictionary(root: &Path) -> Result<()> {
         "https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/shared/state/dict_five_20210329.h",
         &file,
     )?;
-    let header = fs::read_to_string(file)?;
-    let bytes = header
-        .split("0x")
-        .skip(1)
-        .filter_map(|s| u8::from_str_radix(s.get(..2)?, 16).ok())
-        .collect::<Vec<_>>();
-    ensure!(
-        bytes.len() == 65536 && hex(&Sha256::digest(&bytes)) == DICTIONARY,
-        "Downloaded OneSync dictionary failed validation"
-    );
+    let bytes = phase("Verify downloaded OneSync dictionary", || {
+        let header = fs::read_to_string(file)?;
+        let bytes = header
+            .split("0x")
+            .skip(1)
+            .filter_map(|s| u8::from_str_radix(s.get(..2)?, 16).ok())
+            .collect::<Vec<_>>();
+        ensure!(
+            bytes.len() == 65536 && hex(&Sha256::digest(&bytes)) == DICTIONARY,
+            "Downloaded OneSync dictionary failed validation"
+        );
+        Ok(bytes)
+    })?;
     install(&target, &bytes)
 }
 
@@ -1078,11 +1088,15 @@ fn parallel_setup(
         let background = handle
             .join()
             .unwrap_or_else(|_| Err(anyhow::anyhow!("{name} installer stopped")));
-        match (background, foreground) {
-            (Err(first), Err(second)) => anyhow::bail!("{first:#}\n{second:#}"),
-            (first, second) => first.and(second),
-        }
+        combine_results(background, foreground)
     })
+}
+
+fn combine_results(background: Result<()>, foreground: Result<()>) -> Result<()> {
+    match (background, foreground) {
+        (Err(first), Err(second)) => anyhow::bail!("{first:#}\n{second:#}"),
+        (first, second) => first.and(second),
+    }
 }
 
 pub(crate) fn network_setup(root: &Path, port: u16, reset: bool) -> Result<NetworkMode> {
@@ -1153,8 +1167,19 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
     let started = Instant::now();
     setup_status("FXSERVER-RUST  |  txAdmin setup");
     let runtime = root.join("txRuntime");
+    let paired = match env::var("FXSERVER_SETUP_WORKERS") {
+        Ok(value) if value == "2" => true,
+        Ok(value) if value == "3" => false,
+        Err(env::VarError::NotPresent) => false,
+        _ => anyhow::bail!("FXSERVER_SETUP_WORKERS must be 2 or 3"),
+    };
+    setup_status(if paired {
+        "[..] Dashboard worker limit 2"
+    } else {
+        "[..] Dashboard worker limit 3"
+    });
     dashboard_base(root, &runtime, HOST_HASH, unpack_runtime, || {
-        runtime_dependencies(root)
+        runtime_dependencies(root, paired)
     })?;
     phase("Dashboard resources", || dashboard_resources(&runtime))?;
     phase("Game host", || {
@@ -1177,25 +1202,28 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
     Ok(())
 }
 
-fn runtime_dependencies(root: &Path) -> Result<()> {
-    install_dependencies(|| dictionary(root), || node_runtime(root))
+fn runtime_dependencies(root: &Path, paired: bool) -> Result<()> {
+    install_dependencies(paired, || dictionary(root), || node_runtime(root))
 }
 
 fn install_dependencies(
+    paired: bool,
     dictionary: impl FnOnce() -> Result<()> + Send,
     node: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    parallel_setup(
-        "Dictionary",
-        || phase("OneSync dictionary", dictionary),
-        || phase("Node.js runtime", node),
-    )
+    let dictionary = || phase("OneSync dictionary", dictionary);
+    let node = || phase("Node.js runtime", node);
+    if paired {
+        combine_results(dictionary(), node())
+    } else {
+        parallel_setup("Dictionary", dictionary, node)
+    }
 }
 
 pub(crate) fn base(root: &Path) -> Result<()> {
     let started = Instant::now();
     setup_status("FXSERVER-RUST  |  Standalone setup");
-    runtime_dependencies(root)?;
+    runtime_dependencies(root, false)?;
     phase("Base resources", || resources(root))?;
     setup_status(&format!(
         "[OK] Setup complete in {:.2}s",
@@ -1207,6 +1235,24 @@ pub(crate) fn base(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_dependencies_share_the_calling_thread_and_report_both_failures() {
+        let caller = std::thread::current().id();
+        let error = install_dependencies(
+            true,
+            || {
+                assert_eq!(std::thread::current().id(), caller);
+                anyhow::bail!("dictionary failure")
+            },
+            || {
+                assert_eq!(std::thread::current().id(), caller);
+                anyhow::bail!("node failure")
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "dictionary failure\nnode failure");
+    }
 
     #[test]
     fn dashboard_setup_checks_existing_runtime_before_repairing_node() -> Result<()> {
@@ -1288,6 +1334,7 @@ mod tests {
                 },
                 || {
                     install_dependencies(
+                        false,
                         || {
                             if dict {
                                 fail("OneSync dictionary")
