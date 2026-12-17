@@ -2,6 +2,94 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## Windows portable startup on December 17
+
+The [Windows measurements](observations/2026-12-17/windows-portable.json) compare packaged Rust launchers built from `51e6690d` (Windows 38781, txAdmin 8.1.2) and `19996c23` (38790, 8.1.3). The machine ran Windows 11 Pro 10.0.26300 on a Ryzen 5 5500 with 12 logical processors. Both packages used Rust 1.100.1 in release mode. The unlicensed local profile used OneSync, eight slots and a disposable administrator. No browser, signed client, database, Escrow or live server data participated.
+
+### Direct installations
+
+The [Windows driver](../tools/benchmarks/portable_install.py) ran three rounds with three setup workers. Each round installed the current package in a fresh directory and restarted it. In another directory it installed the previous package, restarted it and upgraded by replacing the launcher. Round two reversed the order of these sequences. All 15 launches returned HTTP 200 on both endpoints. All three upgrades kept the original dashboard host under `txRuntime.38781` and installed a different host. The game CFG hash and a marker in `txData` survived every run.
+
+| Median, ms | Setup | Panel / | Game /info.json | Game transport |
+| --- | ---: | ---: | ---: | ---: |
+| 38781 fresh | 5,620 | 13,391 | 14,078 | 519 |
+| 38781 restart | 170 | 2,281 | 2,484 | 51 |
+| 38790 fresh | 5,930 | 11,922 | 12,484 | 458 |
+| 38790 restart | 180 | 2,281 | 2,422 | 62 |
+| 38781 → 38790 upgrade | 4,520 | 9,313 | 9,797 | 391 |
+
+The panel and game columns both start at process launch. Two independent requests poll the private panel and game ports about every 15 ms until each complete HTTP 200 response arrives. Python's monotonic clock reported 15.625 ms resolution. The driver checks the panel HTML and the game's `hardcap`, `monitor` and `rust_spawn` list. All reported txAdmin versions matched their packages. Profile creation and network selection precede timing. Setup is the launcher's own elapsed time, rounded to 10 ms. Transport is relative to the game process. The columns overlap.
+
+On a 38790 restart the launcher spent 180 ms on setup. The median difference between the panel time and the reported setup duration was 2,101 ms. The game responded another 141 ms after the panel. On a fresh install these gaps were 5,852 ms and 532 ms. They are medians of differences within runs. The first gap includes process startup and work outside the setup timer. It cannot all be attributed to txAdmin.
+
+Fresh game readiness took 1,594 ms less at the median with the new package, while setup took 310 ms longer. The new package reached game readiness first in two of three fresh pairs and two of three restart pairs. Upgrade times ranged from 8,860 to 13,547 ms. The two packages differ in runtime, dashboard and launcher code. These observations cannot isolate a single change.
+
+| Stage, median ms | 38781 fresh | 38790 fresh | Upgrade | 38790 restart |
+| --- | ---: | ---: | ---: | ---: |
+| Cfx download | 1,418.1 | 1,601.1 | 892.0 | — |
+| Cfx archive verification | 29.9 | 35.0 | 30.9 | — |
+| Extraction | 3,500.7 | 3,043.5 | 2,756.4 | — |
+| Dictionary download | 106.7 | 108.7 | — | — |
+| Dictionary verification | 22.3 | 20.7 | 0.1 | 0.1 |
+| Node download | 1,488.6 | 1,611.3 | — | — |
+| Node verification | 76.6 | 72.8 | 71.4 | 72.9 |
+| Dashboard resources | 689.3 | 792.2 | 743.2 | 88.2 |
+| Game host installation or check | 155.3 | 146.2 | 128.3 | 13.2 |
+
+The 21 direct downloads completed without retries. The Cfx archives were 44,998,923 and 45,071,051 bytes respectively. Each fresh installation also downloaded a 409,662-byte OneSync header and a 99,791,176-byte Node 26.14.0 executable. Upgrades downloaded only the new Cfx archive. Restarts made no setup downloads. The raw file includes each attempt's offset, bytes written and duration. Parallel stages overlap.
+
+With `FXSERVER_STARTUP_PROFILE=1`, the current game attributed a median 434.9 ms to resource startup on fresh installations and 54.3 ms on restarts. Asset work accounted for 389.4 and 35.4 ms respectively. The two profiled resources were `monitor` and `chat`. The active list also includes built-ins and excludes the inactive chat resource.
+
+### Real downloads with two or three workers
+
+Each trial used an empty installation directory and the same packaged 38790 executable. With `FXSERVER_SETUP_WORKERS=2`, the dictionary finishes before Node starts. With three workers, the dictionary and Node can run concurrently. In both cases the runtime download and extraction run alongside the dependencies. Each round exercised both settings with and without a shared downstream target of 8 MiB/s. Round two reversed all four trials.
+
+A [loopback tunnel](../tools/benchmarks/setup_link.py) forwards the installer's HTTPS connections to the three pinned download hosts. It leaves TLS and archive validation with the installer. Both profiles use the same physical internet connection. The slower profile delays inbound encrypted data. It simulates a shared bandwidth constraint without introducing a second ISP or synthetic file bodies. Counts include downstream TLS traffic. The driver requires all three downloads and rejects runs where fewer bytes pass through the tunnel than the installer writes.
+
+The driver samples roughly every 100 ms through game readiness, including verification and extraction. CPU covers the installer and its threads, with 100% equal to one logical processor. It excludes child processes and the Python driver. Disk counters cover all physical drives on the machine and include unrelated I/O. Short network samples can exceed the target because of chunking and clock resolution. The raw data keeps each trial's peaks.
+
+All 12 installs reached both endpoints and all 36 downloads completed on the first attempt. Times are medians of three trials in seconds. The last four columns give the highest observed sample across each group of trials. Disk and TLS rates are in MiB/s.
+
+| Link | Workers | Setup | Panel | Game | CPU % | Disk read | Disk write | TLS in |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 MiB/s target | 2 | 22.15 | 27.219 | 27.719 | 353 | 67.12 | 97.01 | 10.08 |
+| 8 MiB/s target | 3 | 21.90 | 27.406 | 27.921 | 315 | 403.67 | 387.90 | 9.97 |
+| Uncapped | 2 | 5.36 | 14.328 | 14.844 | 332 | 28.09 | 391.95 | 141.43 |
+| Uncapped | 3 | 5.76 | 14.812 | 15.328 | 344 | 22.97 | 338.25 | 143.85 |
+
+On the slower link, Node downloads took 20.24–20.65 s. The median setup time was 250 ms shorter with three workers, though two workers finished setup first in two of three rounds. Uncapped, two workers finished setup first in all three pairs by 330–400 ms. Game readiness varied from 8.47 to 15.73 s uncapped, and two workers reached it first in two of three pairs on each link. The differences in panel startup were larger than the median differences between worker settings. The default remains three.
+
+### Packaged game controls
+
+The [control samples](observations/2026-12-17/windows-portable-controls.json) use copies of the game hosts embedded in the same packages. Each host ran first once and second once in `rust_pair_benchmark.py`. All 13 Lua checksums agreed across both orders. The median of 18 batches per build fell from 0.797 to 0.789 ms for 500 named iterations and from 0.952 to 0.918 ms for 500 hashed iterations. KVP enumeration rose from 3.195 to 3.346 ms. These controls compare existing builds. The measurement tools do not change production code.
+
+| HTTP layout | Requests/s 38781 → 38790 | p95 ms 38781 → 38790 |
+| --- | ---: | ---: |
+| Persistent, 1 | 5,463 → 5,445 | 0.222 → 0.222 |
+| Persistent, 8 | 7,119 → 7,111 | 2.109 → 2.118 |
+| Persistent, 32 | 6,671 → 6,618 | 9.697 → 9.868 |
+| New TCP, 1 | 391 → 436 | 15.664 → 15.560 |
+| New TCP, 8 | 4,055 → 4,137 | 2.7245 → 2.7225 |
+| New TCP, 32 | 4,041 → 3,982 | 12.093 → 12.097 |
+
+Each HTTP column uses the median of 14 loopback trials per build and layout. The throughput and p95 medians are independent. The Python client and game hosts shared the machine.
+
+### Reproduce the Windows runs
+
+Build each revision with its matching [Cfx bridge](svadhesive.md) and `tools/packaging/package-windows.ps1 -SingleFile -Destination <new directory>` in PowerShell 7. Use the same Windows machine, Python 3.12 with `bcrypt` and `psutil`, and the driver from this revision. The worker comparison requires actual downloads, so use a machine without an installed copy of the exact pinned Node build. The two sets of trials transfer about 2.6 GiB. Keep other workloads idle.
+
+The revision `268c3ec8` also provides an isolated UDP check. Both embedded hosts returned the expected loopback `getinfo` challenge in a separate single-resource run. The HTTP startup samples above exclude that check.
+
+```powershell
+python -B tools/benchmarks/portable_install.py direct.json .\current\FXServer.exe --previous .\previous\FXServer.exe --rounds 3
+python -B tools/benchmarks/portable_install.py workers.json .\current\FXServer.exe --compare-workers 8 --rounds 3
+Copy-Item .\previous\package\escrow-host.exe .\before.exe
+Copy-Item .\current\package\escrow-host.exe .\after.exe
+python -B tools/benchmarks/rust_pair_benchmark.py forward.json .\before.exe .\after.exe
+python -B tools/benchmarks/rust_pair_benchmark.py reverse.json .\after.exe .\before.exe
+pwsh -File tools/benchmarks/portable_startup.ps1 -GameOnly -Previous .\before.exe -Executable .\after.exe
+```
+
 ## Private txAdmin startup on December 17
 
 The [startup samples](observations/2026-12-17/txadmin-startup.json) separate archive preparation from a prepared runtime starting a game. The experiments used Linux x86-64 on a shared cloud host, a four-CPU quota and Rust 1.100.1 release builds. The parent revision was `51e6690`. These measurements exclude network transfer, Windows DLL loading, license checks, a database and connected players. Do not add the independent medians to estimate Windows startup.
@@ -134,7 +222,7 @@ Both workloads exercised removal before creation, a generation change, ownership
 
 ### Portable and resource startup
 
-On Windows run the following from the repository root with packaged builds and trusted copies of the two clothing packs. Repeat in reverse worker order on both slow and fast connections. Collect process CPU, disk and network peaks separately.
+See the [Windows package runs](#windows-portable-startup-on-december-17) for real downloads and automatic game startup through txAdmin. The following PowerShell probe measures the game separately with one resource. The stream probe requires trusted local copies of the two clothing packs.
 
 ```powershell
 foreach ($workers in 2, 3) {

@@ -74,12 +74,7 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 ## Windows startup and performance
 
-### First priority — portable setup
-
-- [ ] Measure [portable setup](src/portable/setup.rs) from launch to the first successful txAdmin HTTP response, then separately to game readiness. Exclude time waiting for user choices. Record per-download bytes, retries, verification, extraction, dashboard preparation and host installation. Compare fresh installs, restarts and upgrades on the same Windows machine. Use `FXSERVER_STARTUP_PROFILE=1` for the game process.
-- [ ] Repeat the [portable setup benchmark](docs/benchmarks.md#portable-and-resource-startup) at `FXSERVER_SETUP_WORKERS=2` and `3` using the actual runtime installer, OneSync dictionary and Node on slow and fast connections. Compare total time at each concurrency limit. Throttled loopback trials with synthetic bodies showed no speedup. Record peak CPU, disk and network use including extraction.
-
-### Next — restarts and sustained load
+### Restarts and sustained load
 
 - [ ] Run the [split startup profile](docs/benchmarks.md#portable-and-resource-startup) with both real clothing packs on Windows. Rank discovery, manifest loading, script initialization and stream preparation per resource with clean and reused caches. Asset preparation, edit and deletion checks are recorded in the [Windows measurements](docs/windows-roadmap-checks.md).
 - [ ] Investigate the [resource registry slowdown](docs/benchmarks.md#udp-isolation-during-download-bursts) and lower shared-CPU download throughput. Repeat both launch orders and preserve the movement ACK, ordered event and file integrity checks.
