@@ -200,7 +200,7 @@ def stream_cases(binary, directories, output, rounds):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Compare Windows release startup through the first /info.json")
+    parser = argparse.ArgumentParser(description="Compare release startup through the first /info.json")
     parser.add_argument("output", type=Path)
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--streams", nargs="+", type=Path, help="Copy and profile trusted local stream resources")
