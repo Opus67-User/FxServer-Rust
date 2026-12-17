@@ -69,21 +69,50 @@ function passwordRequest(request) {
 globalThis.GetPasswordHash = password => passwordRequest({ Hash: password });
 globalThis.VerifyPasswordHash = (password, hash) => passwordRequest({ Verify: [password, hash] }) === true;
 
+async function compressStaticFiles(state, limits, compress, LimitError) {
+    let next = 0;
+    async function worker() {
+        while (next < state.files.length) {
+            const file = state.files[next++];
+            try {
+                file.gz = await compress(file.raw);
+                const elapsed = Date.now() - state.tsStart;
+                if (limits.MAX_TIME && elapsed > limits.MAX_TIME) {
+                    throw new LimitError('MAX_TIME', limits.MAX_TIME, elapsed);
+                }
+            } catch (error) {
+                next = state.files.length;
+                throw error;
+            }
+        }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, state.files.length) }, worker));
+}
+
+function replaceOnce(source, marker, replacement) {
+    const index = source.indexOf(marker);
+    if (index < 0 || index !== source.lastIndexOf(marker)) {
+        throw new Error('Unexpected txAdmin 8.1.3 startup sequence');
+    }
+    return source.replace(marker, () => replacement);
+}
+
 function privateStartup() {
     const { registerHooks } = require('node:module');
     const { pathToFileURL } = require('node:url');
     const core = pathToFileURL(require.resolve(path.join(monitor, 'core', 'index.js'))).href;
     const startup = 'Promise.allSettled([getPublicIp(),getOSMessage(),awaitMasterPin,awaitHttp,awaitDatabase])';
+    const read = 'const fileData=await getCompressedFile(entryPathAbs);';
+    const size = 'const gzSize=scanState.files.reduce(';
     return registerHooks({
         load(url, context, nextLoad) {
             const result = nextLoad(url, context);
             if (url !== core) return result;
-            const source = result.source.toString();
-            const index = source.indexOf(startup);
-            if (index < 0 || index !== source.lastIndexOf(startup)) {
-                throw new Error('Unexpected txAdmin 8.1.3 startup sequence');
-            }
-            return { ...result, source: source.replace(startup, startup.replace('getPublicIp()', 'false')) };
+            let source = replaceOnce(result.source.toString(), startup, startup.replace('getPublicIp()', 'false'));
+            source = replaceOnce(source, read, 'const fileData={raw:await require("node:fs/promises").readFile(entryPathAbs)};');
+            source = replaceOnce(source, size,
+                `await (${compressStaticFiles})(scanState,opts.limits,compressGzip,ScanLimitError);${size}`);
+            return { ...result, source };
         },
     });
 }

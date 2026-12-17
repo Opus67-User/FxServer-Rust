@@ -28,6 +28,8 @@ def wait_for(process, start, port, path, timeout=20):
                 connection.connect()
             except TimeoutError:
                 continue
+            if connection.sock.getsockname() == connection.sock.getpeername():
+                continue
             connection.sock.settimeout(2)
             connection.request("GET", path)
             response = connection.getresponse()
