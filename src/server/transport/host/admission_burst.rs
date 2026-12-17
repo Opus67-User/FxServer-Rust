@@ -191,3 +191,42 @@ fn measure_queue_scans(game: &mut GameHost) -> (Duration, Duration, usize, usize
     );
     (scan, retain, addresses, tokens, scans)
 }
+
+#[tokio::test]
+async fn rejected_duplicates_preserve_the_original_waiter() {
+    let mut game = fixture(3).await;
+    let first = prepare(&mut game, 0);
+    game.queue_connect(PeerID(0), first.as_bytes());
+    let second = prepare(&mut game, 1);
+    let original = game.peers[&PeerID(0)].address;
+    game.peers.get_mut(&PeerID(1)).unwrap().address = original;
+    game.queue_connect(PeerID(1), second.as_bytes());
+    assert!(!game.peers.contains_key(&PeerID(1)));
+    let _ = prepare(&mut game, 2);
+    game.peers.get_mut(&PeerID(2)).unwrap().token_hash = game.peers[&PeerID(0)].token_hash;
+    game.queue_connect(PeerID(2), first.as_bytes());
+    assert!(!game.peers.contains_key(&PeerID(2)));
+    assert_eq!(game.waiting_order, [PeerID(0)]);
+    let waiting = game.peers[&PeerID(0)].waiting.as_ref().unwrap();
+    assert!(
+        game.sessions
+            .validate_pending(original, &waiting.guid, &waiting.token)
+    );
+}
+
+#[tokio::test]
+async fn invalidated_session_at_activation_releases_address_for_rejoin() {
+    let mut game = fixture(1).await;
+    let first = prepare(&mut game, 0);
+    game.queue_connect(PeerID(0), first.as_bytes());
+    let state = &game.peers[&PeerID(0)];
+    let waiting = state.waiting.as_ref().unwrap();
+    game.sessions
+        .cancel_pending(state.address, &waiting.guid, &waiting.token);
+    game.release_waiters();
+    assert!(game.peers.is_empty());
+    assert!(game.waiting_order.is_empty());
+    let retry = prepare(&mut game, 0);
+    game.queue_connect(PeerID(0), retry.as_bytes());
+    assert_eq!(game.waiting_order, [PeerID(0)]);
+}
