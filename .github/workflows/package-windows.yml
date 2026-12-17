@@ -21,7 +21,7 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-Content src/portable/setup.rs -Raw
-          $url = [regex]::Match($setup, 'const ARCHIVE_URL: &str = "(https://runtime\.fivem\.net/[^"]+)"').Groups[1].Value
+          $url = [regex]::Match($setup, 'const ARCHIVE_URL: &str =\s*"(https://cfx-downloads\.akamaized\.net/prod/[^"]+)"').Groups[1].Value
           $hash = [regex]::Match($setup, 'const ARCHIVE_HASH: &str = "([a-f0-9]{64})"').Groups[1].Value
           $archive = "$env:RUNNER_TEMP/server.7z"
           $runtime = "$env:RUNNER_TEMP/runtime"
@@ -31,7 +31,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Runtime extraction failed.' }
           python -B tools/packaging/build_escrow.py $runtime --cache C:/bridge --bridge-only
           if ($LASTEXITCODE) { throw 'Bridge build failed.' }
-          $bridge = Get-ChildItem C:/bridge -Recurse -Filter escrow-38781.dll
+          $bridge = Get-ChildItem C:/bridge -Recurse -Filter escrow-38790.dll
           "CFX_ESCROW_BRIDGE=$($bridge.FullName)" >> $env:GITHUB_ENV
       - name: Package portable server
         run: cargo xtask package "$env:RUNNER_TEMP/dist"

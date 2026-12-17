@@ -14,10 +14,14 @@ use std::{
 const DICTIONARY: &str = "e3d8f77b3e90bb475910b74feaa6315db4a39b2bb13adfd4585c632d4c0dfdd6";
 const REVISION: &str = "bb4991a608977650e59c647961dcf39d7ea98599";
 const BASE_HASH: &str = "5f1b6d1196577e1678255b98eb3701ce17acec6e11fb2730166cefebf7809b33";
-const HOST_HASH: &str = "6fef8c145dfc190dbd5e7ec1d6c87921d45763afec8830276b69f98ea2ab0172";
+const PREVIOUS_HOST_HASH: &str = "6fef8c145dfc190dbd5e7ec1d6c87921d45763afec8830276b69f98ea2ab0172";
+const PREVIOUS_INSTANCE_HASH: &str =
+    "3d17937edf8eaa4228017867495551b5b22492eedc3668459002c2962dc5107a";
+const HOST_HASH: &str = "ad94a6f4315a0f8cac07ed0e8454f848f1c91e5f5509d25d16f6734dc141c440";
 const NODE_HASH: &str = "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623";
-const ARCHIVE_URL: &str = "https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z";
-const ARCHIVE_HASH: &str = "f135fd055d1fc1a430a5278378591a0499030c527fdf190beef688da78b94624";
+const ARCHIVE_URL: &str =
+    "https://cfx-downloads.akamaized.net/prod/01a260ac-f333-769c-9376-ad0c8e680179/server.7z";
+const ARCHIVE_HASH: &str = "871075af90455c0ac78ae1af7b77e68c49d58f57616d52270c2e0c7ea9ab5406";
 const WMIC_URL: &str =
     "https://download.microsoft.com/download/1f01d660-d821-49b3-b247-7bc2fe9f4561/wmic_dlc.zip";
 const WMIC_HASH: &str = "6b968f0ae8fbb166e7bbf28544099cc002c03c9138de3e25b7c02dc2853b1009";
@@ -371,18 +375,68 @@ impl Read for ExtractReader<'_, '_> {
 fn extract_verified(mut file: fs::File, target: &Path) -> Result<()> {
     file.rewind()?;
     phase("Extract Cfx runtime", || {
-        let mut progress = Progress::new("Extract Cfx runtime", 0);
-        sevenz_rust2::decompress_with_extract_fn(file, target, |entry, reader, path| {
-            let mut reader = ExtractReader {
-                reader,
-                progress: &mut progress,
-            };
-            sevenz_rust2::default_entry_extract_fn(entry, &mut reader, path)
-        })
-        .with_context(|| format!("Cannot extract server.7z into {}", target.display()))?;
-        progress.report(None);
-        Ok(())
+        extract_blocks(&mut file, target)
+            .with_context(|| format!("Cannot extract server.7z into {}", target.display()))
     })
+}
+
+fn extract_blocks(file: &mut fs::File, target: &Path) -> Result<()> {
+    use sevenz_rust2::{Archive, Password, default_entry_extract_fn, safe_join};
+    let password = Password::empty();
+    let archive = Archive::read(file, &password)?;
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    fs::create_dir_all(target)?;
+    for (entry, block) in archive
+        .files
+        .iter()
+        .zip(&archive.stream_map.file_block_index)
+    {
+        if block.is_none() {
+            let path = safe_join(target, entry.name())?;
+            default_entry_extract_fn(entry, &mut std::io::empty(), &path)?;
+        }
+    }
+    if threads >= 2 && archive.blocks.len() == 2 && archive.pack_sizes().len() == 2 {
+        let length =
+            sevenz_rust2::SIGNATURE_HEADER_SIZE + archive.pack_pos() + archive.pack_sizes()[0];
+        let mut first = Vec::new();
+        file.rewind()?;
+        file.take(length).read_to_end(&mut first)?;
+        parallel_setup(
+            "Cfx block",
+            || extract_block(&archive, 0, std::io::Cursor::new(first), 1, target),
+            || extract_block(&archive, 1, file, (threads - 1) as u32, target),
+        )
+    } else {
+        for index in 0..archive.blocks.len() {
+            extract_block(&archive, index, &mut *file, threads as u32, target)?;
+        }
+        Ok(())
+    }
+}
+
+fn extract_block(
+    archive: &sevenz_rust2::Archive,
+    index: usize,
+    mut source: impl Read + Seek,
+    workers: u32,
+    target: &Path,
+) -> Result<()> {
+    use sevenz_rust2::{BlockDecoder, Password, default_entry_extract_fn, safe_join};
+    let password = Password::empty();
+    let label = format!("Extract Cfx block {}", index + 1);
+    let mut progress = Progress::new(&label, 0);
+    let decoder = BlockDecoder::new(workers, index, archive, &password, &mut source);
+    decoder.for_each_entries(&mut |entry, reader| {
+        let path = safe_join(target, entry.name())?;
+        let mut reader = ExtractReader {
+            reader,
+            progress: &mut progress,
+        };
+        default_entry_extract_fn(entry, &mut reader, &path)
+    })?;
+    progress.report(None);
+    Ok(())
 }
 
 fn unpack_zip(url: &str, hash: &str, target: &Path) -> Result<()> {
@@ -633,7 +687,7 @@ fn panel_assets(runtime: &Path, destination: &Path, installing: bool) -> Result<
         client.push_str(&format!("    ['/{url}'] = 'nui/dashboard/{file}',\n"));
     }
     ensure!(
-        hex(&sha.finalize()) == "bb05c0192f9c58b3d01e087b130bf67857918cf4e049c3059a70a2578520defb",
+        hex(&sha.finalize()) == "1935caf47996b47a66e822fe29a17e09c49271b2e2eef2c1305bcaf2db5e480f",
         "Unexpected txAdmin panel assets"
     );
     client.push_str("}\n");
@@ -755,7 +809,7 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
         "chat/html/vendor/fonts/LatoRegular.woff2",
         "chat/html/vendor/fonts/LatoRegular2.woff2",
     ];
-    const SHA256: &str = "effd03e0301b573c7210711a05f4b6b11c585c99ab7770134fdc9befa7dcb7ee";
+    const SHA256: &str = "764d90ad2ce7268b10364c303158ae3f377e25f598368f8a80a281d792f8f6dc";
     let target = runtime.join("rust-resources");
     let existing = target.try_exists()?;
     let source = if existing {
@@ -856,7 +910,7 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
         }
     }
     ensure!(
-        hex(&sha.finalize()) == "7840bba3684683b935a7a45ab0a87eaa9d5c219176c106b3d7610876a81d94b8",
+        hex(&sha.finalize()) == "a79a6ec00f4ca0df8433450b98851746a2458407c9282a5ef39723c287b9d0e6",
         "Unexpected txAdmin menu assets"
     );
     let installing = !existing || upgrade;
@@ -995,11 +1049,46 @@ fn install_host(host: impl Host, runtime: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+fn publish_runtime(stage: &Path, runtime: &Path, upgrade: bool) -> Result<()> {
+    if !upgrade {
+        fs::rename(stage, runtime)?;
+        return Ok(());
+    }
+    let backup = runtime.with_extension("38781");
+    ensure!(
+        !backup.try_exists()?,
+        "Runtime backup already exists at {}",
+        backup.display()
+    );
+    fs::rename(runtime, &backup).context("Stop the server and txAdmin before upgrading")?;
+    if let Err(error) = fs::rename(stage, runtime) {
+        fs::rename(&backup, runtime)
+            .with_context(|| format!("Restore the previous runtime from {}", backup.display()))?;
+        return Err(error.into());
+    }
+    setup_status(&format!(
+        "Saved Windows 38781 runtime at {}",
+        backup.display()
+    ));
+    Ok(())
+}
+
 pub(crate) fn escrow(root: &Path, binary: impl Host) -> Result<()> {
     let runtime = root.join("escrowRuntime");
-    if !runtime.try_exists()? {
+    let existing = runtime.try_exists()?;
+    if existing {
+        ensure!(
+            runtime.canonicalize()? == root.canonicalize()?.join("escrowRuntime"),
+            "Invalid escrowRuntime directory"
+        );
+    }
+    let instance = runtime.join("citizen-server-instance.dll");
+    let upgrade = existing
+        && instance.is_file()
+        && digest(&instance, "Escrow instance")? == PREVIOUS_INSTANCE_HASH;
+    if !existing || upgrade {
         crate::console::info!(
-            "Preparing verified Cfx 38781 components for the Rust Asset Escrow host."
+            "Preparing verified Cfx 38790 components for the Rust Asset Escrow host."
         );
         let archive = tempfile::tempdir_in(root)?;
         unpack_runtime(archive.path())?;
@@ -1017,7 +1106,7 @@ pub(crate) fn escrow(root: &Path, binary: impl Host) -> Result<()> {
                 fs::rename(item.path(), stage.path().join(name))?;
             }
         }
-        fs::rename(stage.path(), &runtime)?;
+        publish_runtime(stage.path(), &runtime, upgrade)?;
     }
     ensure!(
         runtime.canonicalize()? == root.canonicalize()?.join("escrowRuntime"),
@@ -1044,37 +1133,56 @@ fn dashboard_base(
     unpack: impl FnOnce(&Path) -> Result<()> + Send,
     dependencies: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let validate = || -> Result<()> {
+    let installed_hash = || -> Result<String> {
         ensure!(
             runtime.is_dir() && runtime.canonicalize()? == root.canonicalize()?.join("txRuntime"),
             "Invalid txRuntime directory"
         );
+        digest(&runtime.join("txAdmin.exe"), "txAdmin host")
+    };
+    let upgrade = runtime.try_exists()?;
+    if upgrade {
+        let current = installed_hash()?;
+        if current == host_hash {
+            dependencies()?;
+            ensure!(
+                installed_hash()? == host_hash,
+                "Unexpected txAdmin host executable"
+            );
+            return Ok(());
+        }
         ensure!(
-            digest(&runtime.join("txAdmin.exe"), "txAdmin host")? == host_hash,
+            current == PREVIOUS_HOST_HASH,
             "Unexpected txAdmin host executable"
         );
-        Ok(())
-    };
-    if runtime.try_exists()? {
-        validate()?;
-        dependencies()?;
-    } else {
-        parallel_setup(
-            "Dashboard",
-            || {
-                let stage = tempfile::tempdir_in(root)?;
-                unpack(stage.path())?;
-                fs::rename(
-                    stage.path().join("FXServer.exe"),
-                    stage.path().join("txAdmin.exe"),
-                )?;
-                fs::rename(stage.path(), runtime)?;
-                Ok(())
-            },
-            dependencies,
-        )?;
     }
-    validate()
+    let stage = tempfile::tempdir_in(root)?;
+    parallel_setup(
+        "Dashboard",
+        || {
+            unpack(stage.path())?;
+            let host = stage.path().join("FXServer.exe");
+            ensure!(
+                digest(&host, "txAdmin host")? == host_hash,
+                "Unexpected txAdmin host executable"
+            );
+            fs::rename(host, stage.path().join("txAdmin.exe"))?;
+            Ok(())
+        },
+        dependencies,
+    )?;
+    if upgrade {
+        ensure!(
+            installed_hash()? == PREVIOUS_HOST_HASH,
+            "txAdmin host changed during setup"
+        );
+    }
+    publish_runtime(stage.path(), runtime, upgrade)?;
+    ensure!(
+        installed_hash()? == host_hash,
+        "Unexpected txAdmin host executable"
+    );
+    Ok(())
 }
 
 fn parallel_setup(
@@ -1252,6 +1360,33 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "dictionary failure\nnode failure");
+    }
+
+    #[test]
+    fn runtime_upgrade_preserves_the_previous_tree_and_refuses_backup_conflicts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let runtime = root.join("txRuntime");
+        let backup = root.join("txRuntime.38781");
+        let stage = root.join("new");
+        fs::create_dir(&runtime)?;
+        fs::write(runtime.join("custom.lua"), b"keep")?;
+        fs::write(root.join("server.cfg"), b"config")?;
+        fs::create_dir(root.join("txData"))?;
+        fs::write(root.join("txData/profile"), b"profile")?;
+        assert!(publish_runtime(&stage, &runtime, true).is_err());
+        assert_eq!(fs::read(runtime.join("custom.lua"))?, b"keep");
+        fs::create_dir(&stage)?;
+        fs::write(stage.join("txAdmin.exe"), b"new")?;
+        fs::create_dir(&backup)?;
+        assert!(publish_runtime(&stage, &runtime, true).is_err());
+        fs::remove_dir(&backup)?;
+        publish_runtime(&stage, &runtime, true)?;
+        assert_eq!(fs::read(backup.join("custom.lua"))?, b"keep");
+        assert_eq!(fs::read(runtime.join("txAdmin.exe"))?, b"new");
+        assert_eq!(fs::read(root.join("server.cfg"))?, b"config");
+        assert_eq!(fs::read(root.join("txData/profile"))?, b"profile");
+        Ok(())
     }
 
     #[test]
@@ -1557,6 +1692,81 @@ mod tests {
         assert_eq!(
             fs::read(stage.join("resources/[system]/map.lua"))?,
             b"return true"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires CFX_RUNTIME_ARCHIVE pointing to the pinned Windows server.7z"]
+    fn installs_verified_dashboard_from_real_archive() -> Result<()> {
+        let archive = env::var_os("CFX_RUNTIME_ARCHIVE").context("Missing CFX_RUNTIME_ARCHIVE")?;
+        let root = tempfile::tempdir()?;
+        let runtime = root.path().join("txRuntime");
+        fs::copy(archive, root.path().join(".fxserver-runtime.7z"))?;
+        let started = Instant::now();
+        dashboard_base(root.path(), &runtime, HOST_HASH, unpack_runtime, || Ok(()))?;
+        dashboard_resources(&runtime)?;
+        println!("Dashboard prepared in {} ms", started.elapsed().as_millis());
+        dashboard_resources(&runtime)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires CFX_PREVIOUS_ARCHIVE and CFX_RUNTIME_ARCHIVE for Windows 38781 and 38790"]
+    fn upgrades_verified_runtimes_without_downloading_or_changing_profile() -> Result<()> {
+        let previous =
+            env::var_os("CFX_PREVIOUS_ARCHIVE").context("Missing CFX_PREVIOUS_ARCHIVE")?;
+        let current = env::var_os("CFX_RUNTIME_ARCHIVE").context("Missing CFX_RUNTIME_ARCHIVE")?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let runtime = root.join("txRuntime");
+        let escrow_runtime = root.join("escrowRuntime");
+        let cache = root.join(".fxserver-runtime.7z");
+        let previous_hash = "f135fd055d1fc1a430a5278378591a0499030c527fdf190beef688da78b94624";
+        fs::copy(previous, &cache)?;
+        let offline = |_: &Path| -> Result<()> { panic!("unexpected download") };
+        dashboard_base(
+            root,
+            &runtime,
+            PREVIOUS_HOST_HASH,
+            |path| unpack_cached_runtime(path, previous_hash, 256 * 1024 * 1024, offline),
+            || Ok(()),
+        )?;
+        fs::create_dir(&escrow_runtime)?;
+        let instance = "citizen-server-instance.dll";
+        fs::copy(runtime.join(instance), escrow_runtime.join(instance))?;
+        fs::create_dir(root.join("txData"))?;
+        fs::write(root.join("txData/profile"), b"profile")?;
+        fs::write(runtime.join("custom.lua"), b"keep")?;
+        fs::copy(current, &cache)?;
+        ensure!(
+            digest(&cache, "fixture")? == ARCHIVE_HASH,
+            "Wrong 38790 archive"
+        );
+        let upgrade = || {
+            dashboard_base(
+                root,
+                &runtime,
+                HOST_HASH,
+                |path| unpack_cached_runtime(path, ARCHIVE_HASH, 256 * 1024 * 1024, offline),
+                || Ok(()),
+            )
+        };
+        upgrade()?;
+        dashboard_resources(&runtime)?;
+        escrow(root, b"worker".to_vec())?;
+        fs::remove_file(cache)?;
+        upgrade()?;
+        escrow(root, b"worker".to_vec())?;
+        assert_eq!(fs::read(root.join("txData/profile"))?, b"profile");
+        assert_eq!(fs::read(root.join("txRuntime.38781/custom.lua"))?, b"keep");
+        assert_eq!(
+            digest(&root.join("escrowRuntime.38781").join(instance), "old")?,
+            PREVIOUS_INSTANCE_HASH
+        );
+        assert_eq!(
+            fs::read(runtime.join(instance))?,
+            fs::read(escrow_runtime.join(instance))?
         );
         Ok(())
     }

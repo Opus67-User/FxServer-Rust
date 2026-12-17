@@ -297,10 +297,10 @@ mod tests {
         let html = fetch_panel(
             "/server/server-log?refresh12345678",
             r#"<base href="https://monitor/WebPipe/">
-            <script type="module" crossorigin src="nui://monitor/panel/index-dwavp5le.v800.js"></script>
+            <script type="module" crossorigin src="nui://monitor/panel/index-lfmle4vp.v800.js"></script>
             <link rel="stylesheet" crossorigin href="nui://monitor/panel/index-l7rafwnv.v800.css">"#,
         )?;
-        for file in ["index-dwavp5le.v800.js", "index-l7rafwnv.v800.css"] {
+        for file in ["index-lfmle4vp.v800.js", "index-l7rafwnv.v800.css"] {
             assert!(
                 include_str!("../../../tools/portable/panel-files.txt")
                     .lines()
@@ -315,9 +315,9 @@ mod tests {
     fn panel_serves_legacy_assets_through_webpipe() -> Result<()> {
         let html = fetch_panel(
             "/legacy/serverLog?refresh12345678",
-            r#"<base href="https://monitor/WebPipe/"><script src="nui://monitor/web/public/js/txadmin/base.js?txVer=8.1.2"></script>"#,
+            r#"<base href="https://monitor/WebPipe/"><script src="nui://monitor/web/public/js/txadmin/base.js?txVer=8.1.3"></script>"#,
         )?;
-        assert!(html.contains("https://monitor/WebPipe/js/txadmin/base.js?txVer=8.1.2"));
+        assert!(html.contains("https://monitor/WebPipe/js/txadmin/base.js?txVer=8.1.3"));
         Ok(())
     }
 

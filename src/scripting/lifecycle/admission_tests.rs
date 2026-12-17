@@ -9,7 +9,7 @@ fn failed_constraints_start_intervening_dependency_once_across_retries() -> Resu
         ("mid", ""),
         (
             "parent",
-            "dependencies {'/server:38782', 'mid', '/server:38783'}",
+            "dependencies {'/server:38791', 'mid', '/server:38792'}",
         ),
     ] {
         let resource = root.join(name);
@@ -50,7 +50,7 @@ fn failed_constraints_start_intervening_dependency_once_across_retries() -> Resu
             .context("unexpected parent start")?;
         assert_eq!(
             error.to_string(),
-            "Resource 'parent' can't run:\n  1. server needs to be 38782 or higher\n  2. server needs to be 38783 or higher"
+            "Resource 'parent' can't run:\n  1. server needs to be 38791 or higher\n  2. server needs to be 38792 or higher"
         );
         lua.load("assert(GetResourceState('mid') == 'started' and GetResourceState('parent') == 'stopped')").exec()?;
         assert_eq!(

@@ -38,28 +38,32 @@ async function loadMonitor(spawnSync, execPath = 'C:\\Server Folder\\txRuntime\\
     const source = await readFile(new URL('../src/portable/monitor.cjs', import.meta.url), 'utf8');
     const cwd = 'C:\\Server Folder\\txRuntime';
     const modules = [];
-    class Agent {
-        constructor(options) { this.options = options; }
-        createConnection(options) { return options; }
-    }
-    const https = { Agent, globalAgent: new Agent({ keepAlive: true }) };
+    let load;
+    let deregistered = false;
+    const hooks = {
+        registerHooks(options) {
+            load = options.load;
+            return { deregister() { deregistered = true; } };
+        },
+    };
     class Server {
         listen(...args) { return args; }
     }
     const children = { spawn, spawnSync };
     const host = {
         process: { cwd: () => cwd, execPath, platform: process.platform, env: { SystemRoot: process.env.SystemRoot, ...env } },
-        queueMicrotask,
         require(name) {
             if (name === 'node:http') return { Server };
             if (name === 'node:path') return win32;
-            if (name === 'node:https') return https;
+            if (name === 'node:module') return hooks;
+            if (name === 'node:url') return { pathToFileURL: href => ({ href }) };
             if (name === 'node:child_process') return children;
             modules.push(name);
         },
     };
+    host.require.resolve = name => name;
     runInNewContext(source, host);
-    return { host, modules, cwd, children, Server, agent: https.globalAgent };
+    return { host, modules, cwd, children, Server, load, deregistered };
 }
 
 test('master creation and login send password data only over stdin and fail closed', async () => {
@@ -107,32 +111,33 @@ test('the portable host loads the installed monitor with only its server metadat
     assert.equal(host.GetCurrentResourceName(), 'monitor');
     assert.equal(host.GetResourcePath('monitor'), monitor);
     assert.equal(host.GetResourcePath('other'), null);
-    assert.equal(host.GetResourceMetadata('monitor', 'version', 0), '8.1.2');
+    assert.equal(host.GetResourceMetadata('monitor', 'version', 0), '8.1.3');
     assert.equal(host.GetResourceMetadata('monitor', 'version', 1), null);
+    assert.equal(host.GetConvar('version'), 'FXServer-master SERVER v1.0.0.38790 win32');
     assert.equal(host.GetConvar('monitorMode'), 'true');
     assert.equal(host.GetConvar('txAdminServerMode', 'false'), 'false');
     assert.equal(host.GetConvar('citizen_root'), cwd + win32.sep);
     assert.equal(host.GetConvar('sv_licenseKey', 'missing'), 'missing');
 });
 
-test('only the initial loopback address probes are skipped, later diagnostics use normal routing', async () => {
-    const { agent } = await loadMonitor();
-    assert.equal(agent.options.keepAlive, true);
-    const options = { localAddress: '127.0.0.1', port: 443, rejectUnauthorized: true };
-    const hosts = ['api.myip.com', 'ipv4.jsonip.com', 'api.ipify.org', 'www.l2.io', 'api.my-ip.io'];
-    for (const host of hosts) {
-        const probe = { ...options, host };
-        const error = await new Promise(resolve => {
-            assert.equal(agent.createConnection(probe, resolve), undefined);
-        });
-        assert.match(error.message, /public IP/);
-        assert.equal(agent.createConnection(probe).host, host);
+test('private startup skips only the public IP wait in the pinned core', async () => {
+    const { load, cwd, deregistered } = await loadMonitor(undefined, undefined, {
+        FXSERVER_PRIVATE_PANEL: '1', TXHOST_TXA_PORT: '40121',
+    });
+    const core = win32.join(cwd, 'citizen', 'system_resources', 'monitor', 'core', 'index.js');
+    const startup = 'Promise.allSettled([getPublicIp(),getOSMessage(),awaitMasterPin,awaitHttp,awaitDatabase])';
+    const diagnostic = 'const ip=await getPublicIp()';
+    const result = { format: 'commonjs', source: Buffer.from(startup + ';' + diagnostic) };
+    assert.equal(load('other.js', {}, () => result), result);
+    const changed = load(core, {}, () => result);
+    assert.equal(changed.format, result.format);
+    assert.equal(changed.source, 'Promise.allSettled([false,getOSMessage(),awaitMasterPin,awaitHttp,awaitDatabase]);' + diagnostic);
+    assert.equal(deregistered, true);
+    for (const source of [diagnostic, startup + startup]) {
+        assert.throws(() => load(core, {}, () => ({ source })), /Unexpected txAdmin/);
     }
-    const update = agent.createConnection({ ...options, host: 'changelogs-live.fivem.net' });
-    assert.equal(update.localAddress, undefined);
-    assert.equal(update.rejectUnauthorized, true);
-    const other = { host: hosts[0], localAddress: '192.0.2.1' };
-    assert.equal(agent.createConnection(other), other);
+    const exposed = await loadMonitor();
+    assert.equal(exposed.load, undefined);
 });
 
 test('the Windows monitor supplies pidtree and pidusage data without WMIC', {

@@ -1071,7 +1071,7 @@ fn failed_cycle_leaves_new_dependant_running_alongside_existing_dependency() -> 
     let root = directory.path();
     for (name, declarations) in [
         ("watch", ""),
-        ("a", "dependencies {'b', '/server:38782'}"),
+        ("a", "dependencies {'b', '/server:38791'}"),
         ("b", "dependencies {'watch', 'a'}"),
     ] {
         let resource = root.join(name);
@@ -1109,7 +1109,7 @@ fn failed_cycle_leaves_new_dependant_running_alongside_existing_dependency() -> 
         .context("unexpected cycle start")?;
     assert_eq!(
         error.to_string(),
-        "Resource 'a' can't run:\n  1. server needs to be 38782 or higher"
+        "Resource 'a' can't run:\n  1. server needs to be 38791 or higher"
     );
     let resources = lifecycle.resources.borrow();
     assert_eq!(resources.len(), 2);

@@ -12,8 +12,8 @@ use super::{Artifact, EXECUTABLE_LIBRARY, FILE_ATTRIBUTE_REPARSE_POINT, runtime_
 
 fn verify_monitor(artifact: &mut Artifact) -> Result<()> {
     ensure!(
-        artifact.build == 38781,
-        "Expected Windows 38781 for txAdmin"
+        artifact.build == 38790,
+        "Expected Windows 38790 for txAdmin"
     );
     let mut directory = artifact.root.clone();
     for folder in ["citizen", "system_resources"] {
@@ -28,8 +28,8 @@ fn verify_monitor(artifact: &mut Artifact) -> Result<()> {
     names.sort_unstable();
     ensure!(
         Artifact::fingerprint(&artifact.root, names, &mut artifact.files)?
-            == "a6ebb4994bc772665ed91bc9fa7c2bc941f8ee6d731d391934e60b38fddb0a64",
-        "Expected the original txAdmin 8.1.2 resource"
+            == "0cef0bd197524f97e97f1f907f9b8fbebc06a2e6471fddeb2173143cfa91e07a",
+        "Expected the original txAdmin 8.1.3 resource"
     );
     Ok(())
 }
@@ -83,14 +83,14 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let mut artifact = Artifact {
             root: directory.path().canonicalize()?,
-            build: 38781,
+            build: 38790,
             files: Vec::new(),
         };
         let monitor = artifact.root.join("citizen/system_resources/monitor");
         std::fs::create_dir_all(&monitor)?;
         std::fs::write(monitor.join("entrypoint.js"), "throw new Error()")?;
         let error = verify_monitor(&mut artifact).unwrap_err();
-        assert!(error.to_string().contains("original txAdmin 8.1.2"));
+        assert!(error.to_string().contains("original txAdmin 8.1.3"));
         Ok(())
     }
 }

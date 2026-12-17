@@ -30,8 +30,8 @@ def verify(binary, root):
                 [child, "--cfx-escrow-worker"], cwd=scratch, env=env, input=b"",
                 capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=120,
             )
-        if worker.stdout != (5).to_bytes(4, "little") + b"38781":
-            raise RuntimeError("The packaged resource worker did not report readiness for 38781")
+        if worker.stdout != (5).to_bytes(4, "little") + b"38790":
+            raise RuntimeError("The packaged resource worker did not report readiness for 38790")
         if not attempt:
             shutil.copyfile(launcher, child)
     print("PASS fresh Escrow bootstrap and repair of a stale launcher copy without a key")

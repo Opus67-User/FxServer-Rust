@@ -14,17 +14,24 @@ import zipfile
 
 INVENTORY = Path(__file__).resolve().parents[1] / "docs/server-native-inventory.csv"
 INVENTORY_SHA256 = "3f928edee1368f6fad253c00fbf91a08c03c4f27ab1561ba91353d18303bf9f6"
-ARCHIVE_SHA256 = "f135fd055d1fc1a430a5278378591a0499030c527fdf190beef688da78b94624"
 SCRIPT_ROOT = "citizen/scripting/"
 LUA = "lua/natives_server.lua"
 LAZY_LUA = "lua/natives_server.zip"
 TYPESCRIPT = "v8/natives_server.d.ts"
 RPC = "rpc_natives.json"
-MEMBER_HASHES = {
-    LUA: "446dfa4cb228c92e7af545bbd42a87fa6183e6f7bed48e70a4b224857a74e6f3",
-    LAZY_LUA: "8fb88eca6d3894c65f24e309490025a99a63710e7110f2b10e5c8e80d27c26e9",
-    TYPESCRIPT: "026699c7ffa578c60dc9b73aceefd4972444c44d5ac42d7e16fac34ed84acec9",
-    RPC: "a65a7dd541418dbb1d49a8ce8ca5d564a8db6a16d131136b2ecf8776ca905589",
+MEMBERS_BY_ARCHIVE = {
+    "f135fd055d1fc1a430a5278378591a0499030c527fdf190beef688da78b94624": {
+        LUA: "446dfa4cb228c92e7af545bbd42a87fa6183e6f7bed48e70a4b224857a74e6f3",
+        LAZY_LUA: "8fb88eca6d3894c65f24e309490025a99a63710e7110f2b10e5c8e80d27c26e9",
+        TYPESCRIPT: "026699c7ffa578c60dc9b73aceefd4972444c44d5ac42d7e16fac34ed84acec9",
+        RPC: "a65a7dd541418dbb1d49a8ce8ca5d564a8db6a16d131136b2ecf8776ca905589",
+    },
+    "871075af90455c0ac78ae1af7b77e68c49d58f57616d52270c2e0c7ea9ab5406": {
+        LUA: "786f6084404340122d5208ae55affb7a8700da6e286f1e74eebd21f7dbc2247e",
+        LAZY_LUA: "6f2e637e7307d2a1b75d88017c2c9043d3f722fa192d9009b331df0d088ffcb9",
+        TYPESCRIPT: "7fad438a58a4e61f950f0970dcf45ce6f291a3ce3320ab79dfcabe073931e346",
+        RPC: "6e9f1ed1c4a4147a8666a9e56fa3838f311a94106c29e40e3cba15acc3ccbb81",
+    },
 }
 RPC_KINDS = {"ctx", "entity", "object"}
 FIELDS = ("name", "server_hash", "aliases", "rpc_kind", "rpc_client_hash")
@@ -86,10 +93,11 @@ def joaat(name):
 
 def read_artifact(archive, tar):
     with archive.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != ARCHIVE_SHA256:
-            raise ValueError("archive SHA-256 does not match FXServer build 38781")
+        hashes = MEMBERS_BY_ARCHIVE.get(hashlib.file_digest(source, "sha256").hexdigest())
+        if hashes is None:
+            raise ValueError("archive SHA-256 does not match Windows FXServer 38781 or 38790")
     members = {}
-    for name, digest in MEMBER_HASHES.items():
+    for name, digest in hashes.items():
         data = subprocess.run(
             [tar, "-xOf", str(archive), SCRIPT_ROOT + name],
             check=True,
@@ -136,7 +144,7 @@ def generate(members):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path, help="local copy of the pinned server.7z")
+    parser.add_argument("--archive", type=Path, help="Windows 38781 or 38790 server.7z")
     parser.add_argument("--tar", default="tar", help="libarchive tar command for reading 7z")
     parser.add_argument("--write", action="store_true", help="regenerate the checked-in CSV")
     options = parser.parse_args()

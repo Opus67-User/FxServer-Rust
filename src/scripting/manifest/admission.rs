@@ -4,7 +4,7 @@ use crate::config::{SharedStartupState, StartupState, console_decimal};
 
 use super::Manifest;
 
-const REFERENCE_SERVER_BUILD: i32 = 38781;
+const REFERENCE_SERVER_BUILD: i32 = 38790;
 const REDM_WARNING: &str = "I acknowledge that this is a prerelease build of RedM, and I am aware my resources *will* become incompatible once RedM ships.";
 const NO_DETAILS: &str = "no details specified";
 
@@ -406,8 +406,8 @@ mod tests {
         for (entry, expected) in [
             ("provider_alias", Ok(Some("provider_alias"))),
             ("/server", Ok(None)),
-            ("/server:38781", Ok(None)),
-            ("/server:38782", Err("server needs to be 38782 or higher")),
+            ("/server:38790", Ok(None)),
+            ("/server:38791", Err("server needs to be 38791 or higher")),
             ("/onesync", Err("onesync: ^1OneSync needs to be enabled^7")),
             ("/gameBuild:mp2026_01", Ok(None)),
             (

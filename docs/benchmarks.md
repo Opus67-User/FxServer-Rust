@@ -2,6 +2,80 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## Private txAdmin startup on December 17
+
+The [startup samples](observations/2026-12-17/txadmin-startup.json) separate archive preparation from a prepared runtime starting a game. The experiments used Linux x86-64 on a shared cloud host, a four-CPU quota and Rust 1.100.1 release builds. The parent revision was `51e6690`. These measurements exclude network transfer, Windows DLL loading, license checks, a database and connected players. Do not add the independent medians to estimate Windows startup.
+
+### Archive preparation
+
+Seven alternating pairs after one warm-up pair installed the same official 45,071,051-byte Windows Legacy 38790 archive into new temporary directories. The previous extractor ran the two solid blocks in sequence. The new extractor buffers the first compressed block and decodes it alongside the second. It still verifies the complete SHA-256 before extraction and applies safe path resolution to each entry.
+
+| Median duration | Sequential | Parallel |
+| --- | ---: | ---: |
+| Extraction | 2505.8 ms | 2387.6 ms |
+| Verification through dashboard resource preparation | 2579 ms | 2455 ms |
+
+Preparation was faster in seven of seven pairs. This measures a fresh destination with the verified download available locally. It excludes staging the archive in the cache and starting Node. The comparison used the 38790 pins and resource lists on both sides, before adding the 38781 migration. To repeat, run the ignored `installs_verified_dashboard_from_real_archive` test with `CFX_RUNTIME_ARCHIVE` set. For the sequential control use the `extract_verified` implementation from `51e6690` with the same archive, pins and test.
+
+### Game startup through txAdmin
+
+Each of six rounds reversed the order of three configurations. Discard the first round. Node 22.24.0 launched the original monitor entry point with a fresh private profile, a synthetic administrator, OneSync and an eight-slot local server. HTTP polling ran every 15 ms from process launch. Both endpoints returned HTTP 200 in all measured launches. Each game listed `hardcap`, `rust_spawn` and `monitor` and reported the expected txAdmin version.
+
+| Median time from Node launch | Panel / | Game /info.json |
+| --- | ---: | ---: |
+| 38781 and 8.1.2 with the previous launcher | 728 ms | 926 ms |
+| 38790 and 8.1.3 rejecting each staggered IP request | 629 ms | 2450 ms |
+| 38790 and 8.1.3 skipping the startup IP lookup | 735 ms | 849 ms |
+
+The intermediate control rejected the five 8.1.3 IP services in the HTTPS agent using `setImmediate`. txAdmin schedules the requests 500 ms apart and waits before starting the game. The final private launcher skips that one lookup in memory. All five game starts beat the intermediate control. Compared with 8.1.2 the panel median rose 7 ms and the game median fell 77 ms. The samples overlap. The original Cfx dashboard host and public dashboard mode were outside this test.
+
+Use a trusted extracted artifact in `$work/txRuntime`, a matching verified OneSync dictionary and Python with `bcrypt`. The [Linux probe](../tools/benchmarks/txadmin_startup.py) creates a disposable account, loader adapter and profile. It forwards the arguments that txAdmin normally sends to the Alpine loader to the Linux Rust executable. It never uses an existing administrator account. Use the matching launcher, setup tool, game and artifact for the previous revision.
+
+```sh
+cargo build --release --locked --bin portable-setup --bin fxserver-rust
+cp target/release/fxserver-rust "$work/fxserver-rust.exe"
+setup="$PWD/target/release/portable-setup"
+(cd "$work" && "$setup" dashboard-resources)
+python3 -B tools/benchmarks/txadmin_startup.py "$work/txRuntime" target/release/fxserver-rust "$work/onesync-dictionary.bin" --node "$node22"
+CFX_RUNTIME_ARCHIVE="$archive" cargo test --release --locked --bin portable-setup installs_verified_dashboard_from_real_archive -- --ignored --nocapture
+```
+
+### Game runtime controls
+
+The [raw controls](observations/2026-12-17/txadmin-controls.json) use the same host and two release binaries, with each binary starting first once. These standalone checks isolate the game from txAdmin. Each of the 13 Lua checksums matched across both orders. The tables pool 18 samples per Lua probe and 14 trials per HTTP setting per binary. The p95 column reports the median of the per-trial p95 latencies.
+
+| Lua batch | Before → after in ms |
+| --- | ---: |
+| arithmetic | 0.036 → 0.039 |
+| hash | 2.024 → 2.042 |
+| convar | 5.454 → 5.521 |
+| state | 1.794 → 1.786 |
+| simulation | 1.269 → 1.289 |
+| named | 0.690 → 0.628 |
+| hashed | 0.759 → 0.767 |
+| registry | 16.726 → 15.818 |
+| kvp | 3.236 → 3.289 |
+| kvpmutation | 6.699 → 6.867 |
+| kvpscan | 2.825 → 3.206 |
+| files | 17.166 → 17.263 |
+| password | 419.447 → 413.467 |
+
+| HTTP mode and workers | Requests/s before → after | p95 ms before → after |
+| --- | ---: | ---: |
+| keep_alive/1 | 11906 → 13488 | 0.154 → 0.161 |
+| keep_alive/8 | 8579 → 8377 | 1.944 → 2.158 |
+| keep_alive/32 | 7714 → 7483 | 9.861 → 10.825 |
+| new_tcp/1 | 7028 → 6468 | 0.253 → 0.276 |
+| new_tcp/8 | 4935 → 4909 | 2.706 → 2.788 |
+| new_tcp/32 | 4284 → 4396 | 13.600 → 13.379 |
+
+Several workloads slowed down, including KVP scans and HTTP with eight workers. HTTP results varied by run order. With eight persistent connections the candidate delivered 7,857 requests/s against 7,989 in the first run and 8,946 against 8,779 in the reverse run. These controls do not establish an overall gameplay or throughput improvement.
+
+```sh
+python3 -B tools/benchmarks/rust_pair_benchmark.py forward.json "$before" "$after"
+python3 -B tools/benchmarks/rust_pair_benchmark.py reverse.json "$after" "$before"
+```
+
 ## Linux release experiments
 
 The starting point was `dev` at `f18199c`. Tests ran on the same shared Linux host. The server still scans for duplicate joins and limiter eviction. These experiments isolate the queue and limiter cost. Neither measures HTTP throughput or Lua native execution speed.
