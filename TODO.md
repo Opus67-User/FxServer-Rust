@@ -14,7 +14,7 @@ See the [source references and Rust observations](docs/fxserver-38781-audit.md#f
 
 ### Players and OneSync
 
-- [ ] Verify [disconnect position](testing.md#single-client-checks) on foot and in a vehicle. Compare ordinary quit, timeout, script kick and server shutdown. Record the last synchronized coordinates, ped validity and event order. Check `playerLeftScope` separately using `data.player`.
+- [ ] Verify [disconnect position](testing.md#single-client-checks) on foot and in a vehicle. Compare ordinary quit, timeout, script kick and server shutdown with real FiveM clients on both hosts. Include [script kicks after clone removal](docs/fxserver-38781-audit.md#player-departure). Record the last synchronized coordinates, ped validity and event order. Check `playerLeftScope` separately using `data.player`.
 - [ ] Capture the [five connection stages](docs/fxserver-38781-audit.md#connection-metrics) on Windows 38781 with `drop_position`. Compare `GetPlayerPing` and `GetPlayerLastMsg` by name and hash. Rust returns missing-player values for a valid temporary ID.
 - [ ] Transfer a client-scripted mission ped and a vehicle from A to B with default orphan mode. Leave A connected outside scope and disconnect B with no other candidate. Check if stock returns each entity to A where Rust removes it.
 - [ ] Compare a takeover before B receives the first create frame with one after B acknowledges it. Rust requires visibility. Retain ownership validation pending the paired result.

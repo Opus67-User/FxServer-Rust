@@ -12,9 +12,21 @@ Fifteen reviews started from Rust `fd6e2a3` on `dev`. The table combines overlap
 
 [GameServer.cpp](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp#L1136-L1169) triggers `playerDropped` before `OnDrop`. The [OneSync drop callback](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L327-L341) schedules cleanup on the sync thread. [GetPlayerPed](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp#L330-L342) reads the client's player entity.
 
-The Rust transport previously queued the notification, then removed the clone before scripts read it. In the [loopback test](../src/server/transport/tests/player_sync.rs), Lua reported handle 0, false and (0, 0, 0). After the fix, both 13-bit and 16-bit streams yielded handle 131072, true and (−108, 162, 163), matching the final synchronized position. Both widths passed a direct disconnect and a disconnect after an explicit clone removal. In the latter case the ordinary lookup returned 0 between removal and disconnect. Only the drop handler recovered the previous handle. All four runs matched the [120 pre-disconnect records](../tests/fixtures/player-sync-positions/expected.log). The handle and coordinates stopped resolving after dispatch. The separate world test covered a seated ped, a clone removed before disconnect, a pending scope exit and reuse of the player and vehicle IDs. The snapshot cannot receive RPCs.
+The Rust transport previously queued the notification, then removed the clone before scripts read it. The original fix captured the synchronized ped for transport drops and queued scope exits. A separate [Lua DropPlayer path](../src/scripting/natives/players.rs) dispatched the event directly. In the 13-bit loopback case at `b1a3aa1`, a script kick after explicit clone removal still returned handle 0, false and (0, 0, 0). The script path now makes the saved ped visible during synchronous dispatch when the clone is already gone. Creating a replacement ped clears that saved value. A live ped continues to use the normal lookup.
 
-Run `cargo test --locked --bin fxserver-rust -- departing_ped exposes_player_sync_positions --nocapture`. The historical stock position rows end before the disconnect. Follow [testing.md](../testing.md#single-client-checks) for the new live comparison. Read the ped and coordinates before yielding. A player who never synchronized a ped has no snapshot. The ox_core bridge also tries to refresh its saved ped when the handler begins. Its previous polling interval was 250 ms. Verify the persisted character position on a signed profile. `playerLeftScope` reports a change in visibility and may occur independently of disconnect. The fix preserves existing event emission rules.
+The expanded [loopback test](../src/server/transport/tests/player_sync.rs) covered 20 combinations in both debug and release builds on Linux. For 13-bit and 16-bit streams, each path ran with a live ped and again after explicitly removing its clone. All 20 returned handle 131072, true and (−108, 162, 163) in the handler. Each run matched all [120 historical pre-disconnect records](../tests/fixtures/player-sync-positions/expected.log). In the removal cases the normal lookup returned 0 before dispatch. The handle and position no longer resolved after cleanup.
+
+| Path | Drop code | Cases |
+|---|---|---|
+| ENet disconnect | 2 | 4 |
+| Client quit packet | 2 | 4 |
+| Transport shutdown | 7 | 4 |
+| Console command calling Lua `DropPlayer` | 1 | 4 |
+| No game packets for 30 seconds, ENet still serviced | 5 | 4 |
+
+The separate world test covered a seated ped, a clone removed before disconnect, a pending scope exit and reuse of the player and vehicle IDs. The snapshot cannot receive RPCs. Run `cargo test --locked --bin fxserver-rust -- departing_ped exposes_player_sync_positions --include-ignored --nocapture` to include the 30-second timeout checks.
+
+The historical stock position rows end before the disconnect. Follow [testing.md](../testing.md#single-client-checks) for the new live comparison. Read the ped and coordinates before yielding. A player who never synchronized a ped has no snapshot. The ox_core bridge also tries to refresh its saved ped when the handler begins. Its previous polling interval was 250 ms. Verify the persisted character position on a signed profile. `playerLeftScope` reports a change in visibility and may occur independently of disconnect. The fix preserves existing event emission rules.
 
 ### Connection metrics
 

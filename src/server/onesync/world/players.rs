@@ -41,6 +41,10 @@ impl ScriptWorld {
         Some(Arc::new(world.freeze_ped(world.entity(object)?)))
     }
 
+    pub(crate) fn last_removed_player_ped(&self, id: u16) -> Option<Arc<Entity>> {
+        self.read().players.get(&id)?.last_ped.clone()
+    }
+
     pub(crate) fn with_departing_player<T>(
         &self,
         ped: Arc<Entity>,
