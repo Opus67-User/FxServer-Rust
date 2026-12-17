@@ -26,6 +26,7 @@ class ManagedAttributes(unittest.TestCase):
                 (managed / "Core.cs", core),
                 (managed / "Host.cs", "Host.exe"),
                 (fixture / "Probe.cs", "Probe.net.dll"),
+                (fixture / "Order.cs", "Order.net.dll"),
                 (fixture.parent / "managed_denied.cs", "Denied.net.dll"),
                 (fixture / "Permissions.cs", "Permissions.net.dll"),
             ):
@@ -52,6 +53,7 @@ class ManagedAttributes(unittest.TestCase):
             )
             self.assertEqual(permissions.returncode, 0, permissions.stdout)
             self.assertEqual(permissions.stdout.strip(), b"OK " + encode("restricted\n"))
+            self.check_order(root)
             image = (root / "Probe.net.dll").read_bytes()
             for value in ("one", "two"):
                 frames = b",".join(
@@ -77,6 +79,26 @@ class ManagedAttributes(unittest.TestCase):
                     [f"open 0 open12 {value}", f"locked {value}", f"event {value}",
                      f"private {value}", f"static12 {value}", "tick12"],
                 )
+
+    def check_order(self, root):
+        image = (root / "Order.net.dll").read_bytes()
+        local = encode("other") + b":" + encode("\x05delay\x01\x01\x03Lua")
+        control = encode("third") + b":" + encode("\x07control\x00")
+        network = b"@27:" + encode("\x07failure\x00")
+        for frames, initial, resumed in [
+            (local + b"," + control, "A Lua\ncontrol\nB Lua\n", "C Lua other\n"),
+            (network, "start net:27\n", "Managed network handler failed: InvalidOperationException\nend net:27\n"),
+        ]:
+            result = subprocess.run(
+                [root / "Host.exe", "demo"], cwd=root,
+                input=packet(image) + packet(b"") + b"\x02" + packet(frames) + b"\x01\x01",
+                stdout=subprocess.PIPE, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(result.stdout.splitlines(), [
+                b"QUERY subscribe " + encode("failure"), b"OK ",
+                b"TICK " + encode(initial), b"OK " + encode(resumed), b"OK ",
+            ])
 
 
 if __name__ == "__main__":

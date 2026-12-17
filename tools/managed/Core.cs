@@ -152,8 +152,14 @@ namespace CitizenFX.Core
 
         internal void Invoke(object[] args, string player)
         {
-            foreach (var handler in handlers.ToArray())
+            InvokeRemaining(handlers.ToArray(), 0, args, player);
+        }
+
+        private static void InvokeRemaining(Handler[] snapshot, int index, object[] args, string player)
+        {
+            while (index < snapshot.Length)
             {
+                var handler = snapshot[index++];
                 var arguments = args;
                 if (handler.Source != null)
                 {
@@ -170,7 +176,13 @@ namespace CitizenFX.Core
                 try
                 {
                     var task = handler.Callback.DynamicInvoke(arguments) as Task;
-                    if (task != null) BaseScript.TrackEvent(task, player != null);
+                    if (task == null) continue;
+                    if (!task.IsCompleted && index < snapshot.Length)
+                    {
+                        Defer(task, snapshot, index, args, player);
+                        return;
+                    }
+                    BaseScript.TrackEvent(task, player != null);
                 }
                 catch (Exception error)
                 {
@@ -178,6 +190,18 @@ namespace CitizenFX.Core
                     Debug.NetworkError(error);
                 }
             }
+        }
+
+        private static void Defer(Task task, Handler[] snapshot, int index, object[] args, string player)
+        {
+            string sender = Native.API.Invoking;
+            BaseScript.TrackEvent(task, player != null, () =>
+            {
+                string previous = Native.API.Invoking;
+                Native.API.Invoking = sender;
+                try { InvokeRemaining(snapshot, index, args, player); }
+                finally { Native.API.Invoking = previous; }
+            });
         }
     }
 
@@ -266,17 +290,24 @@ namespace CitizenFX.Core
             }), command.Restricted);
         }
 
-        private static readonly List<Tuple<Task, bool>> pendingEvents = new List<Tuple<Task, bool>>();
-
-        internal static void TrackEvent(Task task, bool network = false)
+        private sealed class PendingEvent
         {
-            if (task.IsCompleted)
+            public Task Task;
+            public bool Network;
+            public Action Resume;
+        }
+
+        private static readonly List<PendingEvent> pendingEvents = new List<PendingEvent>();
+
+        internal static void TrackEvent(Task task, bool network = false, Action resume = null)
+        {
+            if (task.IsCompleted && resume == null)
             {
                 if (task.IsFaulted) throw task.Exception;
                 return;
             }
             if (pendingEvents.Count >= 256) throw new InvalidOperationException("Too many pending managed events");
-            pendingEvents.Add(Tuple.Create(task, network));
+            pendingEvents.Add(new PendingEvent { Task = task, Network = network, Resume = resume });
         }
 
         public static void TriggerClientEvent(string name, params object[] args)
@@ -482,12 +513,14 @@ namespace CitizenFX.Core
             for (int i = pendingEvents.Count - 1; i >= 0; i--)
             {
                 var pending = pendingEvents[i];
-                var task = pending.Item1;
-                if (!task.IsCompleted) continue;
+                if (!pending.Task.IsCompleted) continue;
                 pendingEvents.RemoveAt(i);
-                if (!task.IsFaulted) continue;
-                if (!pending.Item2) throw task.Exception;
-                Debug.NetworkError(task.Exception);
+                if (pending.Task.IsFaulted)
+                {
+                    if (!pending.Network) throw pending.Task.Exception;
+                    Debug.NetworkError(pending.Task.Exception);
+                }
+                if (pending.Resume != null) pending.Resume();
             }
             for (int n = events.Count; n > 0; n--)
             {
