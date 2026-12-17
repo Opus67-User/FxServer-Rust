@@ -20,10 +20,15 @@ def reserve_port():
     return listener
 
 
-def wait_for(process, start, port, path):
-    while process.poll() is None and time.monotonic() - start < 20:
-        connection = HTTPConnection("127.0.0.1", port, timeout=2)
+def wait_for(process, start, port, path, timeout=20):
+    while process.poll() is None and time.monotonic() - start < timeout:
+        connection = HTTPConnection("127.0.0.1", port, timeout=0.015)
         try:
+            try:
+                connection.connect()
+            except TimeoutError:
+                continue
+            connection.sock.settimeout(2)
             connection.request("GET", path)
             response = connection.getresponse()
             body = response.read()
@@ -33,21 +38,10 @@ def wait_for(process, start, port, path):
             time.sleep(0.015)
         finally:
             connection.close()
-    raise RuntimeError(f"No HTTP 200 from {path} within 20 seconds, exit code {process.poll()}")
+    raise RuntimeError(f"No HTTP 200 from {path} within {timeout} seconds, exit code {process.poll()}")
 
 
-def measure(args, root):
-    runtime = args.runtime.resolve(strict=True)
-    host = root / "opt/cfx-server"
-    host.mkdir(parents=True)
-    (host / "citizen").symlink_to(runtime / "citizen")
-    (host / "FXServer").symlink_to(args.game.resolve(strict=True))
-    loader = host / "ld-musl-x86_64.so.1"
-    loader.write_text(
-        '#!/bin/sh\nset -eu\n[ "$1" = "--library-path" ] && [ "$3" = "--" ] || exit 1\n'
-        'shift 3\nexec "$@"\n'
-    )
-    loader.chmod(0o700)
+def prepare_profile(root, runtime, dictionary, game_port):
     data = root / "txData"
     server = root / "server"
     (server / "resources").mkdir(parents=True)
@@ -63,18 +57,33 @@ def measure(args, root):
     }))
     (server / "server.toml").write_text(
         'local_game=true\nlocal_onesync=true\nstart_resources=["monitor"]\n'
-        f'onesync_dictionary={json.dumps(str(args.dictionary.resolve(strict=True)))}\n'
+        f'onesync_dictionary={json.dumps(str(dictionary))}\n'
         f'system_resources_dir={json.dumps(str(runtime / "rust-resources"))}\n'
     )
+    (server / "server.cfg").write_text(
+        f'endpoint_add_tcp "127.0.0.1:{game_port}"\nendpoint_add_udp "127.0.0.1:{game_port}"\n'
+        'sv_hostname "RustCheck"\nsv_maxclients 8\nset sv_lan 1\n'
+    )
+
+
+def measure(args, root):
+    runtime = args.runtime.resolve(strict=True)
+    host = root / "opt/cfx-server"
+    host.mkdir(parents=True)
+    (host / "citizen").symlink_to(runtime / "citizen")
+    (host / "FXServer").symlink_to(args.game.resolve(strict=True))
+    loader = host / "ld-musl-x86_64.so.1"
+    loader.write_text(
+        '#!/bin/sh\nset -eu\n[ "$1" = "--library-path" ] && [ "$3" = "--" ] || exit 1\n'
+        'shift 3\nexec "$@"\n'
+    )
+    loader.chmod(0o700)
     with reserve_port() as panel, reserve_port() as game:
         panel_port = panel.getsockname()[1]
         game_port = game.getsockname()[1]
-        (server / "server.cfg").write_text(
-            f'endpoint_add_tcp "127.0.0.1:{game_port}"\nendpoint_add_udp "127.0.0.1:{game_port}"\n'
-            'sv_hostname "RustCheck"\nsv_maxclients 8\nset sv_lan 1\n'
-        )
+        prepare_profile(root, runtime, args.dictionary.resolve(strict=True), game_port)
     env = dict(PATH=os.environ["PATH"], HOME=str(root), FXSERVER_PRIVATE_PANEL="1",
-               TXHOST_DATA_PATH=str(data), TXHOST_TXA_PORT=str(panel_port), TXHOST_INTERFACE="127.0.0.1")
+               TXHOST_DATA_PATH=str(root / "txData"), TXHOST_TXA_PORT=str(panel_port), TXHOST_INTERFACE="127.0.0.1")
     with tempfile.TemporaryFile() as log:
         start = time.monotonic()
         process = subprocess.Popen(

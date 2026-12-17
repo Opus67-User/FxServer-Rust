@@ -60,6 +60,19 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 The [Linux release experiments](docs/benchmarks.md#linux-release-experiments) include reproduction commands for 256-peer vehicle replay, admission and HTTP throttling. The queue index reduced median enqueue time for 1,024 requests from 6.34 to 1.12 ms. In six pairs after compilation, median time for the full 1,000-peer test was 882 ms with the scan and 905 ms with the index. Ordered HTTP eviction sped up saturated inserts and slowed ordinary updates. Both production paths retain the scan.
 
+### Packaged Windows startup
+
+On Windows 11 with a Ryzen 5 5500, the 38790 package with txAdmin 8.1.3 reached the first game `/info.json` response in **12.48 s on a fresh install, 2.42 s on restart and 9.80 s on upgrade** from 38781. The panel responded in 11.92, 2.28 and 9.31 s respectively. These are medians of three local launches per case with a prepared profile and automatic game startup. The 38781 package took 14.08 s fresh and 2.48 s on restart. The 38790 setup phase alone took 0.31 s longer on a fresh install.
+
+With real downloads, two versus three workers took 22.15 versus 21.90 s for setup at an 8 MiB/s target and 5.36 versus 5.76 s uncapped. The default stays at three. In standalone controls, 500 named and hashed Lua iterations took 0.797 → 0.789 and 0.952 → 0.918 ms. All 13 checksums matched. Eight persistent HTTP connections delivered 7,119 → 7,111 requests/s with p95 latency of 2.109 → 2.118 ms.
+
+Use [packaged builds and a disposable profile](docs/benchmarks.md#windows-portable-startup-on-december-17) with Python 3.12, `psutil` and `bcrypt`. The two commands download the actual runtime, Node.js and the OneSync dictionary several times.
+
+```powershell
+python -B tools/benchmarks/portable_install.py direct.json .\current\FXServer.exe --previous .\previous\FXServer.exe --rounds 3
+python -B tools/benchmarks/portable_install.py workers.json .\current\FXServer.exe --compare-workers 8 --rounds 3
+```
+
 ### Private txAdmin startup
 
 With a fresh profile on Linux and Node 22.24.0, median time from launching txAdmin to the Rust game's first successful `/info.json` response fell from **926 ms on 38781 with 8.1.2 to 849 ms on 38790 with 8.1.3**. The panel itself took 728 → 735 ms. Waiting for the staggered IP checks in 8.1.3 took the game to 2,450 ms. The private launcher skips that lookup. A separate test with the 38790 archive already downloaded reduced setup from 2,579 to 2,455 ms. Neither test timed a Windows installation or a FiveM join.
