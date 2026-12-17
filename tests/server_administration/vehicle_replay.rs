@@ -5,6 +5,7 @@ pub(super) struct Replay {
     id: u64,
     phase: u8,
     visible: [Option<(u64, u64)>; 2],
+    second_owner: Option<u64>,
     removals: usize,
     last_remove: Option<Instant>,
 }
@@ -49,22 +50,38 @@ impl Replay {
             id,
             phase: 0,
             visible: [None; 2],
+            second_owner: None,
             removals: 0,
             last_remove: None,
         }
     }
 
-    pub(super) fn advance(&mut self, owner: &mut LoadPeer) -> Result<()> {
+    pub(super) fn advance(
+        &mut self,
+        owner: &mut LoadPeer,
+        recipient: Option<&mut LoadPeer>,
+    ) -> Result<()> {
         let id = self.id;
+        let original = u64::from(owner.id);
+        let target = recipient.as_ref().map(|peer| u64::from(peer.id));
+        let takeover = |peer| vec![(3, 4), (16, peer), (16, id + 1)];
+        let sender = if matches!(self.phase, 6 | 7) {
+            recipient.context("missing transfer recipient")?
+        } else {
+            owner
+        };
         let mut send = |frame, records: Vec<(usize, u64)>| {
             let mut fields = vec![(3, 6), (32, frame)];
             fields.extend(records);
-            route(owner, Route::Create, fields)
+            route(sender, Route::Create, fields)
         };
         let remove = vec![(3, 3), (16, id), (16, 14)];
         match self.phase {
             0 => send(10, vehicle(id, 14, 412, true))?,
             1 if self.visible[0] == Some((14, 412)) => {
+                send(15, vec![(3, 3), (16, id + 1), (16, 13)])?;
+                send(14, vehicle(id + 1, 13, 414, true))?;
+                send(15, vehicle(id + 1, 13, 414, true))?;
                 send(15, vehicle(id + 1, 14, 412, true))?;
                 send(12, vehicle(id, 14, 413, false))?;
                 send(11, vehicle(id, 14, 412, false))?;
@@ -85,6 +102,26 @@ impl Replay {
                 send(16, vehicle(id, 15, 413, false))?;
                 send(17, remove)?;
             }
+            5 if self.visible[0] == Some((15, 413)) && self.second_owner == Some(original) => {
+                let Some(target) = target else {
+                    self.phase = 10;
+                    return Ok(());
+                };
+                send(18, takeover(target))?;
+            }
+            6 if self.second_owner == target => {
+                send(19, vehicle(id + 1, 14, 413, false))?;
+            }
+            7 if self.visible[1] == Some((14, 413)) => {
+                send(20, takeover(original))?;
+            }
+            8 if self.second_owner == Some(original) => {
+                send(18, takeover(target.unwrap()))?;
+                send(21, vehicle(id + 1, 14, 414, false))?;
+            }
+            9 if self.second_owner == Some(original) && self.visible[1] == Some((14, 414)) => {
+                send(22, vehicle(id + 1, 14, 412, false))?;
+            }
             _ => return Ok(()),
         }
         send(0, Vec::new())?;
@@ -95,12 +132,17 @@ impl Replay {
     pub(super) fn observe(
         &mut self,
         id: u64,
+        owner: u64,
         generation: u64,
         create: bool,
         read: &mut impl FnMut(usize) -> u64,
     ) -> Result<bool> {
         if !(self.id..=self.id + 1).contains(&id) {
             return Ok(false);
+        }
+        if id == self.id + 1 {
+            ensure!(generation == 14, "removed generation admitted");
+            self.second_owner = Some(owner);
         }
         let slot = &mut self.visible[(id - self.id) as usize];
         if create {
@@ -141,10 +183,11 @@ impl Replay {
         Ok(self.removals != 1)
     }
 
-    pub(super) fn verify(&self) -> Result<()> {
+    pub(super) fn verify(&self, original: u16) -> Result<()> {
         println!("VEHICLES {self:?}");
         ensure!(
-            self.phase == 5
+            self.phase == 10
+                && self.second_owner == Some(u64::from(original))
                 && self.removals == 2
                 && self.visible == [Some((15, 413)), Some((14, 412))],
             "vehicle replay incomplete"
