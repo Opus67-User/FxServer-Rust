@@ -33,7 +33,7 @@ See the [source references and Rust observations](docs/fxserver-38781-audit.md#f
 - [ ] Compare console `toggle` with one and three arguments and buffered `vstr`, `+vstr` and `-vstr`. These commands are absent in Rust. Verify order and caller permissions.
 - [ ] Verify whether the stock raw KVP setters are callable through their hashes. Check explicit byte lengths and readback in a disposable store.
 - [ ] Compare `FindKvp` with an iterator passed from a short resource name to a longer one. Check the returned key, error path and whether the cursor advances.
-- [ ] Compare two classic C# handlers on one event when the first awaits a delay. Check execution order and exception handling.
+- [ ] Compare [classic C# event failures](docs/fxserver-38781-audit.md#classic-callbacks) on the full Windows 38781 host. Record whether a failed callback is removed, whether later handlers run and what happens on the next dispatch. Repeat the delayed pair with a real scheduler tick.
 - [ ] Verify cross-resource classic C# exports with a provider and a consumer. The restricted host currently rejects the resource indexer for another resource.
 
 ### HTTP and voice
@@ -58,7 +58,7 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 - [ ] 6, 7 — Run the promise and two-VM decoder fixtures on stock. Capture the first registered decoder and its actual binary input before changing ResultAsObject2.
 - [ ] 11 — Compare [raw Node events](docs/native-compatibility.md#node-event-bytes-and-callback-lifetime) across resources and live network senders with stock. Check raw bytes, decoded values, callback arguments and listener limits.
-- [ ] 12 — Resolve private C# handler support within the restricted host. Compare attributed commands, real ACL decisions and resource restarts with stock.
+- [ ] 12 — Compare [private C# commands](testing.md#single-client-checks) with stock using a real FiveM caller. Check denial, grant, revocation and callback counts after resource restart.
 - [ ] 4, 5, 10 — Compare literal path casing, JS filename selection and dependency failure order against 38781. Do not broaden script selection based on source alone.
 - [ ] 8, 14 — Capture conflicting JSON options across stock VMs, plus default HTTP headers and the exact empty 404 error text.
 - [ ] 15 — Compare real particle assets, hidden subfolders and the remaining stream extensions with stock stream listings and file bytes.
