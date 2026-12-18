@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use crate::{resources::ResourceDefinition, scripting::manifest};
 
 use super::{
-    ARCHIVE_NAME, BLIP_RESOURCE, PISTOL_RESOURCE, SECTOR_SIZE, SPAWN_RESOURCE, StreamHash,
-    rpf2_header, sha1_hex,
+    ARCHIVE_NAME, BLIP_RESOURCE, FOG_RESOURCE, PISTOL_RESOURCE, SECTOR_SIZE, SPAWN_RESOURCE,
+    StreamHash, rpf2_header, sha1_hex,
 };
 
 mod index;
@@ -36,6 +36,7 @@ const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, Default)]
 pub(crate) struct CustomResources {
+    pub(crate) fog_camera: bool,
     pub(super) custom_only: bool,
     packages: Vec<(String, Arc<Resource>)>,
     pub(super) responses: Arc<Mutex<super::Responses>>,
@@ -89,7 +90,7 @@ impl CustomResources {
     pub(crate) fn start(&mut self, name: &str, definition: &ResourceDefinition) -> Result<()> {
         if matches!(
             name,
-            SPAWN_RESOURCE | BLIP_RESOURCE | PISTOL_RESOURCE | "rust_onesync_probe"
+            SPAWN_RESOURCE | BLIP_RESOURCE | FOG_RESOURCE | PISTOL_RESOURCE | "rust_onesync_probe"
         ) || !definition.metadata.entries(b"server_only").is_empty()
         {
             return Ok(());

@@ -43,7 +43,7 @@ impl Replication {
             radius_revision: world.as_ref().map_or(0, |world| world.radius_revision),
         };
         for (&id, entity) in &self.entities {
-            let position = entity.position_3d();
+            let position = entity.stream_position(&self.entities, self.settings.fog_of_war);
             index.slots[usize::from(id)] = index.entities.len() as u16;
             index.entities.push(FrameEntity {
                 position,

@@ -184,6 +184,7 @@ impl Replication {
                             player.owned.insert(object_id);
                             if entity_type == PLAYER_TYPE {
                                 player.entity_id = Some(object_id);
+                                player.fog_camera = None;
                             }
                             "accepted"
                         }

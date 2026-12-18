@@ -24,7 +24,7 @@ def request(port, path, body=None, headers=None):
         connection.close()
 
 
-def probe(server, port, chat, portable=False):
+def probe(server, port, chat, portable=False, fog=False):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and server.poll() is None:
         try:
@@ -65,13 +65,18 @@ def probe(server, port, chat, portable=False):
     headers = {"X-CitizenFX-Token": admission["token"]}
     config = json.loads(request(port, "/client", "method=getConfiguration", headers))
     packages = config["resources"]
-    if sorted(item["name"] for item in packages) != sorted(expected | {"rust_blips"}):
+    required = expected | {"rust_blips"}
+    if fog:
+        required.add("rust_fog")
+    if sorted(item["name"] for item in packages) != sorted(required):
         raise RuntimeError(f"Unexpected packages {[item['name'] for item in packages]}")
     for item in packages:
         name = item["name"]
         data = request(port, f"/files/{name}/resource.rpf", headers=headers)
         if not data.startswith(b"RPF2") or hashlib.sha1(data).hexdigest() != item["files"]["resource.rpf"]:
             raise RuntimeError(f"Invalid archive for {name}")
+        if name == "rust_fog" and not all(marker in data for marker in (b"GetFinalRenderedCamCoord", b"rust_fog:camera")):
+            raise RuntimeError("Missing camera script in rust_fog")
     for guid in range(2, 33):
         if not admit(guid).get("token"):
             raise RuntimeError(f"Local slot {guid} unavailable")
@@ -83,7 +88,9 @@ def probe(server, port, chat, portable=False):
 def main():
     parser = argparse.ArgumentParser(description="Check a fresh Windows server-data installation in a temporary directory.")
     parser.add_argument("installation", type=Path)
-    source = parser.parse_args().installation.resolve()
+    parser.add_argument("--fog-of-war", action="store_true", help="Enable the installed fog-of-war.bin and check the camera package")
+    args = parser.parse_args()
+    source = args.installation.resolve()
     with tempfile.TemporaryDirectory(prefix="FX Server ") as directory:
         root = Path(directory)
         for file in ("fxserver-rust.exe", "server.toml", "server.cfg", "run.cmd", "onesync-dictionary.bin"):
@@ -99,6 +106,15 @@ def main():
             shutil.copyfile(source / "vcruntime140.dll", root / "vcruntime140.dll")
         cfg = root / "server.cfg"
         configuration = cfg.read_text(encoding="utf-8")
+        if args.fog_of_war:
+            collision = source / "fog-of-war.bin"
+            if not collision.is_file() or collision.is_symlink():
+                parser.error(f"Expected a regular file at {collision}")
+            try:
+                os.link(collision, root / collision.name)
+            except OSError:
+                shutil.copyfile(collision, root / collision.name)
+            configuration += "\nset sv_enableFogOfWar true\n"
         use_chat = "ensure chat" in configuration.splitlines()
         with (root / "resources/[local]/example/server.lua").open("a", encoding="utf-8") as script:
             script.write('\nprint("SETUP_HARDCAP_STATE=" .. GetResourceState("hardcap"))\n')
@@ -115,7 +131,8 @@ end)
             tcp.bind(("127.0.0.1", 0))
             port = tcp.getsockname()[1]
             udp.bind(("127.0.0.1", port))
-        cfg.write_text(configuration.replace("127.0.0.1:30120", f"127.0.0.1:{port}"), encoding="utf-8")
+        endpoint = f"127.0.0.1:{port}"
+        cfg.write_text(configuration.replace("127.0.0.1:30120", endpoint).replace("0.0.0.0:30120", endpoint), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("CFX_")}
         with subprocess.Popen(
             ["cmd.exe", "/d", "/c", "run.cmd"], cwd=root, env=env,
@@ -123,7 +140,7 @@ end)
             creationflags=subprocess.CREATE_NO_WINDOW,
         ) as server:
             try:
-                probe(server, port, use_chat, portable)
+                probe(server, port, use_chat, portable, args.fog_of_war)
             finally:
                 commands = b"say setup-message\r\n" if use_chat else b""
                 output, _ = server.communicate(commands + b"quit setup-check\r\n", timeout=15)

@@ -11,6 +11,16 @@ pub(crate) use custom::{Content, CustomResources};
 
 pub(super) const SPAWN_RESOURCE: &str = "rust_spawn";
 const BLIP_RESOURCE: &str = "rust_blips";
+const FOG_RESOURCE: &str = "rust_fog";
+static FOG_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
+    archive([
+        (
+            "fxmanifest.lua",
+            b"fx_version 'cerulean'\ngame 'gta5'\nclient_script 'camera.lua'\n",
+        ),
+        ("camera.lua", include_bytes!("client_resources/camera.lua")),
+    ])
+});
 static BLIP_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
     archive([
         (
@@ -273,6 +283,7 @@ pub(super) fn configuration(
         (SPAWN_RESOURCE, &SPAWN_ARCHIVE),
         (PISTOL_RESOURCE, &PISTOL_ARCHIVE),
         (BLIP_RESOURCE, &BLIP_ARCHIVE),
+        (FOG_RESOURCE, &FOG_ARCHIVE),
         #[cfg(feature = "live-onesync-probe")]
         (PROBE_RESOURCE, &PROBE_ARCHIVE),
     ];
@@ -280,6 +291,7 @@ pub(super) fn configuration(
         .into_iter()
         .filter(|(name, _)| match *name {
             BLIP_RESOURCE => onesync,
+            FOG_RESOURCE => onesync && custom.fog_camera,
             PISTOL_RESOURCE => onesync && !custom.custom_only,
             _ => !custom.custom_only,
         })
@@ -318,6 +330,9 @@ pub(super) fn download_with_hash<'a>(
     }
     if resource == BLIP_RESOURCE && file == ARCHIVE_NAME {
         return Some((Content::Memory(BLIP_ARCHIVE.0.clone()), None));
+    }
+    if resource == FOG_RESOURCE && custom.fog_camera && file == ARCHIVE_NAME {
+        return Some((Content::Memory(FOG_ARCHIVE.0.clone()), None));
     }
     if custom.custom_only || file != ARCHIVE_NAME {
         return None;
@@ -504,6 +519,75 @@ mod tests {
             mappings,
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn fog_camera_package_tracks_rendered_offsets_and_pauses_when_disabled() -> mlua::Result<()> {
+        let mut custom = CustomResources::new(std::path::Path::new("."), false);
+        let mappings = crate::config::FileServers::default();
+        assert!(download(FOG_RESOURCE, ARCHIVE_NAME, &custom).is_none());
+        custom.fog_camera = true;
+        let document = configuration("", Some(FOG_RESOURCE), true, &custom, &mappings);
+        assert_eq!(document["resources"][0]["name"], FOG_RESOURCE);
+        assert!(download(FOG_RESOURCE, ARCHIVE_NAME, &custom).is_some());
+        assert_eq!(
+            configuration("", None, false, &custom, &mappings)["resources"],
+            json!([])
+        );
+        let lua = mlua::Lua::new();
+        lua.load(
+            r#"
+source = 65535
+now, car, height = 0, 0, 13
+sent = {}
+local mt = {}
+function point(x,y,z) return setmetatable({x=x,y=y,z=z},mt) end
+function mt.__sub(a,b) return point(a.x-b.x,a.y-b.y,a.z-b.z) end
+function mt.__len(a) return math.sqrt(a.x*a.x+a.y*a.y+a.z*a.z) end
+function RegisterNetEvent(name, fn) assert(name=='rust_fog:enabled') toggle=fn end
+function TriggerServerEvent(...) sent[#sent+1] = {...} end
+function CreateThread(fn) tick=coroutine.wrap(fn) end
+Wait = coroutine.yield
+function PlayerPedId() return 7 end
+function GetVehiclePedIsIn(ped,last) assert(ped==7 and not last) return car end
+function NetworkGetEntityIsNetworked(entity) return entity==10 end
+function NetworkGetNetworkIdFromEntity(entity) assert(entity==10) return 55 end
+function GetEntityCoords(id) return point(id,0,10) end
+function GetFinalRenderedCamCoord() return point(8,2,height) end
+function GetGameTimer() return now end
+"#,
+        )
+        .exec()?;
+        lua.load(include_str!("client_resources/camera.lua"))
+            .exec()?;
+        lua.load(
+            r#"
+assert(tick()==200 and sent[1][1]=='rust_fog:ready')
+source=0
+toggle(true)
+assert(tick()==200 and #sent==1)
+source=65535
+toggle(true)
+assert(tick()==50 and table.concat(sent[2],',')=='rust_fog:camera,-1,1,2,3')
+now=50
+tick()
+assert(#sent==2)
+now=250
+tick()
+assert(#sent==3)
+car=10
+tick()
+assert(table.concat(sent[4],',')=='rust_fog:camera,55,-2,2,3')
+height=14
+tick()
+assert(sent[5][5]==4)
+car=20
+tick()
+toggle(false)
+assert(tick()==200 and #sent==5)
+"#,
+        )
+        .exec()
     }
 
     #[test]

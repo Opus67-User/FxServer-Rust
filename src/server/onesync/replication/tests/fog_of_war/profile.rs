@@ -66,6 +66,23 @@ fn measure(
 
 #[test]
 #[ignore = "requires FX_FOG_ROOT with the exported game collision file"]
+fn camera_above_the_mountain_ledge_opens_only_the_downhill_view() {
+    let root = std::env::var_os("FX_FOG_ROOT").unwrap();
+    let map = CollisionMap::load(Path::new(&root)).unwrap();
+    let upper = [420., 5532., 756.4];
+    let lower = [420., 5520., 749.4];
+    let eye = [upper[0], upper[1], upper[2] + 0.65];
+    let raised = [upper[0], upper[1], upper[2] + 2.1];
+    let uphill = [lower[0], lower[1], lower[2] + 1.2];
+    assert!(map.clear_segment(eye, raised));
+    assert!(!map.visible_from(eye, lower));
+    assert!(map.visible_from(raised, lower));
+    assert!(!map.visible_from(uphill, upper));
+    assert!(!map.visible_from(eye, lower));
+}
+
+#[test]
+#[ignore = "requires FX_FOG_ROOT with the exported game collision file"]
 fn visibility_profile() {
     let root = std::env::var_os("FX_FOG_ROOT").unwrap();
     let start = Instant::now();

@@ -1,7 +1,37 @@
+use std::time::{Duration, Instant};
+
 use super::{
-    BOAT_TYPE, BTreeSet, CameraFocus, Entity, Ordering, PLAYER_TYPE, Recipient, Replication,
-    STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope, player_sync,
+    BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, Ordering, PLAYER_TYPE, Recipient,
+    Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope, is_vehicle, player_sync,
 };
+
+#[derive(Clone, Copy)]
+pub(super) struct FogCamera {
+    vehicle: Option<u16>,
+    offset: [f32; 3],
+    received: Instant,
+}
+
+impl Entity {
+    pub(super) fn seated_in(&self, entities: &BTreeMap<u16, Entity>) -> Option<u16> {
+        let vehicle = self.tree.player_vehicle()?;
+        is_vehicle(entities.get(&vehicle)?.entity_type).then_some(vehicle)
+    }
+
+    pub(super) fn stream_position(
+        &self,
+        entities: &BTreeMap<u16, Entity>,
+        fog: bool,
+    ) -> Option<[f32; 3]> {
+        if fog
+            && self.entity_type == PLAYER_TYPE
+            && let Some(vehicle) = self.seated_in(entities)
+        {
+            return entities.get(&vehicle)?.position_3d();
+        }
+        self.position_3d()
+    }
+}
 
 impl Recipient {
     pub(super) fn distance_squared(self, position: [f32; 3], dimensions: usize) -> Option<f32> {
@@ -103,11 +133,23 @@ impl StreamScope<'_> {
             (!self.big && (player || occupied && !self.settings.vehicle_culling)).then_some(true)?
         };
         if self.settings.fog_of_war
-            && player
             && recipient.id != entity.owner
-            && !self.collision?.visible(recipient.focus?, position?)
+            && (player || self.occupied.contains(&object))
         {
-            return None;
+            let same_vehicle = recipient.vehicle.is_some_and(|id| {
+                if player {
+                    entity.tree.player_vehicle() == Some(id)
+                } else {
+                    id == object
+                }
+            });
+            if !same_vehicle
+                && !self
+                    .collision?
+                    .visible_from(recipient.fog_origin?, position?)
+            {
+                return None;
+            }
         }
         Some(distant)
     }
@@ -150,12 +192,66 @@ impl StreamScope<'_> {
 }
 
 impl Replication {
+    pub(in crate::server::onesync) fn report_camera(&mut self, id: u16, payload: &[u8]) {
+        if !self.settings.fog_of_war || payload.len() > 40 {
+            return;
+        }
+        let Ok((net_id, x, y, z)) = rmp_serde::from_slice::<(i32, f32, f32, f32)>(payload) else {
+            return;
+        };
+        let vehicle = match net_id {
+            -1 => None,
+            1..=65535 => Some(net_id as u16),
+            _ => return,
+        };
+        if let Some(player) = self.players.get_mut(&id)
+            && player.entity_id.is_some()
+            && [x, y, z].iter().all(|v| v.is_finite())
+        {
+            player.fog_camera = Some(FogCamera {
+                vehicle,
+                offset: [x, y, z],
+                received: Instant::now(),
+            });
+        }
+    }
+
+    fn fog_origin(
+        &self,
+        id: u16,
+        vehicle: Option<u16>,
+        focus: [f32; 3],
+        synced: Option<[f32; 3]>,
+    ) -> [f32; 3] {
+        let [x, y, z] = focus;
+        let eye = [x, y, z + 0.65];
+        let reported = self.players[&id]
+            .fog_camera
+            .filter(|sample| {
+                sample.vehicle == vehicle && sample.received.elapsed() < Duration::from_millis(600)
+            })
+            .map(|sample| std::array::from_fn(|i| focus[i] + sample.offset[i]));
+        let radius: f32 = if vehicle.is_some() { 20.0 } else { 8.0 };
+        [reported, synced]
+            .into_iter()
+            .flatten()
+            .find(|&point| {
+                let distance = (0..3).map(|i| (point[i] - focus[i]).powi(2)).sum::<f32>();
+                distance <= radius.powi(2)
+                    && self
+                        .collision
+                        .as_ref()
+                        .is_some_and(|map| map.clear_segment(eye, point))
+            })
+            .unwrap_or(eye)
+    }
+
     pub(super) fn recipient(&self, id: u16, bucket: i32) -> Recipient {
         let player = self.players[&id]
             .entity_id
             .and_then(|object| self.entities.get(&object));
-        let focus = self
-            .player_vehicle(id)
+        let vehicle = self.player_vehicle(id);
+        let focus = vehicle
             .and_then(|vehicle| self.entities.get(&vehicle))
             .and_then(Entity::position_3d)
             .or_else(|| player.and_then(Entity::position_3d));
@@ -168,12 +264,21 @@ impl Replication {
             CameraFocus::Absolute(point) => Some(point),
             CameraFocus::Offset([x, y, z]) => focus.map(|[a, b, c]| [a + x, b + y, c + z]),
         });
+        let fog_origin = if self.settings.fog_of_war {
+            let synced = camera_position
+                .filter(|_| camera.is_some_and(|c| !matches!(c.focus, CameraFocus::Player)));
+            focus.map(|pos| self.fog_origin(id, vehicle, pos, synced))
+        } else {
+            None
+        };
         Recipient {
             id,
             bucket,
             focus,
             camera_position,
             camera_rotation: camera.map(|camera| camera.rotation),
+            fog_origin,
+            vehicle,
         }
     }
 

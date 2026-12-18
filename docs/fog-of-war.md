@@ -1,6 +1,6 @@
 # OneSync fog of war
 
-The Rust server can hide a remote player from an individual observer behind opaque static geometry. This is an optional extension for GTA V Legacy. It requires OneSync and a server-side collision file. Clients use the existing OneSync protocol.
+The Rust server can hide a remote player and their occupied vehicle from an individual observer behind opaque static geometry. This is an optional extension for GTA V Legacy. It requires OneSync and a private server-side collision file. The built-in `rust_fog` resource reports the observer's camera offset over a FiveM network event.
 
 ## Set up the collision file
 
@@ -38,23 +38,27 @@ try { ..\target\release\fxserver-rust.exe server.toml +exec server.cfg +set sv_e
 finally { Pop-Location }
 ```
 
-Check the startup line for the number of opaque triangles. An enabled startup checks the file format, lengths and block bounds. It also checks each raw record or the checksum of the entire packed file. Missing files and failed checks stop startup. A disabled startup skips the file entirely.
+Check the startup line for the number of opaque triangles and the terminal banner for `Fog of War  ON`. An enabled startup checks the file format, lengths and block bounds. It also checks each raw record or the checksum of the entire packed file. Missing files and failed checks stop startup. A disabled startup skips the file and omits the camera resource. Upgrading from a previous build only requires a server restart and client reconnect with the same map. If you mirror all client packages externally, include the new `rust_fog` package.
 
 After an enabled startup, use `set sv_enableFogOfWar false` and `set sv_enableFogOfWar true` in the server console to switch live. Turning the filter off or dropping below two connected peers releases cached geometry and answers. The server retains the small spatial index and open map file until shutdown. Enabling without a loaded map reports an error and resets the convar to false. Restart with the setting enabled to load a new file.
 
 ## What the observer receives
 
-The filter runs after routing bucket and distance checks. It waits for the observer and target positions. It casts segments from 0.65 m above the synchronized observer focus to five samples near the remote player's head, torso, shoulders and feet. A clear path to any sample keeps the player in scope. Turning away alone does not remove a player. Free-camera orientation does not grant sight through a wall.
+The filter runs after routing bucket and distance checks. It waits for the observer and target positions. The [camera script](../src/server/client_resources/camera.lua) samples `GetFinalRenderedCamCoord()` relative to the player's ped or networked vehicle every 50 ms while enabled. It reports a change of at least 2 cm, a vehicle change or a refresh after 250 ms. These events count against the peer's reliable event budget. Clients report only their own camera offset and vehicle ID. The server runs the ray tests and never sends the collision map to clients.
+
+The [server](../src/server/onesync/replication/scope.rs) adds the offset to the current synchronized position. A report expires 600 ms after receipt and must match the observer's current vehicle or on-foot state. The server limits camera displacement to 8 m on foot or 20 m in a vehicle and checks that opaque geometry does not separate the camera from the eye position. If the report is unavailable or invalid, the server tries an explicit OneSync camera position or offset under the same limits, then falls back to 0.65 m above the synchronized focus. Normal rotation-only sync provides no third-person camera distance.
+
+The server casts segments from that camera position to five samples around the remote player's body. A clear path to any sample keeps the player in scope. A camera above a ridge can see another player even when that player's camera cannot see back. Turning away alone does not remove a player. When a player is seated, distance, spatial indexing and visibility use the synchronized vehicle position. The occupied vehicle uses the same visibility test. Occupants can see their own vehicle and each other. The server preserves entity owner updates and normal replication for empty vehicles.
 
 For a fully covered player the server withholds the player clone and its updates. A client that previously saw the player receives a scope removal. The normal removal acknowledgements and retries still apply. Returning to scope sends a fresh create. Big mode also releases and reassigns the local slot and emits the usual scope events. Player and ped state bag delivery, routed game events and the built-in pistol impact relay follow scope.
 
-The server retains the player, their position and ownership. Connected-player lists, voice, global state, independently streamed vehicles and objects, custom blips, resource messages and script RPCs can still reveal information. A client can retain earlier data. Avoid broadcasting hidden positions from scripts. This feature alone cannot prevent every form of tracking.
+The server retains the player, their position and ownership. Connected-player lists, voice, global state, other objects, custom blips, resource messages and script RPCs can still reveal information. A client can retain earlier data or misreport a camera within the allowed limits. Avoid broadcasting hidden positions from scripts. This feature alone cannot prevent every form of tracking.
 
 ## Coverage and limits
 
 - The [exporter](../tools/onesync/CollisionExport.cs) uses CodeWalker's [exterior bounds store](https://github.com/dexyfex/CodeWalker/blob/89e335c194a262cca43874a2ebbead6e1c7835f2/CodeWalker.Core/World/Space.cs) layers 0 and 1. It converts triangle and box polygons into world-space triangles and excludes collision groups restricted to other uses. The builder reports unsupported primitives.
 - The [reader and packer](../src/server/onesync/replication/collision/storage.rs) honor [`FLAG_SEE_THROUGH`](https://github.com/dexyfex/CodeWalker/blob/89e335c194a262cca43874a2ebbead6e1c7835f2/CodeWalker.Core/GameFiles/Resources/Bounds.cs) and filter by [collision material](https://github.com/Sollumz/Sollumz/blob/main/ybn/collision_materials.py). Transparent glass, bulletproof glass, clear plastic, chain link, grilles and unknown materials let sight through. Opaque glass blocks sight. A shoot-through flag alone does not make a surface transparent.
-- Coverage follows the exported collision surfaces. Dynamic doors, moving props, placed interiors, script-controlled map variants, broken objects and visual-only surfaces can disagree with the snapshot. All routing buckets use the same geometry. Body samples approximate a standing player and can disagree with crouching, vehicle seats or third-person cameras. Uncovered areas have no additional occlusion.
+- Coverage follows the exported collision surfaces. Dynamic doors, moving props, placed interiors, script-controlled map variants, broken objects and visual-only surfaces can disagree with the snapshot. All routing buckets use the same geometry. The five samples approximate a standing player or the center of an occupied vehicle. They can miss crouching players, individual seat offsets and visible ends of long vehicles. Fast camera changes can lead replication by the sampling interval plus network delay. Uncovered areas have no additional occlusion.
 
 ## Memory and file format
 
@@ -69,17 +73,40 @@ On a cache miss the server rechecks the block checksum, decodes the data and val
 
 ## Verification
 
+### Camera and vehicle checks
+
+Run `cargo test --locked --bin fxserver-rust -- fog_ ready_banner` for the targeted checks. The [Lua test](../src/server/client_resources.rs) runs the packaged script against simulated game natives. It checks sender validation, on-foot and vehicle offsets, the refresh interval and live suspension. The [loopback test](../src/server/transport/tests/replication.rs) admits two ENet peers, creates both player objects and raises one camera above cover. Only the observer that raised the camera received a remote create. Once the report expired the observer received a removal. Both clients received the live toggle.
+
+The [replication tests](../src/server/onesync/replication/tests/fog_of_war.rs) exercise a low obstacle, lowering the camera without moving either player, a blocked camera offset, explicit OneSync camera offsets, invalid reports, vehicle movement with stale ped positions, a driver and passenger in the same car and a third observer in a 128-player indexed world. Tests cover create and removal records for the driver and car and the game event scope during a camera transition.
+
+For the full exterior snapshot set `FX_FOG_ROOT` to a directory containing `fog-of-war.bin` and run the [mountain check](../src/server/onesync/replication/tests/fog_of_war/profile.rs) with each format.
+
+```powershell
+$env:FX_FOG_ROOT = (Resolve-Path server-data).Path
+cargo test --release --locked --bin fxserver-rust camera_above_the_mountain -- --ignored --nocapture
+```
+
+At (420, 5532, 756.4), an observer 0.65 m above the upper position could not see the lower player at (420, 5520, 749.4). Raising the origin to 2.1 m above the upper position cleared the ledge. The lower player's camera at 1.2 m above their position still had no clear sample on the upper player. A separate search using the collision module found the same 158 directional examples in the raw and packed exports. It sampled a 2 m grid over X 420–542 and Y 5530–5600, with targets 8 or 12 m away along either horizontal axis. Positions were 1 m above the highest collision hit in Z 711–830 rounded to 0.1 m. The search kept drops of 2–10 m with a clear path for the camera rise and the visibility pattern above.
+
+With a current executable installed in the Windows starter profile, run `python -B tools/verification/check_server_setup.py server-data --fog-of-war`. The [setup probe](../tools/verification/check_server_setup.py) enables the flag in a temporary copy. It checks HTTP status, UDP discovery, 32 admissions, rejection of a 33rd pending admission and resource archives on loopback. With system chat the starter profile served eight archives by default and nine including `rust_fog` with the flag enabled in the CFG or on the command line. The styled console showed the wordmark at 80 columns with and without ANSI color, and a compact summary at 44 columns. These are command-line checks. Live GTA camera motion, seat changes and the exact viewpoint in any particular screenshot still need in-game verification.
+
+The full-map query check reproduced the four recorded visibility hashes across 364,320 directed queries. The [moving peer driver](../tests/server_administration/active_load.rs) ran once with 64 peers for 10 seconds and once with 128 peers for 15 seconds. The two runs delivered 12,800 and 38,400 unique movement acknowledgements, 1,280 and 3,840 Lua replies and 640 and 1,920 damage events. All 96 and 192 selected scope checks passed respectively. Those simulated peers send movement without camera events, so the load runs exercise the fallback. The two-peer ENet test above exercises camera reporting.
+
+### Map and scope checks
+
 Run `cargo test --locked --bin fxserver-rust fog_of_war` for configuration, file validation, partial cover, transparent surfaces, per-observer scope, clone packets, state bags, events and removal acknowledgements. The packet tests use scripted peers with automatic resend both off and on. Both file formats exercise fixed and big slots. Run `cargo test --locked --bin fxserver-rust replication::collision` for packing, corrupt data, cache eviction and release.
 
 On Windows with CodeWalker build `89e335c`, the full game export processed 9,374 exterior YBN files, produced 82,471,104 triangles and skipped 205,482 unsupported primitives. The raw file used 3,298,844,172 bytes. Packing the export and rebuilding directly from the game produced identical 686,469,948-byte files (79.2% smaller). An independent Python check used NumPy, LZ4 and zlib to compare the bounds, CRC and sorted 36-byte vertex records of every batch against the raw material and flag filter. All 77,660,986 opaque triangles matched, including repeated triangles.
 
 The loose-file export of 12 YBN files produced 89,253 triangles and skipped 195 unsupported primitives. Windows PowerShell and PowerShell 7 produced byte-identical raw and packed exports across shells. The files used 3,570,132 and 775,787 bytes respectively. Separate loopback starts verified the TOML, CFG and command-line settings, a disabled start, and rejection of an enabled start with a missing file, a damaged payload or OneSync off.
 
-An isolated copy of a 32-slot starter profile with system chat also passed the [setup probe](../tools/verification/check_server_setup.py) on fresh loopback ports. The test ran the updated executable with the default setting, with the flag in the CFG, and with the command-line override both directly and through a local launcher. All four runs passed HTTP status, UDP discovery, OneSync admission, refusal of the 33rd pending admission, verification of eight resource archives and clean shutdown. Only the three enabled starts indexed the 151,682 packed blocks.
+Before the camera resource was added, an isolated copy of a 32-slot starter profile with system chat also passed the [setup probe](../tools/verification/check_server_setup.py) on fresh loopback ports. All four runs verified eight resource archives. Only the three enabled starts indexed the 151,682 packed blocks.
 
 For a full cache test set `FX_FOG_ROOT` to the server root and run `cargo test --release --locked --bin fxserver-rust full_map_cache_sweep -- --ignored --nocapture`. Three fresh processes per format each read all 77,660,986 triangles through the cache, cleared it and rechecked the concrete and glass paths. The raw reader retained 6,144 of 319,403 nonempty blocks. The packed reader retained 3,072 of 151,682. Median peak test-process working sets were 99.9 and 87.4 MiB respectively. These peaks include the test harness and index.
 
 ## Release measurements
+
+These historical measurements cover the collision cache update before camera reporting and occupied vehicle filtering.
 
 The Windows 11 Pro x64 host used an i7-13700H, 32 GiB of RAM, Rust 1.100.1, Python 3.12.10 and psutil 7.2.2. Both `b9d88c4e3` (control) and `e109967fa` (update) used `cargo build --release --locked --bin fxserver-rust` and include the same TCP and Lua changes. The system file cache was left enabled across trials. Working set includes shared memory charged to the process and excludes the separate OS file cache. Times on cold or remote storage can be longer. See the [individual trials and executable hashes](observations/2026-12-18/onesync-fog.json).
 

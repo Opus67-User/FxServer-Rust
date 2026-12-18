@@ -201,10 +201,22 @@ impl Storage {
             })?;
             (blocks, opaque)
         };
-        crate::console::info!(
-            "Fog of war indexed {opaque_count} opaque triangles from {count} surfaces in {} blocks",
-            blocks.len()
-        );
+        if crate::console::styled() {
+            crate::console::line(
+                "fog of war",
+                format_args!(
+                    "^2Ready^7   /   {:.2}M triangles   /   {} blocks",
+                    opaque_count as f64 / 1_000_000.0,
+                    blocks.len()
+                ),
+                false,
+            );
+        } else {
+            crate::console::info!(
+                "Fog of war indexed {opaque_count} opaque triangles from {count} surfaces in {} blocks",
+                blocks.len()
+            );
+        }
         let source = Self {
             file: reader.into_inner(),
             packed: &magic == PACKED,

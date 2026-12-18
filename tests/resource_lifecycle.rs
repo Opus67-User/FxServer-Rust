@@ -570,13 +570,14 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     assert!(log.contains("[        script:probe] \x1b[0mPANEL|probe"));
     assert!(log.contains("\x1b[32mREADY TO JOIN"));
     assert!(log.contains("2\x1b[0m resources started"));
-    assert!(log.contains("1\x1b[0m slot\n"));
+    assert!(log.contains("1\x1b[0m slot    /    Fog of War"));
     assert!(!log.contains("HTTP status listening") && !log.contains("UDP discovery listening"));
     assert!(log.contains("[           resources] \x1b[0mStarted resource probe"));
     assert!(log.contains("\x1b[32mPANEL|color\tacross arguments\x1b[0m\n"));
     assert!(!log.contains("On this PC") && !log.contains("connect 127.0.0.1:"));
+    assert!(log.contains("█████"));
     assert!(
-        log.lines()
+        !log.lines()
             .any(|line| line.contains("[       fxserver-rust] ") && line.contains("READY TO JOIN"))
     );
     intercom_request(

@@ -16,8 +16,17 @@ use crate::{
 use super::{GameHost, peer_statistics};
 use crate::server::transport::{
     ReplicatedConvars,
-    packets::{DATA_CHANNEL, GAME_CHANNEL, message, packet_type, read_route, slot_event},
+    packets::{
+        DATA_CHANNEL, GAME_CHANNEL, client_event, message, packet_type, read_route, slot_event,
+    },
 };
+
+pub(super) fn fog_status(enabled: bool) -> Packet {
+    client_event(
+        b"rust_fog:enabled\0",
+        &rmp_serde::to_vec(&[enabled]).unwrap(),
+    )
+}
 
 const PEER_TIMEOUT: Duration = Duration::from_secs(30);
 const HOST_WAIT_TIMEOUT: Duration = Duration::from_secs(90);
@@ -124,10 +133,18 @@ impl GameHost {
                 }
             }
         }
+        let previous_fog = self.onesync.as_ref().is_some_and(OneSync::fog_enabled);
         let style_changed = self.onesync.as_mut().is_some_and(OneSync::refresh_settings);
+        let fog = self.onesync.as_ref().is_some_and(OneSync::fog_enabled);
+        let change = (previous_fog != fog).then(|| fog_status(fog));
         let mut expired = Vec::new();
         let mut frames = Vec::new();
         for (&peer, state) in &self.peers {
+            if state.player.is_some()
+                && let Some(packet) = &change
+            {
+                let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, packet);
+            }
             let waiting_timed_out = state
                 .waiting
                 .as_ref()

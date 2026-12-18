@@ -91,7 +91,20 @@ impl CollisionMap {
         cache.recent_blockers.clear();
     }
 
-    pub(super) fn visible(&self, observer: Point, target: Point) -> bool {
+    #[cfg(test)]
+    pub(super) fn visible(&self, [x, y, z]: Point, target: Point) -> bool {
+        self.visible_from([x, y, z + 0.65], target)
+    }
+
+    pub(super) fn clear_segment(&self, from: Point, to: Point) -> bool {
+        let mut cache = self.cache.borrow_mut();
+        match self.blocker(Ray::new(from, subtract(to, from)), &mut cache) {
+            Ok(hit) => hit.is_none(),
+            Err(error) => cache.read_failure(error),
+        }
+    }
+
+    pub(super) fn visible_from(&self, observer: Point, target: Point) -> bool {
         if self.blocks.is_empty() {
             return true;
         }
@@ -108,20 +121,13 @@ impl CollisionMap {
                 cache.answers.insert(key, answer);
                 answer
             }
-            Err(error) => {
-                if !cache.reported_error {
-                    crate::console::error!("Fog of war could not read collision data: {error:#}");
-                    cache.reported_error = true;
-                }
-                false
-            }
+            Err(error) => cache.read_failure(error),
         }
     }
 
-    fn trace(&self, observer: Point, target: Point, cache: &mut Cache) -> Result<bool> {
+    fn trace(&self, eye: Point, target: Point, cache: &mut Cache) -> Result<bool> {
         let [x, y, z] = target;
-        let [ox, oy, oz] = observer;
-        let eye = [ox, oy, oz + 0.65];
+        let [ox, oy, _] = eye;
         let [dx, dy] = [x - ox, y - oy];
         let scale = 0.30 / (dx * dx + dy * dy).sqrt().max(0.01);
         for sample in [
@@ -173,6 +179,14 @@ impl CollisionMap {
 }
 
 impl Cache {
+    fn read_failure(&mut self, error: anyhow::Error) -> bool {
+        if !self.reported_error {
+            crate::console::error!("Fog of war could not read collision data: {error:#}");
+            self.reported_error = true;
+        }
+        false
+    }
+
     fn page(&mut self, key: usize, block: &Block) -> Result<&Page> {
         let index = match self.slots[key] {
             MISSING => self.load(key, block)?,

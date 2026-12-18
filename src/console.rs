@@ -64,23 +64,59 @@ macro_rules! error {
 }
 pub(crate) use error;
 
-pub(crate) fn game_ready(started: usize, slots: u16) {
-    info!("{}", join_banner(started, slots));
+pub(crate) fn game_ready(started: usize, slots: u16, fog: bool) {
+    let colors = OUTPUT.get().is_some_and(|out| out.colors);
+    let banner = join_banner(started, slots, fog, terminal_width());
+    let mut output = io::BufWriter::new(io::stdout().lock());
+    let _ = write_lines(&mut output, b"", banner.as_bytes(), colors, false);
+    let _ = output.flush();
 }
 
-fn join_banner(started: usize, slots: u16) -> String {
+fn terminal_width() -> usize {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Console::{
+            CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo,
+        };
+        let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+        if unsafe { GetConsoleScreenBufferInfo(io::stdout().as_raw_handle(), &mut info) } != 0 {
+            return (info.srWindow.Right - info.srWindow.Left + 1) as usize;
+        }
+    }
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(80)
+}
+
+fn join_banner(started: usize, slots: u16, fog: bool, width: usize) -> String {
     let resources = if started == 1 {
         "resource"
     } else {
         "resources"
     };
     let capacity = if slots == 1 { "slot" } else { "slots" };
+    let status = if fog { "^2ON" } else { "^7OFF" };
+    if width < 78 {
+        return format!(
+            "\n  ^0FxServer-Rust^7  /  ^2READY TO JOIN^7\n  ^0{started}^7 {resources}  /  ^0{slots}^7 {capacity}\n  Fog of War  {status}^7\n\n"
+        );
+    }
     format!(
-        r#"^5  _____  ^4 __   __
-^5 |  ___| ^4 \ \ / /    ^0FXSERVER^5-RUST
-^5 | |_    ^4  \ V /     ^2READY TO JOIN
-^5 |  _|   ^4  /   \     ^0{started}^7 {resources} started  ^5|  ^0{slots}^7 {capacity}
-^5 |_|     ^4 /_/ \_\"#
+        r#"
+  ^0F I V E M^7   ─────   G A M E   S E R V E R                    ^2READY TO JOIN^7
+
+  ^0█████       ▄████▄                                 █████▄              ▄^7
+  ^0██    ▄▄ ▄▄ ██  ▀▀  ▄▄▄  ▄▄ ▄ ▄▄ ▄▄  ▄▄▄  ▄▄ ▄     ██  ██ ▄▄ ▄▄  ▄▄▄▄ ██▄▄^7
+  ^0████  ▀█▄█▀  ▀██▄  ██ ██ ███▀ ██ ██ ██ ██ ███▀ ▄▄▄ █████▀ ██ ██ ██▄   ██▀▀^7
+  ^0██     ███  ▄▄  ██ ██▀▀▀ ██   ██ ██ ██▀▀▀ ██   ▀▀▀ ██▀█▄  ██ ██  ▀██▄ ██^7
+  ^0██    ██ ██ ▀████▀ ▀███▀ ██    ▀█▀  ▀███▀ ██       ██  ██ ▀█▄██ ▄▄▄█▀ ▀███^7
+
+  ──────────────────────────────────────────────────────────────────────────
+  ^0{started}^7 {resources} started    /    ^0{slots}^7 {capacity}    /    Fog of War  {status}^7
+
+"#
     )
 }
 
@@ -124,8 +160,16 @@ fn render(
         .map(|c| if c.is_control() { '?' } else { c })
         .collect();
     let prefix = if colors {
-        let hash = crate::hash::rage_hash(channel.bytes().map(|b| b.to_ascii_lowercase()));
-        format!("\x1b[38;5;{}m[{label:>20}] \x1b[0m", 17 + hash % 214)
+        let color = match channel {
+            SERVER => 255,
+            "resources" => 110,
+            "fog of war" => 79,
+            _ => {
+                let hash = crate::hash::rage_hash(channel.bytes().map(|b| b.to_ascii_lowercase()));
+                17 + hash % 214
+            }
+        };
+        format!("\x1b[38;5;{color}m[{label:>20}] \x1b[0m")
     } else {
         format!("[{label:>20}] ")
     };
@@ -213,19 +257,20 @@ mod tests {
     }
 
     #[test]
-    fn ready_banner_prefixes_every_row_without_connection_instructions() {
-        let banner = join_banner(78, 48);
-        let plain = String::from_utf8(render(SERVER, banner.as_bytes(), false, false)).unwrap();
-        assert_eq!(plain.lines().count(), 5);
-        assert!(
-            plain
-                .lines()
-                .all(|line| line.starts_with("[       fxserver-rust] "))
-        );
+    fn ready_banner_keeps_logo_and_status_inside_a_standard_terminal() {
+        let banner = join_banner(78, 48, true, 80);
+        let plain = String::from_utf8(terminal_text(banner.as_bytes(), false)).unwrap();
+        assert!(plain.lines().all(|line| line.chars().count() < 78));
+        assert!(plain.contains("█████"));
         assert!(plain.contains("READY TO JOIN"));
-        assert!(plain.contains("78 resources started  |  48 slots"));
+        assert!(plain.contains("78 resources started    /    48 slots    /    Fog of War  ON"));
         assert!(!plain.contains("F8") && !plain.contains("connect "));
         assert!(!plain.contains(['^', '\x1b']));
+        let small = join_banner(1, 1, false, 40);
+        let small = String::from_utf8(terminal_text(small.as_bytes(), false)).unwrap();
+        assert!(small.lines().all(|line| line.chars().count() < 40));
+        assert!(small.contains("FxServer-Rust") && small.contains("Fog of War  OFF"));
+        assert!(small.contains("1 resource  /  1 slot"));
     }
 
     #[test]
