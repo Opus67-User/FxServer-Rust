@@ -1,8 +1,8 @@
 # Performance review on December 18
 
-Five investigations covered resource discovery, Lua dispatch and storage, HTTP package selection, OneSync and the Windows package. The strongest candidates for isolated implementation are simple manifest lists and repeated KVP scans. The OneSync prototype needs a bandwidth comparison with real clients.
+Five investigations covered resource discovery, Lua dispatch and storage, HTTP package selection, OneSync and the Windows package. See the [subsequent release comparison](performance-update.md) for the changes selected for `dev`. The OneSync prototype still needs a bandwidth comparison with real clients.
 
-The [experimental patch](observations/2026-12-18/candidates.patch) contains four independent changes and their regression tests. It is an input to the experiments. The server built directly from this revision retains its current behavior. Use a disposable source copy for the patch.
+The [experimental patch](observations/2026-12-18/candidates.patch) contains four independent changes and their regression tests. This review describes the experiment at `6357282`. Apply the patch only to a disposable copy of that revision.
 
 ## Method
 
@@ -38,6 +38,17 @@ The Lua workload seeds 128 matching keys, checkpoints them with a write to anoth
 
 The existing prefix snapshot already has sorted keys. The patch uses binary search to retain it only when the successful mutation preserves membership. Reads still invalidate the cached value. Tests keep old handles open during inserts and deletes, use both write modes and verify a NUL-truncated key. The write-only control exposes the potential cost of checking membership when callers never reopen the search.
 
+A [second experiment](observations/2026-12-18/kvp-follow-up.json) also tried [remembering the last matching index](observations/2026-12-18/last-write.patch). Three launch orders each ran 12 process triples. The table gives the median of the 36 process medians, with nine batches per process. The rotating case updated all 128 keys in turn. Checksums matched across all builds.
+
+| 1,000 updates with readback | Reference, ms | Binary search, ms | Last index, ms |
+| --- | ---: | ---: | ---: |
+| One key, reopen | 21.596 | 2.492 | 2.403 |
+| One key, no reopen | 1.465 | 1.543 | 1.489 |
+| Rotate, reopen | 21.915 | 2.726 | 2.709 |
+| Rotate, no reopen | 1.618 | 1.733 | 1.723 |
+
+Both experiments won every process pair when reopening the search. With rotating writes alone, the last index beat the reference in only 11 of 36 pairs. This prompted a narrower change that uses the previous journal entry to establish whether a key was present.
+
 ## HTTP configurations
 
 The driver starts 512 custom packages, connects through `initConnect` and sends authenticated `getConfiguration` requests. Names arrive in reverse order. A semicolon bypasses the existing single-resource response cache. The prototype constructs a temporary set for eight or more requested names and 64 or more packages. It still iterates the packages in server order.
@@ -65,7 +76,7 @@ The [follow-up](observations/2026-12-18/follow-up.json) repeated 20 pairs at eac
 | 128 | 449.0 → 219.6 | 221.9 | 40/40 |
 | 512 | 910.5 → 491.5 | 421.5 | 40/40 |
 
-The small filters do not justify a threshold of eight. For a 512-package catalog, start a deployment trial at 32 names. Repeat with real client request lists, smaller catalogs and custom file-server mappings. A persistent package index would also affect first-package lookups and snapshot maintenance. It was excluded from the experiment.
+The small filters do not justify a threshold of eight. A [smaller catalog repeat](observations/2026-12-18/catalog-sizes.json) used 12 pairs in each order. With 256 packages, 32 names took 122.3 → 157.6 µs with only 8 wins in 24 pairs. At 48 and 64 names the set won 22 of 24 pairs each, at 143.3 → 109.2 and 155.9 → 113.7 µs. At 48 names it won 10 of 24 pairs with 64 packages and 18 of 24 with 128. These results motivated a conservative threshold of 256 packages and 48 names. A persistent package index would also affect first-package lookups and snapshot maintenance. It was excluded from the experiment.
 
 [Catalog, prefix scans and earlier pilot samples](observations/2026-12-18/resources.json)
 
@@ -105,7 +116,15 @@ All 24 runs at 256 peers passed, with 737,280 unique movements acknowledged in t
 
 At 1,000 peers with shared scheduling, the comparison delivered over four times as many clone updates. The median payload rate rose by a factor of 3.65. Reducing the time spent selecting candidates left more of the frame budget available to send updates. Evaluate bandwidth and fairness before adopting this change.
 
-The results mix server and driver scheduling. Repeat with the driver pinned to a different core, then with independent machines and real clients. The reproduction commands include the separate-CPU control.
+### Separate CPU control
+
+The [pinned runs](observations/2026-12-18/pinned-transport.json) placed the synthetic driver on CPU 0 and the game server on CPUs 1–3. With the same 1,000 peers and 100 buckets, seven of the first eight runs completed. Each of those seven returned all 120,000 movement acknowledgments, 12,000 ordered Lua replies and 6,000 damage events. All eight reported zero server socket drops.
+
+The third reference run stopped at 3.968 seconds on a damage sequence mismatch for recipient 259. It had received 79,259 of 79,330 movement acknowledgments, 7,914 of 7,933 Lua replies and 3,960 of 3,966 damage events when it stopped. Those are in-flight counts. The original error message did not include the expected and actual sequence numbers. The driver now reports both and the sender and recipient IDs. The check still fails immediately.
+
+The three complete pairs from the first series delivered 290,862 → 1,001,461 updates in the active interval. Payload rose from 1.924 to 6.171 MB/s, Lua p95 from 13.0 to 23.7 ms and server CPU from 84.3 to 101.0 ticks/s. All three comparisons moved in the same direction. Repeat on separate machines with constrained links and real clients before adopting the routing change.
+
+Two more pairs used the diagnostic driver and the same two game binaries. All four runs passed with 480,000 unique movement acknowledgments, 48,000 Lua replies and 24,000 damage events in total. The failure did not recur. Median payload again increased, from 1.624 to 5.855 MB/s. A clean socket counter does not rule out an application-level queue or scope decision. The [roadmap](../TODO.md#windows-startup-and-performance) retains the investigation.
 
 [Stationary probes](observations/2026-12-18/probes.json) · [Transport results](observations/2026-12-18/transport.json) · [FiveM client checks](../testing.md#two-clients-and-a-late-join)
 
@@ -207,13 +226,13 @@ Two identical reference executables also differed by 14.7% in the short single-w
 
 ## Reproduction
 
-Use this review revision on `dev`. The patch also applies to the original reference, which lacks the new measurement tools. The following Linux commands keep both builds and all generated files in a temporary directory. They require the repository Rust toolchain, Python 3 and the usual build dependencies.
+Run the drivers from the current checkout. The commands pin both experimental builds to `6357282`, which adds test probes to the original reference. They require the repository Rust toolchain, Python 3 and the usual build dependencies.
 
 ```sh
 set -eu
 work=$(mktemp -d)
 mkdir "$work/base" "$work/trial"
-git archive HEAD | tar -x -C "$work/base"
+git archive 6357282 | tar -x -C "$work/base"
 cp -R "$work/base/." "$work/trial/"
 patch="$PWD/docs/observations/2026-12-18/candidates.patch"
 (cd "$work/trial" && git apply --check "$patch" && git apply "$patch")
@@ -242,12 +261,34 @@ python3 -B "$bench/http_stability.py" "$work/keep.json" "$work/base0" "$work/tes
 python3 -B "$bench/http_stability.py" "$work/inverse.json" "$work/test1" "$work/base1" "$work/base0" "$work/test0" --established
 ```
 
+To repeat the catalog-size and last-index trials, continue in the same shell. The last-index build originally used `d1eaf6c` with the manifest corpus test from `6357282`. The other source differences between those revisions are also test-only.
+
+```sh
+for n in 64 128 256
+do
+    python3 -B "$bench/resource_catalog.py" "$work/fit-$n-forward.json" "$before" "$after" --cases filters --rounds 12 --filter-packages "$n" --filter-counts 8 16 24 31 32 48 64
+    python3 -B "$bench/resource_catalog.py" "$work/fit-$n-reverse.json" "$after" "$before" --cases filters --rounds 12 --filter-packages "$n" --filter-counts 64 48 32 31 24 16 8
+done
+mkdir "$work/index"
+git archive 6357282 | tar -x -C "$work/index"
+extra="$PWD/docs/observations/2026-12-18/last-write.patch"
+(cd "$work/index" && git apply "$patch" && git apply "$extra" && cargo build --locked --release --bin fxserver-rust)
+cp "$work/index/target/release/fxserver-rust" "$work/remember"
+python3 -B "$bench/rust_pair_benchmark.py" "$work/alt-pair.json" "$before" "$work/remember"
+python3 -B "$bench/rust_pair_benchmark.py" "$work/alt-pair-reverse.json" "$work/remember" "$before"
+for order in 'before after remember' 'after remember before' 'remember before after'
+do
+    set -- $order
+    python3 -B "$bench/http_stability.py" "$work/rotate-$1.json" "$work/$1" "$work/$2" "$work/$3" --lua-control --lua-cases rescan writes rotatescan rotatewrites
+done
+```
+
 Run the ignored probes one at a time. Repeat the replication probe in alternating order from both temporary source directories. The two times following each `P2` label are median and p95 in nanoseconds. The last field is the CRC32 for events and replication or the sum of visibility checks for bags. The normal regression test can also run without an artifact.
 
 ```sh
 cargo test --locked --release --bin fxserver-rust indexed_frames_follow_bucket_changes_during_a_tick
 cargo test --locked --release --bin fxserver-rust -- --ignored --nocapture --test-threads=1 profile_removed_event_listeners p2_profile_clean_player_bags
-git ls-files -z '*fxmanifest.lua' > "$work/manifest-paths"
+git ls-tree -rz --name-only 6357282 | grep -z '/fxmanifest\.lua$' > "$work/manifest-paths"
 export FX_MANIFEST_LIST="$work/manifest-paths"
 for src in "$work/base" "$work/trial"
 do

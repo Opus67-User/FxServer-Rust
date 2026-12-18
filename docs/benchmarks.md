@@ -4,7 +4,9 @@ See [resource startup and runtime paths](runtime-paths.md) for the December 15 r
 
 ## December 18 performance review
 
-The [five investigations](performance-review.md) cover manifest evaluation, KVP and event dispatch, HTTP filters, OneSync and Windows installation. They include [release and control measurements](observations/2026-12-18/controls.json), a [standalone experiment patch](observations/2026-12-18/candidates.patch) and [reproduction commands](performance-review.md#reproduction). The server retains its existing runtime behavior. The [roadmap](../TODO.md#windows-startup-and-performance) lists unresolved regressions and Windows checks.
+The [release comparison](performance-update.md) covers simple manifest lists, KVP journal overwrites and large package filters. It includes [request and startup samples](observations/2026-12-18/release-catalog.json), [Lua and HTTP controls](observations/2026-12-18/release-controls.json) and [reproduction commands](performance-update.md#reproduction).
+
+The [five original investigations](performance-review.md) also cover event dispatch, OneSync and Windows installation. Apply the [experimental patch](observations/2026-12-18/candidates.patch) only to the [pinned review tree](performance-review.md#reproduction). The [roadmap](../TODO.md#windows-startup-and-performance) lists remaining regressions and Windows checks.
 
 ## Lua resource memory on Windows
 

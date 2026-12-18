@@ -74,11 +74,12 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 ## Windows startup and performance
 
-### Candidates from the [December 18 measurements](docs/performance-review.md)
+### Follow-up to the [December 18 experiments](docs/performance-review.md) and [release measurements](docs/performance-update.md)
 
 - [ ] Compare the literal manifest shortcut on real Windows catalogs. Check the full ordered metadata, duplicate declarations, Lua fallback, script limits and refresh after editing a manifest. Measure discovery separately from script initialization.
-- [ ] Test KVP prefix reuse against mixed writes and scans in a disposable copy of a real store. Profile overwrite-only traffic, additions, deletion, checkpoints and open cursors across resources. Keep value reads current.
-- [ ] Measure filtered configurations with client download lists from large servers. Find the smallest profitable catalog and request sizes. Verify case, order, empty segments, response bytes, restart and file-server overrides. Isolate the eight-worker HTTP slowdown on a separate load host.
+- [ ] Measure KVP prefix reuse with mixed writes and searches in a disposable copy of a real Windows store. Include additions, deletes, checkpoints and open cursors across resources. Check the [mutation and overwrite timings](docs/performance-update.md#kvp-writes-and-searches) when no search follows a write.
+- [ ] Measure [actual FiveM request widths](testing.md#single-client-checks) on large servers before tuning the 256-package and 48-name threshold. Check short lists, file-server overrides and warm reconnects. Isolate the short-list, eight-worker established HTTP and 32-worker new TCP slowdowns with an independent load generator.
+- [ ] Diagnose the [damage sequence failure](docs/performance-review.md#moving-peers) with 1,000 numbered peers in 100 buckets. Capture sender and recipient IDs, sequence numbers and queue, scope and socket counters at each forwarding stage. Check both artificial congestion and normal traffic without weakening ordered delivery checks.
 - [ ] Repeat routing-bucket selection with moving players on Windows. Include one crowded bucket, multiple overlapping buckets, the [live scope checks](testing.md#two-clients-and-a-late-join) and a constrained link. Compare updates delivered per peer, bytes, CPU, deferred frames and input latency.
 - [ ] Avoid rescanning unchanged state bag visibility only when ownership, scope, acknowledgments, membership and player revision limits are unchanged. Test retries, deletions and late entry before measuring the saving.
 - [ ] Investigate stale event routes after the last handler is removed. Preserve nested dispatch, re-registration order, explicit and wildcard registrations, raw Node events and function-reference lifetimes. Include both strings and arrays.
