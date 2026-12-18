@@ -14,6 +14,12 @@ const MAX_BYTES: usize = 1024 * 1024;
 const HEADER: usize = 12;
 const DELETED: u32 = u32::MAX;
 
+pub(super) enum JournalWrite {
+    Direct,
+    Journaled,
+    SameMembership,
+}
+
 pub(super) struct Journal {
     file: File,
     size: usize,
@@ -97,10 +103,10 @@ impl Journal {
         db: &Connection,
         key: &[u8],
         value: Option<&[u8]>,
-    ) -> Result<bool> {
+    ) -> Result<JournalWrite> {
         let size = HEADER + key.len() + value.map_or(0, <[u8]>::len);
         if size > MAX_BYTES {
-            return Ok(false);
+            return Ok(JournalWrite::Direct);
         }
         if self.size + size > MAX_BYTES {
             self.checkpoint(db)?;
@@ -132,8 +138,12 @@ impl Journal {
             return Err(error).context("cannot append KVP journal");
         }
         self.size += size;
-        self.pending.insert(key.to_vec(), value.map(<[u8]>::to_vec));
-        Ok(true)
+        let previous = self.pending.insert(key.to_vec(), value.map(<[u8]>::to_vec));
+        if previous.is_some_and(|prior| prior.is_some() == value.is_some()) {
+            Ok(JournalWrite::SameMembership)
+        } else {
+            Ok(JournalWrite::Journaled)
+        }
     }
 
     pub(super) fn flush(&self) -> Result<()> {

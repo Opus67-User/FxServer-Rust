@@ -16,7 +16,7 @@ use rusqlite::{Connection, params, types::ValueRef};
 use super::arguments::{c_string, scalar_argument, string_argument, string_getter};
 use crate::config::{SharedStartupState, StartupState};
 
-use journal::Journal;
+use journal::{Journal, JournalWrite};
 
 const UPSERT: &str = "INSERT INTO kvp (key, value) VALUES (?1, ?2)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value";
@@ -308,7 +308,12 @@ impl KvpStore {
         Self::write_key(full_key, resource, c_string(key));
         let db = self.connection()?;
         let mut journal = db.journal.borrow_mut();
-        if sync || !journal.record(&db.sql, full_key, value)? {
+        let write = if sync {
+            JournalWrite::Direct
+        } else {
+            journal.record(&db.sql, full_key, value)?
+        };
+        if matches!(write, JournalWrite::Direct) {
             journal.checkpoint(&db.sql)?;
             if let Some(value) = value {
                 db.sql
@@ -320,7 +325,9 @@ impl KvpStore {
             }
         }
         values.remove(full_key);
-        self.invalidate_snapshot(full_key);
+        if !matches!(write, JournalWrite::SameMembership) {
+            self.invalidate_snapshot(full_key);
+        }
         Ok(())
     }
 
