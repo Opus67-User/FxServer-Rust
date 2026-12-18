@@ -1132,6 +1132,7 @@ fn dashboard_base(
     host_hash: &str,
     unpack: impl FnOnce(&Path) -> Result<()> + Send,
     dependencies: impl FnOnce() -> Result<()>,
+    prepare: impl FnOnce(&Path) -> Result<()> + Send,
 ) -> Result<()> {
     let installed_hash = || -> Result<String> {
         ensure!(
@@ -1149,7 +1150,7 @@ fn dashboard_base(
                 installed_hash()? == host_hash,
                 "Unexpected txAdmin host executable"
             );
-            return Ok(());
+            return prepare(runtime);
         }
         ensure!(
             current == PREVIOUS_HOST_HASH,
@@ -1167,7 +1168,7 @@ fn dashboard_base(
                 "Unexpected txAdmin host executable"
             );
             fs::rename(host, stage.path().join("txAdmin.exe"))?;
-            Ok(())
+            prepare(stage.path())
         },
         dependencies,
     )?;
@@ -1269,7 +1270,19 @@ fn dashboard_command(
     command
 }
 
-pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool) -> Result<()> {
+fn prepare_dashboard(runtime: &Path, binary: impl Host) -> Result<()> {
+    phase("Dashboard resources", || dashboard_resources(runtime))?;
+    phase("Game host", || {
+        install_host(binary, runtime, "FXServer.exe")
+    })
+}
+
+pub(crate) fn dashboard(
+    root: &Path,
+    binary: impl Host + Send,
+    port: u16,
+    use_cfx: bool,
+) -> Result<()> {
     ensure!(port > 0, "Invalid txAdmin port");
     let mode = network_setup(root, port, false)?;
     let started = Instant::now();
@@ -1286,13 +1299,14 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
     } else {
         "[..] Dashboard worker limit 3"
     });
-    dashboard_base(root, &runtime, HOST_HASH, unpack_runtime, || {
-        runtime_dependencies(root, paired)
-    })?;
-    phase("Dashboard resources", || dashboard_resources(&runtime))?;
-    phase("Game host", || {
-        install_host(binary, &runtime, "FXServer.exe")
-    })?;
+    dashboard_base(
+        root,
+        &runtime,
+        HOST_HASH,
+        unpack_runtime,
+        || runtime_dependencies(root, paired),
+        |path| prepare_dashboard(path, binary),
+    )?;
     #[cfg(not(fxserver_bundle))]
     if use_cfx && let Err(error) = prepare_wmic() {
         crate::console::info!(
@@ -1339,6 +1353,10 @@ pub(crate) fn base(root: &Path) -> Result<()> {
     ));
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "dashboard_probe.rs"]
+mod dashboard_probe;
 
 #[cfg(test)]
 mod tests {
@@ -1410,6 +1428,11 @@ mod tests {
                         Ok(())
                     })
                 },
+                |path| {
+                    assert_eq!(path, runtime);
+                    assert_eq!(fs::read(&node)?, b"node");
+                    Ok(())
+                },
             )
         };
         fs::create_dir(&runtime)?;
@@ -1439,6 +1462,77 @@ mod tests {
         setup()?;
         assert_eq!(requests.get(), 1);
         assert_eq!(fs::read(node)?, b"node");
+        Ok(())
+    }
+
+    #[test]
+    fn prepares_the_verified_dashboard_while_dependencies_are_pending() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let runtime = root.join("txRuntime");
+        let setup = |ready: bool| {
+            let (send, receive) = std::sync::mpsc::channel::<PathBuf>();
+            dashboard_base(
+                root,
+                &runtime,
+                &hex(&Sha256::digest(b"host")),
+                |stage| install(&stage.join("FXServer.exe"), b"host"),
+                || {
+                    let stage = receive.recv_timeout(Duration::from_secs(10))?;
+                    assert_eq!(stage.parent(), Some(root));
+                    assert!(!runtime.exists());
+                    assert_eq!(fs::read(stage.join("txAdmin.exe"))?, b"host");
+                    assert_eq!(fs::read(stage.join("FXServer.exe"))?, b"game");
+                    ensure!(ready, "dependency failed");
+                    Ok(())
+                },
+                |stage| {
+                    assert!(!stage.join("FXServer.exe").exists());
+                    install_host(b"game".to_vec(), stage, "FXServer.exe")?;
+                    send.send(stage.to_owned())?;
+                    Ok(())
+                },
+            )
+        };
+        assert_eq!(setup(false).unwrap_err().to_string(), "dependency failed");
+        assert!(fs::read_dir(root)?.next().is_none());
+        setup(true)?;
+        assert_eq!(fs::read(runtime.join("txAdmin.exe"))?, b"host");
+        assert_eq!(fs::read(runtime.join("FXServer.exe"))?, b"game");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_dashboard_hosts_and_incomplete_preparation_before_publication() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let runtime = root.join("txRuntime");
+        let host_hash = hex(&Sha256::digest(b"host"));
+        let failure = dashboard_base(
+            root,
+            &runtime,
+            &host_hash,
+            |stage| install(&stage.join("FXServer.exe"), b"wrong"),
+            || Ok(()),
+            |_| panic!("unverified host reached dashboard preparation"),
+        )
+        .unwrap_err();
+        assert!(failure.to_string().contains("Unexpected txAdmin host"));
+        let failure = dashboard_base(
+            root,
+            &runtime,
+            &host_hash,
+            |stage| install(&stage.join("FXServer.exe"), b"host"),
+            || anyhow::bail!("dependency failed"),
+            |stage| {
+                install(&stage.join("partial"), b"partial")?;
+                anyhow::bail!("game host failed")
+            },
+        )
+        .unwrap_err();
+        assert_eq!(failure.to_string(), "game host failed\ndependency failed");
+        assert!(fs::read_dir(root)?.next().is_none());
         Ok(())
     }
 
@@ -1480,6 +1574,7 @@ mod tests {
                         || if node { fail("Node.js") } else { Ok(()) },
                     )
                 },
+                |_| Ok(()),
             )
         };
         for (archive, dict, node) in [
@@ -1704,9 +1799,16 @@ mod tests {
         let runtime = root.path().join("txRuntime");
         fs::copy(archive, root.path().join(".fxserver-runtime.7z"))?;
         let started = Instant::now();
-        dashboard_base(root.path(), &runtime, HOST_HASH, unpack_runtime, || Ok(()))?;
-        dashboard_resources(&runtime)?;
+        dashboard_base(
+            root.path(),
+            &runtime,
+            HOST_HASH,
+            unpack_runtime,
+            || Ok(()),
+            |stage| prepare_dashboard(stage, b"game".to_vec()),
+        )?;
         println!("Dashboard prepared in {} ms", started.elapsed().as_millis());
+        assert_eq!(fs::read(runtime.join("FXServer.exe"))?, b"game");
         dashboard_resources(&runtime)?;
         Ok(())
     }
@@ -1731,6 +1833,7 @@ mod tests {
             PREVIOUS_HOST_HASH,
             |path| unpack_cached_runtime(path, previous_hash, 256 * 1024 * 1024, offline),
             || Ok(()),
+            |_| Ok(()),
         )?;
         fs::create_dir(&escrow_runtime)?;
         let instance = "citizen-server-instance.dll";
@@ -1743,20 +1846,39 @@ mod tests {
             digest(&cache, "fixture")? == ARCHIVE_HASH,
             "Wrong 38790 archive"
         );
-        let upgrade = || {
+        let upgrade = |tamper: bool| {
             dashboard_base(
                 root,
                 &runtime,
                 HOST_HASH,
                 |path| unpack_cached_runtime(path, ARCHIVE_HASH, 256 * 1024 * 1024, offline),
                 || Ok(()),
+                |stage| {
+                    if tamper {
+                        assert_ne!(stage, runtime);
+                        fs::write(
+                            stage.join("citizen/system_resources/monitor/nui/index.html"),
+                            b"modified",
+                        )?;
+                    }
+                    prepare_dashboard(stage, b"game".to_vec())
+                },
             )
         };
-        upgrade()?;
-        dashboard_resources(&runtime)?;
+        let error = upgrade(true).unwrap_err();
+        assert!(error.to_string().contains("failed SHA-256 validation"));
+        assert_eq!(
+            digest(&runtime.join("txAdmin.exe"), "old")?,
+            PREVIOUS_HOST_HASH
+        );
+        assert_eq!(fs::read(runtime.join("custom.lua"))?, b"keep");
+        assert_eq!(fs::read(root.join("txData/profile"))?, b"profile");
+        assert!(!root.join("txRuntime.38781").try_exists()?);
+        upgrade(false)?;
+        assert_eq!(fs::read(runtime.join("FXServer.exe"))?, b"game");
         escrow(root, b"worker".to_vec())?;
         fs::remove_file(cache)?;
-        upgrade()?;
+        upgrade(false)?;
         escrow(root, b"worker".to_vec())?;
         assert_eq!(fs::read(root.join("txData/profile"))?, b"profile");
         assert_eq!(fs::read(root.join("txRuntime.38781/custom.lua"))?, b"keep");
@@ -1863,6 +1985,7 @@ mod tests {
                 Ok(())
             },
             || Ok(()),
+            |_| Ok(()),
         )?;
         assert_eq!(fs::read(runtime.join("txAdmin.exe"))?, b"monitor");
         assert_eq!(fs::read(config)?, b"custom");
