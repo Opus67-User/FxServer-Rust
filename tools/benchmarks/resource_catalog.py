@@ -56,10 +56,10 @@ def manifests(binaries, rounds, layout):
         return rows
 
 
-def filters(binaries, rounds, counts):
+def filters(binaries, rounds, counts, packages):
     with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
         root = Path(work)
-        names = [f"probe{i:03}" for i in range(512)]
+        names = [f"probe{i:03}" for i in range(packages)]
         for name in names:
             folder = root / "resources" / name
             folder.mkdir(parents=True)
@@ -86,8 +86,8 @@ def filters(binaries, rounds, counts):
                 assert config["fileServer"] == address
                 digests.add(hashlib.sha256(sample.replace(address.encode(), b"<local>")).hexdigest())
                 expected[name] = sample
-                if count == 128:
-                    tricky = body + ";PROBE400;probe001;missing;;probe200"
+                if count < packages:
+                    tricky = body + f";{names[count].upper()};probe001;missing;;{names[count]}"
                     assert request(conn, "POST", "/client", tricky, headers) == sample
             assert len(digests) == 1
             rows[str(count)] = {"normalized_sha256": digests.pop(), "samples": samples}
@@ -111,24 +111,26 @@ def filters(binaries, rounds, counts):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Compare manifest discovery and filtered configurations for 512 resources")
+    parser = argparse.ArgumentParser(description="Compare manifest discovery and filtered configurations")
     parser.add_argument("output", type=Path)
     parser.add_argument("binaries", type=Path, nargs=2)
     parser.add_argument("--rounds", type=int, default=12)
-    parser.add_argument("--filter-counts", type=int, nargs="+", default=[2, 10, 128, 512])
+    parser.add_argument("--filter-packages", type=int, default=512)
+    parser.add_argument("--filter-counts", type=int, nargs="+")
     parser.add_argument("--cases", choices=[*LAYOUTS, "filters"], nargs="+", default=[*LAYOUTS, "filters"])
     args = parser.parse_args()
     binaries = [p.resolve(strict=True) for p in args.binaries]
     if not __debug__ or args.rounds < 1 or len({p.stem for p in binaries}) != 2:
         parser.error("Use distinct names and positive rounds with assertions on")
-    if len(set(args.filter_counts)) != len(args.filter_counts) or any(
-        count < 2 or count > 512 for count in args.filter_counts
-    ):
-        parser.error("Use distinct filter counts between 2 and 512")
+    if not 2 <= args.filter_packages <= 512:
+        parser.error("Use between 2 and 512 filter packages")
+    counts = args.filter_counts or [n for n in (2, 10, 128) if n < args.filter_packages] + [args.filter_packages]
+    if len(set(counts)) != len(counts) or not all(2 <= n <= args.filter_packages for n in counts):
+        parser.error("Use distinct filter counts between 2 and the package count")
     rows = {}
     for case in args.cases:
         if case == "filters":
-            rows[case] = filters(binaries, args.rounds, args.filter_counts)
+            rows[case] = filters(binaries, args.rounds, counts, args.filter_packages)
             for count, values in rows[case].items():
                 medians = {k: median(r["median_us"] for r in v) for k, v in values["samples"].items()}
                 print("filtered names", count, "us", medians)
