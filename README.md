@@ -85,6 +85,14 @@ python3 -B tools/benchmarks/rust_pair_benchmark.py controls.json "$before" "$aft
 python3 -B tools/benchmarks/http_stability.py established.json "$before" "$after" --established
 ```
 
+### Preparing txAdmin during installation
+
+The launcher now prepares txAdmin resources and the game executable while Node.js can still be downloading. On Linux, with the verified 38790 archive cached and Node writes paced at 8 MiB/s, setup took **12.33 → 12.02 s**. The median saving across six pairs was **292 ms**. Without pacing, much of the difference came from variable extraction time. These [offline trials](docs/benchmarks.md#preparing-txadmin-during-installation) exclude downloads and panel startup.
+
+The Linux game binaries were identical. In the repeated controls all 13 Lua checksums matched. Named and hashed native batches took 0.656 → 0.644 ms and 0.763 → 0.740 ms. Eight keep-alive workers delivered 8,186 → 7,729 requests/s with p95 latency of 2.307 → 2.288 ms. These differences show run-to-run variation.
+
+Set `CFX_RUNTIME_ARCHIVE` to the [pinned 38790 archive](docs/txadmin.md#portable-setup-progress-and-recovery), `FX_SETUP_NODE` to the Windows Node 26.14.0 executable and `FX_SETUP_GAME` to a release server binary. Run `cargo test --release --locked --bin portable-setup compare_dashboard_preparation -- --ignored --nocapture --test-threads=1`. See the [Windows setup checks](docs/txadmin.md#windows-setup-checks) for the upgrade and rollback cases.
+
 ### Earlier Linux experiments
 
 The [Linux release experiments](docs/benchmarks.md#linux-release-experiments) include reproduction commands for 256-peer vehicle replay, admission and HTTP throttling. The queue index reduced median enqueue time for 1,024 requests from 6.34 to 1.12 ms. In six pairs after compilation, median time for the full 1,000-peer test was 882 ms with the scan and 905 ms with the index. Ordered HTTP eviction sped up saturated inserts and slowed ordinary updates. Both production paths retain the scan.

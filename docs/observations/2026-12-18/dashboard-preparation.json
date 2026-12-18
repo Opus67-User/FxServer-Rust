@@ -1,0 +1,402 @@
+{
+  "host": "Debian 13, AMD EPYC 9V74, 4 CPU quota",
+  "sha256": {
+    "game": "7dbe5a96d67ca395b1c4d8859d62adefef2d3cfadde8ee0c3103226b783b7c53",
+    "archive": "871075af90455c0ac78ae1af7b77e68c49d58f57616d52270c2e0c7ea9ab5406",
+    "node": "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623"
+  },
+  "samples": [
+    {
+      "pair": 0,
+      "rate": 0,
+      "staged": true,
+      "node_us": 915643,
+      "prepared_us": 4908487,
+      "total_us": 4908878,
+      "phases_ms": {
+        "Verify cached runtime": 33.4,
+        "Extract Cfx runtime": 4711.8,
+        "Dashboard resources": 69.3,
+        "Game host": 92.1
+      }
+    },
+    {
+      "pair": 0,
+      "rate": 0,
+      "staged": false,
+      "node_us": 157253,
+      "prepared_us": 3456283,
+      "total_us": 3456283,
+      "phases_ms": {
+        "Verify cached runtime": 35.9,
+        "Extract Cfx runtime": 3247.1,
+        "Dashboard resources": 75.1,
+        "Game host": 95.7
+      }
+    },
+    {
+      "pair": 0,
+      "rate": 8388608,
+      "staged": true,
+      "node_us": 11981594,
+      "prepared_us": 3481343,
+      "total_us": 11982341,
+      "phases_ms": {
+        "Verify cached runtime": 52.2,
+        "Extract Cfx runtime": 3288.9,
+        "Dashboard resources": 59.5,
+        "Game host": 79.5
+      }
+    },
+    {
+      "pair": 0,
+      "rate": 8388608,
+      "staged": false,
+      "node_us": 12009088,
+      "prepared_us": 12204091,
+      "total_us": 12204091,
+      "phases_ms": {
+        "Verify cached runtime": 33.6,
+        "Extract Cfx runtime": 3138.6,
+        "Dashboard resources": 71.0,
+        "Game host": 122.4
+      }
+    },
+    {
+      "pair": 1,
+      "rate": 0,
+      "staged": false,
+      "node_us": 163091,
+      "prepared_us": 3360885,
+      "total_us": 3360885,
+      "phases_ms": {
+        "Verify cached runtime": 37.0,
+        "Extract Cfx runtime": 3171.2,
+        "Dashboard resources": 69.8,
+        "Game host": 81.6
+      }
+    },
+    {
+      "pair": 1,
+      "rate": 0,
+      "staged": true,
+      "node_us": 108427,
+      "prepared_us": 2876803,
+      "total_us": 2877332,
+      "phases_ms": {
+        "Verify cached runtime": 31.8,
+        "Extract Cfx runtime": 2695.2,
+        "Dashboard resources": 68.0,
+        "Game host": 81.1
+      }
+    },
+    {
+      "pair": 1,
+      "rate": 8388608,
+      "staged": false,
+      "node_us": 11999634,
+      "prepared_us": 12214061,
+      "total_us": 12214061,
+      "phases_ms": {
+        "Verify cached runtime": 33.6,
+        "Extract Cfx runtime": 2641.1,
+        "Dashboard resources": 89.5,
+        "Game host": 123.3
+      }
+    },
+    {
+      "pair": 1,
+      "rate": 8388608,
+      "staged": true,
+      "node_us": 12015486,
+      "prepared_us": 3105695,
+      "total_us": 12016977,
+      "phases_ms": {
+        "Verify cached runtime": 42.5,
+        "Extract Cfx runtime": 2881.0,
+        "Dashboard resources": 74.4,
+        "Game host": 106.5
+      }
+    },
+    {
+      "pair": 2,
+      "rate": 0,
+      "staged": true,
+      "node_us": 155027,
+      "prepared_us": 3299304,
+      "total_us": 3308063,
+      "phases_ms": {
+        "Verify cached runtime": 34.3,
+        "Extract Cfx runtime": 2835.3,
+        "Dashboard resources": 75.8,
+        "Game host": 350.1
+      }
+    },
+    {
+      "pair": 2,
+      "rate": 0,
+      "staged": false,
+      "node_us": 102695,
+      "prepared_us": 3364574,
+      "total_us": 3364574,
+      "phases_ms": {
+        "Verify cached runtime": 34.8,
+        "Extract Cfx runtime": 3196.4,
+        "Dashboard resources": 55.7,
+        "Game host": 76.4
+      }
+    },
+    {
+      "pair": 2,
+      "rate": 8388608,
+      "staged": true,
+      "node_us": 12007320,
+      "prepared_us": 3448174,
+      "total_us": 12008475,
+      "phases_ms": {
+        "Verify cached runtime": 37.5,
+        "Extract Cfx runtime": 3252.4,
+        "Dashboard resources": 67.2,
+        "Game host": 90.5
+      }
+    },
+    {
+      "pair": 2,
+      "rate": 8388608,
+      "staged": false,
+      "node_us": 12009374,
+      "prepared_us": 12284932,
+      "total_us": 12284932,
+      "phases_ms": {
+        "Verify cached runtime": 39.8,
+        "Extract Cfx runtime": 2994.8,
+        "Dashboard resources": 137.3,
+        "Game host": 137.2
+      }
+    },
+    {
+      "pair": 3,
+      "rate": 0,
+      "staged": false,
+      "node_us": 157417,
+      "prepared_us": 3306394,
+      "total_us": 3306394,
+      "phases_ms": {
+        "Verify cached runtime": 34.1,
+        "Extract Cfx runtime": 2851.0,
+        "Dashboard resources": 198.1,
+        "Game host": 220.8
+      }
+    },
+    {
+      "pair": 3,
+      "rate": 0,
+      "staged": true,
+      "node_us": 93656,
+      "prepared_us": 3121145,
+      "total_us": 3121716,
+      "phases_ms": {
+        "Verify cached runtime": 32.4,
+        "Extract Cfx runtime": 2889.0,
+        "Dashboard resources": 104.7,
+        "Game host": 93.9
+      }
+    },
+    {
+      "pair": 3,
+      "rate": 8388608,
+      "staged": false,
+      "node_us": 12032796,
+      "prepared_us": 12334268,
+      "total_us": 12334268,
+      "phases_ms": {
+        "Verify cached runtime": 38.4,
+        "Extract Cfx runtime": 3034.4,
+        "Dashboard resources": 139.0,
+        "Game host": 161.0
+      }
+    },
+    {
+      "pair": 3,
+      "rate": 8388608,
+      "staged": true,
+      "node_us": 12024942,
+      "prepared_us": 3611012,
+      "total_us": 12026855,
+      "phases_ms": {
+        "Verify cached runtime": 36.1,
+        "Extract Cfx runtime": 3412.6,
+        "Dashboard resources": 67.7,
+        "Game host": 92.1
+      }
+    },
+    {
+      "pair": 4,
+      "rate": 0,
+      "staged": true,
+      "node_us": 179685,
+      "prepared_us": 2808808,
+      "total_us": 2809259,
+      "phases_ms": {
+        "Verify cached runtime": 33.8,
+        "Extract Cfx runtime": 2582.5,
+        "Dashboard resources": 77.6,
+        "Game host": 114.2
+      }
+    },
+    {
+      "pair": 4,
+      "rate": 0,
+      "staged": false,
+      "node_us": 145387,
+      "prepared_us": 3229566,
+      "total_us": 3229567,
+      "phases_ms": {
+        "Verify cached runtime": 35.0,
+        "Extract Cfx runtime": 3043.5,
+        "Dashboard resources": 64.4,
+        "Game host": 85.2
+      }
+    },
+    {
+      "pair": 4,
+      "rate": 8388608,
+      "staged": true,
+      "node_us": 11993526,
+      "prepared_us": 2875708,
+      "total_us": 11994614,
+      "phases_ms": {
+        "Verify cached runtime": 30.6,
+        "Extract Cfx runtime": 2685.2,
+        "Dashboard resources": 77.3,
+        "Game host": 81.8
+      }
+    },
+    {
+      "pair": 4,
+      "rate": 8388608,
+      "staged": false,
+      "node_us": 12053760,
+      "prepared_us": 12377630,
+      "total_us": 12377630,
+      "phases_ms": {
+        "Verify cached runtime": 38.0,
+        "Extract Cfx runtime": 3539.8,
+        "Dashboard resources": 153.3,
+        "Game host": 166.0
+      }
+    },
+    {
+      "pair": 5,
+      "rate": 0,
+      "staged": false,
+      "node_us": 128412,
+      "prepared_us": 3166170,
+      "total_us": 3166170,
+      "phases_ms": {
+        "Verify cached runtime": 41.6,
+        "Extract Cfx runtime": 2969.1,
+        "Dashboard resources": 71.1,
+        "Game host": 83.0
+      }
+    },
+    {
+      "pair": 5,
+      "rate": 0,
+      "staged": true,
+      "node_us": 109556,
+      "prepared_us": 2889591,
+      "total_us": 2889955,
+      "phases_ms": {
+        "Verify cached runtime": 38.2,
+        "Extract Cfx runtime": 2722.7,
+        "Dashboard resources": 56.9,
+        "Game host": 71.1
+      }
+    },
+    {
+      "pair": 5,
+      "rate": 8388608,
+      "staged": false,
+      "node_us": 12037269,
+      "prepared_us": 12373380,
+      "total_us": 12373380,
+      "phases_ms": {
+        "Verify cached runtime": 43.1,
+        "Extract Cfx runtime": 2684.6,
+        "Dashboard resources": 149.9,
+        "Game host": 181.9
+      }
+    },
+    {
+      "pair": 5,
+      "rate": 8388608,
+      "staged": true,
+      "node_us": 12033296,
+      "prepared_us": 3194713,
+      "total_us": 12035402,
+      "phases_ms": {
+        "Verify cached runtime": 39.0,
+        "Extract Cfx runtime": 3002.0,
+        "Dashboard resources": 67.6,
+        "Game host": 85.2
+      }
+    },
+    {
+      "pair": 6,
+      "rate": 0,
+      "staged": true,
+      "node_us": 176600,
+      "prepared_us": 2998402,
+      "total_us": 2999104,
+      "phases_ms": {
+        "Verify cached runtime": 39.5,
+        "Extract Cfx runtime": 2854.9,
+        "Dashboard resources": 29.3,
+        "Game host": 74.0
+      }
+    },
+    {
+      "pair": 6,
+      "rate": 0,
+      "staged": false,
+      "node_us": 102633,
+      "prepared_us": 3604964,
+      "total_us": 3604964,
+      "phases_ms": {
+        "Verify cached runtime": 33.3,
+        "Extract Cfx runtime": 3317.6,
+        "Dashboard resources": 126.5,
+        "Game host": 126.5
+      }
+    },
+    {
+      "pair": 6,
+      "rate": 8388608,
+      "staged": true,
+      "node_us": 12049681,
+      "prepared_us": 3569862,
+      "total_us": 12052424,
+      "phases_ms": {
+        "Verify cached runtime": 48.3,
+        "Extract Cfx runtime": 3327.0,
+        "Dashboard resources": 95.7,
+        "Game host": 97.9
+      }
+    },
+    {
+      "pair": 6,
+      "rate": 8388608,
+      "staged": false,
+      "node_us": 12028918,
+      "prepared_us": 12316841,
+      "total_us": 12316841,
+      "phases_ms": {
+        "Verify cached runtime": 35.9,
+        "Extract Cfx runtime": 4032.8,
+        "Dashboard resources": 132.5,
+        "Game host": 152.8
+      }
+    }
+  ]
+}
