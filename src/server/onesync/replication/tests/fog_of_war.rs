@@ -1,6 +1,8 @@
 use super::*;
 use std::fs;
 
+mod profile;
+
 fn wall(x: f32, top: f32, material: u8, flags: u16) -> Vec<u8> {
     let a = [x, -2.0, 90.0];
     let b = [x, 2.0, 90.0];
@@ -26,6 +28,17 @@ fn profile(records: &[u8]) -> tempfile::TempDir {
     root
 }
 
+fn profiles(records: &[u8]) -> [tempfile::TempDir; 2] {
+    let raw = profile(records);
+    let packed = tempfile::tempdir().unwrap();
+    collision::pack_fog_of_war(
+        &raw.path().join("fog-of-war.bin"),
+        &packed.path().join("fog-of-war.bin"),
+    )
+    .unwrap();
+    [raw, packed]
+}
+
 #[test]
 fn collision_materials_distinguish_visibility_from_bullet_penetration() {
     let observer = [0.0, 0.0, 94.0];
@@ -44,14 +57,15 @@ fn collision_materials_distinguish_visibility_from_bullet_penetration() {
         (122, 0, true),
         (255, 0, true),
     ] {
-        let root = profile(&wall(27.0, 97.0, material, flags));
-        let map = collision::CollisionMap::load(root.path()).unwrap();
-        assert_eq!(
-            map.visible(observer, target),
-            visible,
-            "material {material}"
-        );
-        assert_eq!(map.visible(target, observer), visible);
+        for root in profiles(&wall(27.0, 97.0, material, flags)) {
+            let map = collision::CollisionMap::load(root.path()).unwrap();
+            assert_eq!(
+                map.visible(observer, target),
+                visible,
+                "material {material}"
+            );
+            assert_eq!(map.visible(target, observer), visible);
+        }
     }
 }
 
@@ -152,9 +166,14 @@ fn acknowledge(sync: &mut OneSync, kind: usize) {
 
 #[test]
 fn hidden_players_stop_streaming_and_reenter_after_the_removal_ack() {
+    for root in profiles(&wall(27.0, 98.0, 1, 0)) {
+        verify_scope_transitions(&root);
+    }
+}
+
+fn verify_scope_transitions(root: &tempfile::TempDir) {
     for big in [false, true] {
         for arq in [false, true] {
-            let root = profile(&wall(27.0, 98.0, 1, 0));
             let mut sync = OneSync::for_test(2);
             let world = sync.create_script_world();
             if big {

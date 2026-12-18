@@ -65,6 +65,13 @@ fn route(p: &mut LoadPeer, route: Route, fields: Vec<(usize, u64)>) -> Result<()
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Motion {
+    Default,
+    Walk,
+    Fog,
+}
+
 fn movement(
     p: &mut LoadPeer,
     object_id: u64,
@@ -72,30 +79,56 @@ fn movement(
     i: usize,
     g: usize,
     k: u64,
-    walk: bool,
+    motion: Motion,
 ) -> Result<()> {
     let group = i / g;
-    let (x, y) = if walk {
-        let slot = (i % g) as u64;
-        let step = (k * 6 % 1200).abs_diff(600);
-        (100 + slot % 44 * 76 + step, 100 + slot / 44 * 76)
-    } else {
-        ((i % g * 15) as u64 % 2800 + 100 + (k * 22 % 1100), 1200)
+    let sector = (
+        412 + (group % 12) as u64 * 19,
+        412 + (group / 12) as u64 * 19,
+    );
+    let ((sx, sy), x, y, z) = match motion {
+        Motion::Default => (
+            sector,
+            (i % g * 15) as u64 % 2800 + 100 + (k * 22 % 1100),
+            1200,
+            900,
+        ),
+        Motion::Walk => {
+            let slot = (i % g) as u64;
+            let step = (k * 6 % 1200).abs_diff(600);
+            (
+                sector,
+                100 + slot % 44 * 76 + step,
+                100 + slot / 44 * 76,
+                900,
+            )
+        }
+        Motion::Fog => {
+            let step = (k % 40).abs_diff(20);
+            let side = if i % 8 < 4 { i % 2 } else { i / 2 % 2 };
+            let lane = (i / 8 * 2 + side) as u64;
+            match i % 8 {
+                0 | 1 => ((517, 493), 2341 + step, 3472 + lane, 700),
+                2 | 3 => ((517, 493), 2872 + step, 3472 + lane, 700),
+                4 | 6 => ((517, 494), 2720 + step, 818 + lane, 700),
+                _ => ((517, 494), 2720 + step, 439 + lane, 700),
+            }
+        }
     };
     let tree = vec![
         (3, 1),
         (3, 0),
         (1, 1),
         (16, 26),
-        (10, 412 + (group % 12) as u64 * 19),
-        (10, 412 + (group / 12) as u64 * 19),
+        (10, sx),
+        (10, sy),
         (6, 25),
         (1, 1),
         (16, 37),
         (1, 0),
         (12, x),
         (12, y),
-        (12, 900),
+        (12, z),
         (2, 0),
     ];
     let len = tree.iter().map(|(w, _)| *w).sum::<usize>();
@@ -176,6 +209,8 @@ struct Stats {
 struct Bot {
     p: LoadPeer,
     bucket_members: Option<Rc<BTreeSet<u16>>>,
+    hidden_by_wall: Option<u16>,
+    waiting_for_partner: Option<u16>,
     replay: Option<Replay>,
     vehicle_owner: bool,
     frames: PeerFrames,
@@ -261,6 +296,14 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
                     v @ (1 | 2) => {
                         let object_id = read(16);
                         let owner = read(16);
+                        ensure!(
+                            bot.hidden_by_wall != Some(owner as u16),
+                            "received player {owner} behind concrete on {}",
+                            p.id
+                        );
+                        if bot.waiting_for_partner == Some(owner as u16) {
+                            bot.waiting_for_partner = None;
+                        }
                         if let Some(members) = &bot.bucket_members {
                             ensure!(
                                 members.contains(&(owner as u16)),
@@ -447,6 +490,7 @@ fn drive(stream_assets: bool) -> Result<()> {
         _ => anyhow::bail!("LOAD_NUMBERED must be 0 or 1"),
     };
     let walk = std::env::var_os("LOAD_WALK").is_some();
+    let fog = std::env::var_os("LOAD_FOG_ROOT");
     let n = setting("LOAD_PLAYERS", 1000)?;
     let g = setting("LOAD_GROUP", 16)?;
     let routed = match setting("LOAD_BUCKETS", 0)? {
@@ -473,6 +517,20 @@ fn drive(stream_assets: bool) -> Result<()> {
     );
     let dir = tempfile::tempdir()?;
     let root = dir.path();
+    let motion = if let Some(directory) = &fog {
+        ensure!(
+            n.is_multiple_of(8) && n <= 128 && !routed && !walk,
+            "the fog scene uses up to 128 players in groups of eight in one bucket"
+        );
+        let map = Path::new(directory).join("fog-of-war.bin");
+        let dest = root.join("fog-of-war.bin");
+        fs::hard_link(&map, &dest).or_else(|_| fs::copy(&map, &dest).map(|_| ()))?;
+        Motion::Fog
+    } else if walk {
+        Motion::Walk
+    } else {
+        Motion::Default
+    };
     let pack = stream_assets
         .then(|| streaming::Pack::prepare(root))
         .transpose()?;
@@ -500,8 +558,26 @@ fn drive(stream_assets: bool) -> Result<()> {
     )?;
     let binary = std::env::var_os("LOAD_EXECUTABLE")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_fxserver-rust").into());
-    let mut server = Server::launch_binary(Path::new(&binary), root, &["server.toml"], &[])?;
-    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let mut args = vec!["server.toml"];
+    if fog.is_some() {
+        args.extend(["+set", "sv_enableFogOfWar", "true"]);
+    }
+    let mut server = Server::launch_binary(Path::new(&binary), root, &args, &[])?;
+    let log = if fog.is_some() {
+        let log = server.wait_for_count_with_timeout(
+            root,
+            "UDP discovery listening on ",
+            1,
+            Duration::from_secs(120),
+        )?;
+        ensure!(
+            log.contains("opaque triangles"),
+            "fog of war was not loaded"
+        );
+        log
+    } else {
+        server.wait_for(root, "UDP discovery listening on ")?
+    };
     let addr = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
     ensure!(addr.ip().is_loopback());
     let pid = server.child.id();
@@ -540,6 +616,8 @@ fn drive(stream_assets: bool) -> Result<()> {
         bots.push(Bot {
             p,
             bucket_members: None,
+            hidden_by_wall: None,
+            waiting_for_partner: None,
             object_id: 0,
             replay: None,
             vehicle_owner: false,
@@ -573,6 +651,14 @@ fn drive(stream_assets: bool) -> Result<()> {
         }
     }
     let mut ids = BTreeSet::new();
+    if fog.is_some() {
+        for i in 0..n {
+            bots[i].waiting_for_partner = Some(bots[i ^ 1].p.id);
+            if i % 8 < 4 {
+                bots[i].hidden_by_wall = Some(bots[i ^ 2].p.id);
+            }
+        }
+    }
     for i in 0..n {
         let bot = &mut bots[i];
         while bot.object_id == 0 {
@@ -603,7 +689,7 @@ fn drive(stream_assets: bool) -> Result<()> {
             position(i),
             g,
             0,
-            walk,
+            motion,
         )?;
         bot.p.host.flush();
         if i % 8 == 7 {
@@ -756,7 +842,7 @@ fn drive(stream_assets: bool) -> Result<()> {
                     position(i),
                     g,
                     k + 1,
-                    walk,
+                    motion,
                 )?;
                 sent += 1;
                 if k % 20 == (i % 20) as u64 {
@@ -863,6 +949,18 @@ fn drive(stream_assets: bool) -> Result<()> {
         replay.verify(bots[0].p.id)?;
     }
     ensure!(count["clients"] == n);
+    if fog.is_some() {
+        ensure!(
+            bots.iter().all(|b| b.waiting_for_partner.is_none()),
+            "an observer never received the expected player on the same side or through glass"
+        );
+        println!(
+            "FOG_SCOPE concrete_absent={} same_side_present={} glass_present={}",
+            n / 2,
+            n / 2,
+            n / 2
+        );
+    }
     ensure!(
         bots.iter()
             .all(|b| b.changed && b.sequence == secs * 2 && b.expected_damage / 20 == secs)

@@ -26,6 +26,11 @@ impl Replication {
             }
         }
         if let Some(player) = self.players.remove(&net_id) {
+            if self.players.len() < 2
+                && let Some(map) = self.collision.as_mut()
+            {
+                map.clear_cache();
+            }
             for object_id in player.owned {
                 let kept = self
                     .script_world

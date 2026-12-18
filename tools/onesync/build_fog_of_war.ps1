@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$CodeWalker,
     [string]$Game,
     [string]$YbnDirectory,
+    [string]$ServerExe,
     [Parameter(Mandatory)][string]$ServerRoot
 )
 
@@ -22,4 +23,27 @@ Add-Type -Path (Join-Path $PSScriptRoot 'CollisionExport.cs') -ReferencedAssembl
 if ($Game) { $Game = (Resolve-Path -LiteralPath $Game).ProviderPath }
 if ($YbnDirectory) { $YbnDirectory = (Resolve-Path -LiteralPath $YbnDirectory).ProviderPath }
 $outputPath = Join-Path (Resolve-Path -LiteralPath $ServerRoot).ProviderPath 'fog-of-war.bin'
-[CollisionExport]::Build($Game, $YbnDirectory, $outputPath)
+if (!$ServerExe) {
+    [CollisionExport]::Build($Game, $YbnDirectory, $outputPath)
+    return
+}
+
+$executable = (Resolve-Path -LiteralPath $ServerExe).ProviderPath
+$id = [Guid]::NewGuid().ToString('N')
+$raw = "$outputPath.$id.raw.tmp"
+$packed = "$outputPath.$id.packed.tmp"
+try {
+    [CollisionExport]::Build($Game, $YbnDirectory, $raw)
+    & $executable --pack-fog-of-war $raw $packed
+    if ($LASTEXITCODE -ne 0) { throw "Collision packing failed with exit code $LASTEXITCODE." }
+    if ([IO.File]::Exists($outputPath)) {
+        [IO.File]::Replace($packed, $outputPath, [NullString]::Value)
+    } else {
+        [IO.File]::Move($packed, $outputPath)
+    }
+    Write-Output "Saved the packed collision map to $outputPath"
+} finally {
+    foreach ($path in $raw, $packed) {
+        if ([IO.File]::Exists($path)) { Remove-Item -LiteralPath $path }
+    }
+}

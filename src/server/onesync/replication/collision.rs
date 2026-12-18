@@ -1,190 +1,215 @@
-use std::{
-    fs,
-    io::{BufReader, Read},
-    path::Path,
-};
+mod pack;
+mod storage;
+#[cfg(test)]
+mod tests;
+mod tree;
 
-use anyhow::{Context, Result, ensure};
+use std::{cell::RefCell, collections::HashMap, path::Path};
 
-const MAGIC: &[u8; 8] = b"FXLOS001";
-const MAX_TRIANGLES: usize = 100_000_000;
-const RECORD_BYTES: usize = 40;
-const LEAF_SIZE: usize = 8;
-const SEE_THROUGH: u16 = 1 << 2;
+use anyhow::Result;
+
+pub(crate) use pack::pack_fog_of_war;
+use storage::{Block, Storage};
+use tree::{Bounds, Tree};
+
+const MAX_CACHED_TRIANGLES: usize = 1_572_864;
+const MAX_ANSWERS: usize = 16_384;
+const RECENT_BLOCKERS: usize = 4;
+const MISSING: u16 = u16::MAX;
 
 type Point = [f32; 3];
 type Triangle = [Point; 3];
 
 pub(super) struct CollisionMap {
+    blocks: Vec<Block>,
+    tree: Tree,
+    cache: RefCell<Cache>,
+}
+
+struct Cache {
+    source: Storage,
+    pages: Vec<Page>,
+    slots: Vec<u16>,
+    capacity: usize,
+    hand: usize,
+    answers: HashMap<[[u32; 3]; 2], bool>,
+    recent_blockers: Vec<Triangle>,
+    reported_error: bool,
+}
+
+struct Page {
+    key: usize,
+    used: bool,
     triangles: Vec<Triangle>,
-    nodes: Vec<Node>,
+    tree: Tree,
 }
 
-struct Node {
-    min: Point,
-    max: Point,
-    triangles_end: u32,
-    subtree_end: u32,
+#[derive(Clone, Copy)]
+struct Ray {
+    origin: Point,
+    direction: Point,
+    inverse: Point,
 }
 
-fn opaque(material: u8, flags: u16) -> bool {
-    flags & SEE_THROUGH == 0
-        && matches!(
-            material,
-            0..=45 | 47..=49 | 53..=60 | 63 | 66..=79 | 81..=88 | 92..=110 | 114
-                | 116..=118 | 124 | 132..=134 | 145 | 174..=175 | 177..=179 | 181..=182
-        )
+impl Ray {
+    fn new(origin: Point, direction: Point) -> Self {
+        Self {
+            origin,
+            direction,
+            inverse: direction.map(f32::recip),
+        }
+    }
 }
 
 impl CollisionMap {
     pub(super) fn load(root: &Path) -> Result<Self> {
-        let root = root.canonicalize()?;
-        let path = root.join("fog-of-war.bin");
-        ensure!(
-            path.symlink_metadata()?.is_file() && path.canonicalize()? == path,
-            "expected a regular fog-of-war.bin in the server root"
-        );
-        let file = fs::File::open(path)?;
-        let length = file.metadata()?.len();
-        let mut reader = BufReader::with_capacity(256 * 1024, file);
-        let mut header = [0; 12];
-        reader.read_exact(&mut header)?;
-        ensure!(header.starts_with(MAGIC), "unrecognized collision format");
-        let count = u32::from_le_bytes(header[8..].try_into().unwrap()) as usize;
-        ensure!(
-            (1..=MAX_TRIANGLES).contains(&count)
-                && length == (header.len() + count * RECORD_BYTES) as u64,
-            "invalid collision triangle count or file length"
-        );
-        let mut triangles = Vec::new();
-        triangles
-            .try_reserve_exact(count)
-            .context("collision map too large")?;
-        let mut record = [0; RECORD_BYTES];
-        for index in 0..count {
-            reader.read_exact(&mut record)?;
-            ensure!(record[1] == 0, "invalid collision record {index}");
-            let mut triangle = [[0.0; 3]; 3];
-            let (coordinates, _) = record[4..].as_chunks::<4>();
-            for (coordinate, &bytes) in triangle.iter_mut().flatten().zip(coordinates) {
-                *coordinate = f32::from_le_bytes(bytes);
-                ensure!(
-                    coordinate.abs() <= 100_000.0,
-                    "invalid coordinate in triangle {index}"
-                );
-            }
-            if opaque(record[0], u16::from_le_bytes([record[2], record[3]])) {
-                triangles.push(triangle);
-            }
-        }
-        let mut nodes = Vec::new();
-        if !triangles.is_empty() {
-            let leaves = triangles.len().div_ceil(LEAF_SIZE).next_power_of_two();
-            nodes
-                .try_reserve_exact(2 * leaves - 1)
-                .context("collision index too large")?;
-            Self::build(&mut nodes, &mut triangles, 0);
-        }
-        crate::console::info!(
-            "Fog of war loaded {} opaque triangles from {count} surfaces",
-            triangles.len()
-        );
-        Ok(Self { triangles, nodes })
+        let (source, mut blocks) = Storage::open(root)?;
+        let tree = Tree::index(&mut blocks);
+        let slots = vec![MISSING; blocks.len()];
+        Ok(Self {
+            blocks,
+            tree,
+            cache: RefCell::new(Cache {
+                capacity: MAX_CACHED_TRIANGLES / source.block_size(),
+                source,
+                pages: Vec::new(),
+                slots,
+                hand: 0,
+                answers: HashMap::new(),
+                recent_blockers: Vec::new(),
+                reported_error: false,
+            }),
+        })
     }
 
-    fn build(nodes: &mut Vec<Node>, triangles: &mut [Triangle], start: usize) {
-        let mut min = [f32::INFINITY; 3];
-        let mut max = [f32::NEG_INFINITY; 3];
-        for point in triangles.iter().flatten() {
-            for axis in 0..3 {
-                min[axis] = min[axis].min(point[axis]);
-                max[axis] = max[axis].max(point[axis]);
-            }
-        }
-        let index = nodes.len();
-        nodes.push(Node {
-            min,
-            max,
-            triangles_end: (start + triangles.len()) as u32,
-            subtree_end: 0,
-        });
-        if triangles.len() > LEAF_SIZE {
-            let axis = (0..3)
-                .max_by(|&a, &b| (max[a] - min[a]).total_cmp(&(max[b] - min[b])))
-                .unwrap();
-            let center = |[a, b, c]: &Triangle| a[axis] + b[axis] + c[axis];
-            let middle = triangles.len() / 2;
-            triangles.select_nth_unstable_by(middle, |a, b| center(a).total_cmp(&center(b)));
-            let (left, right) = triangles.split_at_mut(middle);
-            Self::build(nodes, left, start);
-            Self::build(nodes, right, start + middle);
-        }
-        nodes[index].subtree_end = nodes.len() as u32;
-    }
-
-    fn blocked(&self, origin: Point, target: Point) -> bool {
-        let direction = subtract(target, origin);
-        let inverse = direction.map(f32::recip);
-        let mut index = 0;
-        let mut start = 0;
-        while let Some(node) = self.nodes.get(index) {
-            let end = node.triangles_end as usize;
-            if !node.intersects(origin, inverse) {
-                index = node.subtree_end as usize;
-                start = end;
-                continue;
-            }
-            index += 1;
-            if index == node.subtree_end as usize {
-                if self.triangles[start..end]
-                    .iter()
-                    .any(|t| crosses(origin, direction, t))
-                {
-                    return true;
-                }
-                start = end;
-            }
-        }
-        false
+    pub(super) fn clear_cache(&mut self) {
+        let cache = self.cache.get_mut();
+        cache.pages = Vec::new();
+        cache.slots.fill(MISSING);
+        cache.hand = 0;
+        cache.answers = HashMap::new();
+        cache.recent_blockers.clear();
     }
 
     pub(super) fn visible(&self, observer: Point, target: Point) -> bool {
+        if self.blocks.is_empty() {
+            return true;
+        }
+        let mut cache = self.cache.borrow_mut();
+        let key = [observer, target].map(|p| p.map(f32::to_bits));
+        if let Some(&answer) = cache.answers.get(&key) {
+            return answer;
+        }
+        match self.trace(observer, target, &mut cache) {
+            Ok(answer) => {
+                if cache.answers.len() == MAX_ANSWERS {
+                    cache.answers.clear();
+                }
+                cache.answers.insert(key, answer);
+                answer
+            }
+            Err(error) => {
+                if !cache.reported_error {
+                    crate::console::error!("Fog of war could not read collision data: {error:#}");
+                    cache.reported_error = true;
+                }
+                false
+            }
+        }
+    }
+
+    fn trace(&self, observer: Point, target: Point, cache: &mut Cache) -> Result<bool> {
         let [x, y, z] = target;
         let [ox, oy, oz] = observer;
         let eye = [ox, oy, oz + 0.65];
         let [dx, dy] = [x - ox, y - oy];
         let scale = 0.30 / (dx * dx + dy * dy).sqrt().max(0.01);
-        [
+        for sample in [
             [x, y, z + 0.75],
             [x, y, z + 0.15],
             [x + dy * scale, y - dx * scale, z + 0.40],
             [x - dy * scale, y + dx * scale, z + 0.40],
             [x, y, z - 0.75],
-        ]
-        .into_iter()
-        .any(|sample| !self.blocked(eye, sample))
+        ] {
+            let direction = subtract(sample, eye);
+            if cache
+                .recent_blockers
+                .iter()
+                .any(|t| crosses(eye, direction, t))
+            {
+                continue;
+            }
+            let Some(blocker) = self.blocker(Ray::new(eye, direction), cache)? else {
+                return Ok(true);
+            };
+            if cache.recent_blockers.len() == RECENT_BLOCKERS {
+                cache.recent_blockers.pop();
+            }
+            cache.recent_blockers.insert(0, blocker);
+        }
+        Ok(false)
+    }
+
+    fn blocker(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Triangle>> {
+        for range in self.tree.intersections(ray) {
+            for key in range {
+                let block = &self.blocks[key];
+                if !block.bounds.intersects(ray) {
+                    continue;
+                }
+                let page = cache.page(key, block)?;
+                for leaf in page.tree.intersections(ray) {
+                    if let Some(t) = page.triangles[leaf]
+                        .iter()
+                        .find(|t| crosses(ray.origin, ray.direction, t))
+                    {
+                        return Ok(Some(*t));
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 }
 
-impl Node {
-    fn intersects(&self, origin: Point, inverse: Point) -> bool {
-        let (mut near, mut far) = (0.0_f32, 1.0_f32);
-        for axis in 0..3 {
-            if inverse[axis].is_infinite() {
-                if origin[axis] < self.min[axis] || origin[axis] > self.max[axis] {
-                    return false;
+impl Cache {
+    fn page(&mut self, key: usize, block: &Block) -> Result<&Page> {
+        let index = match self.slots[key] {
+            MISSING => self.load(key, block)?,
+            slot => usize::from(slot),
+        };
+        let page = &mut self.pages[index];
+        page.used = true;
+        Ok(page)
+    }
+
+    fn load(&mut self, key: usize, block: &Block) -> Result<usize> {
+        self.source.read(block)?;
+        let index = if self.pages.len() < self.capacity {
+            self.pages.push(Page {
+                key,
+                used: false,
+                triangles: Vec::with_capacity(self.source.block_size()),
+                tree: Tree::default(),
+            });
+            self.pages.len() - 1
+        } else {
+            loop {
+                let index = self.hand;
+                self.hand = (index + 1) % self.pages.len();
+                let page = &mut self.pages[index];
+                if !std::mem::take(&mut page.used) {
+                    self.slots[page.key] = MISSING;
+                    break index;
                 }
-                continue;
             }
-            let a = (self.min[axis] - origin[axis]) * inverse[axis];
-            let b = (self.max[axis] - origin[axis]) * inverse[axis];
-            near = near.max(a.min(b));
-            far = far.min(a.max(b));
-            if far < near {
-                return false;
-            }
-        }
-        true
+        };
+        self.slots[key] = index as u16;
+        let page = &mut self.pages[index];
+        page.key = key;
+        std::mem::swap(&mut page.triangles, &mut self.source.triangles);
+        page.tree.rebuild(&page.triangles);
+        Ok(index)
     }
 }
 

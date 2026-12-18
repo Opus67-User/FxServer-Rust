@@ -42,6 +42,12 @@ fn main() -> Result<()> {
     LazyLock::force(&SERVER_START);
     diagnostics::install();
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|flag| flag == "--pack-fog-of-war") {
+        let [_, input, output] = args.as_slice() else {
+            anyhow::bail!("Usage: fxserver-rust --pack-fog-of-war RAW_FILE OUTPUT_FILE");
+        };
+        return server::pack_fog_of_war(input.as_ref(), output.as_ref());
+    }
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if matches!(args.as_slice(), [flag] if flag == "--txadmin-password") {
         return scripting::txadmin::password_request();
@@ -60,6 +66,9 @@ fn main() -> Result<()> {
             "FXServer.exe asks for Local or Online on first launch. Use --network-setup to change the selection. It starts txAdmin with the bundled Node 22 runtime. Use --txadmin-cfx for the original dashboard host, --setup to prepare the folder, +exec server.cfg for standalone, --escrow for licensed local resources, or --install-wmic for optional process statistics."
         );
         println!("{USAGE}");
+        println!(
+            "--pack-fog-of-war RAW_FILE OUTPUT_FILE writes a new compact OneSync collision map."
+        );
         return Ok(());
     }
 

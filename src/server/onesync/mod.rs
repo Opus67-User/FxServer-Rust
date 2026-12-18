@@ -23,6 +23,7 @@ use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
 pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
+pub(crate) use replication::pack_fog_of_war;
 pub(crate) use world::{
     ClientStateBagWrite, Entity as ScriptEntity, ObjectIdCounts, OrphanMode, PlayerModifiers,
     PlayerProtection, PlayerWanted, ScriptWorld, SpawnKind, WorldEvent,

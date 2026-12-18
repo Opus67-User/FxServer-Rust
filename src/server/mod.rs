@@ -28,7 +28,7 @@ use std::{
 pub(crate) use client_resources::CustomResources;
 pub(crate) use onesync::{
     ClientStateBagWrite, ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection,
-    PlayerWanted, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent,
+    PlayerWanted, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent, pack_fog_of_war,
 };
 pub(crate) use script_events::{
     BLIP_HANDLE_BASE, BlipOperation, BlipRpc, ClientEvent, ConnectionNotice, ConnectionRequest,
