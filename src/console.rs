@@ -64,9 +64,9 @@ macro_rules! error {
 }
 pub(crate) use error;
 
-pub(crate) fn game_ready(started: usize, slots: u16, fog: bool) {
+pub(crate) fn game_ready(started: usize) {
     let colors = OUTPUT.get().is_some_and(|out| out.colors);
-    let banner = join_banner(started, slots, fog, terminal_width());
+    let banner = join_banner(started, terminal_width());
     let mut output = io::BufWriter::new(io::stdout().lock());
     let _ = write_lines(&mut output, b"", banner.as_bytes(), colors, false);
     let _ = output.flush();
@@ -90,25 +90,23 @@ fn terminal_width() -> usize {
         .unwrap_or(80)
 }
 
-fn join_banner(started: usize, slots: u16, fog: bool, width: usize) -> String {
+fn join_banner(started: usize, width: usize) -> String {
     let resources = if started == 1 {
         "resource"
     } else {
         "resources"
     };
-    let capacity = if slots == 1 { "slot" } else { "slots" };
-    let status = if fog { "^2ON" } else { "^7OFF" };
-    if width < 64 {
+    if width < 56 {
         return format!(
-            "\n  ^5F^4X^7  /  ^0FxServer-Rust^7\n  ^0{started}^7 {resources}  /  ^0{slots}^7 {capacity}\n  Fog of War  {status}^7\n\n"
+            "\n  ^5F^4X^7  /  ^0FxServer-Rust^7\n  ^0{started}^7 {resources} started\n\n"
         );
     }
     format!(
         r#"
 ^5   _____  ^4 __   __^7
 ^5  |  ___| ^4 \ \ / /    ^0FxServer-Rust^7
-^5  | |_    ^4  \ V /     ^0{started}^7 {resources} started  ^5|  ^0{slots}^7 {capacity}
-^5  |  _|   ^4  /   \     ^7Fog of War  {status}^7
+^5  | |_    ^4  \ V /     ^0{started}^7 {resources} started
+^5  |  _|   ^4  /   \^7
 ^5  |_|     ^4 /_/ \_\^7
 
 "#
@@ -253,22 +251,25 @@ mod tests {
 
     #[test]
     fn ready_banner_keeps_logo_and_status_inside_a_standard_terminal() {
-        let banner = join_banner(78, 48, true, 80);
+        let banner = join_banner(78, 80);
         let plain = String::from_utf8(terminal_text(banner.as_bytes(), false)).unwrap();
         assert_eq!(plain.trim().lines().count(), 5);
         assert!(plain.lines().all(|line| line.chars().count() < 64));
         assert!(plain.contains(r"|  ___|  \ \ / /"));
-        assert!(plain.contains("FxServer-Rust") && plain.contains("Fog of War  ON"));
-        assert!(plain.contains("78 resources started  |  48 slots"));
+        assert!(plain.contains("FxServer-Rust"));
+        assert!(plain.contains("78 resources started"));
         assert!(!plain.contains("READY TO JOIN") && !plain.contains("F I V E M"));
         assert!(!plain.contains("F8") && !plain.contains("connect "));
         assert!(!plain.contains(['^', '\x1b']));
-        let small = join_banner(1, 1, false, 40);
+        let small = join_banner(1, 40);
         let small = String::from_utf8(terminal_text(small.as_bytes(), false)).unwrap();
         assert!(small.lines().all(|line| line.chars().count() < 40));
-        assert!(small.contains("FX  /  FxServer-Rust") && small.contains("Fog of War  OFF"));
+        assert!(small.contains("FX  /  FxServer-Rust"));
         assert!(!small.contains("READY TO JOIN"));
-        assert!(small.contains("1 resource  /  1 slot"));
+        assert!(small.contains("1 resource started"));
+        for text in [plain, small] {
+            assert!(!text.contains("slot") && !text.contains("Fog of War"));
+        }
     }
 
     #[test]
