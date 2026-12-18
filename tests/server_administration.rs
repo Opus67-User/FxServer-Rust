@@ -67,7 +67,17 @@ impl Server {
     }
 
     fn wait_for_count(&mut self, root: &Path, marker: &str, count: usize) -> Result<String> {
-        let deadline = Instant::now() + TIMEOUT;
+        self.wait_for_count_with_timeout(root, marker, count, TIMEOUT)
+    }
+
+    fn wait_for_count_with_timeout(
+        &mut self,
+        root: &Path,
+        marker: &str,
+        count: usize,
+        timeout: Duration,
+    ) -> Result<String> {
+        let deadline = Instant::now() + timeout;
         loop {
             let log = fs::read_to_string(root.join("server.log"))?;
             if log.matches(marker).take(count).count() == count {

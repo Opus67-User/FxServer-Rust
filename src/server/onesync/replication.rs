@@ -24,6 +24,7 @@ use super::world::{
 };
 
 use bits::{BitOutput, Bits};
+pub(crate) use collision::pack_fog_of_war;
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
     PICKUP_PLACEMENT_TREE, PICKUP_TREE, PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
@@ -589,6 +590,12 @@ impl Replication {
     }
 
     fn update_settings(&mut self, settings: ReplicationSettings) {
+        if self.settings.fog_of_war
+            && !settings.fog_of_war
+            && let Some(map) = self.collision.as_mut()
+        {
+            map.clear_cache();
+        }
         if self.settings.arq != settings.arq {
             for player in self.players.values_mut() {
                 player.arq_frames = settings.arq.then(BTreeMap::new);
