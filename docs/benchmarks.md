@@ -1,5 +1,7 @@
 # Benchmarks
 
+The [Windows TCP and memory comparison](windows-tcp-memory.md) separates connection setup from HTTP response time. It covers three memory tests with 128 Lua resources, a mix of Lua and Node resources, and 64 keep-alive connections.
+
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
 ## Preparing txAdmin during installation
