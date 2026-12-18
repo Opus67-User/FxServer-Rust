@@ -74,6 +74,17 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 ## Windows startup and performance
 
+### Candidates from the [December 18 measurements](docs/performance-review.md)
+
+- [ ] Compare the literal manifest shortcut on real Windows catalogs. Check the full ordered metadata, duplicate declarations, Lua fallback, script limits and refresh after editing a manifest. Measure discovery separately from script initialization.
+- [ ] Test KVP prefix reuse against mixed writes and scans in a disposable copy of a real store. Profile overwrite-only traffic, additions, deletion, checkpoints and open cursors across resources. Keep value reads current.
+- [ ] Measure filtered configurations with client download lists from large servers. Find the smallest profitable catalog and request sizes. Verify case, order, empty segments, response bytes, restart and file-server overrides. Isolate the eight-worker HTTP slowdown on a separate load host.
+- [ ] Repeat routing-bucket selection with moving players on Windows. Include one crowded bucket, multiple overlapping buckets, the [live scope checks](testing.md#two-clients-and-a-late-join) and a constrained link. Compare updates delivered per peer, bytes, CPU, deferred frames and input latency.
+- [ ] Avoid rescanning unchanged state bag visibility only when ownership, scope, acknowledgments, membership and player revision limits are unchanged. Test retries, deletions and late entry before measuring the saving.
+- [ ] Investigate stale event routes after the last handler is removed. Preserve nested dispatch, re-registration order, explicit and wildcard registrations, raw Node events and function-reference lifetimes. Include both strings and arrays.
+- [ ] Verify size-balanced component hashing on Windows with cold and warm caches, locked files, the original digest order and tamper rejection. Measure whether preparing the dashboard and game host while Node downloads shortens a fresh install. Keep verification and publication atomic.
+- [ ] Time private txAdmin startup on Windows with an empty, valid, stale and damaged gzip cache. Include cache creation and validation costs. Verify identity and gzip bytes for every asset on fresh install, restart and upgrade.
+
 ### Restarts and sustained load
 
 - [ ] Run the [split startup profile](docs/benchmarks.md#portable-and-resource-startup) with both real clothing packs on Windows. Rank discovery, manifest loading, script initialization and stream preparation per resource with clean and reused caches. Asset preparation, edit and deletion checks are recorded in the [Windows measurements](docs/windows-roadmap-checks.md).

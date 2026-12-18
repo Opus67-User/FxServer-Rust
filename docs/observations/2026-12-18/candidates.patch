@@ -1,0 +1,452 @@
+diff --git a/src/resources/startup.rs b/src/resources/startup.rs
+index 651958c..990efc1 100644
+--- a/src/resources/startup.rs
++++ b/src/resources/startup.rs
+@@ -70,13 +70,18 @@ fn only_plain_metadata_calls_can_skip_reevaluation() {
+     assert!(literal_manifest(
+         b"fx_version 'cerulean'\r\ngame \"gta5\"\nserver_script 'unit*.lua'"
+     ));
++    assert!(literal_manifest(
++        b"-- scripts\nserver_scripts {'a.lua', 'b.lua'}"
++    ));
+     for source in [
+         "version('x' .. math.random())",
+         "description 'one'; print 'two'",
+         "print 'hello'",
+         "game 'gta5'\rversion(math.random())",
+         "description 'escaped\\'value'",
+-        "server_scripts {'a.lua', 'b.lua'}",
++        "server_scripts {'a.lua', value()}",
++        "--[=[\nserver_script 'inactive.lua'\n--]=]",
++        "-- title\rprint 'executed'",
+     ] {
+         assert!(!literal_manifest(source.as_bytes()), "{source}");
+     }
+diff --git a/src/scripting/manifest.rs b/src/scripting/manifest.rs
+index d7c36f1..53eb9dc 100644
+--- a/src/scripting/manifest.rs
++++ b/src/scripting/manifest.rs
+@@ -88,9 +88,30 @@ pub(crate) fn visit_literals(source: &[u8], mut record: impl FnMut(&[u8], &[u8])
+         if line.is_empty() {
+             return true;
+         }
++        if let Some(comment) = line.strip_prefix("--") {
++            return !comment.starts_with('[') && !comment.contains(['\r', '\0']);
++        }
+         let Some((key, literal)) = line.split_once([' ', '\t']) else {
+             return false;
+         };
++        let literal = literal.trim_ascii_start();
++        if matches!(
++            key,
++            "server_scripts" | "shared_scripts" | "client_scripts" | "files"
++        ) {
++            let Some(items) = literal.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
++                return false;
++            };
++            let items = items.trim_ascii_end();
++            let singular = &key.as_bytes()[..key.len() - 1];
++            return items
++                .strip_suffix(',')
++                .unwrap_or(items)
++                .split(',')
++                .all(|item| {
++                    quoted_literal(item.trim_ascii()).is_some_and(|value| record(singular, value))
++                });
++        }
+         if !matches!(
+             key,
+             "fx_version"
+@@ -112,16 +133,18 @@ pub(crate) fn visit_literals(source: &[u8], mut record: impl FnMut(&[u8], &[u8])
+         ) {
+             return false;
+         }
+-        let literal = literal.trim_ascii_start();
+-        let Some(quote @ ('\'' | '"')) = literal.chars().next() else {
+-            return false;
+-        };
+-        literal[1..].strip_suffix(quote).is_some_and(|value| {
+-            !value.contains([quote, '\\', '\r', '\0']) && record(key.as_bytes(), value.as_bytes())
+-        })
++        quoted_literal(literal).is_some_and(|value| record(key.as_bytes(), value))
+     })
+ }
+
++fn quoted_literal(literal: &str) -> Option<&[u8]> {
++    let quote @ ('\'' | '"') = literal.chars().next()? else {
++        return None;
++    };
++    let value = literal[1..].strip_suffix(quote)?;
++    (!value.contains([quote, '\\', '\r', '\0'])).then_some(value.as_bytes())
++}
++
+ fn literal_manifest(source: &[u8]) -> Option<Manifest> {
+     if source.len() > 16 * 1024 {
+         return None;
+@@ -367,6 +390,55 @@ mod tests {
+         Ok(())
+     }
+
++    #[test]
++    fn literal_lists_preserve_metadata_order_and_reject_dynamic_syntax() -> Result<()> {
++        let path = Path::new("fxmanifest.lua");
++        let source = b"-- Scripts\r\nserver_scripts {'a.lua', \"b.lua\", 'a.lua', }\nshared_scripts { 'shared.lua' }\nserver_script 'end.lua'\nclient_scripts {''}\nfiles {'x', 'y'}\n";
++        assert_eq!(
++            literal_manifest(source).unwrap().entries,
++            evaluate_lua(path, source.to_vec())?.entries
++        );
++        for dynamic in [
++            "server_scripts {'a.lua' .. suffix}",
++            "server_scripts {'a.lua', ['name']='x'}",
++            "files {nil, 'b'}",
++            "files {'a,b'}",
++            "server_scripts {'a.lua',, 'b.lua'}",
++            "server_scripts {'a.lua', {'b.lua'}}",
++            "files {'x'} 'extra'",
++            "files {'x'}; print 'changed'",
++            "files {'a\\nb'}",
++            "files {'a\0b'}",
++            "files {'a\rb'}",
++            "client_scripts {\n 'x'\n}",
++            "-- comment\rauthor 'hidden'",
++            "--[[\nfiles {'not_loaded'}\n--]]",
++            "--[==[\nfiles {'not_loaded'}\n--]==]",
++        ] {
++            assert!(
++                literal_manifest(dynamic.as_bytes()).is_none(),
++                "{dynamic:?}"
++            );
++        }
++        let declarations = format!("server_scripts {{ {} }}", "'a.lua',".repeat(MAX_SCRIPTS));
++        assert_eq!(
++            literal_manifest(declarations.as_bytes())
++                .unwrap()
++                .scripts()
++                .count(),
++            MAX_SCRIPTS
++        );
++        let excess = format!("{declarations}\nshared_scripts {{ 'last.lua' }}");
++        assert!(literal_manifest(excess.as_bytes()).is_none());
++        assert!(evaluate(path, excess.into_bytes(), true).is_err());
++        let dynamic = b"files {'x', 'y'}\nlocal z = 'runtime'\nfile(z)";
++        assert_eq!(
++            evaluate(path, dynamic.to_vec(), true)?.entries,
++            evaluate(path, dynamic.to_vec(), false)?.entries
++        );
++        Ok(())
++    }
++
+     #[test]
+     fn preserves_manifest_entries_and_groups_shared_scripts_before_server_scripts() -> Result<()> {
+         let root = tempfile::tempdir()?;
+diff --git a/src/scripting/natives/kvp/tests.rs b/src/scripting/natives/kvp/tests.rs
+index 7d75af4..18c726d 100644
+--- a/src/scripting/natives/kvp/tests.rs
++++ b/src/scripting/natives/kvp/tests.rs
+@@ -262,6 +262,57 @@ fn checkpoints_bounded_batches_and_retries_a_failed_transaction() -> Result<()>
+     Ok(())
+ }
+
++#[test]
++fn cached_prefix_tracks_key_membership_across_updates_and_checkpoints() -> Result<()> {
++    let root = tempfile::tempdir()?;
++    let store = test_store(root.path());
++    let lua = Lua::new();
++    register(&lua, &lua.globals(), "probe", Rc::clone(&store))?;
++    lua.load(
++        r#"
++SetResourceKvpInt('p_b', 1)
++SetResourceKvpIntNoSync('p_a', 2)
++old = StartFindKvp('p_')
++assert(GetResourceKvpInt('p_b') == 1)
++"#,
++    )
++    .exec()?;
++    let original = store.find_snapshot.borrow().as_ref().unwrap().keys.clone();
++    lua.load(
++        r#"
++SetResourceKvpIntNoSync('p_b\0ignored', 3)
++assert(GetResourceKvpInt('p_b') == 3)
++SetResourceKvpInt('p_a', 4)
++DeleteResourceKvpNoSync('p_missing')
++assert(GetResourceKvpInt('p_a') == 4)
++local same = StartFindKvp('p_')
++assert(FindKvp(same) == 'p_a' and FindKvp(same) == 'p_b' and FindKvp(same) == nil)
++EndFindKvp(same)
++"#,
++    )
++    .exec()?;
++    assert!(Rc::ptr_eq(
++        &original,
++        &store.find_snapshot.borrow().as_ref().unwrap().keys
++    ));
++    lua.load(
++        r#"
++SetResourceKvpIntNoSync('p_c', 5)
++local extra = StartFindKvp('p_')
++DeleteResourceKvpNoSync('p_b')
++local current = StartFindKvp('p_')
++assert(FindKvp(old) == 'p_a' and FindKvp(old) == 'p_b' and FindKvp(old) == nil)
++assert(FindKvp(extra) == 'p_a' and FindKvp(extra) == 'p_b' and FindKvp(extra) == 'p_c')
++assert(FindKvp(current) == 'p_a' and FindKvp(current) == 'p_c' and FindKvp(current) == nil)
++EndFindKvp(old)
++EndFindKvp(extra)
++EndFindKvp(current)
++"#,
++    )
++    .exec()?;
++    Ok(())
++}
++
+ #[test]
+ fn prefix_snapshots_refresh_after_mutation_without_moving_open_handles() -> Result<()> {
+     let root = tempfile::tempdir()?;
+diff --git a/src/scripting/natives/kvp.rs b/src/scripting/natives/kvp.rs
+index 05a3480..4ba1026 100644
+--- a/src/scripting/natives/kvp.rs
++++ b/src/scripting/natives/kvp.rs
+@@ -320,7 +320,7 @@ impl KvpStore {
+             }
+         }
+         values.remove(full_key);
+-        self.invalidate_snapshot(full_key);
++        self.invalidate_snapshot(full_key, value.is_some());
+         Ok(())
+     }
+
+@@ -392,11 +392,15 @@ impl KvpStore {
+             .context("could not delete resource KVP")
+     }
+
+-    fn invalidate_snapshot(&self, key: &[u8]) {
++    fn invalidate_snapshot(&self, key: &[u8], present: bool) {
+         let mut snapshot = self.find_snapshot.borrow_mut();
+-        if snapshot
+-            .as_ref()
+-            .is_some_and(|entry| key.starts_with(&entry.prefix))
++        if let Some(entry) = snapshot.as_ref()
++            && key.starts_with(&entry.prefix)
++            && entry
++                .keys
++                .binary_search_by(|cached| cached.as_slice().cmp(key))
++                .is_ok()
++                != present
+         {
+             *snapshot = None;
+         }
+diff --git a/src/server/client_resources/custom.rs b/src/server/client_resources/custom.rs
+index 926943b..aa2ba62 100644
+--- a/src/server/client_resources/custom.rs
++++ b/src/server/client_resources/custom.rs
+@@ -1,5 +1,5 @@
+ use std::{
+-    collections::{BTreeMap, BTreeSet},
++    collections::{BTreeMap, BTreeSet, HashSet},
+     ffi::OsString,
+     fs,
+     io::{ErrorKind, Read},
+@@ -164,9 +164,17 @@ impl CustomResources {
+         &'a self,
+         requested: &'a [&str],
+     ) -> impl Iterator<Item = super::Package> + 'a {
++        let names = (requested.len() >= 8 && self.packages.len() >= 64)
++            .then(|| requested.iter().copied().collect::<HashSet<_>>());
+         self.packages
+             .iter()
+-            .filter(move |(name, _)| requested.is_empty() || requested.contains(&name.as_str()))
++            .filter(move |(name, _)| {
++                requested.is_empty()
++                    || match &names {
++                        Some(names) => names.contains(name.as_str()),
++                        None => requested.contains(&name.as_str()),
++                    }
++            })
+             .map(|(_, resource)| resource.configuration.clone())
+     }
+
+@@ -1214,6 +1222,60 @@ mod tests {
+         Ok(())
+     }
+
++    #[test]
++    fn large_filters_keep_package_order_and_stop_at_the_first_empty_name() -> Result<()> {
++        let directory = tempfile::tempdir()?;
++        let root = directory.path().join("demo");
++        fs::create_dir(&root)?;
++        fs::write(
++            root.join("fxmanifest.lua"),
++            "fx_version 'cerulean'\ngame 'gta5'\n",
++        )?;
++        let catalog = ResourceCatalog::discover(directory.path())?;
++        let mut custom = CustomResources::default();
++        let definition = catalog.resource("demo").unwrap();
++        for index in 0..64 {
++            custom.start(&format!("asset{index:02}"), definition)?;
++        }
++        let filter =
++            "asset60;asset05;asset60;Asset08;asset03;asset10;asset20;asset04;missing;;asset01";
++        let snapshot = custom.clone();
++        let names = |resources: &CustomResources| {
++            super::super::configuration(
++                "http://example.test/files",
++                Some(filter),
++                false,
++                resources,
++                &Default::default(),
++            )
++            .resources
++            .into_iter()
++            .map(|p| p.name)
++            .collect::<Vec<_>>()
++        };
++        assert_eq!(
++            names(&custom),
++            [
++                "asset03", "asset04", "asset05", "asset10", "asset20", "asset60"
++            ]
++        );
++        custom.stop("asset03");
++        custom.start("asset03", definition)?;
++        assert_eq!(
++            names(&custom),
++            [
++                "asset04", "asset05", "asset10", "asset20", "asset60", "asset03"
++            ]
++        );
++        assert_eq!(
++            names(&snapshot),
++            [
++                "asset03", "asset04", "asset05", "asset10", "asset20", "asset60"
++            ]
++        );
++        Ok(())
++    }
++
+     #[test]
+     fn configuration_cache_tracks_packages_filters_and_file_servers() -> Result<()> {
+         let directory = tempfile::tempdir()?;
+diff --git a/src/server/onesync/replication/spatial.rs b/src/server/onesync/replication/spatial.rs
+index 125a31e..5bd9d03 100644
+--- a/src/server/onesync/replication/spatial.rs
++++ b/src/server/onesync/replication/spatial.rs
+@@ -15,11 +15,11 @@ struct FrameEntity {
+ }
+
+ pub(in crate::server) struct SpatialIndex {
+-    cells: BTreeMap<Cell, Vec<u16>>,
++    cells: BTreeMap<(i32, Cell), Vec<u16>>,
+     global: Vec<u16>,
+     slots: Vec<u16>,
+     entities: Vec<FrameEntity>,
+-    radius_revision: u64,
++    spatial_revision: u64,
+ }
+
+ fn cell([x, y, _]: [f32; 3]) -> Cell {
+@@ -40,7 +40,7 @@ impl Replication {
+             global: Vec::new(),
+             entities: Vec::with_capacity(self.entities.len()),
+             slots: vec![0; usize::from(*self.entities.last_key_value()?.0) + 1],
+-            radius_revision: world.as_ref().map_or(0, |world| world.radius_revision),
++            spatial_revision: world.as_ref().map_or(0, |world| world.spatial_revision),
+         };
+         for (&id, entity) in &self.entities {
+             let position = entity.position_3d();
+@@ -51,9 +51,9 @@ impl Replication {
+             });
+             if let Some(pos) = position
+                 && pos.iter().all(|n| n.is_finite())
+-                && !world.as_ref().is_some_and(|w| w.custom_entity_radius(id))
++                && let Some(bucket) = world.as_ref().map_or(Some(0), |w| w.spatial_bucket(id))
+             {
+-                index.cells.entry(cell(pos)).or_default().push(id);
++                index.cells.entry((bucket, cell(pos))).or_default().push(id);
+             } else {
+                 index.global.push(id);
+             }
+@@ -88,7 +88,7 @@ impl SpatialIndex {
+         player: &Player,
+     ) -> Option<Vec<u16>> {
+         if let Some(world) = scope.world {
+-            if world.radius_revision != self.radius_revision {
++            if world.spatial_revision != self.spatial_revision {
+                 return None;
+             }
+             if world.custom_player_radius(recipient.id) {
+@@ -132,7 +132,7 @@ impl SpatialIndex {
+         ids.extend(player.visible.keys().copied());
+         ids.extend(player.owned.iter().copied());
+         for key in cells {
+-            if let Some(objects) = self.cells.get(&key) {
++            if let Some(objects) = self.cells.get(&(recipient.bucket, key)) {
+                 ids.extend_from_slice(objects);
+             }
+         }
+diff --git a/src/server/onesync/world/routing.rs b/src/server/onesync/world/routing.rs
+index 7e633cc..7558c3b 100644
+--- a/src/server/onesync/world/routing.rs
++++ b/src/server/onesync/world/routing.rs
+@@ -7,8 +7,10 @@ impl ScriptWorld {
+         let before = std::mem::replace(&mut state.bucket, bucket);
+         if let Some(id) = state.ped
+             && let Some(entity) = world.entities.get_mut(&id)
++            && entity.bucket != bucket
+         {
+             entity.bucket = bucket;
++            world.spatial_revision = world.spatial_revision.wrapping_add(1);
+         }
+         Some(before)
+     }
+@@ -31,7 +33,7 @@ impl ScriptWorld {
+             && entity.state != CloneState::Removed
+         {
+             entity.culling_radius_squared = radius * radius;
+-            world.radius_revision = world.radius_revision.wrapping_add(1);
++            world.spatial_revision = world.spatial_revision.wrapping_add(1);
+         }
+     }
+
+@@ -43,6 +45,9 @@ impl ScriptWorld {
+             return None;
+         }
+         let before = std::mem::replace(&mut entity.bucket, bucket);
++        if before != bucket {
++            world.spatial_revision = world.spatial_revision.wrapping_add(1);
++        }
+         Some(before)
+     }
+
+diff --git a/src/server/onesync/world.rs b/src/server/onesync/world.rs
+index 9b01695..6f82e23 100644
+--- a/src/server/onesync/world.rs
++++ b/src/server/onesync/world.rs
+@@ -50,7 +50,7 @@ struct SharedWorld {
+ }
+
+ pub(super) struct World {
+-    pub(super) radius_revision: u64,
++    pub(super) spatial_revision: u64,
+     next_handle: i32,
+     next_creation: u64,
+     next_blip_token: usize,
+@@ -78,7 +78,7 @@ pub(super) struct World {
+ impl Default for World {
+     fn default() -> Self {
+         Self {
+-            radius_revision: 0,
++            spatial_revision: 0,
+             next_handle: FIRST_HANDLE,
+             next_creation: 0,
+             next_blip_token: 0,
+@@ -806,6 +806,11 @@ impl World {
+             .is_some_and(|entity| entity.culling_radius_squared != 0.0)
+     }
+
++    pub(super) fn spatial_bucket(&self, object: u16) -> Option<i32> {
++        let entity = self.entities.get(&object)?;
++        (entity.culling_radius_squared == 0.0).then_some(entity.bucket)
++    }
++
+     pub(super) fn custom_player_radius(&self, player: u16) -> bool {
+         self.players
+             .get(&player)
