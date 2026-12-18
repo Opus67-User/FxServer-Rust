@@ -1,7 +1,10 @@
+#[path = "../src/components/windows/hashing.rs"]
+mod hashing;
+
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -21,11 +24,13 @@ fn walk(dir: &Path, names: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-fn fingerprint(files: &[(String, PathBuf)], balanced: bool) -> io::Result<String> {
-    const WORKERS: usize = 4;
-    let mut groups = vec![Vec::new(); WORKERS];
-    let mut opened = Vec::with_capacity(files.len());
-    for (i, (_, path)) in files.iter().enumerate() {
+fn fingerprint(
+    files: &[(String, PathBuf)],
+    balanced: bool,
+    workers: usize,
+) -> anyhow::Result<String> {
+    let mut locked = Vec::with_capacity(files.len());
+    for (name, path) in files {
         let mut options = File::options();
         options.read(true);
         #[cfg(windows)]
@@ -34,60 +39,25 @@ fn fingerprint(files: &[(String, PathBuf)], balanced: bool) -> io::Result<String
             const FILE_SHARE_READ: u32 = 1;
             options.share_mode(FILE_SHARE_READ);
         }
-        let file = options.open(path)?;
-        if !balanced {
-            groups[i / files.len().div_ceil(WORKERS)].push(i);
-        }
-        opened.push(file);
+        locked.push((name.clone(), options.open(path)?, [0; 32]));
     }
     if balanced {
-        let mut order = opened
-            .iter()
-            .enumerate()
-            .map(|(i, f)| Ok((f.metadata()?.len(), i)))
-            .collect::<io::Result<Vec<_>>>()?;
-        order.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
-        let mut loads = [0u64; WORKERS];
-        for (size, i) in order {
-            let group = (0..WORKERS).min_by_key(|&j| loads[j]).unwrap();
-            loads[group] += size;
-            groups[group].push(i);
-        }
-    }
-    let mut digests = vec![[0u8; 32]; files.len()];
-    let opened = &opened;
-    std::thread::scope(|scope| -> io::Result<()> {
-        let tasks = groups
-            .into_iter()
-            .map(|group| {
-                scope.spawn(move || -> io::Result<Vec<_>> {
-                    let mut buffer = [0; 65536];
-                    let mut out = Vec::new();
-                    for index in group {
-                        let mut file = &opened[index];
-                        let mut sha = Sha256::new();
-                        loop {
-                            let count = file.read(&mut buffer)?;
-                            if count == 0 {
-                                break;
-                            }
-                            sha.update(&buffer[..count]);
-                        }
-                        out.push((index, <[u8; 32]>::from(sha.finalize())));
-                    }
-                    Ok(out)
-                })
-            })
-            .collect::<Vec<_>>();
-        for job in tasks {
-            for (i, digest) in job.join().unwrap()? {
-                digests[i] = digest;
+        hashing::hash_files(&mut locked, workers)?;
+    } else {
+        let batch = locked.len().div_ceil(workers).max(1);
+        std::thread::scope(|scope| -> anyhow::Result<()> {
+            let jobs: Vec<_> = locked
+                .chunks_mut(batch)
+                .map(|group| scope.spawn(move || hashing::hash_files(group, 1)))
+                .collect();
+            for job in jobs {
+                job.join().unwrap()?;
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })?;
+    }
     let mut sha = Sha256::new();
-    for ((name, _), digest) in files.iter().zip(digests) {
+    for (name, _, digest) in locked {
         sha.update(name.as_bytes());
         sha.update([0]);
         sha.update(digest);
@@ -97,6 +67,39 @@ fn fingerprint(files: &[(String, PathBuf)], balanced: bool) -> io::Result<String
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
+}
+
+#[test]
+fn preserves_the_ordered_digest_for_different_file_sizes_and_worker_counts() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut files = Vec::new();
+    let mut expected = Sha256::new();
+    for (index, length) in [0, 0, 65_537, 1, 200_000, 65_536, 1, 2]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("asset-{}", 10 - index);
+        let path = directory.path().join(&name);
+        let data = vec![index as u8; length];
+        fs::write(&path, &data)?;
+        expected.update(name.as_bytes());
+        expected.update([0]);
+        expected.update(Sha256::digest(&data));
+        files.push((name, path));
+        let digest: String = expected
+            .clone()
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        for workers in 1..=4 {
+            assert_eq!(fingerprint(&files, true, workers)?, digest);
+        }
+    }
+    let original = fingerprint(&files, true, 4)?;
+    fs::write(&files[2].1, vec![7; 65_537])?;
+    assert_ne!(fingerprint(&files, true, 4)?, original);
+    Ok(())
 }
 
 #[test]
@@ -150,7 +153,7 @@ fn compare_component_hash_schedules() -> anyhow::Result<()> {
         for trial in 0..=16 {
             for balanced in [trial % 2 == 0, trial % 2 != 0] {
                 let start = Instant::now();
-                let digest = fingerprint(&files, balanced)?;
+                let digest = fingerprint(&files, balanced, 4)?;
                 let elapsed = start.elapsed().as_micros();
                 assert_eq!(digest, expected, "{name}");
                 println!("HASH {name} {} {trial} {balanced} {elapsed}", files.len());

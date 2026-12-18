@@ -93,6 +93,8 @@ The Linux game binaries were identical. In the repeated controls all 13 Lua chec
 
 Set `CFX_RUNTIME_ARCHIVE` to the [pinned 38790 archive](docs/txadmin.md#portable-setup-progress-and-recovery), `FX_SETUP_NODE` to the Windows Node 26.14.0 executable and `FX_SETUP_GAME` to a release server binary. Run `cargo test --release --locked --bin portable-setup compare_dashboard_preparation -- --ignored --nocapture --test-threads=1`. See the [Windows setup checks](docs/txadmin.md#windows-setup-checks) for the upgrade and rollback cases.
 
+The Windows loader also distributes file verification by size while retaining the original digest order and read locks. On Linux, checking the same 100 Windows 38790 component files took **100.12 → 78.29 ms** with four workers. The txAdmin monitor took 10.06 → 8.34 ms. The [file verification test](docs/benchmarks.md#verifying-windows-runtime-files) checks the pinned SHA-256 on every run. Set `FX_HASH_ARTIFACT` to the extracted archive and run `cargo test --release --locked --test component_hash -- --ignored --nocapture --test-threads=1`.
+
 ### Earlier Linux experiments
 
 The [Linux release experiments](docs/benchmarks.md#linux-release-experiments) include reproduction commands for 256-peer vehicle replay, admission and HTTP throttling. The queue index reduced median enqueue time for 1,024 requests from 6.34 to 1.12 ms. In six pairs after compilation, median time for the full 1,000-peer test was 882 ms with the scan and 905 ms with the index. Ordered HTTP eviction sped up saturated inserts and slowed ordinary updates. Both production paths retain the scan.

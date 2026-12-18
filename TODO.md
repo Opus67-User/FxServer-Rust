@@ -83,7 +83,7 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 - [ ] Repeat routing-bucket selection with moving players on Windows. Include one crowded bucket, multiple overlapping buckets, the [live scope checks](testing.md#two-clients-and-a-late-join) and a constrained link. Compare updates delivered per peer, bytes, CPU, deferred frames and input latency.
 - [ ] Avoid rescanning unchanged state bag visibility only when ownership, scope, acknowledgments, membership and player revision limits are unchanged. Test retries, deletions and late entry before measuring the saving.
 - [ ] Investigate stale event routes after the last handler is removed. Preserve nested dispatch, re-registration order, explicit and wildcard registrations, raw Node events and function-reference lifetimes. Include both strings and arrays.
-- [ ] Verify size-balanced component hashing on Windows with cold and warm caches, locked files, the original digest order and tamper rejection.
+- [ ] Measure the [component verification workers](docs/benchmarks.md#verifying-windows-runtime-files) on Windows with cold and warm caches. Compare the three original file groups, then time the full launcher and game on the same host.
 - [ ] Repeat the [dashboard staging comparison](docs/benchmarks.md#preparing-txadmin-during-installation) with packaged Windows launches on the same host. Compare actual downloads at 8 MiB/s and without a cap. Record setup, panel and game readiness separately and verify clean installs, restarts and upgrades.
 - [ ] Time private txAdmin startup on Windows with an empty, valid, stale and damaged gzip cache. Include cache creation and validation costs. Verify identity and gzip bytes for every asset on fresh install, restart and upgrade.
 

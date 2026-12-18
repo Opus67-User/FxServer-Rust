@@ -35,6 +35,30 @@ python3 -B tools/benchmarks/rust_pair_benchmark.py "$work/reverse.json" "$work/s
 
 The [Windows package test](../tools/benchmarks/portable_startup.ps1) checks the fresh runtime at the first directory observation during polling and after HTTP readiness. It checks a `txData` marker through restart and upgrade, verifies the old host in `txRuntime.38781` when the host changes and exercises UDP discovery with each installed game executable. Use the [Windows comparison](#reproduce-the-windows-runs) for complete download and game timings.
 
+### Verifying Windows runtime files
+
+The [verification workers](../src/components/windows/hashing.rs) read lengths from the already open files and assign each file, largest first, to the worker with the fewest bytes assigned so far. The [Windows host](../src/components/windows.rs) retains its original list of read locks. Each worker writes the SHA-256 into the file's original slot. The combined hash still covers the original name order and every byte. The worker count stays capped at four.
+
+The [release test](../tests/component_hash.rs) used the same worker code for both schedules with four threads and a 64 KiB read buffer per thread. The control divided the list into contiguous groups. The [two runs](observations/2026-12-18/component-schedules.json) on Linux each alternated the schedules for 16 measured pairs after one warm-up pair per group. Timings include opening files, fetching file lengths for the new schedule and combining digests. Both schedules matched all three pinned 38790 digests on every trial. The file groups can be checked in different processes. Their times should not be added to estimate panel startup.
+
+| File group | Files | Median by name → by size | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Components and DLLs | 100 | 100.12 → 78.29 ms | 29/32 |
+| txAdmin monitor | 155 | 10.06 → 8.34 ms | 29/32 |
+| Mono | 195 | 27.33 → 9.41 ms | 32/32 |
+
+These are warm-file measurements on the Linux host above. The Windows application holds read locks until the runtime is released. The Windows test checks blocked writes, a preexisting writer, a missing input and a same-size modification. The portable test checks empty files, tied lengths, files larger than one read and one to four workers. The Linux game executable and the [Lua and HTTP controls](observations/2026-12-18/dashboard-controls.json) are unchanged.
+
+Set `FX_HASH_ARTIFACT` to the directory containing the extracted original 38790 `components.json`, DLLs and `citizen` tree.
+
+```sh
+export FX_HASH_ARTIFACT
+for pass in 1 2
+do
+    cargo test --release --locked --test component_hash -- --ignored --nocapture --test-threads=1
+done
+```
+
 ## December 18 performance review
 
 The [release comparison](performance-update.md#final-release-comparison) covers simple manifest lists, KVP searches across checkpoints and large package filters. See the [final samples](observations/2026-12-18/final-controls.json) and [reproduction commands](performance-update.md#reproduction). The initial comparison includes [txAdmin launches and filtered requests](observations/2026-12-18/release-catalog.json) and [Lua and HTTP controls](observations/2026-12-18/release-controls.json).
