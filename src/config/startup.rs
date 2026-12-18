@@ -30,6 +30,7 @@ const EARLY_CONVARS: &[&str] = &[
     "sv_registermulticastdns",
     "sv_filterrequestcontrol",
     "sv_filterrequestcontrolsettletimer",
+    "sv_enablefogofwar",
     "onesync",
     "onesync_enabled",
     "onesync_population",

@@ -442,6 +442,7 @@ impl Replication {
         let scope = StreamScope {
             big: self.big,
             settings: self.settings,
+            collision: self.collision.as_ref(),
             world: world.as_deref(),
             population,
             occupied,

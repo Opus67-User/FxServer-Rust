@@ -84,6 +84,7 @@ fn compare(rounds: usize, indexed: bool) {
     let scope = StreamScope {
         big: true,
         settings: sync.settings,
+        collision: sync.collision.as_ref(),
         world: Some(&state),
         population: None,
         occupied: &BTreeSet::new(),

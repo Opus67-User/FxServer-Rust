@@ -262,6 +262,7 @@ impl StartupState {
             | b"sv_enablenetworkedsounds"
             | b"sv_enablenetworkedphoneexplosions"
             | b"sv_enablenetworkedscriptentitystates"
+            | b"sv_enablefogofwar"
             | b"onesync_distanceculling"
             | b"onesync_distancecullvehicles"
             | b"onesync_radiusfrequency"

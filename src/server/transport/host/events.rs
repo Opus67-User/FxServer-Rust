@@ -281,7 +281,7 @@ impl GameHost {
                 && state.player.as_ref().is_some_and(|player| {
                     self.onesync
                         .as_ref()
-                        .is_some_and(|sync| sync.peers_share_bucket(source, player.id))
+                        .is_some_and(|sync| sync.pistol_impact_in_scope(source, player.id))
                 })
             {
                 let _ = self.host.peer_mut(target).send(GAME_CHANNEL, &packet);

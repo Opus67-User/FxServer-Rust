@@ -20,6 +20,8 @@ On first launch, choose [Local or Online](docs/txadmin.md#network-setup) in the 
 
 For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](docs/asset-escrow.md#portable-release), put `sv_licenseKey` in the active private CFG. txAdmin starts the Rust server with Escrow automatically. [Build from source](docs/guide.md)
 
+The dev build can withhold OneSync player updates behind solid map geometry. [Build the private collision file](docs/fog-of-war.md), then add `set sv_enableFogOfWar true` to `server.cfg`. This option defaults to off.
+
 ## Active OneSync players
 
 The [Windows mixed load test](docs/benchmarks.md#windows-mixed-load-on-december-16) kept 32 simulated peers together for an hour, with 60 additional joins and departures and 3,456 verified downloads. Both runs received all 2,304,000 movement acknowledgements, 230,400 Lua replies and 115,200 forwarded events. A separate 120-second run with 1,000 simulated peers and network loss received 99.90% of movement ACKs and all ordered replies. It verified 9,000 files. These are loopback transport tests.
