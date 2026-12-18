@@ -58,6 +58,11 @@ pub(super) fn on_server_create(
 
 fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
     let config = &server.config;
+    ensure!(
+        config.local_onesync
+            || StartupState::read(&server.state).convar(b"sv_enablefogofwar") != Some(b"true"),
+        "sv_enableFogOfWar requires OneSync"
+    );
     server.onesync = config
         .onesync_settings()
         .map(|settings| {

@@ -3,6 +3,32 @@ use std::fs;
 use super::*;
 
 #[test]
+fn fog_of_war_defaults_off_and_accepts_cfg_and_runtime_booleans() -> Result<()> {
+    let mut config = ServerConfig::default();
+    assert_eq!(config.startup_convars()["sv_enablefogofwar"], "false");
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("server.cfg"), "set sv_enableFogOfWar 1")?;
+    configure(
+        &mut config,
+        &["+exec", "server.cfg"].map(OsString::from),
+        root.path(),
+    )?;
+    let state = StartupState::new(&config);
+    assert_eq!(
+        StartupState::read(&state).text_convar("sv_enablefogofwar"),
+        "true"
+    );
+    for action in &config.startup_commands {
+        action.apply(&state);
+    }
+    let mut state = StartupState::write(&state);
+    assert_eq!(state.text_convar("sv_enableFogOfWar"), "true");
+    state.set_convar(b"sv_enablefogofwar", b"0");
+    assert_eq!(state.text_convar("sv_enableFogOfWar"), "false");
+    Ok(())
+}
+
+#[test]
 fn set_value_can_also_start_an_exec_command() -> Result<()> {
     let root = tempfile::tempdir()?;
     fs::write(

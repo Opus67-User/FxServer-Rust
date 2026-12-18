@@ -19,11 +19,7 @@ use anyhow::Result;
 
 use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 
-use self::{
-    codec::Dictionary,
-    control::ObjectIds,
-    replication::{Replication, ReplicationSettings},
-};
+use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
 pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
@@ -65,7 +61,7 @@ impl OneSync {
             .unwrap_or(3889);
         let mut replication = Replication::new(settings.extended_ids);
         replication.big = settings.big;
-        replication.update_settings(ReplicationSettings::from_state(&StartupState::read(&state)));
+        replication.initialize_settings(&StartupState::read(&state))?;
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
         );
@@ -151,10 +147,7 @@ impl OneSync {
 
     pub(super) fn refresh_settings(&mut self) -> bool {
         let previous = self.arq();
-        self.replication
-            .update_settings(ReplicationSettings::from_state(&StartupState::read(
-                &self.state,
-            )));
+        self.replication.refresh_settings(&self.state);
         previous != self.arq()
     }
 
@@ -184,8 +177,8 @@ impl OneSync {
         self.replication.rpc_target(handle)
     }
 
-    pub(super) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {
-        self.replication.peers_share_bucket(sender, target)
+    pub(super) fn pistol_impact_in_scope(&self, sender: u16, target: u16) -> bool {
+        self.replication.pistol_impact_in_scope(sender, target)
     }
 
     pub(super) fn big(&self) -> bool {
@@ -354,7 +347,7 @@ impl OneSync {
 
     pub(super) fn game_event_in_scope(&self, sender: u16, target: u16) -> bool {
         sender != target
-            && self.peers_share_bucket(sender, target)
+            && self.replication.peers_share_bucket(sender, target)
             && self.replication.player_relevant_to(sender, target)
     }
 

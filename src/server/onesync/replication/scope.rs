@@ -92,15 +92,24 @@ impl StreamScope<'_> {
         position: Option<[f32; 3]>,
         known: bool,
     ) -> Option<bool> {
-        if !self.settings.distance_culling
-            || self.position_allows(recipient, object, position, known)
-            || recipient.id == entity.owner && entity.entity_type == PLAYER_TYPE
-        {
-            return Some(false);
-        }
         let player = entity.entity_type == PLAYER_TYPE;
-        let occupied = self.occupied.contains(&object);
-        (!self.big && (player || occupied && !self.settings.vehicle_culling)).then_some(true)
+        let distant = if !self.settings.distance_culling
+            || self.position_allows(recipient, object, position, known)
+            || recipient.id == entity.owner && player
+        {
+            false
+        } else {
+            let occupied = self.occupied.contains(&object);
+            (!self.big && (player || occupied && !self.settings.vehicle_culling)).then_some(true)?
+        };
+        if self.settings.fog_of_war
+            && player
+            && recipient.id != entity.owner
+            && !self.collision?.visible(recipient.focus?, position?)
+        {
+            return None;
+        }
+        Some(distant)
     }
 
     pub(super) fn sync_delay(

@@ -4,7 +4,9 @@ use std::{
     sync::Arc,
 };
 
-use crate::config::{MAX_BIG_CLIENTS, MAX_LOCAL_ONESYNC_CLIENTS, StartupState};
+use anyhow::{Context, Result};
+
+use crate::config::{MAX_BIG_CLIENTS, MAX_LOCAL_ONESYNC_CLIENTS, SharedStartupState, StartupState};
 use crate::hash::rage_hash;
 
 use super::{
@@ -31,6 +33,7 @@ mod aircraft;
 mod appearance;
 mod bits;
 mod clones;
+mod collision;
 mod entity_data;
 mod frames;
 mod health;
@@ -76,6 +79,7 @@ pub(super) struct ReplicationSettings {
     pub(super) arq: bool,
     distance_culling: bool,
     vehicle_culling: bool,
+    fog_of_war: bool,
     radius_frequency: bool,
     force_migration: bool,
     protect_server_entities: bool,
@@ -87,6 +91,7 @@ impl Default for ReplicationSettings {
             arq: false,
             distance_culling: true,
             vehicle_culling: false,
+            fog_of_war: false,
             radius_frequency: true,
             force_migration: true,
             protect_server_entities: false,
@@ -95,12 +100,13 @@ impl Default for ReplicationSettings {
 }
 
 impl ReplicationSettings {
-    pub(super) fn from_state(state: &StartupState) -> Self {
+    fn from_state(state: &StartupState) -> Self {
         let enabled = |name| state.convar(name) == Some(b"true");
         Self {
             arq: enabled(b"onesync_automaticresend"),
             distance_culling: enabled(b"onesync_distanceculling"),
             vehicle_culling: enabled(b"onesync_distancecullvehicles"),
+            fog_of_war: enabled(b"sv_enablefogofwar"),
             radius_frequency: enabled(b"onesync_radiusfrequency"),
             force_migration: enabled(b"onesync_forcemigration"),
             protect_server_entities: enabled(b"sv_protectserverentities"),
@@ -113,6 +119,7 @@ pub(super) struct Replication {
     pub(super) big: bool,
     pub(super) names: BTreeMap<u16, Arc<str>>,
     pub(super) settings: ReplicationSettings,
+    collision: Option<collision::CollisionMap>,
     players: BTreeMap<u16, Player>,
     entities: BTreeMap<u16, Entity>,
     trace_enabled: bool,
@@ -187,6 +194,7 @@ struct Recipient {
 struct StreamScope<'a> {
     big: bool,
     settings: ReplicationSettings,
+    collision: Option<&'a collision::CollisionMap>,
     world: Option<&'a World>,
     population: Option<&'a Population>,
     occupied: &'a BTreeSet<u16>,
@@ -372,6 +380,34 @@ pub(super) struct CloneAckBatch {
 }
 
 impl Replication {
+    pub(super) fn initialize_settings(&mut self, state: &StartupState) -> Result<()> {
+        let settings = ReplicationSettings::from_state(state);
+        if settings.fog_of_war {
+            self.collision = Some(collision::CollisionMap::load(&state.server_root).context(
+                "sv_enableFogOfWar requires fog-of-war.bin from tools/onesync/build_fog_of_war.ps1",
+            )?);
+        }
+        self.update_settings(settings);
+        Ok(())
+    }
+
+    pub(super) fn refresh_settings(&mut self, state: &SharedStartupState) {
+        let mut settings = ReplicationSettings::from_state(&StartupState::read(state));
+        if settings.fog_of_war && self.collision.is_none() {
+            settings.fog_of_war = false;
+            StartupState::write(state).set_convar(b"sv_enableFogOfWar", b"false");
+            crate::console::error!(
+                "No collision map loaded. Start with sv_enableFogOfWar true before toggling it live."
+            );
+        }
+        self.update_settings(settings);
+    }
+
+    pub(super) fn pistol_impact_in_scope(&self, sender: u16, target: u16) -> bool {
+        self.peers_share_bucket(sender, target)
+            && (!self.settings.fog_of_war || self.player_relevant_to(sender, target))
+    }
+
     pub(in crate::server::onesync) fn new(extended_ids: bool) -> Self {
         Self {
             extended_ids,
@@ -552,7 +588,7 @@ impl Replication {
         self.trace_enabled = enabled;
     }
 
-    pub(in crate::server::onesync) fn update_settings(&mut self, settings: ReplicationSettings) {
+    fn update_settings(&mut self, settings: ReplicationSettings) {
         if self.settings.arq != settings.arq {
             for player in self.players.values_mut() {
                 player.arq_frames = settings.arq.then(BTreeMap::new);
@@ -647,7 +683,7 @@ impl Replication {
         };
         world.state_bag_updates(sent, (!self.big).then_some(player), |bag| match bag {
             BagId::Global => true,
-            BagId::Player(id) if !self.big || id == player => true,
+            BagId::Player(id) if id == player || (!self.big && !self.settings.fog_of_war) => true,
             BagId::Player(id) => self
                 .players
                 .get(&id)
