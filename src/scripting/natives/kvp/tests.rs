@@ -272,7 +272,7 @@ fn repeated_journal_writes_reuse_keys_and_refresh_values() -> Result<()> {
         r#"
 SetResourceKvpIntNoSync('p_b', 1)
 SetResourceKvpIntNoSync('p_a', 2)
-DeleteResourceKvpNoSync('p_missing')
+SetResourceKvpInt('other', 0)
 old = StartFindKvp('p_')
 assert(GetResourceKvpInt('p_b') == 1 and GetResourceKvpInt('p_a') == 2)
 "#,
@@ -283,9 +283,12 @@ assert(GetResourceKvpInt('p_b') == 1 and GetResourceKvpInt('p_a') == 2)
     lua.load(
         r#"
 SetResourceKvpIntNoSync('p_b\0ignored', 3)
+assert(GetResourceKvpInt('p_b') == 3)
 SetResourceKvpIntNoSync('p_a', 4)
+SetResourceKvpIntNoSync('p_b', 7)
 DeleteResourceKvpNoSync('p_missing')
-assert(GetResourceKvpInt('p_b') == 3 and GetResourceKvpInt('p_a') == 4)
+DeleteResourceKvpNoSync('p_missing')
+assert(GetResourceKvpInt('p_b') == 7 and GetResourceKvpInt('p_a') == 4)
 local same = StartFindKvp('p_')
 assert(FindKvp(same) == 'p_a' and FindKvp(same) == 'p_b' and FindKvp(same) == nil)
 EndFindKvp(same)
@@ -316,6 +319,36 @@ EndFindKvp(current)
 "#,
     )
     .exec()?;
+    Ok(())
+}
+
+#[test]
+fn cached_keys_follow_insertions_and_deletions_across_checkpoint_boundaries() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = test_store(root.path());
+    store.put("unit", b"key_\xff", b"one", true)?;
+    store.put("unit", b"key_a", b"two", true)?;
+    let scan = || -> Result<Rc<[Vec<u8>]>> {
+        let handle = store.start_find("unit", b"key_")?;
+        store.end_find(handle);
+        let keys = store.find_snapshot.borrow().as_ref().unwrap().keys.clone();
+        assert_eq!(keys, store.collect_keys(b"res:unit:key_")?);
+        Ok(keys)
+    };
+    let original = scan()?;
+    store.put("unit", b"key_\xff", b"changed", false)?;
+    assert!(Rc::ptr_eq(&original, &scan()?));
+    store.put("unit", b"key_z", b"new", false)?;
+    assert_eq!(scan()?.len(), 3);
+    store.put("unit", b"other", b"checkpoint", true)?;
+    store.delete("unit", b"key_a", false)?;
+    assert_eq!(scan()?.len(), 2);
+    store.delete("unit", b"key_z", true)?;
+    assert_eq!(scan()?.len(), 1);
+    store.delete("unit", b"key_\xff", false)?;
+    assert!(scan()?.is_empty());
+    store.put("unit", b"key_a", b"again", false)?;
+    assert_eq!(scan()?.len(), 1);
     Ok(())
 }
 

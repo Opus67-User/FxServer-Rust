@@ -136,6 +136,14 @@ struct FindSnapshot {
     keys: Rc<[Vec<u8>]>,
 }
 
+impl FindSnapshot {
+    fn contains(&self, key: &[u8]) -> bool {
+        self.keys
+            .binary_search_by(|cached| cached.as_slice().cmp(key))
+            .is_ok()
+    }
+}
+
 pub(crate) struct KvpStore {
     server_root: PathBuf,
     state: SharedStartupState,
@@ -325,9 +333,7 @@ impl KvpStore {
             }
         }
         values.remove(full_key);
-        if !matches!(write, JournalWrite::SameMembership) {
-            self.invalidate_snapshot(full_key);
-        }
+        self.invalidate_snapshot(full_key, write, value.is_some());
         Ok(())
     }
 
@@ -399,11 +405,14 @@ impl KvpStore {
             .context("could not delete resource KVP")
     }
 
-    fn invalidate_snapshot(&self, key: &[u8]) {
+    fn invalidate_snapshot(&self, key: &[u8], write: JournalWrite, present: bool) {
+        if matches!(write, JournalWrite::SameMembership) {
+            return;
+        }
         let mut snapshot = self.find_snapshot.borrow_mut();
-        if snapshot
-            .as_ref()
-            .is_some_and(|entry| key.starts_with(&entry.prefix))
+        if let Some(entry) = snapshot.as_ref()
+            && key.starts_with(&entry.prefix)
+            && (matches!(write, JournalWrite::Direct) || entry.contains(key) != present)
         {
             *snapshot = None;
         }
