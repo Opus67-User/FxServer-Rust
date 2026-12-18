@@ -22,16 +22,21 @@ LAYOUTS = {
 }
 
 
+def write_catalog(root, layout):
+    manifest = MANIFEST + "server_only 'yes'\n" + LAYOUTS[layout] + "\n"
+    for i in range(512):
+        folder = root / "resources" / f"probe{i:03}"
+        folder.mkdir(parents=True)
+        (folder / "fxmanifest.lua").write_text(manifest, encoding="utf-8")
+    probe = root / "resources/probe000"
+    (probe / "first.lua").write_text("seen = (seen or 0) + 1", encoding="utf-8")
+    return probe
+
+
 def manifests(binaries, rounds, layout):
     with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, FXSERVER_STARTUP_PROFILE="1"):
         root = Path(work)
-        manifest = MANIFEST + "server_only 'yes'\n" + LAYOUTS[layout] + "\n"
-        for i in range(512):
-            folder = root / "resources" / f"probe{i:03}"
-            folder.mkdir(parents=True)
-            (folder / "fxmanifest.lua").write_text(manifest, encoding="utf-8")
-        probe = root / "resources/probe000"
-        (probe / "first.lua").write_text("seen = (seen or 0) + 1", encoding="utf-8")
+        probe = write_catalog(root, layout)
         (probe / "last.lua").write_text(
             "assert(seen == 1 and GetNumResources() == 512) "
             "assert(GetNumResourceMetadata('probe511', 'server_script') == 2) "
