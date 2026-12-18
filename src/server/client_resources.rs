@@ -522,6 +522,58 @@ mod tests {
     }
 
     #[test]
+    fn fog_appearance_only_resets_new_visible_remote_peds() -> mlua::Result<()> {
+        let lua = mlua::Lua::new();
+        lua.load(
+            r#"
+source, now, remote, alpha = 65535, 10, 0, 9
+threads = {}
+function CreateThread(fn) threads[#threads+1] = coroutine.wrap(fn) end
+Wait = coroutine.yield
+function RegisterNetEvent(name, fn) toggle = fn end
+function PlayerId() return 1 end
+function GetGameTimer() return now end
+function GetNumberOfPlayers() return remote == 0 and 1 or 2 end
+function GetActivePlayers() return remote == 0 and {1} or {1,2} end
+function GetPlayerPed(i) assert(i==2) return remote end
+function DoesEntityExist(ped) return ped == remote and ped ~= 0 end
+function GetEntityAlpha(ped) return alpha end
+function SetEntityAlpha(ped, value, skin) assert(ped==remote and not skin) alpha = value end
+function IsEntityVisible(ped) return not hidden end
+function NetworkIsEntityFading(ped) return fading end
+function NetworkIsPlayerFading(i) return false end
+"#,
+        )
+        .exec()?;
+        lua.load(include_str!("client_resources/camera.lua"))
+            .exec()?;
+        lua.load(
+            r#"
+local scan = threads[1]
+assert(scan()==200)
+toggle(true)
+assert(scan()==0 and #threads==2)
+remote = 22
+assert(scan()==0 and alpha==255)
+alpha, hidden = 80, true
+assert(scan()==0 and alpha==80)
+hidden, fading = false, true
+assert(scan()==0 and alpha==80)
+alpha, fading = 0, false
+assert(scan()==0 and alpha==0)
+alpha, now = 55, 510
+assert(scan()==0 and alpha==55)
+remote, now = 33, 620
+assert(scan()==0 and alpha==255)
+toggle(false)
+alpha = 55
+assert(scan()==200 and alpha==55)
+"#,
+        )
+        .exec()
+    }
+
+    #[test]
     fn fog_camera_package_tracks_rendered_offsets_and_pauses_when_disabled() -> mlua::Result<()> {
         let mut custom = CustomResources::new(std::path::Path::new("."), false);
         let mappings = crate::config::FileServers::default();

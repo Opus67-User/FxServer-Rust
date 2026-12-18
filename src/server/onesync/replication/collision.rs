@@ -26,13 +26,15 @@ pub(super) struct CollisionMap {
     cache: RefCell<Cache>,
 }
 
+type Sightline = ([[u32; 3]; 2], Option<u32>);
+
 struct Cache {
     source: Storage,
     pages: Vec<Page>,
     slots: Vec<u16>,
     capacity: usize,
     hand: usize,
-    answers: HashMap<[[u32; 3]; 2], bool>,
+    answers: HashMap<Sightline, bool>,
     recent_blockers: Vec<Triangle>,
     reported_error: bool,
 }
@@ -104,16 +106,30 @@ impl CollisionMap {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn visible_from(&self, observer: Point, target: Point) -> bool {
+        self.target_visible(observer, target, None)
+    }
+
+    pub(super) fn target_visible(
+        &self,
+        observer: Point,
+        target: Point,
+        car_heading: Option<f32>,
+    ) -> bool {
         if self.blocks.is_empty() {
             return true;
         }
         let mut cache = self.cache.borrow_mut();
-        let key = [observer, target].map(|p| p.map(f32::to_bits));
+        let heading = car_heading.filter(|h| h.is_finite());
+        let key = (
+            [observer, target].map(|p| p.map(f32::to_bits)),
+            heading.map(f32::to_bits),
+        );
         if let Some(&answer) = cache.answers.get(&key) {
             return answer;
         }
-        match self.trace(observer, target, &mut cache) {
+        match self.trace(observer, target, heading, &mut cache) {
             Ok(answer) => {
                 if cache.answers.len() == MAX_ANSWERS {
                     cache.answers.clear();
@@ -125,7 +141,13 @@ impl CollisionMap {
         }
     }
 
-    fn trace(&self, eye: Point, target: Point, cache: &mut Cache) -> Result<bool> {
+    fn trace(
+        &self,
+        eye: Point,
+        target: Point,
+        heading: Option<f32>,
+        cache: &mut Cache,
+    ) -> Result<bool> {
         let [x, y, z] = target;
         let [ox, oy, _] = eye;
         let [dx, dy] = [x - ox, y - oy];
@@ -137,22 +159,49 @@ impl CollisionMap {
             [x - dy * scale, y + dx * scale, z + 0.40],
             [x, y, z - 0.75],
         ] {
-            let direction = subtract(sample, eye);
-            if cache
-                .recent_blockers
-                .iter()
-                .any(|t| crosses(eye, direction, t))
-            {
-                continue;
-            }
-            let Some(blocker) = self.blocker(Ray::new(eye, direction), cache)? else {
+            if self.sample_clear(eye, sample, cache)? {
                 return Ok(true);
-            };
-            if cache.recent_blockers.len() == RECENT_BLOCKERS {
-                cache.recent_blockers.pop();
             }
-            cache.recent_blockers.insert(0, blocker);
         }
+        if let Some(yaw) = heading {
+            let (sin, cos) = yaw.to_radians().sin_cos();
+            let center = [x, y, z + 0.1];
+            for length in [-1.8, 1.8] {
+                for width in [-0.8, 0.8] {
+                    let corner = [
+                        x + width * cos - length * sin,
+                        y + width * sin + length * cos,
+                        center[2],
+                    ];
+                    if self.sample_clear(eye, corner, cache)?
+                        && self
+                            .blocker(Ray::new(center, subtract(corner, center)), cache)?
+                            .is_none()
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn sample_clear(&self, eye: Point, sample: Point, cache: &mut Cache) -> Result<bool> {
+        let direction = subtract(sample, eye);
+        if cache
+            .recent_blockers
+            .iter()
+            .any(|t| crosses(eye, direction, t))
+        {
+            return Ok(false);
+        }
+        let Some(blocker) = self.blocker(Ray::new(eye, direction), cache)? else {
+            return Ok(true);
+        };
+        if cache.recent_blockers.len() == RECENT_BLOCKERS {
+            cache.recent_blockers.pop();
+        }
+        cache.recent_blockers.insert(0, blocker);
         Ok(false)
     }
 

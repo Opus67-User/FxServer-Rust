@@ -4,10 +4,14 @@ use std::fs;
 mod profile;
 
 fn wall(x: f32, top: f32, material: u8, flags: u16) -> Vec<u8> {
-    let a = [x, -2.0, 90.0];
-    let b = [x, 2.0, 90.0];
-    let c = [x, 2.0, top];
-    let d = [x, -2.0, top];
+    panel(x, 2.0, top, material, flags)
+}
+
+fn panel(x: f32, half_width: f32, top: f32, material: u8, flags: u16) -> Vec<u8> {
+    let a = [x, -half_width, 90.0];
+    let b = [x, half_width, 90.0];
+    let c = [x, half_width, top];
+    let d = [x, -half_width, top];
     let mut records = Vec::new();
     for triangle in [[a, b, c], [c, d, a]] {
         records.extend([material, 0]);
@@ -244,6 +248,42 @@ fn invalid_or_occluded_camera_cannot_move_the_view_through_a_wall() {
     StartupState::write(&sync.state).set_convar(b"sv_enableFogOfWar", b"false");
     sync.refresh_settings();
     assert!(sync.replication.players[&2].fog_camera.is_none());
+}
+
+#[test]
+fn car_corners_keep_the_driver_in_scope_only_when_the_body_is_exposed() {
+    for root in profiles(&panel(27., 0.6, 98., 1, 0)) {
+        let mut sync = camera_pair(&root);
+        assert!(received(&mut sync, 1).is_empty());
+        sync.route(
+            1,
+            &clone_wire(&[land_entity(2, 0, 2), vehicle_position_update(Some(513))]),
+        )
+        .unwrap();
+        sit(&mut sync.replication, 1, 2, 0);
+        let mut rotation = BitOutput::default();
+        rotation.write(2, 3);
+        for _ in 0..3 {
+            rotation.write(11, 1023);
+        }
+        sync.replication.entities.get_mut(&2).unwrap().tree.nodes[18] = Some(NodeData {
+            bits: rotation.bytes,
+            len: rotation.offset,
+        });
+        let visible = received(&mut sync, 2);
+        for id in [1, 2] {
+            assert!(visible.contains(&WireRecord::Create(id, 14)), "{visible:?}");
+        }
+        let map = sync.replication.collision.as_ref().unwrap();
+        assert!(!map.target_visible([0., 0., 94.65], [54., 0., 94.], Some(90.)));
+    }
+}
+
+#[test]
+fn a_virtual_bumper_cannot_poke_through_a_wall() {
+    let root = profile(&wall(53.5, 98., 1, 0));
+    let map = collision::CollisionMap::load(root.path()).unwrap();
+    assert!(!map.target_visible([0., 0., 94.65], [54., 0., 94.], Some(90.)));
 }
 
 #[test]

@@ -445,6 +445,7 @@ impl Replication {
         *occupied = self.occupied_vehicles();
         let world = self.script_world.as_ref().map(ScriptWorld::read);
         let scope = StreamScope {
+            entities: &self.entities,
             big: self.big,
             settings: self.settings,
             collision: self.collision.as_ref(),

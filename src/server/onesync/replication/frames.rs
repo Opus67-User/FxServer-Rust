@@ -48,6 +48,7 @@ impl Replication {
             .unwrap_or_default();
         let recipient = self.recipient(net_id, bucket);
         let scope = StreamScope {
+            entities: &self.entities,
             big: self.big,
             settings: self.settings,
             collision: self.collision.as_ref(),

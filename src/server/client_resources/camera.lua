@@ -8,6 +8,46 @@ RegisterNetEvent('rust_fog:enabled', function(value)
 end)
 
 CreateThread(function()
+    local seen, pending, count, lastScan = {}, {}, -1, 0
+    while true do
+        if enabled then
+            local now, active = GetGameTimer(), GetNumberOfPlayers()
+            if count ~= active or now < lastScan or now - lastScan >= 100 then
+                count, lastScan = active, now
+                local me = PlayerId()
+                for _, player in ipairs(GetActivePlayers()) do
+                    if player ~= me then
+                        local ped = GetPlayerPed(player)
+                        if ped == 0 or not DoesEntityExist(ped) then
+                            count = -1
+                        elseif seen[player] ~= ped then
+                            seen[player] = ped
+                            pending[player] = now
+                        end
+                    end
+                end
+            end
+            for player, start in pairs(pending) do
+                local ped = seen[player]
+                if now < start or now - start >= 500 or GetPlayerPed(player) ~= ped
+                    or not DoesEntityExist(ped) then
+                    pending[player] = nil
+                else
+                    local alpha = GetEntityAlpha(ped)
+                    if alpha > 0 and alpha < 255 and IsEntityVisible(ped)
+                        and not NetworkIsEntityFading(ped) and not NetworkIsPlayerFading(player) then
+                        SetEntityAlpha(ped, 255, false)
+                    end
+                end
+            end
+        elseif next(seen) then
+            seen, pending, count = {}, {}, -1
+        end
+        Wait(enabled and 0 or 200)
+    end
+end)
+
+CreateThread(function()
     TriggerServerEvent('rust_fog:ready')
     while true do
         if enabled then

@@ -196,6 +196,7 @@ struct Recipient {
 }
 
 struct StreamScope<'a> {
+    entities: &'a BTreeMap<u16, Entity>,
     big: bool,
     settings: ReplicationSettings,
     collision: Option<&'a collision::CollisionMap>,
