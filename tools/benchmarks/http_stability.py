@@ -137,6 +137,17 @@ def measure_downloads(binaries):
         return rows
 
 
+KVP_INSERT_SETUP = """
+local keys = {}
+for i = 1, 1000 do keys[i] = ('new_%04d'):format(i) end
+SetResourceKvpInt('checkpoint', 1)
+local function insert(i)
+    SetResourceKvpIntNoSync(keys[i], i)
+    assert(GetResourceKvpInt(keys[i]) == i)
+    return i
+end
+"""
+
 KVP_UPDATE_SETUP = """
 for i = 0, 127 do SetResourceKvpIntNoSync(('a%03d'):format(i), i) end
 SetResourceKvpInt('b000', 1)
@@ -168,6 +179,7 @@ end
 
 LUA_PROBES = {
     **server_benchmark.PROBES,
+    "freshwrites": server_benchmark.LuaWorkload("insert(i)", iterations=1000, setup=KVP_INSERT_SETUP),
     "rescan": server_benchmark.LuaWorkload("update(i) + query()", iterations=1000, setup=KVP_UPDATE_SETUP),
     "writes": server_benchmark.LuaWorkload("update(i)", iterations=1000, setup=KVP_UPDATE_SETUP),
     "rotatescan": server_benchmark.LuaWorkload("rotate(i) + query()", iterations=1000, setup=KVP_ROTATE_SETUP),
