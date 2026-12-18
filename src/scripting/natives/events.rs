@@ -769,6 +769,52 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release performance probe"]
+    fn profile_removed_event_listeners() -> anyhow::Result<()> {
+        let events = Rc::new(Events::default());
+        let mut receivers = Vec::new();
+        for count in 1..=16 {
+            receivers.push(event_vm(
+                &events,
+                "calls = 0 RemoveEventHandler(AddEventHandler('prior', function() calls = calls + 1 end))",
+            )?);
+            if !matches!(count, 1 | 4 | 16) {
+                continue;
+            }
+            for (kind, payload) in [
+                ("empty", vec![0x90]),
+                ("string", rmp_serde::to_vec(&("a".repeat(256),))?),
+                ("array", rmp_serde::to_vec(&(vec![1u8; 256],))?),
+            ] {
+                let mut samples = [Vec::new(), Vec::new()];
+                let names = ["never", "prior"];
+                for trial in 0..10 {
+                    for index in [trial % 2, 1 - trial % 2] {
+                        let start = std::time::Instant::now();
+                        for _ in 0..1000 {
+                            assert!(events.trigger(names[index].as_bytes(), &payload)?);
+                        }
+                        if trial > 0 {
+                            samples[index].push(start.elapsed().as_nanos() as u64);
+                        }
+                    }
+                }
+                for lua in &receivers {
+                    assert_eq!(lua.globals().get::<u32>("calls")?, 0);
+                }
+                for (name, timings) in names.into_iter().zip(samples) {
+                    crate::performance::report(
+                        &format!("events_{name}_{count}_{kind}_{}", payload.len()),
+                        timings,
+                        u64::from(crc32fast::hash(&payload)),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn startup_broadcasts_do_not_fill_the_queue_without_players() -> anyhow::Result<()> {
         let lua = crate::scripting::new_vm()?;
         let globals = lua.globals();

@@ -339,6 +339,38 @@ impl Bags {
 
 #[test]
 #[ignore = "release performance probe"]
+fn p2_profile_clean_player_bags() {
+    for count in [128u16, 256, 512, 1000] {
+        let mut bags = Bags::default();
+        let mut peers = Vec::new();
+        for id in 1..=count {
+            assert!(bags.set(BagId::Player(id), b"k", &[1], true));
+        }
+        for id in 1..=count {
+            let mut sent = SentBags::default();
+            let updates = bags.updates(&mut sent, u64::MAX, |key| key == BagId::Player(id));
+            assert_eq!(updates.len(), 1);
+            for update in updates {
+                update.mark_sent(&mut sent);
+            }
+            peers.push(sent);
+        }
+        crate::performance::measure(&format!("clean_player_bags_{count}"), 21, |_| {
+            let checks = std::cell::Cell::new(0);
+            for (id, sent) in (1..=count).zip(&mut peers) {
+                let updates = bags.updates(sent, u64::MAX, |key| {
+                    checks.set(checks.get() + 1);
+                    key == BagId::Player(id)
+                });
+                assert!(updates.is_empty());
+            }
+            checks.get()
+        });
+    }
+}
+
+#[test]
+#[ignore = "release performance probe"]
 fn p2_profile_state_bags() {
     let mut bags = Bags::default();
     let mut sent = SentBags::default();

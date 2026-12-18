@@ -6,6 +6,7 @@ mod streaming;
 use movement_acks::{MovementAcks, PeerFrames};
 use network::{Network, Profile};
 use rusty_enet::PacketKind;
+use std::{collections::BTreeSet, rc::Rc};
 type LoadPeer = PlayerPeer<Network>;
 
 use super::*;
@@ -174,6 +175,7 @@ struct Stats {
 
 struct Bot {
     p: LoadPeer,
+    bucket_members: Option<Rc<BTreeSet<u16>>>,
     replay: Option<Replay>,
     vehicle_owner: bool,
     frames: PeerFrames,
@@ -256,6 +258,13 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
                     v @ (1 | 2) => {
                         let object_id = read(16);
                         let owner = read(16);
+                        if let Some(members) = &bot.bucket_members {
+                            ensure!(
+                                members.contains(&(owner as u16)),
+                                "out-of-bucket clone {object_id} from {owner} for {}",
+                                p.id
+                            );
+                        }
                         if v == 1 {
                             read(36);
                         }
@@ -403,6 +412,24 @@ fn reconnect(addr: SocketAddr, n: usize) -> Result<()> {
     Ok(())
 }
 
+fn assign_buckets(server: &mut Server, root: &Path, bots: &mut [Bot], group: usize) -> Result<()> {
+    let mut commands = 0;
+    for (index, peers) in bots.chunks_mut(group).enumerate() {
+        let members = Rc::new(peers.iter().map(|bot| bot.p.id).collect::<BTreeSet<_>>());
+        for batch in peers.chunks_mut(32) {
+            let mut command = format!("load_bucket {}", index + 1);
+            for bot in batch {
+                bot.bucket_members = Some(Rc::clone(&members));
+                command.push_str(&format!(" {}", bot.p.id));
+            }
+            server.send(&command)?;
+            commands += 1;
+        }
+    }
+    server.wait_for_count(root, "LOAD_BUCKET_READY", commands)?;
+    Ok(())
+}
+
 fn drive(stream_assets: bool) -> Result<()> {
     let setting = |name, default| -> Result<usize> {
         match std::env::var(name) {
@@ -419,6 +446,12 @@ fn drive(stream_assets: bool) -> Result<()> {
     let walk = std::env::var_os("LOAD_WALK").is_some();
     let n = setting("LOAD_PLAYERS", 1000)?;
     let g = setting("LOAD_GROUP", 16)?;
+    let routed = match setting("LOAD_BUCKETS", 0)? {
+        0 => false,
+        1 => true,
+        _ => anyhow::bail!("LOAD_BUCKETS must be 0 or 1"),
+    };
+    let position = |i: usize| if routed { i % g } else { i };
     let secs = setting("LOAD_SECONDS", 60)? as u64;
     let churn = setting("LOAD_REJOIN_SECONDS", 0)? as u64;
     let slots = n
@@ -470,7 +503,9 @@ fn drive(stream_assets: bool) -> Result<()> {
     ensure!(addr.ip().is_loopback());
     let pid = server.child.id();
     pin_current_thread("LOAD_GAME_CPUS")?;
-    println!("START {n} group={g} seconds={secs} walk={walk} numbered={numbered} pid={pid}");
+    println!(
+        "START {n} group={g} seconds={secs} walk={walk} numbered={numbered} pid={pid} buckets={routed}"
+    );
     #[cfg(windows)]
     println!(
         "HOST_UDP t=0 ipv4_errors={}",
@@ -501,6 +536,7 @@ fn drive(stream_assets: bool) -> Result<()> {
         }
         bots.push(Bot {
             p,
+            bucket_members: None,
             object_id: 0,
             replay: None,
             vehicle_owner: false,
@@ -519,6 +555,9 @@ fn drive(stream_assets: bool) -> Result<()> {
             }
         }
     }
+    if routed {
+        assign_buckets(&mut server, root, &mut bots, g)?;
+    }
     let wan = std::env::var_os("LOAD_WAN").is_some();
     let loss = setting("LOAD_LOSS_BPS", 5)? as u64;
     ensure!(
@@ -530,7 +569,7 @@ fn drive(stream_assets: bool) -> Result<()> {
             bot.p.host.socket_mut().configure(i);
         }
     }
-    let mut ids = std::collections::BTreeSet::new();
+    let mut ids = BTreeSet::new();
     for i in 0..n {
         let bot = &mut bots[i];
         while bot.object_id == 0 {
@@ -558,7 +597,7 @@ fn drive(stream_assets: bool) -> Result<()> {
             &mut bot.p,
             bot.object_id,
             bot.frames.warmup(),
-            i,
+            position(i),
             g,
             0,
             walk,
@@ -711,7 +750,7 @@ fn drive(stream_assets: bool) -> Result<()> {
                     &mut bot.p,
                     bot.object_id,
                     bot.frames.next_frame(),
-                    i,
+                    position(i),
                     g,
                     k + 1,
                     walk,
@@ -736,6 +775,8 @@ fn drive(stream_assets: bool) -> Result<()> {
     let driver = usage(std::process::id()).0 - driver_start;
     let live = stats.latencies.count;
     let delta = end - cpu;
+    let live_bytes = stats.bytes;
+    let live_updates = stats.updates;
     let drain = Instant::now();
     while drain.elapsed().as_secs() < 2 {
         for bot in &mut bots {
@@ -766,6 +807,10 @@ fn drive(stream_assets: bool) -> Result<()> {
     }
     report_window(secs, pid, &mut stats.window)?;
     println!("end socket_drops={}", drops());
+    println!(
+        "LIVE_TRANSPORT updates={live_updates} bytes={live_bytes} MBps={:.3}",
+        live_bytes as f64 / elapsed / 1e6
+    );
     let pct = |x: usize| stats.latencies.percentile(x) as f64 / 10.;
     let count = info(addr, "/dynamic.json", "")?;
     println!(

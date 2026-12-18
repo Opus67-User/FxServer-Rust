@@ -333,6 +333,28 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires a NUL-delimited list of trusted manifests in FX_MANIFEST_LIST"]
+    fn compare_literal_manifest_corpus() -> Result<()> {
+        let paths = std::fs::read_to_string(std::env::var("FX_MANIFEST_LIST")?)?;
+        let mut scanned = 0;
+        let mut matched = 0;
+        let mut values = 0;
+        for name in paths.split_terminator('\0') {
+            let source = std::fs::read(name)?;
+            scanned += 1;
+            if let Some(manifest) = literal_manifest(&source) {
+                let expected = evaluate_lua(Path::new(name), source)?;
+                assert_eq!(manifest.entries, expected.entries, "{name}");
+                matched += 1;
+                values += manifest.entries.values().map(Vec::len).sum::<usize>();
+            }
+        }
+        assert!(matched > 0);
+        println!("MANIFEST_CORPUS scanned={scanned} matched={matched} values={values}");
+        Ok(())
+    }
+
+    #[test]
     fn literal_metadata_matches_lua_and_falls_back_on_ambiguous_input() -> Result<()> {
         let source = b"fx_version 'cerulean'\r\ngame \"gta5\"\nserver_script 'a.lua'\nserver_script\t'b.lua'\nshared_script ''\nauthor 'O\"Neil'\nprovide 'alias'\nresource_manifest_version 'legacy'\nnode_version '22'";
         let path = Path::new("fxmanifest.lua");

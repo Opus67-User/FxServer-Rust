@@ -296,6 +296,40 @@ fn indexed_big_frames_match_full_scan_across_moves_and_radius_changes() {
 }
 
 #[test]
+fn indexed_frames_follow_bucket_changes_during_a_tick() {
+    let (mut indexed, world) = big_world(160);
+    let (mut reference, control) = big_world(160);
+    for state in [&world, &control] {
+        for id in 81..=160 {
+            assert_eq!(state.set_player_bucket(id, -1), Some(0));
+        }
+    }
+    for step in 1..=6 {
+        let index = indexed.spatial_index().unwrap();
+        for state in [&world, &control] {
+            let handle = state.entity_for_object(82).unwrap().handle;
+            match step {
+                2 => assert_eq!(state.set_player_bucket(81, 0), Some(-1)),
+                3 => assert_eq!(state.set_entity_bucket(handle, 0), Some(-1)),
+                4 => assert_eq!(state.set_player_bucket(82, -1), Some(-1)),
+                5 => assert_eq!(state.set_player_bucket(1, -1), Some(0)),
+                _ => {}
+            }
+        }
+        for player in [1, 2, 81, 82, 160] {
+            let actual =
+                indexed.frame_for_tick(player, step * 60, None, &BTreeSet::new(), Some(&index));
+            let expected = reference.frame(player, step * 60);
+            assert_eq!(actual, expected, "step {step}, player {player}");
+            assert_eq!(
+                slot_changes(&mut indexed, player),
+                slot_changes(&mut reference, player)
+            );
+        }
+    }
+}
+
+#[test]
 fn shared_frame_deltas_keep_per_recipient_node_masks() {
     let (sync, _) = big_world(128);
     let index = sync.spatial_index().unwrap();
