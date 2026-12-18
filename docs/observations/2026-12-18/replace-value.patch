@@ -1,0 +1,29 @@
+diff --git a/src/scripting/natives/kvp/journal.rs b/src/scripting/natives/kvp/journal.rs
+index f8d433a..e527bf9 100644
+--- a/src/scripting/natives/kvp/journal.rs
++++ b/src/scripting/natives/kvp/journal.rs
+@@ -138,12 +138,19 @@ impl Journal {
+             return Err(error).context("cannot append KVP journal");
+         }
+         self.size += size;
+-        let previous = self.pending.insert(key.to_vec(), value.map(<[u8]>::to_vec));
+-        if previous.is_some_and(|prior| prior.is_some() == value.is_some()) {
+-            Ok(JournalWrite::SameMembership)
+-        } else {
+-            Ok(JournalWrite::Journaled)
++        let Some(pending) = self.pending.get_mut(key) else {
++            self.pending.insert(key.to_vec(), value.map(<[u8]>::to_vec));
++            return Ok(JournalWrite::Journaled);
++        };
++        match (pending, value) {
++            (Some(buffer), Some(bytes)) => bytes.clone_into(buffer),
++            (None, None) => {}
++            (slot, next) => {
++                *slot = next.map(<[u8]>::to_vec);
++                return Ok(JournalWrite::Journaled);
++            }
+         }
++        Ok(JournalWrite::SameMembership)
+     }
+
+     pub(super) fn flush(&self) -> Result<()> {

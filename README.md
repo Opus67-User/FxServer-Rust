@@ -72,13 +72,15 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 ### December 18 resource startup and downloads
 
-In [Linux release tests](docs/performance-update.md) from `6be4b0f` to `9d4cb4e`, a catalog of 512 simple script lists with one started resource reached `/info.json` in **82.0 → 33.1 ms**. Scalar manifests took 37.7 → 37.9 ms. Selecting 128 names from 512 packages took **423 → 205 µs**. Two names took 117 → 142 µs. The server builds a temporary set only from 48 names and 256 packages upward. A batch of 1,000 KVP overwrites, reads and reopened prefix searches took **20.29 → 2.51 ms**. Without reopening, it took 1.525 → 1.560 ms.
+In [Linux release tests](docs/performance-update.md#final-release-comparison) from `6be4b0f` to `8df2544`, a catalog of 512 simple script lists with one started resource reached `/info.json` in **78.2 → 29.0 ms**. Dynamic Lua manifests took 80.1 → 86.8 ms. Selecting 128 names from 512 packages took **404 → 202 µs**. Ten names took 107 → 137 µs. The server builds a temporary set only for at least 48 names and 256 packages. A batch of 1,000 KVP overwrites, reads and reopened prefix searches took **20.13 → 2.35 ms**. Rotating through 128 keys took 20.50 → 2.45 ms with a new search and 1.500 → 1.543 ms without one.
 
-All 13 standard Lua checksums matched. At 5,000 iterations, named and hashed native batches took 6.547 → 6.628 ms and 7.449 → 7.587 ms. Eight established HTTP connections delivered 4,570 → 4,420 requests/s with p95 of 4.786 → 5.186 ms. The shared host also showed a slowdown at 32 new TCP connections. See the [full measurements and reproduction steps](docs/performance-update.md#reproduction) and [earlier OneSync and txAdmin experiments](docs/performance-review.md). Build both revisions with `cargo build --release --locked --bin fxserver-rust` and save the executables under distinct names. Set `before` and `after` to those paths and repeat in reverse order.
+All 13 standard Lua checksums matched. At 5,000 iterations, named and hashed native batches took 6.304 → 6.553 ms and 7.243 → 7.610 ms. Eight established HTTP connections delivered 6,223 → 6,172 requests/s with p95 of 3.199 → 3.175 ms. At 32 established connections throughput fell from 5,684 to 5,261 requests/s and p95 rose from 12.258 to 13.739 ms. Results varied across runs on this shared host. The [private txAdmin 8.1.3 trials](docs/performance-update.md#private-txadmin-startup) showed only a 4.5 ms median paired improvement with 512 manifests on a prepared runtime.
+
+See the [full measurements and reproduction steps](docs/performance-update.md#reproduction) and [earlier OneSync and txAdmin experiments](docs/performance-review.md). Build both revisions with `cargo build --release --locked --bin fxserver-rust` and save the executables under distinct names. Set `before` and `after` to those paths. Run with the latest benchmark scripts and repeat in reverse order using new output filenames.
 
 ```sh
-python3 -B tools/benchmarks/resource_catalog.py catalog.json "$before" "$after" --rounds 12 --filter-counts 2 10 32 47 48 64 128 256 512
-python3 -B tools/benchmarks/http_stability.py kvp.json "$before" "$after" --lua-control --native-iterations 5000 --lua-cases named hashed rescan writes rotatescan rotatewrites
+python3 -B tools/benchmarks/resource_catalog.py catalog.json "$before" "$after" --rounds 12 --filter-counts 2 10 47 48 128 512
+python3 -B tools/benchmarks/http_stability.py kvp.json "$before" "$after" --lua-control --native-iterations 5000 --lua-cases named hashed freshwrites rescan writes rotatescan rotatewrites kvpmutation kvpscan
 python3 -B tools/benchmarks/rust_pair_benchmark.py controls.json "$before" "$after"
 python3 -B tools/benchmarks/http_stability.py established.json "$before" "$after" --established
 ```
