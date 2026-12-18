@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsString,
     fs,
     io::{ErrorKind, Read},
@@ -164,9 +164,17 @@ impl CustomResources {
         &'a self,
         requested: &'a [&str],
     ) -> impl Iterator<Item = super::Package> + 'a {
+        let names = (requested.len() >= 48 && self.packages.len() >= 256)
+            .then(|| requested.iter().copied().collect::<HashSet<_>>());
         self.packages
             .iter()
-            .filter(move |(name, _)| requested.is_empty() || requested.contains(&name.as_str()))
+            .filter(move |(name, _)| {
+                requested.is_empty()
+                    || match &names {
+                        Some(names) => names.contains(name.as_str()),
+                        None => requested.contains(&name.as_str()),
+                    }
+            })
             .map(|(_, resource)| resource.configuration.clone())
     }
 
@@ -1211,6 +1219,64 @@ mod tests {
                 .is_err()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn large_filters_keep_package_order_and_stop_at_the_first_empty_name() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("demo");
+        fs::create_dir(&root)?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\n",
+        )?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let mut custom = CustomResources::default();
+        let definition = catalog.resource("demo").unwrap();
+        for index in 0..256 {
+            custom.start(&format!("asset{index:02}"), definition)?;
+        }
+        let mut mappings = crate::config::FileServers::default();
+        mappings.add("asset0[34]", "https://cdn.invalid")?;
+        let requested = "asset60;asset05;asset60;Asset08;asset03;asset10;asset20;asset04";
+        let small = format!("{requested};missing;;asset01");
+        let large = format!("{requested}{};;asset01", ";missing".repeat(40));
+        let snapshot = custom.clone();
+        let body = |resources: &CustomResources, filter: &str| {
+            super::super::configuration_body("local", Some(filter), false, resources, &mappings)
+        };
+        let original = body(&custom, &large);
+        assert_eq!(original, body(&custom, &small));
+        let names = |bytes: &Bytes| -> Result<Vec<String>> {
+            let config = serde_json::from_slice::<Value>(bytes)?;
+            let mut names = Vec::new();
+            for entry in config["resources"].as_array().unwrap() {
+                let name = entry["name"].as_str().unwrap();
+                let expected =
+                    matches!(name, "asset03" | "asset04").then_some("https://cdn.invalid");
+                assert_eq!(entry["fileServer"].as_str(), expected);
+                names.push(name.to_owned());
+            }
+            Ok(names)
+        };
+        assert_eq!(
+            names(&original)?,
+            [
+                "asset03", "asset04", "asset05", "asset10", "asset20", "asset60"
+            ]
+        );
+        custom.stop("asset03");
+        custom.start("asset03", definition)?;
+        let restarted = body(&custom, &large);
+        assert_eq!(restarted, body(&custom, &small));
+        assert_eq!(
+            names(&restarted)?,
+            [
+                "asset04", "asset05", "asset10", "asset20", "asset60", "asset03"
+            ]
+        );
+        assert_eq!(original, body(&snapshot, &large));
         Ok(())
     }
 
