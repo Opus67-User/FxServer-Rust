@@ -1,7 +1,9 @@
 from http.client import HTTPConnection
 from importlib.util import find_spec
+import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -97,6 +99,20 @@ class PortableInstallTests(unittest.TestCase):
         self.assertEqual(body, b"ready")
         self.assertEqual(conn.close.call_count, 2)
         conn.request.assert_called_once_with("GET", "/")
+
+    @unittest.skipUnless(os.environ.get("FXSERVER_RUST_BIN"), "Set FXSERVER_RUST_BIN to a built server executable")
+    def test_large_catalog_checks_script_order_and_kvp_on_the_game_host(self):
+        directory = Path(__file__).resolve().parents[1] / "tools/benchmarks"
+        binary = Path(os.environ["FXSERVER_RUST_BIN"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory() as work, patch.object(sys, "path", [str(directory), *sys.path]):
+            from resource_performance import running
+            from txadmin_startup import prepare_catalog
+
+            root = Path(work)
+            marker = prepare_catalog(root)
+            self.assertFalse(marker.exists())
+            with running(binary, root, ["probe000"], "lists", workdir=root, exec_cfg="server.cfg", discovered=512):
+                self.assertEqual(marker.read_bytes(), b"ok")
 
     def test_restarts_reject_different_assets_or_repeated_downloads(self):
         good = dict(txadmin="8.1.3", assets=dict(files=69, sha256="identical"), downloads={})
