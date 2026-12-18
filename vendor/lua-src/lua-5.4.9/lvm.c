@@ -1377,7 +1377,8 @@ static const Instruction *runnumericloop (lua_State *L, CallInfo *ci,
                                           LClosure *cl, StkId base, StkId loop,
                                           const Instruction *body,
                                           const Instruction *pc,
-                                          lua_Unsigned count) {
+                                          lua_Unsigned count,
+                                          const Instruction **unbatched) {
   NumericLoopOp ops[NumericLoopMaxOps];
   int hookcount = L->hookcount;
   int instructions;
@@ -1387,7 +1388,11 @@ static const Instruction *runnumericloop (lua_State *L, CallInfo *ci,
   int executed = 0;
   int j;
   const Instruction *nextpc = body;
-  if (size == 0 || hookcount <= instructions)
+  if (size == 0) {
+    *unbatched = pc;
+    return NULL;
+  }
+  if (hookcount <= instructions)
     return NULL;
   batch = cast_uint(hookcount - 1) / cast_uint(instructions);
   if (batch > NumericLoopMaxBatch)
@@ -1523,6 +1528,9 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
   TValue *k;
   StkId base;
   const Instruction *pc;
+#if !defined(HARDSTACKTESTS)
+  const Instruction *unbatched;
+#endif
   int trap;
 #if LUA_USE_JUMPTABLE
 #include "ljumptab.h"
@@ -1530,6 +1538,9 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
  startfunc:
   trap = L->hookmask;
  returning:  /* trap already set */
+#if !defined(HARDSTACKTESTS)
+  unbatched = NULL;
+#endif
   cl = ci_func(ci);
   k = cl->p->k;
   pc = ci->u.l.savedpc;
@@ -2074,7 +2085,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         int b = GETARG_B(i);
         int nresults = GETARG_C(i) - 1;
 #if !defined(HARDSTACKTESTS)
-        if (b == 2 && nresults == 1 &&
+        if (b == 2 && nresults == 1 && ttislcf(s2v(ra)) &&
             (L->hookmask & ~LUA_MASKCOUNT) == 0 &&
             ci->next != NULL && L->stack_last.p - (ra + 2) > LUA_MINSTACK &&
             luaV_fastmath(s2v(ra), s2v(ra + 1))) {
@@ -2208,12 +2219,12 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
             }
           }
 #if !defined(HARDSTACKTESTS)
-          if (count > 1 && GETARG_Bx(i) > AccumulateLoopSize &&
+          if (pc != unbatched && count > 1 && GETARG_Bx(i) > AccumulateLoopSize &&
               GETARG_Bx(i) <= NumericLoopMaxOps * 2 + 1 &&
               pc - cl->p->code >= GETARG_Bx(i) && trap &&
               L->hookmask == LUA_MASKCOUNT && L->hookcount > 8) {
             const Instruction *nextpc = runnumericloop(
-                L, ci, cl, base, ra, pc - GETARG_Bx(i), pc, count);
+                L, ci, cl, base, ra, pc - GETARG_Bx(i), pc, count, &unbatched);
             if (nextpc != NULL) {
               pc = nextpc;
               updatetrap(ci);

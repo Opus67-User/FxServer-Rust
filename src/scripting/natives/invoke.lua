@@ -1,4 +1,4 @@
-local natives, markers, data_metafield, make_dispatch, fast, make_pointer, vector_components, signatures = ...
+local slots, markers, data_metafield, make_dispatch, fast, make_pointer, vector_components, entries = ...
 local result_integer, result_long, result_float, result_string, result_vector, result_object, return_anyway =
     table.unpack(markers)
 local kind, number_kind, to_integer, raw_field, fail = type, math.type, math.tointeger, rawget, error
@@ -144,12 +144,12 @@ end
 
 local function invoke_general(hash, ...)
     hash = to_integer(hash) or 0
-    local handler = natives[hash]
-    local raw = pack_args(...)
+    local slot = slots[hash]
+    local raw = {...}
     local args, count = {}, 0
     local requested_type, return_result
     local outputs
-    for index = 1, raw.n do
+    for index = 1, select_args("#", ...) do
         local value = raw[index]
         if value == result_integer or value == result_long or value == result_float or
             value == result_string or value == result_vector or value == result_object then
@@ -169,7 +169,9 @@ local function invoke_general(hash, ...)
                     value = table_argument(value, hash)
                     value_type = kind(value)
                 end
-                if vector_type(value_type) then
+                if value == nil or value_type == "number" or value_type == "string" or value_type == "boolean" then
+                    args[count] = value
+                elseif vector_type(value_type) then
                     local components = pack_args(vector_components(value))
                     if count + components.n - 1 > 32 then
                         native_error(hash, "too many arguments")
@@ -178,8 +180,6 @@ local function invoke_general(hash, ...)
                         args[count + component - 1] = components[component]
                     end
                     count = count + components.n - 1
-                elseif value == nil or value_type == "number" or value_type == "string" or value_type == "boolean" then
-                    args[count] = value
                 else
                     native_error(hash, "invalid lua type: " .. value_type)
                 end
@@ -187,11 +187,12 @@ local function invoke_general(hash, ...)
         end
     end
 
-    if handler == nil then
+    if slot == nil then
         return return_outputs(hash, nil, nil, requested_type, return_result, outputs)
     end
-    local signature = signatures[hash]
-    local argument_types, result_type = signature[1], signature[2]
+    local handler = entries[slot & 0xffffffff]
+    local signature = slot >> 32
+    local argument_types, result_type = entries[signature], entries[signature + 1]
     if outputs then
         for _, output in iterate(outputs) do
             local slot = output[1]

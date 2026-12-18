@@ -272,6 +272,8 @@ assert(conversions == 3)
 local string_metatable = getmetatable("")
 string_metatable.__tostring = function() return "a/b" end
 assert(GetHashKey("adder") == -1999067001)
+string_metatable.__tostring = false
+assert(not pcall(GetHashKey, "adder"))
 string_metatable.__tostring = nil
 assert(GetHashKey("adder") == -1216765807)
 "#,

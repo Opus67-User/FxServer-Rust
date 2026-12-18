@@ -164,6 +164,8 @@ fn numeric_loop_batches_preserve_count_hook_locals() -> Result<()> {
 
     for source in [
         "local sum = 3\nfor i = 1, 2000 do\n sum = (sum + i * 31) % 739\nend\nreturn sum",
+        "local values = {11, 23}\nlocal sum = 0\nfor i = 1, 400 do\n sum = (sum + values[i % 2 + 1]) % 997\nend\nfor i = 1, 500 do\n sum = (sum + math.floor(math.sqrt(i % 39))) % 997\nend\nreturn sum",
+        "local sum = 0\nfor i = 1, 200 do\n for j = 1, 5 do\n sum = (sum + math.abs(i - j)) % 997\n end\nend\nreturn sum",
         "local sum = -7\nfor i = 2000, -2000, -7 do\n sum = (i * -19 + sum) % 97\nend\nreturn sum",
         "local sum = math.maxinteger\nfor i = 1, 500, 3 do\n sum = (sum + i * 7456758678679864752) % 5000000003\nend\nreturn sum",
         "local sum = 2.5\nfor i = 1, 200 do\n sum = (sum + i * 4) % 997\nend\nreturn math.floor(sum)",

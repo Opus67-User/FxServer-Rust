@@ -23,10 +23,10 @@ def percentiles(values):
     return [values[math.ceil(len(values) * q) - 1] for q in (0.50, 0.95, 0.99)]
 
 
-def status(port, count, close, established=None):
+def status(port, count, close, established=None, legacy_connect=False):
     data = []
     connection = (nullcontext(established) if established is not None
-                  else closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)))
+                  else closing(server_benchmark.loopback_http(port, timeout=10, legacy=legacy_connect)))
     with connection as conn:
         for _ in range(count):
             start = time.perf_counter_ns()
@@ -48,7 +48,7 @@ def status(port, count, close, established=None):
     return data
 
 
-def measure_status(binaries, established):
+def measure_status(binaries, established, legacy_connect=False):
     with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
         root = Path(directory)
         fixture(root, "empty")
@@ -65,7 +65,7 @@ def measure_status(binaries, established):
                 if established:
                     for name, (_, connection) in servers.items():
                         for index in range(workers):
-                            client = http.client.HTTPConnection("127.0.0.1", connection.port, timeout=10)
+                            client = server_benchmark.loopback_http(connection.port, timeout=10, legacy=legacy_connect)
                             sockets.callback(client.close)
                             client.connect()
                             clients[name][index] = client
@@ -74,7 +74,7 @@ def measure_status(binaries, established):
                         server, connection = servers[binary.stem]
                         initial = process_cycles(server.pid) if sys.platform == "win32" else None
                         start = time.perf_counter()
-                        jobs = [pool.submit(status, connection.port, count, close, client)
+                        jobs = [pool.submit(status, connection.port, count, close, client, legacy_connect)
                                 for client in clients[binary.stem]]
                         samples = [s for job in jobs for s in job.result()]
                         elapsed = time.perf_counter() - start
@@ -90,6 +90,52 @@ def measure_status(binaries, established):
                 print(key, name, {k: statistics.median(r[k] if k in ["req_s", "cycles"] else r[k][1]
                                                       for r in group) for k in group[0]}, flush=True)
         return results
+
+
+def connection_memory(binary, root, size):
+    import psutil
+
+    with running(binary, root, [], "empty") as (proc, connection, _, _), ExitStack() as stack:
+        process = psutil.Process(proc.pid)
+        row = {}
+
+        def sample(stage):
+            time.sleep(0.15)
+            memory = process.memory_full_info()
+            for key in ("uss", "rss", "private"):
+                if hasattr(memory, key):
+                    row[f"{stage}_{key}_mib"] = getattr(memory, key) / 1048576
+
+        sample("idle")
+        clients = [stack.enter_context(closing(server_benchmark.loopback_http(connection.port, 5)))
+                   for _ in range(64)]
+        for stage, length in (("open", size), ("reused", 1)):
+            for client in clients:
+                previous = client.sock
+                body = request(client, "GET", "/dynamic.json", headers={"X-Long": "x" * length})
+                if client.sock is None or (stage == "reused" and client.sock is not previous):
+                    raise RuntimeError("Lost a keep-alive connection")
+                if json.loads(body)["clients"] != 0:
+                    raise RuntimeError("Unexpected status response")
+            sample(stage)
+        return row
+
+
+def measure_connection_memory(binaries):
+    results = {}
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        fixture(root, "empty")
+        for size in (1, 60000):
+            rows = results[str(size)] = {p.stem: [] for p in binaries}
+            for i in range(9):
+                for binary in binaries if i % 2 == 0 else binaries[::-1]:
+                    row = connection_memory(binary, root, size)
+                    if i:
+                        rows[binary.stem].append(row)
+            for name, group in rows.items():
+                print(size, name, {k: round(statistics.median(r[k] for r in group), 3) for k in group[0]}, flush=True)
+    return results
 
 
 def download(port, headers, name, digest):
@@ -179,6 +225,11 @@ end
 
 LUA_PROBES = {
     **server_benchmark.PROBES,
+    "general": server_benchmark.LuaWorkload(
+        "1 + invoke(0x8E3222B7, 0, integer) + invoke(0x0B1BD08D, 0, integer)",
+        iterations=5000,
+        setup="local invoke = Citizen.InvokeNative\nlocal integer = Citizen.ResultAsInteger()\n",
+    ),
     "freshwrites": server_benchmark.LuaWorkload("insert(i)", iterations=1000, setup=KVP_INSERT_SETUP),
     "rescan": server_benchmark.LuaWorkload("update(i) + query()", iterations=1000, setup=KVP_UPDATE_SETUP),
     "writes": server_benchmark.LuaWorkload("update(i)", iterations=1000, setup=KVP_UPDATE_SETUP),
@@ -253,6 +304,8 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--downloads", action="store_true")
     group.add_argument("--established", action="store_true", help="Reuse warmed connections across trials")
+    group.add_argument("--legacy-connect", action="store_true", help="Use the original Python timed connect on Windows")
+    group.add_argument("--connection-memory", action="store_true", help="Measure 64 live HTTP connections with psutil")
     group.add_argument("--lua-control", action="store_true", help="Repeat short Lua probes in isolated processes")
     group.add_argument("--startup", action="store_true", help="Separate readiness, connection and request times")
     parser.add_argument("--native-iterations", type=int, help="Override the named and hashed Lua batch size")
@@ -274,8 +327,10 @@ def main():
         results = measure_lua(binaries, args.native_iterations, args.lua_cases)
     elif args.downloads:
         results = measure_downloads(binaries)
+    elif args.connection_memory:
+        results = measure_connection_memory(binaries)
     else:
-        results = measure_status(binaries, args.established)
+        results = measure_status(binaries, args.established, args.legacy_connect)
     args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
 
 

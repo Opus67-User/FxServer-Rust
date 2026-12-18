@@ -5,6 +5,7 @@ use bytes::{Buf, BytesMut};
 use httparse::Status;
 
 const MAX_PENDING: usize = 512 * 1024;
+const MAX_REUSABLE: usize = 8 * 1024;
 
 #[derive(Default)]
 pub(in crate::server) struct Capture(Mutex<Incoming>);
@@ -19,7 +20,18 @@ struct Incoming {
 }
 
 #[derive(Clone)]
-struct Names(HeaderMap<String>);
+struct Names(String);
+
+impl Names {
+    fn by_header(&self) -> Option<HeaderMap<&str>> {
+        let mut names = HeaderMap::<&str>::default();
+        for spelling in self.0.split_terminator(':') {
+            let name = HeaderName::from_bytes(spelling.as_bytes()).ok()?;
+            names.append(name, spelling);
+        }
+        Some(names)
+    }
+}
 
 impl Capture {
     pub(in crate::server) fn observe(&self, bytes: &[u8]) {
@@ -59,9 +71,20 @@ impl Incoming {
         self.buffer = BytesMut::new();
     }
 
+    fn consume(&mut self, length: usize) {
+        if length == self.buffer.len() {
+            self.buffer.clear();
+            if self.buffer.try_reclaim(MAX_REUSABLE + 1) {
+                self.buffer = BytesMut::new();
+            }
+        } else {
+            self.buffer.advance(length);
+        }
+    }
+
     fn skip_bytes(&mut self, length: u64) {
         let buffered = length.min(self.buffer.len() as u64);
-        self.buffer.advance(buffered as usize);
+        self.consume(buffered as usize);
         self.skip = length - buffered;
     }
 
@@ -74,7 +97,7 @@ impl Incoming {
                 else {
                     break;
                 };
-                self.buffer.advance(end);
+                self.consume(end);
                 self.trailers = false;
                 self.chunked = false;
                 break;
@@ -83,7 +106,7 @@ impl Incoming {
             else {
                 break;
             };
-            self.buffer.advance(end);
+            self.consume(end);
             if size == 0 {
                 self.trailers = true;
             } else {
@@ -102,12 +125,13 @@ impl Incoming {
         let Status::Complete(end) = head.parse(&self.buffer).ok()? else {
             return None;
         };
-        let mut names = HeaderMap::with_capacity(head.headers.len());
+        let size = head.headers.iter().map(|field| field.name.len() + 1).sum();
+        let mut names = String::with_capacity(size);
         for field in head.headers {
-            let name = HeaderName::from_bytes(field.name.as_bytes()).ok()?;
-            names.append(name, field.name.to_owned());
+            names.push_str(field.name);
+            names.push(':');
         }
-        self.buffer.advance(end);
+        self.consume(end);
         if headers.contains_key(header::TRANSFER_ENCODING) {
             self.chunked = true;
             self.skip_chunks()?;
@@ -119,12 +143,12 @@ impl Incoming {
 }
 
 pub(super) fn script_headers(parts: &Parts) -> Vec<(String, HeaderValue)> {
-    let names = parts.extensions.get::<Names>();
+    let names = parts.extensions.get::<Names>().and_then(Names::by_header);
     let mut result = Vec::with_capacity(parts.headers.len());
     for name in parts.headers.keys() {
-        let mut spellings = names.into_iter().flat_map(|names| names.0.get_all(name));
+        let mut spellings = names.iter().flat_map(|names| names.get_all(name));
         for value in parts.headers.get_all(name) {
-            let spelling = spellings.next().map_or(name.as_str(), String::as_str);
+            let spelling = spellings.next().copied().unwrap_or(name.as_str());
             result.push((spelling.to_owned(), value.clone()));
         }
     }
@@ -134,6 +158,48 @@ pub(super) fn script_headers(parts: &Parts) -> Vec<(String, HeaderValue)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn releases_large_requests_and_preserves_pipelined_header_names() {
+        let long = "x".repeat(4 * MAX_REUSABLE);
+        let head = format!("GET / HTTP/1.1\r\nX-Long: {long}\r\n\r\n");
+        let next = b"GET /next HTTP/1.1\r\nx-Test: a\r\nOTHER: b\r\nX-TEST: c\r\n\r\n";
+        for pipelined in [false, true] {
+            let capture = Capture::default();
+            if pipelined {
+                capture.observe(&[head.as_bytes(), next].concat());
+            } else {
+                for block in head.as_bytes().chunks(3000) {
+                    capture.observe(block);
+                }
+            }
+            let mut first = Request::get("/").header("x-long", &long).body(()).unwrap();
+            capture.attach(&mut first);
+            assert_eq!(script_headers(&first.into_parts().0)[0].0, "X-Long");
+            if !pipelined {
+                assert_eq!(capture.0.lock().unwrap().buffer.capacity(), 0);
+                capture.observe(next);
+            }
+            let mut request = Request::get("/next")
+                .header("x-test", "a")
+                .header("other", "b")
+                .header("x-test", "c")
+                .body(())
+                .unwrap();
+            capture.attach(&mut request);
+            let headers = script_headers(&request.into_parts().0);
+            let names: Vec<_> = headers.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, ["x-Test", "X-TEST", "OTHER"]);
+            assert!(
+                !capture
+                    .0
+                    .lock()
+                    .unwrap()
+                    .buffer
+                    .try_reclaim(MAX_REUSABLE + 1)
+            );
+        }
+    }
 
     #[test]
     fn keeps_next_request_spelling_after_fragmented_bodies_and_trailers() {
