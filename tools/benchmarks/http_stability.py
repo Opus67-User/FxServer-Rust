@@ -4,6 +4,7 @@ import http.client
 import json
 import math
 import statistics
+import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -71,17 +72,19 @@ def measure_status(binaries, established):
                 for i in range(17 if established else 9):
                     for binary in binaries if i % 2 == 0 else binaries[::-1]:
                         server, connection = servers[binary.stem]
-                        initial = process_cycles(server.pid)
+                        initial = process_cycles(server.pid) if sys.platform == "win32" else None
                         start = time.perf_counter()
                         jobs = [pool.submit(status, connection.port, count, close, client)
                                 for client in clients[binary.stem]]
                         samples = [s for job in jobs for s in job.result()]
                         elapsed = time.perf_counter() - start
-                        cycles = process_cycles(server.pid) - initial
                         if i:
+                            cycles = process_cycles(server.pid) - initial if initial is not None else None
                             fields = ["connect", "send", "headers", "read", "request", "total"]
                             row = {k: percentiles(col) for k, col in zip(fields, zip(*samples))}
-                            row.update(req_s=round(len(samples) / elapsed), cycles=cycles // len(samples))
+                            row["req_s"] = round(len(samples) / elapsed)
+                            if cycles is not None:
+                                row["cycles"] = cycles // len(samples)
                             rows[binary.stem].append(row)
             for name, group in rows.items():
                 print(key, name, {k: statistics.median(r[k] if k in ["req_s", "cycles"] else r[k][1]
@@ -134,8 +137,41 @@ def measure_downloads(binaries):
         return rows
 
 
+KVP_UPDATE_SETUP = """
+for i = 0, 127 do SetResourceKvpIntNoSync(('a%03d'):format(i), i) end
+SetResourceKvpInt('b000', 1)
+local function query()
+    local handle = StartFindKvp('a')
+    assert(handle >= 0 and FindKvp(handle) == 'a000')
+    EndFindKvp(handle)
+    return 1
+end
+query()
+local function update(i)
+    SetResourceKvpIntNoSync('a000', i)
+    assert(GetResourceKvpInt('a000') == i)
+    return i
+end
+"""
+
+KVP_ROTATE_SETUP = KVP_UPDATE_SETUP + """
+local keys = {}
+for i = 0, 127 do keys[i] = ('a%03d'):format(i) end
+local function rotate(i)
+    local key = keys[(i - 1) % 128]
+    SetResourceKvpIntNoSync(key, i)
+    assert(GetResourceKvpInt(key) == i)
+    return i
+end
+"""
+
+
 LUA_PROBES = {
     **server_benchmark.PROBES,
+    "rescan": server_benchmark.LuaWorkload("update(i) + query()", iterations=1000, setup=KVP_UPDATE_SETUP),
+    "writes": server_benchmark.LuaWorkload("update(i)", iterations=1000, setup=KVP_UPDATE_SETUP),
+    "rotatescan": server_benchmark.LuaWorkload("rotate(i) + query()", iterations=1000, setup=KVP_ROTATE_SETUP),
+    "rotatewrites": server_benchmark.LuaWorkload("rotate(i)", iterations=1000, setup=KVP_ROTATE_SETUP),
     "entity": server_benchmark.LuaWorkload(
         "GetEntityHealth(0) + GetEntityType(0) + (IsEntityVisible(0) and 0 or 1) + GetEntitySpeed(0)",
         iterations=5000,
@@ -199,7 +235,7 @@ def measure_startup(binaries):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Measure HTTP timings and concurrent pack downloads on Windows")
+    parser = argparse.ArgumentParser(description="Measure HTTP timings, Lua controls and Windows pack downloads")
     parser.add_argument("output", type=Path)
     parser.add_argument("binaries", type=Path, nargs="+")
     group = parser.add_mutually_exclusive_group()
@@ -211,6 +247,8 @@ def main():
     parser.add_argument("--lua-cases", nargs="+", choices=LUA_PROBES,
                         help="Run selected Lua workloads in isolated processes")
     args = parser.parse_args()
+    if args.downloads and sys.platform != "win32":
+        parser.error("--downloads requires Windows process cycle counters")
     if args.lua_cases and not args.lua_control:
         parser.error("--lua-cases requires --lua-control")
     if args.native_iterations is not None and (not args.lua_control or args.native_iterations < 1):

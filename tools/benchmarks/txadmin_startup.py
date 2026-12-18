@@ -68,7 +68,7 @@ def prepare_profile(root, runtime, dictionary, game_port):
     )
 
 
-def measure(args, root):
+def measure(args, root, *, verify=None):
     runtime = args.runtime.resolve(strict=True)
     host = root / "opt/cfx-server"
     host.mkdir(parents=True)
@@ -99,6 +99,8 @@ def measure(args, root):
             if b"txAdmin" not in html or "monitor" not in status["resources"]:
                 raise RuntimeError("Unexpected panel or missing monitor")
             version = status["vars"]["txAdmin-version"]
+            if verify:
+                verify(status, panel_port)
             time.sleep(0.5)
             if process.poll() is not None:
                 raise RuntimeError("txAdmin exited after startup")

@@ -438,3 +438,52 @@ assert(Citizen.InvokeNative(0xd3a183a3, entity, -120.0) == 0x7fedcafe)
     assert!(sync.players[&20].visible.contains_key(&25));
     Ok(())
 }
+
+#[test]
+#[ignore = "release performance probe"]
+fn p2_profile_bucketed_replication() {
+    for (count, group) in [(256u16, 256u16), (256, 64), (1000, 10)] {
+        let (mut sync, world) = big_world(count);
+        for id in 1..=count {
+            assert_eq!(
+                world.set_player_bucket(id, i32::from((id - 1) / group)),
+                Some(0)
+            );
+        }
+        while !world.events().is_empty() {}
+        let mut checksum = crc32fast::Hasher::new();
+        let mut samples = Vec::new();
+        for step in 1..=14 {
+            let start = std::time::Instant::now();
+            let occupied = sync.occupied_vehicles();
+            let index = sync.spatial_index().unwrap();
+            for id in 1..=count {
+                let fragments = sync.frame_for_tick(id, step * 60, None, &occupied, Some(&index));
+                for packet in fragments.unwrap_or_default() {
+                    checksum.update(&packet);
+                }
+            }
+            if step > 3 {
+                samples.push(start.elapsed().as_nanos() as u64);
+            }
+            for id in 1..=count {
+                sync.take_slot_events(id);
+            }
+            while !world.events().is_empty() {}
+        }
+        for id in 1..=count {
+            let visible = &sync.players[&id].visible;
+            assert_eq!(visible.len(), usize::from(group - 1).min(127));
+            assert!(
+                visible
+                    .keys()
+                    .all(|&other| { other != id && (other - 1) / group == (id - 1) / group })
+            );
+        }
+        crate::performance::report(
+            &format!("buckets_{count}_{group}"),
+            samples,
+            u64::from(checksum.finalize()),
+        );
+    }
+}

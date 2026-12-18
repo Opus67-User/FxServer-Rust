@@ -1,6 +1,16 @@
 local events, shots, changed, seen, nshooters = 0, 0, 0, 0, 0
 local positions, shooters = {}, {}
 
+RegisterCommand('load_bucket', function(source, args)
+    if tonumber(source) ~= 0 then return end
+    local bucket = assert(tonumber(args[1]))
+    for i = 2, #args do
+        SetPlayerRoutingBucket(args[i], bucket)
+        assert(GetPlayerRoutingBucket(args[i]) == bucket)
+    end
+    print('LOAD_BUCKET_READY')
+end, true)
+
 CreateThread(function()
     local last = GetGameTimer()
     local start = last
