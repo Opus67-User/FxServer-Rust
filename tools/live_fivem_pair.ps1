@@ -2,6 +2,7 @@
 param(
     [string]$ServerAddress = '127.0.0.1:30120',
     [string]$ClientLogDirectory,
+    [string]$LaunchFiveM,
     [ValidateRange(1, 100000)]
     [int]$ExpectedGameBuild,
     [ValidateRange(1, 600)]
@@ -204,6 +205,32 @@ if ($probes.Where({ $_ }).Count -gt 0 -and $ExpectedGameBuild -ne 3889) {
 }
 if ($probes.Where({ $_ }).Count -gt 1) {
     throw 'Run each probe in a separate session.'
+}
+
+if ($LaunchFiveM) {
+    $exe = Get-Item -LiteralPath $LaunchFiveM
+    if ($exe.Name -ne 'FiveM.exe' -or $exe.PSIsContainer) {
+        throw 'LaunchFiveM requires the installed FiveM.exe.'
+    }
+    if (Get-Process -Name FiveM,FiveM*GTAProcess -ErrorAction SilentlyContinue) {
+        throw 'FiveM is already running. Omit -LaunchFiveM to use existing clients.'
+    }
+    foreach ($port in 29200,29300) {
+        $options = @{ FilePath = $exe.FullName; WorkingDirectory = $exe.DirectoryName }
+        if ($port -eq 29300) { $options.ArgumentList = '-cl2' }
+        Start-Process @options
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                throw "FiveM did not finish initialization on port $port."
+            }
+            Start-Sleep -Milliseconds 500
+            if (Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+                $client = Get-LegacyClient -Port $port -LogDirectory $ClientLogDirectory
+                if (Select-String -LiteralPath $client.Log -SimpleMatch 'Done running INIT_CORE init functions!' -Quiet) { break }
+            }
+        } while ($true)
+    }
 }
 
 $first = Get-LegacyClient -Port 29200 -LogDirectory $ClientLogDirectory
