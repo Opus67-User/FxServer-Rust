@@ -82,6 +82,7 @@ fn compare(rounds: usize, indexed: bool) {
     let index = sync.spatial_index().unwrap();
     let state = world.read();
     let scope = StreamScope {
+        entities: &sync.entities,
         big: true,
         settings: sync.settings,
         collision: sync.collision.as_ref(),

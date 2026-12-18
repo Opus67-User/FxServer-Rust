@@ -136,19 +136,23 @@ impl StreamScope<'_> {
             && recipient.id != entity.owner
             && (player || self.occupied.contains(&object))
         {
-            let same_vehicle = recipient.vehicle.is_some_and(|id| {
-                if player {
-                    entity.tree.player_vehicle() == Some(id)
-                } else {
-                    id == object
-                }
-            });
-            if !same_vehicle
-                && !self
+            let vehicle = if player {
+                entity.seated_in(self.entities)
+            } else {
+                Some(object)
+            };
+            if vehicle.is_none() || vehicle != recipient.vehicle {
+                let heading = vehicle
+                    .and_then(|id| self.entities.get(&id))
+                    .filter(|car| car.entity_type == 0)
+                    .and_then(|car| car.tree.vehicle_rotation())
+                    .map(|r| r[2]);
+                if !self
                     .collision?
-                    .visible_from(recipient.fog_origin?, position?)
-            {
-                return None;
+                    .target_visible(recipient.fog_origin?, position?, heading)
+                {
+                    return None;
+                }
             }
         }
         Some(distant)

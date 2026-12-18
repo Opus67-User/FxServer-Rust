@@ -322,7 +322,7 @@ impl SyncTree {
         Some(([0.0, 0.0, current], desired))
     }
 
-    fn vehicle_rotation(&self) -> Option<[f32; 3]> {
+    pub(super) fn vehicle_rotation(&self) -> Option<[f32; 3]> {
         decode_rotation(self.nodes[18].as_ref()?.reader())
     }
 
