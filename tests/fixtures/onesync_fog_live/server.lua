@@ -1,6 +1,6 @@
 local open = {{195.0, -934.0, 31.0}, {203.0, -934.0, 31.0}}
 local wall = {{301.0, -980.0, 36.8}, {308.0, -980.0, 36.8}}
-local glass = {{306.0, -961.0, 36.8}, {306.0, -966.0, 36.8}}
+local glass = {{306.0, -961.0, 36.8, 180.0}, {306.0, -966.0, 36.8, 0.0}}
 local stages = {
     {'open', open, true, 10},
     {'concrete', wall, true, 0},
@@ -28,7 +28,7 @@ local function check(players)
         Wait(3500)
         for i, id in ipairs(players) do
             local ped = GetPlayerPed(tostring(id))
-            local expected = vector3(table.unpack(stage[2][i]))
+            local expected = vector3(table.unpack(stage[2][i], 1, 3))
             assert(ped ~= 0 and #(GetEntityCoords(ped) - expected) < 0.3, 'position mismatch')
             local other = players[3 - i]
             local object = NetworkGetNetworkIdFromEntity(GetPlayerPed(tostring(other)))

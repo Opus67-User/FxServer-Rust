@@ -234,6 +234,16 @@ For the larger run set both player and group counts to 128 and the duration to 1
 
 For the live test use a disposable loopback profile with the built-in Legion Square spawn, the game export above and [onesync_fog_live](../tests/fixtures/onesync_fog_live) as a started resource. Join two FiveM Legacy 3889 clients. After both can see each other, run `fogtest` in the server console. The fixture temporarily freezes and moves both players and switches the convar. Check both client logs and the server's `FOG|done` marker.
 
+Set `max_clients = 2` explicitly. Local game mode defaults to one client. From PowerShell 7 with both clients closed, use the installed FiveM executable and the test server's loopback address.
+
+```powershell
+./tools/live_fivem_pair.ps1 -LaunchFiveM 'C:\Games\FiveM\FiveM.exe' -ServerAddress 127.0.0.1:30291 -ExpectedGameBuild 3889 -ExpectedSlotMode Big
+```
+
+The launcher waits for each client's INIT_CORE completion, starts the secondary instance with only `-cl2`, then connects over DevCon in spawn order. Omit `-LaunchFiveM` if both clients are already at the menu. Avoid starting another executable with `+connect` during shutdown. In the failed run the shell launch error preceded a cross-thread `msgIQuit` diagnostic (1378659793). The diagnostic alone does not establish a server fault.
+
+The glass stage turns both characters toward the pane and levels the gameplay cameras once. This keeps the third-person camera offsets and allows normal camera input. Avoid moving the cameras during the baseline. A steep overhead view can put opaque building geometry between the camera and the target. Check the logged `FOG|glass|camera` coordinates before interpreting a failed sample. The fixture restores the original position, heading and camera angles on completion or resource stop.
+
 Before the cache change, two FiveM Legacy 3889 clients passed all six stages in both directions in OneSync big mode and fixed-slot mode. Each client sampled the remote player ped and network object ten times per stage, starting 3.5 seconds after each move. The first fixed-slot connection timed out loading the spawn model. The fixed-slot run was repeated after reconnection with both spawns and mutual player observations confirmed. These are presence checks, independent of how the game renders the surface. The optimized build was tested from the command line with simulated peers.
 
 | Stage | Player positions | Ped and object present per client |
@@ -246,3 +256,5 @@ Before the cache change, two FiveM Legacy 3889 clients passed all six stages in 
 | Return | Original open positions | 10/10 |
 
 A separate intersection check on the exported geometry traced the first player's eye to the second player's torso at each pair of coordinates. It found two concrete triangles (material 1, flags 0), two glass triangles (material 113, flags 4) and no intersections at the open positions.
+
+The Beta 6 retest used two fresh FiveM Legacy 3889 pairs in big mode, one against the standalone Rust build and one against the packaged Windows executable. Both runs reached `FOG|done` with the counts above. The rendered gameplay cameras at the glass were approximately (305.60, −955.14, 37.41) and (306.40, −971.86, 37.41). Each client detected the other ped and network object in all ten samples per run. These results cover the measured sightlines. They do not establish visibility from arbitrary positions above the window.
