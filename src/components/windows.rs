@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     ffi::c_void,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -31,6 +31,7 @@ use windows_sys::{
 use super::{Component, plan};
 
 mod escrow;
+mod hashing;
 mod monitor;
 pub(crate) use escrow::worker;
 pub(crate) use monitor::monitor;
@@ -126,8 +127,20 @@ fn component_hashes_preserve_input_order_and_hold_read_locks() -> Result<()> {
         assert!(File::options().write(true).open(root.join(name)).is_err());
     }
     drop(locks);
-    fs::remove_file(root.join(names.last().unwrap()))?;
     let mut locks = Vec::new();
+    let changed = root.join(&names[2]);
+    fs::write(&changed, [9; 17])?;
+    assert_ne!(
+        Artifact::fingerprint(root, names.clone(), &mut locks)?,
+        actual
+    );
+    drop(locks);
+    let writer = File::options().write(true).open(&changed)?;
+    let mut locks = Vec::new();
+    assert!(Artifact::fingerprint(root, names.clone(), &mut locks).is_err());
+    assert!(locks.is_empty());
+    drop(writer);
+    fs::remove_file(root.join(names.last().unwrap()))?;
     assert!(Artifact::fingerprint(root, names, &mut locks).is_err());
     assert!(locks.is_empty());
     Ok(())
@@ -235,34 +248,7 @@ impl Artifact {
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .min(4);
-        let batch = locked.len().div_ceil(workers).max(1);
-        std::thread::scope(|scope| -> Result<()> {
-            let mut jobs = Vec::new();
-            for group in locked.chunks_mut(batch) {
-                jobs.push(scope.spawn(move || -> Result<()> {
-                    let mut buffer = [0; 65536];
-                    for (name, file, result) in group {
-                        let mut digest = Sha256::new();
-                        loop {
-                            let count = file
-                                .read(&mut buffer)
-                                .with_context(|| format!("cannot hash {name}"))?;
-                            if count == 0 {
-                                break;
-                            }
-                            digest.update(&buffer[..count]);
-                        }
-                        *result = digest.finalize().into();
-                    }
-                    Ok(())
-                }));
-            }
-            for job in jobs {
-                job.join()
-                    .map_err(|_| anyhow::anyhow!("component verification worker stopped"))??;
-            }
-            Ok(())
-        })?;
+        hashing::hash_files(&mut locked, workers)?;
         let mut hash = Sha256::new();
         for (name, file, digest) in locked {
             hash.update(name.as_bytes());
