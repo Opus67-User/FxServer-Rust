@@ -156,6 +156,178 @@ fn position(id: u16, sector: usize) -> ClientClone {
     }
 }
 
+fn camera_payload(vehicle: i32, [x, y, z]: [f32; 3]) -> Vec<u8> {
+    rmp_serde::to_vec(&(vehicle, x, y, z)).unwrap()
+}
+
+fn camera_pair(root: &tempfile::TempDir) -> OneSync {
+    let mut sync = wire_pair(None);
+    sync.enable_fog_for_test(root.path()).unwrap();
+    sync.route(1, &clone_wire(&[create(1), position(1, 513)]))
+        .unwrap();
+    sync.route(2, &clone_wire(&[create(65), position(65, 512)]))
+        .unwrap();
+    sync
+}
+
+fn sit(sync: &mut Replication, ped: u16, vehicle: usize, seat: usize) {
+    let mut data = BitOutput::default();
+    data.write(30, 1);
+    data.write(13, vehicle);
+    data.write(1, 1);
+    data.write(5, seat);
+    sync.entities.get_mut(&ped).unwrap().tree.nodes[4] = Some(NodeData {
+        bits: data.bytes,
+        len: data.offset,
+    });
+}
+
+#[test]
+fn rising_camera_sees_across_a_ledge_only_in_its_own_direction() {
+    for root in profiles(&wall(27., 95., 1, 0)) {
+        let mut sync = camera_pair(&root);
+        assert!(received(&mut sync, 1).is_empty());
+        sync.report_camera(2, &camera_payload(-1, [0., 0., 1.]));
+        assert!(received(&mut sync, 2).is_empty());
+        sync.report_camera(2, &camera_payload(-1, [0., 0., 2.]));
+        assert!(received(&mut sync, 3).contains(&WireRecord::Create(1, 14)));
+        acknowledge(&mut sync, 1);
+        assert!(sync.game_event_in_scope(1, 2));
+        let reverse: Vec<_> = sync
+            .frame(1, 200)
+            .unwrap()
+            .iter()
+            .flat_map(|p| outbound_records(p))
+            .collect();
+        assert!(!reverse.contains(&WireRecord::Create(65, 14)));
+        sync.report_camera(2, &camera_payload(-1, [0., 0., 0.4]));
+        assert_eq!(received(&mut sync, 4), [WireRecord::Cull(1, 14)]);
+        assert!(!sync.game_event_in_scope(1, 2));
+    }
+}
+
+#[test]
+fn invalid_or_occluded_camera_cannot_move_the_view_through_a_wall() {
+    let root = profile(&wall(2., 98., 1, 0));
+    let mut sync = camera_pair(&root);
+    for payload in [
+        vec![0; 41],
+        vec![0x94],
+        camera_payload(-1, [f32::NAN, 0., 2.]),
+        camera_payload(-1, [0., 0., 9.]),
+        camera_payload(-1, [4., 0., 0.]),
+        camera_payload(2, [0., 0., 5.]),
+    ] {
+        sync.report_camera(2, &payload);
+        assert_eq!(
+            sync.replication.recipient(2, 0).fog_origin,
+            Some([0., 0., 94.65])
+        );
+    }
+    let mut camera = BitOutput::default();
+    camera.write(3, 2);
+    camera.write(19, 0);
+    camera.write(19, 0);
+    camera.write(19, 32);
+    camera.write(20, 0);
+    sync.replication.entities.get_mut(&65).unwrap().tree.nodes[30] = Some(NodeData {
+        bits: camera.bytes,
+        len: camera.offset,
+    });
+    let fallback = sync.replication.recipient(2, 0).fog_origin.unwrap();
+    assert!((fallback[2] - 95.953).abs() < 0.002);
+    sync.report_camera(2, &camera_payload(-1, [0., 0., 1.]));
+    assert_eq!(
+        sync.replication.recipient(2, 0).fog_origin,
+        Some([0., 0., 95.])
+    );
+    StartupState::write(&sync.state).set_convar(b"sv_enableFogOfWar", b"false");
+    sync.refresh_settings();
+    assert!(sync.replication.players[&2].fog_camera.is_none());
+}
+
+#[test]
+fn car_and_occupants_follow_the_vehicle_across_cover_and_use_its_camera() {
+    for root in profiles(&wall(27., 95., 1, 0)) {
+        let mut sync = camera_pair(&root);
+        sync.route(
+            1,
+            &clone_wire(&[
+                land_entity(2, 0, 2),
+                vehicle_position_update(Some(513)),
+                position(1, 512),
+            ]),
+        )
+        .unwrap();
+        sit(&mut sync.replication, 1, 2, 0);
+        assert_eq!(sync.replication.player_vehicle(1), Some(2));
+        assert!(received(&mut sync, 1).is_empty());
+        sync.report_camera(1, &camera_payload(-1, [0., 0., 3.]));
+        assert_eq!(
+            sync.replication.recipient(1, 0).fog_origin,
+            Some([54., 0., 94.65])
+        );
+        sync.report_camera(1, &camera_payload(2, [0., 0., 3.]));
+        let records: Vec<_> = sync
+            .frame(1, 120)
+            .unwrap()
+            .iter()
+            .flat_map(|p| outbound_records(p))
+            .collect();
+        assert!(records.contains(&WireRecord::Create(65, 14)));
+        sync.route(1, &clone_wire(&[vehicle_position_update(Some(512))]))
+            .unwrap();
+        let visible = received(&mut sync, 2);
+        for id in [1, 2] {
+            assert!(visible.contains(&WireRecord::Create(id, 14)));
+        }
+        sync.route(1, &clone_wire(&[vehicle_position_update(Some(513))]))
+            .unwrap();
+        let hidden = received(&mut sync, 3);
+        for id in [1, 2] {
+            assert!(hidden.contains(&WireRecord::Cull(id, 14)), "{hidden:?}");
+        }
+    }
+}
+
+#[test]
+fn indexed_seats_use_live_vehicle_coordinates_for_driver_and_passenger() {
+    let root = profile(&wall(27., 98., 1, 0));
+    let (mut sync, world) = big_world(128);
+    sync.settings.fog_of_war = true;
+    sync.collision = Some(collision::CollisionMap::load(root.path()).unwrap());
+    sync.handle(
+        1,
+        ClientPacket::Clones(vec![automobile(130, 0x1234, 5, 0)]),
+        |_| true,
+    )
+    .unwrap();
+    assert!(world.resolve_creation(world.entity_for_object(130).unwrap().handle, true));
+    set_position(
+        &mut sync.entities.get_mut(&130).unwrap().tree,
+        16,
+        17,
+        513,
+        false,
+    );
+    sit(&mut sync, 1, 130, 0);
+    sit(&mut sync, 2, 130, 1);
+    let index = sync.spatial_index().unwrap();
+    for id in [1, 2, 130] {
+        assert_eq!(index.position(id), Some([54., 0., 94.]));
+    }
+    let occupied = sync.occupied_vehicles();
+    for id in [2, 3] {
+        sync.frame_for_tick(id, 60, None, &occupied, Some(&index))
+            .unwrap();
+    }
+    assert!(sync.player_relevant_to(1, 2));
+    assert!(!sync.player_relevant_to(1, 3));
+    assert!(!sync.player_relevant_to(2, 3));
+    assert!(!sync.players[&3].visible.contains_key(&130));
+    assert!(sync.players[&2].visible.contains_key(&130));
+}
+
 fn acknowledge(sync: &mut OneSync, kind: usize) {
     let mut bits = BitOutput::default();
     bits.write(3, kind);

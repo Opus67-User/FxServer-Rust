@@ -80,7 +80,7 @@ pub(super) struct ReplicationSettings {
     pub(super) arq: bool,
     distance_culling: bool,
     vehicle_culling: bool,
-    fog_of_war: bool,
+    pub(super) fog_of_war: bool,
     radius_frequency: bool,
     force_migration: bool,
     protect_server_entities: bool,
@@ -138,6 +138,7 @@ pub(in crate::server) struct SlotEvent {
 
 #[derive(Default)]
 struct Player {
+    fog_camera: Option<scope::FogCamera>,
     arq_frames: Option<BTreeMap<u64, Vec<SentEntity>>>,
     slot: u16,
     assigned_slots: u128,
@@ -190,6 +191,8 @@ struct Recipient {
     focus: Option<[f32; 3]>,
     camera_position: Option<[f32; 3]>,
     camera_rotation: Option<[f32; 3]>,
+    fog_origin: Option<[f32; 3]>,
+    vehicle: Option<u16>,
 }
 
 struct StreamScope<'a> {
@@ -595,6 +598,9 @@ impl Replication {
             && let Some(map) = self.collision.as_mut()
         {
             map.clear_cache();
+            for player in self.players.values_mut() {
+                player.fog_camera = None;
+            }
         }
         if self.settings.arq != settings.arq {
             for player in self.players.values_mut() {
@@ -639,8 +645,7 @@ impl Replication {
 
     fn player_vehicle(&self, player: u16) -> Option<u16> {
         let id = self.players.get(&player)?.entity_id?;
-        let vehicle = self.entities.get(&id)?.tree.player_vehicle()?;
-        is_vehicle(self.entities.get(&vehicle)?.entity_type).then_some(vehicle)
+        self.entities.get(&id)?.seated_in(&self.entities)
     }
 
     pub(in crate::server::onesync) fn id_is_pending(&self, id: u16) -> bool {

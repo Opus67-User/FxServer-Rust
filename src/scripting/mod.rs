@@ -313,6 +313,9 @@ impl ScriptResources {
             Rc::clone(&references),
         ));
         let primary_port = crate::config::StartupState::read(&state).primary_tcp_port;
+        let mut packages = CustomResources::new(&config.server_root, config.builtin_resources());
+        packages.fog_camera =
+            crate::config::StartupState::read(&state).convar(b"sv_enablefogofwar") == Some(b"true");
         let admin = Rc::new(administration::Administration::new(
             state,
             sessions.clone(),
@@ -326,10 +329,7 @@ impl ScriptResources {
             json_decode_bytes: config.json_decode_bytes.clone(),
             lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
-            client_packages: RefCell::new(CustomResources::new(
-                &config.server_root,
-                config.builtin_resources(),
-            )),
+            client_packages: RefCell::new(packages),
             snapshot: RefCell::default(),
             snapshot_current: Cell::new(false),
             shapes: Rc::default(),

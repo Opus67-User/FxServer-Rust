@@ -83,6 +83,129 @@ async fn routes_onesync_arrays_to_late_peers_in_their_bucket() {
 }
 
 #[tokio::test]
+async fn fog_camera_events_change_only_the_senders_view_over_enet() -> Result<()> {
+    fn send(client: &mut Host<StdUdpSocket>, peer: PeerID, name: &[u8], args: &[u8]) -> Result<()> {
+        let packet = message(
+            pistol::SERVER_EVENT,
+            &[&(name.len() as u16).to_le_bytes(), name, args],
+        );
+        client.peer_mut(peer).send(GAME_CHANNEL, &packet)?;
+        client.flush();
+        Ok(())
+    }
+
+    async fn status(client: &mut Host<StdUdpSocket>, enabled: bool) {
+        loop {
+            let (_, event) = next_kind(client, packet_type("msgNetEvent")).await;
+            let (name, args) = split_client_event(&event.data()[6..]).unwrap();
+            if name == b"rust_fog:enabled" {
+                assert_eq!(rmp_serde::from_slice::<[bool; 1]>(args).unwrap(), [enabled]);
+                return;
+            }
+        }
+    }
+
+    async fn create(client: &mut Host<StdUdpSocket>) -> u64 {
+        loop {
+            let (_, frame) = next_kind(client, packet_type("msgPackedClones")).await;
+            let bits = lz4_flex::block::decompress(&frame.data()[12..], 16_384).unwrap();
+            if read_bits(&bits, 67, 3) == 1 {
+                return read_bits(&bits, 70, 13);
+            }
+        }
+    }
+
+    let root = tempfile::tempdir()?;
+    let mut file = b"FXLOS001".to_vec();
+    file.extend(1u32.to_le_bytes());
+    file.extend([1, 0, 0, 0]);
+    for value in [27f32, -10., -43., 27., 10., -43., 27., 0., -60.] {
+        file.extend(value.to_le_bytes());
+    }
+    std::fs::write(root.path().join("fog-of-war.bin"), file)?;
+    let mut sync = OneSync::for_test(2);
+    sync.enable_fog_for_test(root.path())?;
+    let state = sync.test_state();
+    let local = Ipv4Addr::LOCALHOST;
+    let server = UdpSocket::bind((local, 0)).await?;
+    let address = server.local_addr()?;
+    let sessions = Sessions::new(2);
+    let first = sessions.admit(local.into(), 42, "First".into()).unwrap();
+    let second = sessions.admit(local.into(), 43, "Second".into()).unwrap();
+    let task = tokio::spawn(
+        Transport::new(sessions)
+            .with_onesync(Some(sync))
+            .run(server, Discovery::new("OneSync", "", "", "2".into(), 0)),
+    );
+    let (mut a, pa) = connect_client(address, &first, 42).await;
+    next_kind(&mut a, HANDSHAKE).await;
+    let (mut b, pb) = connect_client(address, &second, 43).await;
+    next_kind(&mut b, HANDSHAKE).await;
+    for (client, peer, object, x) in [(&mut a, pa, 1, 512), (&mut b, pb, 65, 513)] {
+        next_kind(client, packet_type("msgObjectIds")).await;
+        send_transform_test_clones(
+            client,
+            peer,
+            &[
+                (3, 1),
+                (16, 14),
+                (13, object),
+                (32, 7),
+                (4, 11),
+                (12, 15),
+                (13, 5),
+                (5, 25),
+                (7, 0),
+                (1, 1),
+                (13, 26),
+                (10, x),
+                (10, 512),
+                (6, 24),
+                (1, 1),
+                (13, 37),
+                (37, 0),
+                (4, 0),
+            ],
+        );
+        next_kind(client, packet_type("msgPackedAcks")).await;
+        send(client, peer, b"rust_fog:ready\0", &[0x90])?;
+        status(client, true).await;
+    }
+    let short = Duration::from_millis(120);
+    assert!(tokio::time::timeout(short, create(&mut a)).await.is_err());
+    send(
+        &mut a,
+        pa,
+        b"rust_fog:camera\0",
+        &rmp_serde::to_vec(&(-1, 0., 0., 3.))?,
+    )?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), create(&mut a)).await?,
+        65
+    );
+    assert!(tokio::time::timeout(short, create(&mut b)).await.is_err());
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (_, frame) = next_kind(&mut a, packet_type("msgPackedClones")).await;
+            let bits = lz4_flex::block::decompress(&frame.data()[12..], 16_384).unwrap();
+            if read_bits(&bits, 67, 3) == 3 {
+                assert_eq!(read_bits(&bits, 70, 1), 1);
+                assert_eq!(read_bits(&bits, 71, 13), 65);
+                break;
+            }
+        }
+    })
+    .await?;
+    StartupState::write(&state).set_convar(b"sv_enableFogOfWar", b"false");
+    status(&mut a, false).await;
+    status(&mut b, false).await;
+    StartupState::write(&state).set_convar(b"sv_enableFogOfWar", b"true");
+    status(&mut a, true).await;
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn arq_style_changes_reach_an_admitted_peer() -> Result<()> {
     let local = Ipv4Addr::LOCALHOST;
     let server = UdpSocket::bind((local, 0)).await?;

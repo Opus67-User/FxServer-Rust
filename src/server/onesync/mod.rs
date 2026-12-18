@@ -87,6 +87,14 @@ impl OneSync {
     }
 
     #[cfg(test)]
+    pub(super) fn enable_fog_for_test(&mut self, root: &Path) -> Result<()> {
+        let mut state = StartupState::write(&self.state);
+        state.server_root = root.to_owned();
+        state.set_convar(b"sv_enableFogOfWar", b"true");
+        self.replication.initialize_settings(&state)
+    }
+
+    #[cfg(test)]
     pub(super) fn enable_big_for_test(&mut self) {
         self.replication.big = true;
     }
@@ -144,6 +152,14 @@ impl OneSync {
     pub(super) fn set_script_world(&mut self, world: ScriptWorld) {
         self.objects = world.object_ids();
         self.replication.set_script_world(world);
+    }
+
+    pub(super) fn fog_enabled(&self) -> bool {
+        self.replication.settings.fog_of_war
+    }
+
+    pub(super) fn report_camera(&mut self, id: u16, payload: &[u8]) {
+        self.replication.report_camera(id, payload);
     }
 
     pub(super) fn refresh_settings(&mut self) -> bool {

@@ -150,6 +150,19 @@ impl GameHost {
                 return;
             }
         }
+        if name == b"rust_fog:camera" {
+            if let Some(sync) = self.onesync.as_mut() {
+                sync.report_camera(source, payload);
+            }
+            return;
+        }
+        if name == b"rust_fog:ready" {
+            if let Some(sync) = &self.onesync {
+                let packet = super::replication::fog_status(sync.fog_enabled());
+                let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
+            }
+            return;
+        }
         if name == b"rust_blips:ready" {
             if !state.managed_blips && self.onesync.is_some() {
                 state.managed_blips = true;

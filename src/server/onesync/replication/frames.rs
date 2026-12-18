@@ -108,7 +108,10 @@ impl Replication {
                 continue;
             }
             let position = if in_bucket {
-                index.map_or_else(|| entity.position_3d(), |index| index.position(object_id))
+                index.map_or_else(
+                    || entity.stream_position(&self.entities, self.settings.fog_of_war),
+                    |index| index.position(object_id),
+                )
             } else {
                 None
             };

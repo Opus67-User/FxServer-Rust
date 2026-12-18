@@ -233,6 +233,8 @@ fn ranks_at_most_five_relevant_slots_using_the_first_three_dimensional_focus() {
             focus: Some([x, 0.0, z]),
             camera_position: Some([7.0, 0.0, 0.0]),
             camera_rotation: None,
+            fog_origin: None,
+            vehicle: None,
         })
     };
     assert_eq!(
