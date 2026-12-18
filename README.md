@@ -36,13 +36,28 @@ In the [Windows repeat with shared CPUs](docs/benchmarks.md#windows-repeat-with-
 
 To repeat the 30-second burst, use the command above with `active_onesync_streaming` as the filter and set `LOAD_BURST=1 LOAD_WORKERS=32 LOAD_SECONDS=30`. For [simulated player links](docs/benchmarks.md#simulated-network-conditions) with jitter, packet loss and download limits, add `LOAD_WAN=1` and use `LOAD_SECONDS=60`. The updated run with separate CPU budgets recorded 99.90% movement ACKs and zero server socket drops.
 
-## Lua resource memory
+## Windows TCP and Lua resource memory
 
-With 128 Lua resources on Windows, the game server's **unique resident memory fell 7.2%**, from 66.81 to 62.00 MiB. All 24 startup pairs used less RAM. Peak working set fell from 78.10 to 73.37 MiB. Median readiness went from 693 to 669 ms. With 80 Lua resources and five Node workers, combined unique memory fell from 125.46 to 122.19 MiB.
+With 128 Lua resources, the server's unique resident memory fell from **61.92 to 60.48 MiB** in 24 paired starts. Every pair used less memory. Median readiness took 497 → 506 ms. With 80 Lua resources and five Node workers, combined unique memory fell from 122.27 to 121.22 MiB. A separate 64-connection test used 7.68 → 5.21 MiB after reusing sockets that had received 60,000-byte header values. Small headers used 2.82 → 2.81 MiB.
 
-In 5,000-iteration batches, entity queries with a missing handle fell from 5.365 to 1.538 ms. Standard named calls took 9.401 → 9.443 ms and hash calls 11.010 → 10.827 ms. All 13 standard Lua checksums matched. Eight-worker HTTP keep-alive measured 6,103 → 6,189 requests/s with p95 latency of 2.446 → 2.396 ms. Fresh TCP with one worker dropped from 243 to 223 requests/s. A separate four-process control did not reproduce that drop. These are local release tests without connected players or txAdmin.
+| Fresh TCP workers, Rust driver | Requests/s | Total p95 |
+| ---: | ---: | ---: |
+| 1 | 3,250 → 3,295 | 303 → 298 µs |
+| 8 | 15,028 → 15,009 | 659 → 656 µs |
+| 32 | 14,290 → 14,469 | 3.279 → 3.329 ms |
 
-Build `18659eda` and `c67ef736` with `cargo build --release --locked --bin fxserver-rust`. Save them as `before.exe` and `update.exe`, then run `python -B tools/benchmarks/resource_startup.py memory.json before.exe update.exe --cases lua128 --rounds 12 --process-memory` with psutil installed. Repeat with the binaries reversed and a separate output file. [Full results, controls and commands](docs/benchmarks.md#lua-resource-memory-on-windows)
+The [earlier single-worker drop](docs/benchmarks.md#loopback-http-controls) varied even between identical executables. The timed Windows Python client sometimes spent 15 ms connecting before sending HTTP. With the new bounded connect, connect p95 against the same updated executable fell from 14.94 to 0.22 ms. The Python pair suite still measured 4.6% lower throughput on fresh single-worker connections. Established eight-worker HTTP measured 6,510 → 6,520 requests/s with p95 of 2.380 → 2.363 ms.
+
+In 5,000-iteration Lua batches, general hash dispatch took 16.382 → 14.279 ms. Named and specialized hash calls took 7.502 → 7.522 and 8.870 → 8.875 ms. All 13 standard and six extended checksums matched. These are local release tests without connected players or txAdmin.
+
+Build `10dbe421` and `a7167147` with `cargo build --release --locked --bin fxserver-rust`. Save them as `before.exe` and `update.exe`. Run the following with psutil installed, then reverse the executables and use new output names. [All trials, controls and commands](docs/windows-tcp-memory.md) · [Earlier Lua memory results](docs/benchmarks.md#lua-resource-memory-on-windows)
+
+```powershell
+python -B tools/benchmarks/resource_startup.py memory.json before.exe update.exe --cases lua128 --rounds 12 --process-memory
+python -B tools/benchmarks/http_stability.py connection.json before.exe update.exe --connection-memory
+python -B tools/benchmarks/tcp_phases.py tcp.json before.exe update.exe --workers 1 --rounds 16 --count 192
+python -B tools/benchmarks/rust_pair_benchmark.py pair.json before.exe update.exe
+```
 
 ## Large streaming resources
 
