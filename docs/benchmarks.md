@@ -4,7 +4,7 @@ See [resource startup and runtime paths](runtime-paths.md) for the December 15 r
 
 ## December 18 performance review
 
-The [release comparison](performance-update.md) covers simple manifest lists, KVP journal overwrites and large package filters. It includes [request and startup samples](observations/2026-12-18/release-catalog.json), [Lua and HTTP controls](observations/2026-12-18/release-controls.json) and [reproduction commands](performance-update.md#reproduction).
+The [release comparison](performance-update.md#final-release-comparison) covers simple manifest lists, KVP searches across checkpoints and large package filters. See the [final samples](observations/2026-12-18/final-controls.json) and [reproduction commands](performance-update.md#reproduction). The initial comparison includes [txAdmin launches and filtered requests](observations/2026-12-18/release-catalog.json) and [Lua and HTTP controls](observations/2026-12-18/release-controls.json).
 
 The [five original investigations](performance-review.md) also cover event dispatch, OneSync and Windows installation. Apply the [experimental patch](observations/2026-12-18/candidates.patch) only to the [pinned review tree](performance-review.md#reproduction). The [roadmap](../TODO.md#windows-startup-and-performance) lists remaining regressions and Windows checks.
 
