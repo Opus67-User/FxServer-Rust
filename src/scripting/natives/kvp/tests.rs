@@ -263,6 +263,63 @@ fn checkpoints_bounded_batches_and_retries_a_failed_transaction() -> Result<()> 
 }
 
 #[test]
+fn repeated_journal_writes_reuse_keys_and_refresh_values() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = test_store(root.path());
+    let lua = Lua::new();
+    register(&lua, &lua.globals(), "probe", Rc::clone(&store))?;
+    lua.load(
+        r#"
+SetResourceKvpIntNoSync('p_b', 1)
+SetResourceKvpIntNoSync('p_a', 2)
+DeleteResourceKvpNoSync('p_missing')
+old = StartFindKvp('p_')
+assert(GetResourceKvpInt('p_b') == 1 and GetResourceKvpInt('p_a') == 2)
+"#,
+    )
+    .exec()?;
+    let original = store.find_snapshot.borrow().as_ref().unwrap().keys.clone();
+    store.put_int("other", b"p_c", 99, false)?;
+    lua.load(
+        r#"
+SetResourceKvpIntNoSync('p_b\0ignored', 3)
+SetResourceKvpIntNoSync('p_a', 4)
+DeleteResourceKvpNoSync('p_missing')
+assert(GetResourceKvpInt('p_b') == 3 and GetResourceKvpInt('p_a') == 4)
+local same = StartFindKvp('p_')
+assert(FindKvp(same) == 'p_a' and FindKvp(same) == 'p_b' and FindKvp(same) == nil)
+EndFindKvp(same)
+"#,
+    )
+    .exec()?;
+    assert!(Rc::ptr_eq(
+        &original,
+        &store.find_snapshot.borrow().as_ref().unwrap().keys
+    ));
+    lua.load(
+        r#"
+SetResourceKvpIntNoSync('p_missing', 5)
+local added = StartFindKvp('p_')
+DeleteResourceKvpNoSync('p_b')
+local fewer = StartFindKvp('p_')
+SetResourceKvpInt('other', 6)
+DeleteResourceKvpNoSync('p_a')
+local current = StartFindKvp('p_')
+assert(FindKvp(old) == 'p_a' and FindKvp(old) == 'p_b' and FindKvp(old) == nil)
+assert(FindKvp(added) == 'p_a' and FindKvp(added) == 'p_b' and FindKvp(added) == 'p_missing')
+assert(FindKvp(fewer) == 'p_a' and FindKvp(fewer) == 'p_missing' and FindKvp(fewer) == nil)
+assert(FindKvp(current) == 'p_missing' and FindKvp(current) == nil)
+EndFindKvp(old)
+EndFindKvp(added)
+EndFindKvp(fewer)
+EndFindKvp(current)
+"#,
+    )
+    .exec()?;
+    Ok(())
+}
+
+#[test]
 fn prefix_snapshots_refresh_after_mutation_without_moving_open_handles() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store = test_store(root.path());
