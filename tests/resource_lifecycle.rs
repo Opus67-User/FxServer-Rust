@@ -89,6 +89,7 @@ fn launch_with_env(
             .args(args)
             .envs(vars.iter().copied())
             .env_remove("NO_COLOR")
+            .env("COLUMNS", "80")
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(log.try_clone()?)
@@ -452,7 +453,7 @@ fn txadmin_and_framework_must_both_allow_a_signed_join() -> Result<()> {
             ],
         )?;
         wait_for_log(&mut server, &root.join("server.log"), |log| {
-            log.contains("READY TO JOIN")
+            log.contains("Fog of War  ")
         })?;
         let form = form_urlencoded::Serializer::new(format!(
             "method=initConnect&protocol=12&name={name}&guid=42&identifiers=steam%3Aforged&playerHwids=forged&tokens=forged"
@@ -565,20 +566,20 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     )?;
     let log_file = root.join("server.log");
     let log = wait_for_log(&mut server, &log_file, |log| {
-        log.contains("PANEL|buffer|raw") && log.contains("READY TO JOIN")
+        log.contains("PANEL|buffer|raw") && log.contains("Fog of War  ")
     })?;
     assert!(log.contains("[        script:probe] \x1b[0mPANEL|probe"));
-    assert!(log.contains("\x1b[32mREADY TO JOIN"));
+    assert!(!log.contains("READY TO JOIN") && !log.contains("F I V E M"));
     assert!(log.contains("2\x1b[0m resources started"));
-    assert!(log.contains("1\x1b[0m slot    /    Fog of War"));
+    assert!(log.contains("1\x1b[0m slot\n"));
     assert!(!log.contains("HTTP status listening") && !log.contains("UDP discovery listening"));
     assert!(log.contains("[           resources] \x1b[0mStarted resource probe"));
     assert!(log.contains("\x1b[32mPANEL|color\tacross arguments\x1b[0m\n"));
     assert!(!log.contains("On this PC") && !log.contains("connect 127.0.0.1:"));
-    assert!(log.contains("█████"));
+    assert!(log.contains("\x1b[36m   _____  \x1b[94m __   __"));
     assert!(
         !log.lines()
-            .any(|line| line.contains("[       fxserver-rust] ") && line.contains("READY TO JOIN"))
+            .any(|line| line.contains("[       fxserver-rust] ") && line.contains("Fog of War  "))
     );
     intercom_request(
         &http,

@@ -98,23 +98,18 @@ fn join_banner(started: usize, slots: u16, fog: bool, width: usize) -> String {
     };
     let capacity = if slots == 1 { "slot" } else { "slots" };
     let status = if fog { "^2ON" } else { "^7OFF" };
-    if width < 78 {
+    if width < 64 {
         return format!(
-            "\n  ^0FxServer-Rust^7  /  ^2READY TO JOIN^7\n  ^0{started}^7 {resources}  /  ^0{slots}^7 {capacity}\n  Fog of War  {status}^7\n\n"
+            "\n  ^5F^4X^7  /  ^0FxServer-Rust^7\n  ^0{started}^7 {resources}  /  ^0{slots}^7 {capacity}\n  Fog of War  {status}^7\n\n"
         );
     }
     format!(
         r#"
-  ^0F I V E M^7   ─────   G A M E   S E R V E R                    ^2READY TO JOIN^7
-
-  ^0█████       ▄████▄                                 █████▄              ▄^7
-  ^0██    ▄▄ ▄▄ ██  ▀▀  ▄▄▄  ▄▄ ▄ ▄▄ ▄▄  ▄▄▄  ▄▄ ▄     ██  ██ ▄▄ ▄▄  ▄▄▄▄ ██▄▄^7
-  ^0████  ▀█▄█▀  ▀██▄  ██ ██ ███▀ ██ ██ ██ ██ ███▀ ▄▄▄ █████▀ ██ ██ ██▄   ██▀▀^7
-  ^0██     ███  ▄▄  ██ ██▀▀▀ ██   ██ ██ ██▀▀▀ ██   ▀▀▀ ██▀█▄  ██ ██  ▀██▄ ██^7
-  ^0██    ██ ██ ▀████▀ ▀███▀ ██    ▀█▀  ▀███▀ ██       ██  ██ ▀█▄██ ▄▄▄█▀ ▀███^7
-
-  ──────────────────────────────────────────────────────────────────────────
-  ^0{started}^7 {resources} started    /    ^0{slots}^7 {capacity}    /    Fog of War  {status}^7
+^5   _____  ^4 __   __^7
+^5  |  ___| ^4 \ \ / /    ^0FxServer-Rust^7
+^5  | |_    ^4  \ V /     ^0{started}^7 {resources} started  ^5|  ^0{slots}^7 {capacity}
+^5  |  _|   ^4  /   \     ^7Fog of War  {status}^7
+^5  |_|     ^4 /_/ \_\^7
 
 "#
     )
@@ -260,16 +255,19 @@ mod tests {
     fn ready_banner_keeps_logo_and_status_inside_a_standard_terminal() {
         let banner = join_banner(78, 48, true, 80);
         let plain = String::from_utf8(terminal_text(banner.as_bytes(), false)).unwrap();
-        assert!(plain.lines().all(|line| line.chars().count() < 78));
-        assert!(plain.contains("█████"));
-        assert!(plain.contains("READY TO JOIN"));
-        assert!(plain.contains("78 resources started    /    48 slots    /    Fog of War  ON"));
+        assert_eq!(plain.trim().lines().count(), 5);
+        assert!(plain.lines().all(|line| line.chars().count() < 64));
+        assert!(plain.contains(r"|  ___|  \ \ / /"));
+        assert!(plain.contains("FxServer-Rust") && plain.contains("Fog of War  ON"));
+        assert!(plain.contains("78 resources started  |  48 slots"));
+        assert!(!plain.contains("READY TO JOIN") && !plain.contains("F I V E M"));
         assert!(!plain.contains("F8") && !plain.contains("connect "));
         assert!(!plain.contains(['^', '\x1b']));
         let small = join_banner(1, 1, false, 40);
         let small = String::from_utf8(terminal_text(small.as_bytes(), false)).unwrap();
         assert!(small.lines().all(|line| line.chars().count() < 40));
-        assert!(small.contains("FxServer-Rust") && small.contains("Fog of War  OFF"));
+        assert!(small.contains("FX  /  FxServer-Rust") && small.contains("Fog of War  OFF"));
+        assert!(!small.contains("READY TO JOIN"));
         assert!(small.contains("1 resource  /  1 slot"));
     }
 
