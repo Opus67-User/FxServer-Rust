@@ -1,3 +1,4 @@
 tests/fixtures/native_parity/probe-data.txt -text
 tests/fixtures/json_layout_probe/*.records text eol=lf
 tools/qbx-core-mysql8.patch text eol=lf
+docs/observations/2026-12-18/*.patch text eol=lf

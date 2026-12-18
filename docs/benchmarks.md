@@ -2,6 +2,10 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## December 18 performance review
+
+The [five investigations](performance-review.md) cover manifest evaluation, KVP and event dispatch, HTTP filters, OneSync and Windows installation. They include [release and control measurements](observations/2026-12-18/controls.json), a [standalone experiment patch](observations/2026-12-18/candidates.patch) and [reproduction commands](performance-review.md#reproduction). The server retains its existing runtime behavior. The [roadmap](../TODO.md#windows-startup-and-performance) lists unresolved regressions and Windows checks.
+
 ## Lua resource memory on Windows
 
 The [measurements](observations/2026-12-17/windows-lua-memory.json) compare `18659eda` and `c67ef736` on Windows 11 Pro 10.0.26300, Ryzen 5 5500, Rust 1.100.1, Python 3.12.14, psutil 7.2.2 and Node 26.15.0. Both are release builds of the game server. The tests use temporary local fixtures without txAdmin, connected players or a production database.

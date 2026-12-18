@@ -68,6 +68,20 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 ## Resource startup and runtime performance
 
+### December 18 performance experiments
+
+In [Linux release tests](docs/performance-review.md) against `d1eaf6c`, an experimental build reached `/info.json` in **84.2 → 33.0 ms** with 512 simple list manifests and one started resource. A batch of 1,000 KVP overwrites, reads and reopened prefix searches took **17.51 → 2.39 ms**. Without reopening, it slowed from 1.40 to 1.49 ms. Selecting 128 names from 512 packages took 403 → 156 µs. A temporary verified gzip file reduced median game readiness through txAdmin 8.1.3 from 1,033.5 to 852 ms on a prepared runtime. The experiments leave the default server unchanged.
+
+All 13 Lua checksums matched. In repeated 5,000-iteration controls, named and hashed Lua batches took 6.143 → 5.953 ms and 7.038 → 7.084 ms. Eight established HTTP connections delivered 6,796 → 6,432 requests/s with p95 latency of 2.870 → 3.071 ms. See [measurements and reproduction steps](docs/performance-review.md#reproduction) for the temporary build, OneSync tests, Windows prerequisites and remaining checks. With both release executables prepared, run the focused comparisons with distinct filenames.
+
+```sh
+python3 -B tools/benchmarks/resource_catalog.py catalog.json "$before" "$after" --rounds 12
+python3 -B tools/benchmarks/http_stability.py kvp.json "$before" "$after" --lua-control --lua-cases rescan writes
+python3 -B tools/benchmarks/rust_pair_benchmark.py controls.json "$before" "$after"
+```
+
+### Earlier Linux experiments
+
 The [Linux release experiments](docs/benchmarks.md#linux-release-experiments) include reproduction commands for 256-peer vehicle replay, admission and HTTP throttling. The queue index reduced median enqueue time for 1,024 requests from 6.34 to 1.12 ms. In six pairs after compilation, median time for the full 1,000-peer test was 882 ms with the scan and 905 ms with the index. Ordered HTTP eviction sped up saturated inserts and slowed ordinary updates. Both production paths retain the scan.
 
 ### Packaged Windows startup
