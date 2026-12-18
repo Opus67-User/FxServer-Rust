@@ -751,13 +751,15 @@ fn dispatch_tables(
 ) -> mlua::Result<(Table, Table, Table)> {
     let layout = &*LAYOUT;
     let count = layout.natives.len();
-    let natives = lua.create_table_with_capacity(0, count)?;
+    let slots = lua.create_table_with_capacity(0, count)?;
+    let entries = lua.create_table_with_capacity(count + 2 * layout.signatures.len(), 0)?;
     let fast = lua.create_table_with_capacity(0, layout.fast_capacity)?;
-    let signature_tables = layout
-        .signatures
-        .iter()
-        .map(|&(args, result)| lua.create_sequence_from([args, result]))
-        .collect::<mlua::Result<Vec<_>>>()?;
+    let signature_slot = |index: usize| (count + 2 * index + 1) as i64;
+    for (index, &(args, result)) in layout.signatures.iter().enumerate() {
+        let slot = signature_slot(index);
+        entries.raw_set(slot, args)?;
+        entries.raw_set(slot + 1, result)?;
+    }
     let raw = layout.handlers(raw_bindings);
     let direct = layout.handlers(direct_bindings);
     for (index, native) in layout.natives.iter().enumerate() {
@@ -782,15 +784,14 @@ fn dispatch_tables(
                 fast.raw_set(slot.key + 24, handler)?;
             }
         }
-        natives.raw_set(native.hash, binding)?;
+        let handler_slot = (index + 1) as i64;
+        entries.raw_set(handler_slot, binding)?;
+        slots.raw_set(
+            native.hash,
+            (signature_slot(native.signature) << 32) | handler_slot,
+        )?;
     }
-    let signatures = lua.create_table_from(
-        layout
-            .natives
-            .iter()
-            .map(|native| (native.hash, &signature_tables[native.signature])),
-    )?;
-    Ok((natives, signatures, fast))
+    Ok((slots, entries, fast))
 }
 
 pub(super) fn register(
@@ -800,7 +801,7 @@ pub(super) fn register(
     float_word: FloatWordBindings,
     raw_bindings: &[(i64, Function)],
 ) -> mlua::Result<()> {
-    let (natives, signatures, fast) =
+    let (slots, entries, fast) =
         dispatch_tables(lua, globals, direct_bindings, float_word, raw_bindings)?;
     let markers = lua.create_sequence_from(
         (0..7)
@@ -819,14 +820,14 @@ pub(super) fn register(
             .collect())
     })?;
     let citizen: Table = builtin::INVOKER.load(lua)?.call((
-        natives,
+        slots,
         markers,
         data_metafield(lua)?,
         make_dispatch,
         fast,
         make_pointer,
         vector_components,
-        signatures,
+        entries,
     ))?;
     globals.raw_set("Citizen", citizen)
 }
@@ -864,26 +865,29 @@ mod tests {
             wrapped: function(-5)?,
             direct: function(-6)?,
         };
-        let (natives, signatures, fast) =
-            dispatch_tables(&lua, &globals, &direct, float_word, &raw)?;
+        let (slots, entries, fast) = dispatch_tables(&lua, &globals, &direct, float_word, &raw)?;
         let call = |table: &Table, key: i64| table.raw_get::<Function>(key)?.call::<i64>(());
         let mut layouts = std::collections::HashMap::new();
         for (hash, name, args, result) in bindings() {
-            let signature = signatures.raw_get::<Table>(hash)?;
-            assert_eq!(signature.raw_get::<String>(1)?, args, "{name}");
-            assert_eq!(signature.raw_get::<String>(2)?, result, "{name}");
-            let pointer = signature.to_pointer();
-            assert_eq!(*layouts.entry((args, result)).or_insert(pointer), pointer);
+            let slot = slots.raw_get::<i64>(hash)?;
+            let signature = slot >> 32;
+            assert_eq!(entries.raw_get::<String>(signature)?, args, "{name}");
+            assert_eq!(entries.raw_get::<String>(signature + 1)?, result, "{name}");
+            assert_eq!(
+                *layouts.entry((args, result)).or_insert(signature),
+                signature
+            );
             let expected = match name {
                 "GetHashKey" => -1,
                 "GetGameBuildNumber" => -2,
                 "GetConvarFloat" => -5,
                 _ => hash,
             };
-            assert_eq!(call(&natives, hash)?, expected, "{name}");
+            assert_eq!(call(&entries, slot & 0xffff_ffff)?, expected, "{name}");
         }
         assert_eq!(bindings().count(), 385);
         assert_eq!(layouts.len(), super::LAYOUT.signatures.len());
+        assert_eq!(entries.raw_len(), bindings().count() + 2 * layouts.len());
         let hash_key = server_hash!(GetHashKey) * 32 + 1;
         assert_eq!(call(&fast, hash_key)?, -3);
         assert_eq!(call(&fast, hash_key + 24)?, -3);
@@ -930,6 +934,13 @@ mod tests {
         lua.load(
             r#"
 local invoke = Citizen.InvokeNative
+for _, unknown in ipairs({1, 385, 386, 0x100000001, -1}) do
+    assert(invoke(unknown) == false)
+    assert(invoke(unknown, Citizen.ResultAsInteger()) == 0)
+end
+assert(invoke(1, table.unpack({}, 1, 32)) == false)
+local ok, failure = pcall(invoke, 1, table.unpack({}, 1, 33))
+assert(not ok and failure == "native 0000000000000001: too many arguments")
 local first = Citizen.PointerValueIntInitialized(-7)
 local second = Citizen.PointerValueFloatInitialized(1.25)
 local values = table.pack(invoke(0x804b9f7b, first, second, first))

@@ -32,6 +32,12 @@ the batch. Each iteration charges four executed instructions. Batches
 end before the next count hook and restore the loop, accumulator and
 temporary registers before normal dispatch resumes. Other hook masks and
 unmatched operands and loop bodies use ordinary dispatch.
+The interpreter remembers the last loop that the numeric decoder declined
+in the current Lua frame. It continues normal dispatch for that loop and
+resets the marker when entering or returning to a Lua function. The marker
+holds only an instruction address. It retains no stack slots, table entries
+or function values. Insufficient instructions before the next count hook
+do not mark a loop as unsupported.
 For bounded straight-line numeric loops, the VM can predecode a block
 between count hooks. It resolves raw reads and original numeric math
 functions for that block, since the optimized operations cannot call

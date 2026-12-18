@@ -203,13 +203,18 @@ async fn serve_connections(
 impl Accepted {
     async fn first_byte(self, shutdown: watch::Receiver<Option<String>>) -> Option<(Self, u8)> {
         let mut first = [0];
-        tokio::select! {
-            () = wait_for_shutdown(shutdown) => None,
-            result = timeout(self.wait, self.stream.peek(&mut first)) => match result {
-                Ok(Ok(1)) => Some((self, first[0])),
-                _ => None,
+        let read = {
+            let peek = self.stream.peek(&mut first);
+            tokio::pin!(peek);
+            match peek.as_mut().now_or_never() {
+                Some(result) => result,
+                None => tokio::select! {
+                    () = wait_for_shutdown(shutdown) => return None,
+                    result = timeout(self.wait, peek) => result.ok()?,
+                },
             }
-        }
+        };
+        (read.ok()? == 1).then_some((self, first[0]))
     }
 }
 

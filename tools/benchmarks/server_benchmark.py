@@ -4,11 +4,13 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
+import errno
 import http.client
 import json
 import os
 from pathlib import Path
 import re
+import select
 import socket
 import statistics
 import subprocess
@@ -303,11 +305,39 @@ def launch(stack, binary, root, names, key, stock):
     return server, body_bytes
 
 
+def connect_loopback(address, timeout, source_address):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if source_address:
+            sock.bind(source_address)
+        sock.setblocking(False)
+        error = sock.connect_ex(address)
+        sock.settimeout(timeout)
+        if error in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
+            _, writable, failed = select.select([], [sock], [sock], timeout)
+            if not writable and not failed:
+                raise TimeoutError("Loopback TCP connection timed out")
+            error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        if error:
+            raise OSError(error, f"Loopback TCP connect failed ({errno.errorcode.get(error, error)})")
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def loopback_http(port, timeout, legacy=False):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    if os.name == "nt" and not legacy:
+        connection._create_connection = connect_loopback
+    return connection
+
+
 def http_trial(port, workers, per_worker, close_connections):
     barrier = threading.Barrier(workers + 1)
 
     def worker():
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection = loopback_http(port, timeout=5)
         latencies = []
         closed = 0
         headers = {"Connection": "close"} if close_connections else {}

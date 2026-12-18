@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    convert::Infallible,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
@@ -580,14 +581,13 @@ async fn stock_status(State(routes): State<Arc<StatusRoutes>>, request: Request)
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|host| host.contains("rockstargames.com"));
-    let body = Body::from(body);
     let body = if parts.version == Version::HTTP_11
         && parts.method != Method::HEAD
         && !identity_transfer
     {
-        Body::from_stream(body.into_data_stream())
+        Body::from_stream(futures_util::stream::iter([Ok::<_, Infallible>(body)]))
     } else {
-        body
+        Body::from(body)
     };
     let mut response = (status, body).into_response();
     let response_headers = response.headers_mut();
