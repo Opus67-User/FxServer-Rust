@@ -216,10 +216,13 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
         if kind == rage_hash("msgNetGameEventV2") {
             ensure!(b[4..6] == bot.partner.to_le_bytes(), "wrong damage source");
             ensure!(b[6..10] == rage_hash("WEAPON_DAMAGE_EVENT").to_le_bytes());
+            let sequence = u16::from_le_bytes(b[10..12].try_into()?);
             ensure!(
-                b[10..12] == (bot.expected_damage as u16).to_le_bytes(),
-                "damage sequence mismatch for {}",
-                p.id
+                sequence == bot.expected_damage as u16,
+                "damage sequence mismatch for {} from {}, expected {}, received {sequence}",
+                p.id,
+                bot.partner,
+                bot.expected_damage as u16
             );
             bot.expected_damage += 20;
             stats.game += 1;
