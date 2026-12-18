@@ -4,13 +4,22 @@ The Rust server can hide a remote player from an individual observer behind opaq
 
 ## Set up the collision file
 
-Run the [Windows builder](../tools/onesync/build_fog_of_war.ps1) from the repository root with a local GTA V Legacy installation and a trusted [CodeWalker](https://github.com/dexyfex/CodeWalker) installation. Set `-ServerRoot` to the active server data directory. For an explicit TOML profile use the directory containing the TOML file.
+Run the [Windows builder](../tools/onesync/build_fog_of_war.ps1) from the repository root with a local GTA V Legacy installation and a trusted [CodeWalker](https://github.com/dexyfex/CodeWalker) installation. Set `-ServerRoot` to the active server data directory. For an explicit TOML profile use the directory containing the TOML file. Pass a current release build as `-ServerExe` to pack the map.
 
 ```powershell
-powershell.exe -NoProfile -File tools/onesync/build_fog_of_war.ps1 -CodeWalker 'C:\Tools\CodeWalker' -Game 'D:\Games\GTAV' -ServerRoot 'D:\Server\server-data'
+cargo build --release --locked --bin fxserver-rust
+powershell.exe -NoProfile -File tools/onesync/build_fog_of_war.ps1 -CodeWalker 'C:\Tools\CodeWalker' -Game 'D:\Games\GTAV' -ServerRoot 'D:\Server\server-data' -ServerExe '.\target\release\fxserver-rust.exe'
 ```
 
-The builder creates or replaces `fog-of-war.bin` after a successful export. Keep it private, outside resources, HTTP file mirrors and source control. The server only needs this file at runtime. Use the same map version as the clients and rebuild after map changes.
+The builder creates or replaces `fog-of-war.bin` after a successful export. During packing, allow disk space for both the temporary raw export and the new file, about 4 GB together on the game snapshot below. Keep the map private, outside resources, HTTP file mirrors and source control. The server only needs this file at runtime. Use the same map version as the clients and rebuild after map changes.
+
+Existing raw exports work as they are. Omit `-ServerExe` to generate one for an older server. To compact an existing raw file without another game export, choose a new output path in an existing directory.
+
+```powershell
+.\target\release\fxserver-rust.exe --pack-fog-of-war 'D:\Maps\raw\fog-of-war.bin' 'D:\Maps\compact\fog-of-war.bin'
+```
+
+The command refuses to overwrite an existing file. Keep the raw file if you need to roll back to an older server or change the material rules. Place the compact file in the server root as `fog-of-war.bin` before restarting with the new build.
 
 For custom static maps, supply `-YbnDirectory 'D:\Maps\world-collision'` with a flat directory of unpacked, world-space YBN files. Matching filenames replace the corresponding game files. Omit `-Game` to cover only that directory. Local-space interior files need placement transforms and are unsuitable as loose world geometry.
 
@@ -29,9 +38,9 @@ try { ..\target\release\fxserver-rust.exe server.toml +exec server.cfg +set sv_e
 finally { Pop-Location }
 ```
 
-Check the startup line for the number of opaque triangles. A missing or malformed collision file stops an enabled startup. A disabled startup skips the file entirely.
+Check the startup line for the number of opaque triangles. An enabled startup checks the file format, lengths and block bounds. It also checks each raw record or the checksum of the entire packed file. Missing files and failed checks stop startup. A disabled startup skips the file entirely.
 
-After an enabled startup, use `set sv_enableFogOfWar false` and `set sv_enableFogOfWar true` in the server console to switch live. The server keeps the loaded map until shutdown. Enabling without a loaded map reports an error and resets the convar to false. Restart with the setting enabled to load a new file.
+After an enabled startup, use `set sv_enableFogOfWar false` and `set sv_enableFogOfWar true` in the server console to switch live. Turning the filter off or dropping below two connected peers releases cached geometry and answers. The server retains the small spatial index and open map file until shutdown. Enabling without a loaded map reports an error and resets the convar to false. Restart with the setting enabled to load a new file.
 
 ## What the observer receives
 
@@ -44,21 +53,161 @@ The server retains the player, their position and ownership. Connected-player li
 ## Coverage and limits
 
 - The [exporter](../tools/onesync/CollisionExport.cs) uses CodeWalker's [exterior bounds store](https://github.com/dexyfex/CodeWalker/blob/89e335c194a262cca43874a2ebbead6e1c7835f2/CodeWalker.Core/World/Space.cs) layers 0 and 1. It converts triangle and box polygons into world-space triangles and excludes collision groups restricted to other uses. The builder reports unsupported primitives.
-- The [reader](../src/server/onesync/replication/collision.rs) honors [`FLAG_SEE_THROUGH`](https://github.com/dexyfex/CodeWalker/blob/89e335c194a262cca43874a2ebbead6e1c7835f2/CodeWalker.Core/GameFiles/Resources/Bounds.cs) and filters by [collision material](https://github.com/Sollumz/Sollumz/blob/main/ybn/collision_materials.py). Transparent glass, bulletproof glass, clear plastic, chain link, grilles and unknown materials let sight through. Opaque glass blocks sight. A shoot-through flag alone does not make a surface transparent.
-- Each record contains a material byte, a zero byte, little-endian 16-bit flags and nine little-endian floats for the three vertices. The file starts with `FXLOS001` and a little-endian 32-bit triangle count. The loader accepts up to 100 million records and builds a bounding volume hierarchy before accepting connections.
+- The [reader and packer](../src/server/onesync/replication/collision/storage.rs) honor [`FLAG_SEE_THROUGH`](https://github.com/dexyfex/CodeWalker/blob/89e335c194a262cca43874a2ebbead6e1c7835f2/CodeWalker.Core/GameFiles/Resources/Bounds.cs) and filter by [collision material](https://github.com/Sollumz/Sollumz/blob/main/ybn/collision_materials.py). Transparent glass, bulletproof glass, clear plastic, chain link, grilles and unknown materials let sight through. Opaque glass blocks sight. A shoot-through flag alone does not make a surface transparent.
 - Coverage follows the exported collision surfaces. Dynamic doors, moving props, placed interiors, script-controlled map variants, broken objects and visual-only surfaces can disagree with the snapshot. All routing buckets use the same geometry. Body samples approximate a standing player and can disagree with crouching, vehicle seats or third-person cameras. Uncovered areas have no additional occlusion.
+
+## Memory and file format
+
+The [collision map](../src/server/onesync/replication/collision.rs) indexes block bounds at startup. A sight line loads only intersected blocks. Each loaded block gets its own search tree. A second-chance cache holds up to 1,572,864 triangles, about 66 MiB for their vertices and tree nodes at capacity. The block index, scratch buffers, up to 16,384 exact position-pair answers, allocator overhead and other server components use additional memory. A change to either position requires a fresh visibility test. The server first tests up to four recently hit triangles against the new segment. If none intersects it, the full index search runs.
+
+Both formats accept 1 to 100 million source triangles. Multibyte numbers are little-endian.
+
+- `FXLOS001` starts with the magic and a 32-bit count. Each 40-byte record contains a material byte, a zero byte, 16-bit flags and nine 32-bit floats for the three vertices. The server groups up to 256 records per block and skips fully transparent blocks.
+- `FXLOS002` stores the magic, 32-bit source and opaque counts and a CRC32 over the blocks followed by the two counts. The [packer](../src/server/onesync/replication/collision/pack.rs) spatially orders batches of up to 262,144 opaque triangles. Each block contains up to 512 triangles, six 32-bit floats for minimum and maximum XYZ, a 16-bit payload length and an LZ4 block. The payload groups the 12 bytes of each distinct vertex and the two bytes of each vertex index into separate byte planes. The three indices per triangle reconstruct the original vertex bits without rounding.
+
+On a cache miss the server rechecks the block checksum, decodes the data and validates vertex references and bounds. If a read or decode fails it withholds the affected player, reports the first error and retries on a later query. Use a trusted local file on fast storage. First visits and widely scattered players can incur synchronous reads. The OS may keep file data in its own reclaimable cache.
 
 ## Verification
 
-Run `cargo test --locked --bin fxserver-rust fog_of_war` for configuration, file validation, partial cover, transparent surfaces, per-observer scope, clone packets, state bags, events and removal acknowledgements. The packet tests use scripted peers with automatic resend both off and on.
+Run `cargo test --locked --bin fxserver-rust fog_of_war` for configuration, file validation, partial cover, transparent surfaces, per-observer scope, clone packets, state bags, events and removal acknowledgements. The packet tests use scripted peers with automatic resend both off and on. Both file formats exercise fixed and big slots. Run `cargo test --locked --bin fxserver-rust replication::collision` for packing, corrupt data, cache eviction and release.
+
+On Windows with CodeWalker build `89e335c`, the full game export processed 9,374 exterior YBN files, produced 82,471,104 triangles and skipped 205,482 unsupported primitives. The raw file used 3,298,844,172 bytes. Packing the export and rebuilding directly from the game produced identical 686,469,948-byte files (79.2% smaller). An independent Python check used NumPy, LZ4 and zlib to compare the bounds, CRC and sorted 36-byte vertex records of every batch against the raw material and flag filter. All 77,660,986 opaque triangles matched, including repeated triangles.
+
+The loose-file export of 12 YBN files produced 89,253 triangles and skipped 195 unsupported primitives. Windows PowerShell and PowerShell 7 produced byte-identical raw and packed exports across shells. The files used 3,570,132 and 775,787 bytes respectively. Separate loopback starts verified the TOML, CFG and command-line settings, a disabled start, and rejection of an enabled start with a missing file, a damaged payload or OneSync off.
+
+An isolated copy of a 32-slot starter profile with system chat also passed the [setup probe](../tools/verification/check_server_setup.py) on fresh loopback ports. The test ran the updated executable with the default setting, with the flag in the CFG, and with the command-line override both directly and through a local launcher. All four runs passed HTTP status, UDP discovery, OneSync admission, refusal of the 33rd pending admission, verification of eight resource archives and clean shutdown. Only the three enabled starts indexed the 151,682 packed blocks.
+
+For a full cache test set `FX_FOG_ROOT` to the server root and run `cargo test --release --locked --bin fxserver-rust full_map_cache_sweep -- --ignored --nocapture`. Three fresh processes per format each read all 77,660,986 triangles through the cache, cleared it and rechecked the concrete and glass paths. The raw reader retained 6,144 of 319,403 nonempty blocks. The packed reader retained 3,072 of 151,682. Median peak test-process working sets were 99.9 and 87.4 MiB respectively. These peaks include the test harness and index.
+
+## Release measurements
+
+The Windows 11 Pro x64 host used an i7-13700H, 32 GiB of RAM, Rust 1.100.1, Python 3.12.10 and psutil 7.2.2. Both `b9d88c4e3` (control) and `e109967fa` (update) used `cargo build --release --locked --bin fxserver-rust` and include the same TCP and Lua changes. The system file cache was left enabled across trials. Working set includes shared memory charged to the process and excludes the separate OS file cache. Times on cold or remote storage can be longer. See the [individual trials and executable hashes](observations/2026-12-18/onesync-fog.json).
+
+### Startup
+
+These are medians of three starts per case with OneSync big mode, no players and no user resources. The packed file reduced median working set at readiness by 99.3% against the original reader. With the unchanged raw file the reduction was 99.0%. The disabled case used 0.13 MiB more working set and took 0.57 ms longer in these trials.
+
+| Reader and file | Ready (ms) | Range (ms) | Working set (MiB) | Private memory (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Original, disabled | 17.45 | 17.05–17.48 | 14.95 | 8.16 |
+| Updated, disabled | 18.02 | 17.12–18.59 | 15.08 | 8.30 |
+| Original, raw | 26,175 | 25,574–27,237 | 3,705.40 | 3,871.07 |
+| Updated, raw | 1,244 | 1,242–1,262 | 35.57 | 29.21 |
+| Updated, packed | 182.6 | 181–184 | 24.68 | 18.40 |
+
+### Sight lines
+
+The [query test](../src/server/onesync/replication/tests/fog_of_war/profile.rs) checks open space, concrete and glass in both directions. It then measures every directed pair within each group for 30 frames. The first frame includes loading previously unused blocks. Each run reports the median and p95 of the remaining 29 frames. Ordered visibility hashes cover all 30 frames. The long-distance case uses 65 m grid spacing and bypasses network distance culling.
+
+All four hashes and visible counts matched across all nine runs, with 364,320 directed queries per run. Each entry below gives first frame / subsequent median / subsequent p95 in milliseconds, taking each statistic's median across three runs. Median peak test-process working sets were 3,701.8, 44.3 and 35.3 MiB in column order. The first plaza frame took longer in both updated cases. The first long-distance frame took longer with the packed map.
+
+| Scene | Pairs per frame | Original, raw | Updated, raw | Updated, packed |
+| --- | ---: | ---: | ---: | ---: |
+| 64 stationary, plaza | 4,032 | 4.691 / 4.744 / 5.642 | 7.645 / 0.125 / 0.141 | 5.182 / 0.129 / 0.136 |
+| 64 moving, city | 4,032 | 19.373 / 18.495 / 20.331 | 8.687 / 7.951 / 8.480 | 6.548 / 6.148 / 7.089 |
+| 12 groups of 16 moving | 2,880 | 11.942 / 12.144 / 13.246 | 10.280 / 7.523 / 8.186 | 9.906 / 6.455 / 6.785 |
+| 2 groups of 25, long distances | 1,200 | 11.947 / 12.123 / 13.835 | 11.564 / 6.237 / 6.737 | 13.604 / 5.933 / 6.719 |
+
+An additional standalone check used 384 sites drawn from the raw map and three sets of 19,200, 38,400 and 9,216 directed sight lines. It compared each result byte with the original collision module for three passes. Both readers matched the original for all 200,448 decisions per format. This check measured geometry alone.
+
+The 9,216-query set measured the cost of visiting many new areas at once. After startup, the first pass took 39 ms with the original reader, 166 ms with the updated raw reader and 180 ms with the packed map. The p95 for 24 queries at one site was 260, 988 and 1,176 microseconds respectively. The original reader already held the map in memory. The updated readers loaded new blocks synchronously. An immediate second pass at identical coordinates took 40 ms with the original reader and a median under 1 ms with either updated reader because all 9,216 answers fit in the cache. Moving peers have fewer exact matches. These medians use three fresh processes per case on logical CPU 2 with the OS file cache warm.
+
+To generate this input, use NumPy `default_rng(42)` to draw 384 raw record indices with replacement using `integers(count, size=384)`. Center each site 1 m above its triangle's mean vertex position. Add independent observer and target offsets from `rng.uniform(-1, 1, (384, 24, 2, 3)) * [40, 40, 1.5]`. Scale the first six pairs per site by 0.125 and the last four by 2.5 before adding the centers. Cast to float32 and query the pairs in order.
+
+### Moving peers
+
+Each loopback peer sent numbered movement at 20 Hz, two Lua inputs and one damage event per second in one routing bucket. The test assigned distinct lanes near the concrete and glass coordinates below. Each concrete observer had to receive a same-side partner and never receive a create or update from a designated opposite-side player. Each glass observer had to receive their partner through the glass. These are selected directional checks in a dense synthetic scene. The test permits two seconds to drain replies after sending stops.
+
+The table uses the working set at the end of active movement, CPU time as a percentage of one logical CPU and the Lua reply latency measured by the driver. Live traffic counts received ENet payload bytes across peers during movement, excluding the drain and lower-layer headers.
+
+| 64 peers, median of three 10 s runs | Working set (MiB) | CPU | Lua p95 (ms) | Lua p99 (ms) | Live updates | Live MB/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original, raw | 3,710 | 49.0% | 8.1 | 9.8 | 261,792 | 0.673 |
+| Updated, raw | 42 | 39.9% | 7.2 | 8.9 | 394,385 | 1.048 |
+| Updated, packed | 31 | 41.0% | 6.5 | 8.5 | 413,617 | 1.107 |
+
+Across each reader/file combination, the driver received 38,400 unique movement acknowledgements, 3,840 ordered Lua replies and 1,920 damage events. Each run checked 32 opposite-side absences, 32 same-side presences and 32 through-glass presences. Traffic rose by 64% for the packed build while the driver counted 58% more live updates. The packed build used slightly more CPU than the updated raw reader in this scene. The repeated short paths exercise answer reuse. Density, paths, script load and storage can change the results.
+
+Two additional packed scenarios ran three times each. All selected scope checks passed.
+
+- With 128 peers over 15 s per run, the server used a median 33 MiB and 50.9% of one logical CPU. Lua p95 was 8.6 ms. All 115,200 movement acknowledgements, 11,520 Lua replies and 5,760 damage events arrived.
+- With 64 peers over 20 s per run, simulated round trips of 24–124 ms, jitter and 0.05% loss in each direction, the driver dropped 307 datagrams. It received 76,714 of 76,800 movement acknowledgements (99.89%), all 7,680 ordered Lua replies and all 3,840 damage events. Median memory was 31 MiB and Lua p95 was 134.4 ms.
+
+A separate geometry check enumerated all 21 horizontal offsets on the 32 lanes per side. In each of three passes through the packed reader, it blocked all 903,168 directed concrete-wall combinations and kept all 903,168 glass combinations and 874,944 same-side combinations between distinct lanes visible. These checks cover the test scene, including relative movement between players.
+
+### HTTP and Lua controls
+
+The standard pair benchmark ran without fog of war or game clients in both launch orders. The table gives median requests per second and the median trial p95 in milliseconds. There were 14 trials per cell for the standard Python driver, 32 for the Python driver reusing established connections and 24 for the Rust driver making fresh connections. The additional drivers use different connection patterns and sample sizes. Compare builds within each row.
+
+| Driver | Workers | Original req/s | Updated req/s | Original p95 | Updated p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standard keep-alive | 1 | 12,281 | 13,188 | 0.136 | 0.138 |
+| Standard keep-alive | 8 | 16,763 | 16,213 | 0.943 | 0.975 |
+| Standard keep-alive | 32 | 15,475 | 15,455 | 4.285 | 4.333 |
+| Standard fresh TCP | 1 | 258 | 217 | 15.661 | 15.752 |
+| Standard fresh TCP | 8 | 5,298 | 3,735 | 1.621 | 6.007 |
+| Standard fresh TCP | 32 | 6,120 | 6,708 | 18.493 | 6.843 |
+| Established | 1 | 16,636 | 16,476 | 0.091 | 0.090 |
+| Established | 8 | 14,973 | 14,876 | 1.045 | 1.059 |
+| Established | 32 | 14,071 | 14,082 | 4.430 | 4.255 |
+| Rust fresh TCP | 1 | 10,256 | 9,960 | 0.130 | 0.131 |
+| Rust fresh TCP | 8 | 34,698 | 34,010 | 0.294 | 0.306 |
+| Rust fresh TCP | 32 | 38,110 | 38,276 | 1.146 | 1.128 |
+
+Eight-worker throughput fell 3.3% on standard keep-alive, 29.5% on standard fresh TCP and 2.0% on Rust fresh TCP. The standard fresh TCP result varied substantially with launch order. Its eight-worker medians were 5,169 → 3,050 and 5,370 → 5,014 requests/s. The one-worker keep-alive change reversed direction. These local comparisons include scheduling and driver overhead.
+
+A separate eight-worker Python repeat used 24 trials per build and workload across both orders. At 40 fresh connections per worker, the original and updated builds measured 3,427 and 3,803 requests/s (p95 13.220 and 1.852 ms). Two byte-identical copies of the original measured 4,637 and 3,330 requests/s (p95 1.987 and 12.252 ms). At 200 connections per worker, the original and updated builds measured 4,687 and 4,767 requests/s (p95 1.819 and 1.873 ms), and the identical copies measured 4,502 and 4,722 requests/s (p95 2.027 and 1.938 ms). The short-run slowdown did not repeat reliably.
+
+All 13 Lua checksums matched across both builds and both launch orders. For 18 samples of 500 iterations each, the named native batch median fell from 0.566 to 0.542 ms and the hashed batch from 0.690 to 0.662 ms. The convar workload rose from 4.375 to 4.395 ms.
+
+### Reproduction
+
+Store the two builds as `before.exe` and `update.exe` and prepare separate directories containing the same map in the two formats. The [startup script](../tools/benchmarks/fog_of_war.py) needs Python with psutil. It creates private loopback profiles, warms both binaries with the setting off, reverses case order every other round, checks triangle counts and fetches `/dynamic.json`. Readiness includes launch through the first successful HTTP response. Use new output paths for repeat runs.
+
+```powershell
+$raw = 'D:\Maps\raw'
+$packed = 'D:\Maps\compact'
+$env:FX_ONESYNC_DICTIONARY = (Resolve-Path 'server-data\onesync-dictionary.bin').Path
+python -B tools/benchmarks/fog_of_war.py startup.json before.exe update.exe --raw "$raw\fog-of-war.bin" --packed "$packed\fog-of-war.bin" --dictionary $env:FX_ONESYNC_DICTIONARY --rounds 3
+python -B tools/benchmarks/rust_pair_benchmark.py pair.json before.exe update.exe
+python -B tools/benchmarks/rust_pair_benchmark.py reverse.json update.exe before.exe
+```
+
+For the extra HTTP checks run the following in both orders with different output names. For the identical-binary check repeat the `--tcp-control` command with a copy of `before.exe` under a different name in place of `update.exe`.
+
+```powershell
+python -B tools/benchmarks/rust_pair_benchmark.py fresh.json before.exe update.exe --tcp-control
+python -B tools/benchmarks/http_stability.py keep.json before.exe update.exe --established
+python -B tools/benchmarks/tcp_phases.py tcp1.json before.exe update.exe --workers 1 --rounds 12 --count 192
+python -B tools/benchmarks/tcp_phases.py tcp8.json before.exe update.exe --workers 8 --rounds 12 --count 100
+python -B tools/benchmarks/tcp_phases.py tcp32.json before.exe update.exe --workers 32 --rounds 12 --count 24
+```
+
+For sight lines, use a fresh process for each trial. The control test build adds only the [same profile](../src/server/onesync/replication/tests/fog_of_war/profile.rs) and its `mod profile;` declaration to the original fog tests. Run each case three times using the raw map with both builds and the packed map with the update. The measured query processes ran on logical CPU 2.
+
+```powershell
+$env:FX_FOG_ROOT = $packed
+cargo test --release --locked --bin fxserver-rust visibility_profile -- --ignored --nocapture --test-threads=1
+```
+
+The [active load test](../tests/server_administration/active_load.rs) runs a separate server process. Use the updated test driver with each executable. `LOAD_FOG_ROOT` selects the concrete and glass scene for groups of eight up to 128 simulated peers. Keep routing buckets, walking and vehicle replay disabled for this scene. The driver requires the full snapshot to contain the expected walls and glass.
+
+```powershell
+$env:LOAD_FOG_ROOT = $packed
+$env:LOAD_EXECUTABLE = (Resolve-Path '.\update.exe').Path
+$env:LOAD_NUMBERED = '1'
+$env:LOAD_PLAYERS = $env:LOAD_GROUP = '64'
+$env:LOAD_SECONDS = '10'
+cargo test --release --locked --test server_administration active_onesync_load -- --ignored --nocapture --test-threads=1
+```
+
+For the larger run set both player and group counts to 128 and the duration to 15. For the impaired network use 64 for both counts and a duration of 20. Set `LOAD_WAN=1` and `LOAD_LOSS_BPS=5` for that run only.
+
+## Earlier live client checks
 
 For the live test use a disposable loopback profile with the built-in Legion Square spawn, the game export above and [onesync_fog_live](../tests/fixtures/onesync_fog_live) as a started resource. Join two FiveM Legacy 3889 clients. After both can see each other, run `fogtest` in the server console. The fixture temporarily freezes and moves both players and switches the convar. Check both client logs and the server's `FOG|done` marker.
 
-On Windows with CodeWalker build `89e335c`, the full game export processed 9,374 exterior YBN files, produced 82,471,104 triangles and skipped 205,482 unsupported primitives. The file used 3,298,844,172 bytes. The release server indexed 77,660,986 opaque triangles. Allow several GiB of RAM and startup time for this snapshot. The first local run took about 32 seconds from process launch to the listener and used about 3.6 GiB of working memory. A second launch during concurrent compilation took about 91 seconds. Large moving populations and packet loss remain unmeasured.
-
-The loose-file export of 12 YBN files produced 89,253 triangles and skipped 195 unsupported primitives. Windows PowerShell and PowerShell 7 produced byte-identical exports. Separate loopback starts verified the TOML and command-line settings, a disabled start, and rejection of an enabled start with a missing file or with OneSync off.
-
-Two FiveM Legacy 3889 clients passed all six stages in both directions in OneSync big mode and fixed-slot mode. Each client sampled the remote player ped and network object ten times per stage, starting 3.5 seconds after each move. The first fixed-slot connection timed out loading the spawn model. The fixed-slot run was repeated after reconnection with both spawns and mutual player observations confirmed. These are presence checks, independent of how the game renders the surface.
+Before the cache change, two FiveM Legacy 3889 clients passed all six stages in both directions in OneSync big mode and fixed-slot mode. Each client sampled the remote player ped and network object ten times per stage, starting 3.5 seconds after each move. The first fixed-slot connection timed out loading the spawn model. The fixed-slot run was repeated after reconnection with both spawns and mutual player observations confirmed. These are presence checks, independent of how the game renders the surface. The optimized build was tested from the command line with simulated peers.
 
 | Stage | Player positions | Ped and object present per client |
 | --- | --- | --- |

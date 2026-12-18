@@ -20,7 +20,22 @@ On first launch, choose [Local or Online](docs/txadmin.md#network-setup) in the 
 
 For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](docs/asset-escrow.md#portable-release), put `sv_licenseKey` in the active private CFG. txAdmin starts the Rust server with Escrow automatically. [Build from source](docs/guide.md)
 
-The dev build can withhold OneSync player updates behind solid map geometry. [Build the private collision file](docs/fog-of-war.md), then add `set sv_enableFogOfWar true` to `server.cfg`. This option defaults to off.
+## OneSync fog of war
+
+The dev build can withhold player updates behind solid map geometry while keeping players visible through clear glass. [Build the private collision file](docs/fog-of-war.md), then add `set sv_enableFogOfWar true` to `server.cfg`. This option defaults to off. Existing raw exports still work. Pass `-ServerExe` to the builder to pack the map.
+
+On Windows 11 with the full exterior map, the median server working set at readiness fell from **3,705 MiB to 35.6 MiB** with the same file and **24.7 MiB** with the packed file. Time to the first status response was 26.17 s, 1.24 s and 0.183 s respectively. The OS file cache was warm. With 64 simulated peers, the packed build used 31 MiB at the end of active movement and Lua reply p95 fell from 8.1 to 6.5 ms. Live payload traffic rose from 0.673 to 1.107 MB/s with more delivered updates. A first pass over 384 scattered sites took 39 → 180 ms. With the filter off, working set rose by 0.13 MiB.
+
+With the filter off, eight-worker HTTP keep-alive measured 16,763 → 16,213 requests/s (p95 0.943 → 0.975 ms). Fresh TCP measured 5,298 → 3,735 requests/s in Python (p95 1.621 → 6.007 ms) and 34,698 → 34,010 in the Rust driver (p95 0.294 → 0.306 ms). Longer Python trials measured 4,687 → 4,767 requests/s (p95 1.819 → 1.873 ms). Lua batches of 500 iterations took 0.566 → 0.542 ms for named calls and 0.690 → 0.662 ms for hashed calls. All 13 workload checksums matched.
+
+Build `b9d88c4e3` and `e109967fa` with `cargo build --release --locked --bin fxserver-rust`. Save them as `before.exe` and `update.exe`. Run the following with psutil installed, then repeat the HTTP benchmarks in reverse order with new output files. [Map, network and HTTP measurements](docs/fog-of-war.md#release-measurements)
+
+```powershell
+python -B tools/benchmarks/fog_of_war.py startup.json before.exe update.exe --raw raw/fog-of-war.bin --packed compact/fog-of-war.bin --dictionary server-data/onesync-dictionary.bin --rounds 3
+python -B tools/benchmarks/rust_pair_benchmark.py pair.json before.exe update.exe
+python -B tools/benchmarks/rust_pair_benchmark.py fresh.json before.exe update.exe --tcp-control
+python -B tools/benchmarks/tcp_phases.py tcp8.json before.exe update.exe --workers 8 --rounds 12 --count 100
+```
 
 ## Active OneSync players
 
