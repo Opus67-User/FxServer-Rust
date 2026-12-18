@@ -88,9 +88,30 @@ pub(crate) fn visit_literals(source: &[u8], mut record: impl FnMut(&[u8], &[u8])
         if line.is_empty() {
             return true;
         }
+        if let Some(comment) = line.strip_prefix("--") {
+            return !comment.starts_with('[') && !comment.contains(['\r', '\0']);
+        }
         let Some((key, literal)) = line.split_once([' ', '\t']) else {
             return false;
         };
+        let literal = literal.trim_ascii_start();
+        if matches!(
+            key,
+            "server_scripts" | "shared_scripts" | "client_scripts" | "files"
+        ) {
+            let Some(items) = literal.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+                return false;
+            };
+            let items = items.trim_ascii_end();
+            let singular = &key.as_bytes()[..key.len() - 1];
+            return items
+                .strip_suffix(',')
+                .unwrap_or(items)
+                .split(',')
+                .all(|item| {
+                    quoted_literal(item.trim_ascii()).is_some_and(|value| record(singular, value))
+                });
+        }
         if !matches!(
             key,
             "fx_version"
@@ -112,14 +133,16 @@ pub(crate) fn visit_literals(source: &[u8], mut record: impl FnMut(&[u8], &[u8])
         ) {
             return false;
         }
-        let literal = literal.trim_ascii_start();
-        let Some(quote @ ('\'' | '"')) = literal.chars().next() else {
-            return false;
-        };
-        literal[1..].strip_suffix(quote).is_some_and(|value| {
-            !value.contains([quote, '\\', '\r', '\0']) && record(key.as_bytes(), value.as_bytes())
-        })
+        quoted_literal(literal).is_some_and(|value| record(key.as_bytes(), value))
     })
+}
+
+fn quoted_literal(literal: &str) -> Option<&[u8]> {
+    let quote @ ('\'' | '"') = literal.chars().next()? else {
+        return None;
+    };
+    let value = literal[1..].strip_suffix(quote)?;
+    (!value.contains([quote, '\\', '\r', '\0'])).then_some(value.as_bytes())
 }
 
 fn literal_manifest(source: &[u8]) -> Option<Manifest> {
@@ -382,6 +405,55 @@ mod tests {
         let excess = "server_script 'a.lua'\n".repeat(MAX_SCRIPTS + 1);
         assert!(evaluate(path, excess.into_bytes(), true).is_err());
         let dynamic = b"game 'gta5'\nlocal x = 'runtime'\ndescription(x)";
+        assert_eq!(
+            evaluate(path, dynamic.to_vec(), true)?.entries,
+            evaluate(path, dynamic.to_vec(), false)?.entries
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn literal_lists_preserve_metadata_order_and_reject_dynamic_syntax() -> Result<()> {
+        let path = Path::new("fxmanifest.lua");
+        let source = b"-- Scripts\r\nserver_scripts {'a.lua', \"b.lua\", 'a.lua', }\nshared_scripts { 'shared.lua' }\nserver_script 'end.lua'\nclient_scripts {''}\nfiles {'x', 'y'}\n";
+        assert_eq!(
+            literal_manifest(source).unwrap().entries,
+            evaluate_lua(path, source.to_vec())?.entries
+        );
+        for dynamic in [
+            "server_scripts {'a.lua' .. suffix}",
+            "server_scripts {'a.lua', ['name']='x'}",
+            "files {nil, 'b'}",
+            "files {'a,b'}",
+            "server_scripts {'a.lua',, 'b.lua'}",
+            "server_scripts {'a.lua', {'b.lua'}}",
+            "files {'x'} 'extra'",
+            "files {'x'}; print 'changed'",
+            "files {'a\\nb'}",
+            "files {'a\0b'}",
+            "files {'a\rb'}",
+            "client_scripts {\n 'x'\n}",
+            "-- comment\rauthor 'hidden'",
+            "--[[\nfiles {'not_loaded'}\n--]]",
+            "--[==[\nfiles {'not_loaded'}\n--]==]",
+        ] {
+            assert!(
+                literal_manifest(dynamic.as_bytes()).is_none(),
+                "{dynamic:?}"
+            );
+        }
+        let declarations = format!("server_scripts {{ {} }}", "'a.lua',".repeat(MAX_SCRIPTS));
+        assert_eq!(
+            literal_manifest(declarations.as_bytes())
+                .unwrap()
+                .scripts()
+                .count(),
+            MAX_SCRIPTS
+        );
+        let excess = format!("{declarations}\nshared_scripts {{ 'last.lua' }}");
+        assert!(literal_manifest(excess.as_bytes()).is_none());
+        assert!(evaluate(path, excess.into_bytes(), true).is_err());
+        let dynamic = b"files {'x', 'y'}\nlocal z = 'runtime'\nfile(z)";
         assert_eq!(
             evaluate(path, dynamic.to_vec(), true)?.entries,
             evaluate(path, dynamic.to_vec(), false)?.entries

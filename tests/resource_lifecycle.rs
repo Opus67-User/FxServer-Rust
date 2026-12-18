@@ -1148,6 +1148,49 @@ end, false)
 }
 
 #[test]
+fn refresh_reloads_list_metadata_and_script_order_after_a_same_length_edit() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let unit = root.join("resources/order");
+    fs::create_dir_all(&unit)?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['order']\n",
+    )?;
+    fs::write(unit.join("a.lua"), "order = (order or '') .. 'a'")?;
+    fs::write(unit.join("b.lua"), "order = (order or '') .. 'b'")?;
+    fs::write(
+        unit.join("check.lua"),
+        r#"
+assert(GetNumResourceMetadata('order', 'server_script') == 3)
+local first = GetResourceMetadata('order', 'server_script', 0)
+local second = GetResourceMetadata('order', 'server_script', 1)
+print(('ORDER|%s|%s|%s'):format(order, first, second))
+"#,
+    )?;
+    let manifest = unit.join("fxmanifest.lua");
+    let source = "fx_version 'cerulean'\ngame 'gta5'\n-- scripts\nserver_scripts {'a.lua','b.lua','check.lua',}\n";
+    fs::write(&manifest, source)?;
+    let (mut server, mut input) = launch(root)?;
+    let log_path = root.join("server.log");
+    wait_for_log(&mut server, &log_path, |log| {
+        log.contains("ORDER|ab|a.lua|b.lua") && log.contains("HTTP status listening on ")
+    })?;
+    fs::write(
+        &manifest,
+        source.replace("'a.lua','b.lua'", "'b.lua','a.lua'"),
+    )?;
+    writeln!(input, "stop order; refresh; start order")?;
+    let output = wait_for_log(&mut server, &log_path, |log| {
+        log.contains("ORDER|ba|b.lua|a.lua")
+    })?;
+    assert_eq!(output.matches("ORDER|").count(), 2);
+    writeln!(input, "quit verification")?;
+    assert!(server.0.wait()?.success());
+    Ok(())
+}
+
+#[test]
 fn refreshes_starts_stops_and_restarts_from_the_resource_console() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

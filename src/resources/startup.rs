@@ -70,13 +70,18 @@ fn only_plain_metadata_calls_can_skip_reevaluation() {
     assert!(literal_manifest(
         b"fx_version 'cerulean'\r\ngame \"gta5\"\nserver_script 'unit*.lua'"
     ));
+    assert!(literal_manifest(
+        b"-- scripts\nserver_scripts {'a.lua', 'b.lua'}"
+    ));
     for source in [
         "version('x' .. math.random())",
         "description 'one'; print 'two'",
         "print 'hello'",
         "game 'gta5'\rversion(math.random())",
         "description 'escaped\\'value'",
-        "server_scripts {'a.lua', 'b.lua'}",
+        "server_scripts {'a.lua', value()}",
+        "--[=[\nserver_script 'inactive.lua'\n--]=]",
+        "-- title\rprint 'executed'",
     ] {
         assert!(!literal_manifest(source.as_bytes()), "{source}");
     }
