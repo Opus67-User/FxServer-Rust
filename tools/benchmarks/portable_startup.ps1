@@ -100,15 +100,37 @@ function Write-SetupReport([string]$Label, [string]$LogPath) {
         "$Label download=$name final_offset_bytes=$($entry.Bytes ?? 'unknown') retries=$($entry.Retries)"
     }
 }
+function Assert-DashboardFiles([string]$Label) {
+    foreach ($path in @(
+        'node.exe', 'onesync-dictionary.bin', 'txRuntime/txAdmin.exe', 'txRuntime/FXServer.exe',
+        'txRuntime/rust-resources/monitor/fxmanifest.lua', 'txRuntime/rust-resources/monitor/server.lua'
+    )) {
+        $file = [IO.FileInfo]::new((Join-Path $root $path))
+        if (!$file.Exists -or $file.Length -eq 0) { throw "$Label incomplete dashboard file $path" }
+    }
+}
 function Measure-Dashboard([string]$Label) {
     $out = Join-Path $root "$Label.log"
     $err = Join-Path $root "$Label.err"
+    $runtime = Join-Path $root 'txRuntime'
+    $hostPath = Join-Path $runtime 'txAdmin.exe'
+    $profileMarker = Join-Path $root 'txData/setup-profile-probe.txt'
+    $marker = [IO.Path]::GetFileName($root)
+    if ($Label -eq 'upgrade') {
+        $previousHost = (Get-FileHash -LiteralPath $hostPath).Hash
+    }
+    $checkPublication = $Label -eq 'fresh'
     $ok = $false
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -WindowStyle Hidden -FilePath $exe -ArgumentList '+set','txAdminPort',$Port -WorkingDirectory $root -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
     try {
         while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
             if ($process.HasExited) { throw "$Label exited before responding ($($process.ExitCode))" }
+            if ($checkPublication -and [IO.Directory]::Exists($runtime)) {
+                Assert-DashboardFiles $Label
+                $checkPublication = $false
+                "$Label observed a complete txRuntime before panel readiness"
+            }
             try {
                 $reply = $client.GetAsync("http://127.0.0.1:$Port/").GetAwaiter().GetResult()
                 $ok = $reply.IsSuccessStatusCode
@@ -126,6 +148,19 @@ function Measure-Dashboard([string]$Label) {
         $process.WaitForExit()
         $process.Dispose()
         Write-SetupReport $Label $out
+    }
+    Assert-DashboardFiles $Label
+    if ($Label -in 'previous-fresh','fresh') {
+        [IO.File]::WriteAllText($profileMarker, $marker)
+    } elseif ([IO.File]::ReadAllText($profileMarker) -ne $marker) {
+        throw "$Label changed the txData marker"
+    }
+    if ($Label -eq 'upgrade' -and (Get-FileHash -LiteralPath $hostPath).Hash -ne $previousHost) {
+        $backup = Join-Path $root 'txRuntime.38781/txAdmin.exe'
+        if ((Get-FileHash -LiteralPath $backup).Hash -ne $previousHost) {
+            throw "$Label lost the previous dashboard host"
+        }
+        "$Label preserved the previous dashboard host and txData marker"
     }
     Measure-Game $Label (Join-Path $root 'txRuntime/FXServer.exe')
 }

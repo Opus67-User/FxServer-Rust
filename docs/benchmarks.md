@@ -2,6 +2,39 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## Preparing txAdmin during installation
+
+The [installer](../src/portable/setup.rs) now prepares the dashboard and Rust game host in the verified staging directory while the dictionary and Node.js jobs can still be active. A new runtime becomes visible only after all three jobs succeed. An upgrade also rechecks the old host before moving it to the backup. The order on an existing, current installation is unchanged.
+
+The [release probe](../src/portable/dashboard_probe.rs) compared the old order and the staged order inside one process on the [December 18 Linux host](performance-update.md). Each sample started with a new directory and a cached, verified Windows 38790 archive. The test read the pinned 99,791,176-byte Node 26.14.0 executable from memory, wrote it in 256 KiB chunks and ran the installer's hash and publication checks. One profile paced those writes at 8 MiB/s. The other had no delay. The game input was the Linux release executable from `8df2544`, compressed before timing with the package builder's zlib settings. Installation included its decompression, verification and file write.
+
+Each profile used one warm-up pair and six measured pairs in alternating order. [All 28 trials](observations/2026-12-18/dashboard-preparation.json) verified the installed Node and game bytes and checked the dashboard assets again after timing. Pair zero is the warm-up. The timer covered archive verification and extraction through the completion of setup. It excluded copying the archive into the cache, network transfers, dictionary setup, panel launch and client connections.
+
+| Node file writes | Median setup before → after | Median paired saving | Earlier completion |
+| --- | ---: | ---: | ---: |
+| Paced at 8 MiB/s | 12,325.6 → 12,021.9 ms | 291.9 ms | 6/6 |
+| Unpaced | 3,333.6 → 2,944.5 ms | 348.3 ms | 6/6 |
+
+With paced writes, the median time remaining after Node was ready fell from 294.7 to 1.7 ms. The dashboard and game files finished first in all six staged trials. Without pacing, Node finished before archive extraction in both versions. Extraction alone took 3,107.4 → 2,779.0 ms with the same code. That variation explains much of the unpaced result. Neither set establishes a Windows download or first-join improvement.
+
+The [game controls](observations/2026-12-18/dashboard-controls.json) used byte-identical Linux release binaries saved before and after the launcher change. The two launch orders gave 18 Lua batches and 14 HTTP rounds per copy and workload. All 13 Lua checksums matched. Named and hashed native calls took 0.656 → 0.644 ms and 0.763 → 0.740 ms per 500 iterations. KVP mutation took 6.97 → 8.29 ms. At eight workers, keep-alive throughput fell from 8,186 to 7,729 requests/s with p95 of 2.307 → 2.288 ms. Fresh connections delivered 3,789 → 3,784 requests/s with p95 of 4.529 → 4.357 ms. A single worker opening new connections had a higher p95 of 0.383 → 0.513 ms. These changes illustrate the variation on a shared host.
+
+For the offline comparison, set `CFX_RUNTIME_ARCHIVE` to the [pinned archive](txadmin.md#portable-setup-progress-and-recovery) and `FX_SETUP_NODE` to the [pinned Node binary](https://nodejs.org/dist/v26.14.0/win-x64/node.exe). Use a release host as `FX_SETUP_GAME`. The probe treats these files as data. It refuses to download missing inputs.
+
+```sh
+cargo build --locked --release --bin fxserver-rust
+export FX_SETUP_GAME="$PWD/target/release/fxserver-rust"
+export CFX_RUNTIME_ARCHIVE FX_SETUP_NODE
+cargo test --locked --release --bin portable-setup compare_dashboard_preparation -- --ignored --nocapture --test-threads=1
+work=$(mktemp -d)
+cp "$FX_SETUP_GAME" "$work/final"
+cp "$FX_SETUP_GAME" "$work/staged"
+python3 -B tools/benchmarks/rust_pair_benchmark.py "$work/forward.json" "$work/final" "$work/staged"
+python3 -B tools/benchmarks/rust_pair_benchmark.py "$work/reverse.json" "$work/staged" "$work/final"
+```
+
+The [Windows package test](../tools/benchmarks/portable_startup.ps1) checks the fresh runtime at the first directory observation during polling and after HTTP readiness. It checks a `txData` marker through restart and upgrade, verifies the old host in `txRuntime.38781` when the host changes and exercises UDP discovery with each installed game executable. Use the [Windows comparison](#reproduce-the-windows-runs) for complete download and game timings.
+
 ## December 18 performance review
 
 The [release comparison](performance-update.md#final-release-comparison) covers simple manifest lists, KVP searches across checkpoints and large package filters. See the [final samples](observations/2026-12-18/final-controls.json) and [reproduction commands](performance-update.md#reproduction). The initial comparison includes [txAdmin launches and filtered requests](observations/2026-12-18/release-catalog.json) and [Lua and HTTP controls](observations/2026-12-18/release-controls.json).
