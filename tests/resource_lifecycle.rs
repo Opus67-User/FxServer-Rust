@@ -453,7 +453,7 @@ fn txadmin_and_framework_must_both_allow_a_signed_join() -> Result<()> {
             ],
         )?;
         wait_for_log(&mut server, &root.join("server.log"), |log| {
-            log.contains("Fog of War  ")
+            log.contains("FxServer-Rust")
         })?;
         let form = form_urlencoded::Serializer::new(format!(
             "method=initConnect&protocol=12&name={name}&guid=42&identifiers=steam%3Aforged&playerHwids=forged&tokens=forged"
@@ -566,12 +566,12 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     )?;
     let log_file = root.join("server.log");
     let log = wait_for_log(&mut server, &log_file, |log| {
-        log.contains("PANEL|buffer|raw") && log.contains("Fog of War  ")
+        log.contains("PANEL|buffer|raw") && log.contains("FxServer-Rust")
     })?;
     assert!(log.contains("[        script:probe] \x1b[0mPANEL|probe"));
     assert!(!log.contains("READY TO JOIN") && !log.contains("F I V E M"));
     assert!(log.contains("2\x1b[0m resources started"));
-    assert!(log.contains("1\x1b[0m slot\n"));
+    assert!(!log.contains("Fog of War  ") && !log.contains("\x1b[0m slot"));
     assert!(!log.contains("HTTP status listening") && !log.contains("UDP discovery listening"));
     assert!(log.contains("[           resources] \x1b[0mStarted resource probe"));
     assert!(log.contains("\x1b[32mPANEL|color\tacross arguments\x1b[0m\n"));
@@ -579,7 +579,7 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     assert!(log.contains("\x1b[36m   _____  \x1b[94m __   __"));
     assert!(
         !log.lines()
-            .any(|line| line.contains("[       fxserver-rust] ") && line.contains("Fog of War  "))
+            .any(|line| line.contains("[       fxserver-rust] ") && line.contains("FxServer-Rust"))
     );
     intercom_request(
         &http,

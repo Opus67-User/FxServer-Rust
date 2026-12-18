@@ -249,8 +249,6 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     let game_shutdown = shutdown.subscribe();
     let network_watchdog = Arc::clone(&watchdog);
     let started = started_resources.len();
-    let slots = config.max_clients();
-    let fog = onesync.as_ref().is_some_and(onesync::OneSync::fog_enabled);
     let mut game = JoinSet::new();
     if let Some(sessions) = sessions {
         game.spawn_blocking(move || {
@@ -283,7 +281,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                                     );
                                 }
                                 if show_banner {
-                                    crate::console::game_ready(started, slots, fog);
+                                    crate::console::game_ready(started);
                                 }
                             })
                             .await
