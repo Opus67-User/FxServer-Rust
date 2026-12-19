@@ -12,7 +12,7 @@ function installBuiltins(context, resourceRoot) {
         stderr: { fd: 2, isTTY: false, write: message => context.console.error(message) },
         nextTick: process.nextTick, cwd: () => '.', pid: 0 });
     const builtin = context.require;
-    const files = resourceFilesystem(resourceRoot, context.GetResourcePath(context.GetCurrentResourceName()));
+    const files = resourceFilesystem(resourceRoot, context);
     const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = context;
     const local = new Map(Object.entries({
         process: system,
@@ -44,13 +44,22 @@ function installBuiltins(context, resourceRoot) {
     return [...native, ...local.keys()];
 }
 
-function resourceFilesystem(resourceRoot, displayPath) {
+function resourceFilesystem(resourceRoot, context) {
     const path = require('node:path');
     const { isUtf8 } = require('node:buffer');
     const { fileURLToPath } = require('node:url');
     const stripPrefix = value => value.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, '');
     const root = path.resolve(stripPrefix(resourceRoot));
+    const getResourcePath = context.GetResourcePath;
+    const displayPath = getResourcePath(context.GetCurrentResourceName());
     const displayRoot = path.resolve(stripPrefix(displayPath));
+    if (path.relative(displayRoot, root)) {
+        const canonical = root.split(path.sep).join('/');
+        context.GetResourcePath = (...args) => {
+            const value = getResourcePath(...args);
+            return value === displayPath ? canonical : value;
+        };
+    }
     function outside(relative) {
         return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
     }
