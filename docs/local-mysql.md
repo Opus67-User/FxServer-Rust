@@ -88,3 +88,9 @@ For the Windows startup check, import the profile's Ox Core install script into 
 - `GetResourceState` returned `started` for ox_core, illenium-appearance, ox_inventory, ox_banking, npwd and pe-basicloading. Inventory loaded 218 items.
 
 This check covers startup only. Signed client admission, token handling and character ownership across accounts remain unverified.
+
+### Vehicle inventory IDs
+
+The vehicle branch in ox_inventory calls `string.strtrim` when plate trimming is enabled. The [Cfx Lua implementation](https://github.com/citizenfx/lua/blob/4b086dc082da96a8e21aaa38ef7c0f4a7697f2a4/lstrlib.c#L178) treats the optional second argument as a set of bytes. A NUL terminates that set and is itself removable at either end of the input. Run `cargo test --locked runtime_helpers_support_framework_startup_and_promise_waiters` for the Lua resource regression checks.
+
+In a disposable resource, the installed ox_inventory server.lua lines 181–187 ran with `server.trimplate = true` and a stub returning `"  AB 123  "` from `GetVehicleNumberPlateText`. The two inventory types produced `gloveAB 123` and `trunkAB 123`. This checks ID construction only. It does not exercise a live vehicle or establish stock runtime parity.
