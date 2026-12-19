@@ -214,6 +214,7 @@ fn node_awaits_concurrent_exports_and_recovers_from_rejection() -> Result<()> {
             r#"
             setTimeout(async () => {
                 const db = exports.provider;
+                db.work(-1, 0);
                 if (db.simple(false) !== false || db.simple(0) !== 0 || db.simple(null) !== null) throw Error('sync');
                 const results = await Promise.allSettled([
                     db.work(42, 18), db.work(-1, 1), db.work(false, 12), db.work(0, 0), db.work(null, 5)
