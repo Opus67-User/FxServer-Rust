@@ -339,7 +339,9 @@ async function main() {
                             if (resource === name && registeredExports.has(key)) return registeredExports.get(key)(...args);
                             const reply = call('export', resource, key, outgoing(args));
                             if (!reply.ticket) return resultValue(reply);
-                            return new Promise((resolve, reject) => waitingExports.set(reply.ticket, {resolve, reject}));
+                            const result = new Promise((resolve, reject) => waitingExports.set(reply.ticket, {resolve, reject}));
+                            result.catch(() => {});
+                            return result;
                         }
                     });
                 }
