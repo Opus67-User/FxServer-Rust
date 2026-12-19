@@ -350,7 +350,20 @@ fn build(
             .context("invalid archive path")?
             .replace('\\', "/");
         let path = root.join(path);
-        let file = checked_open(root, &path)?;
+        let file = match checked_open(root, &path) {
+            Ok(file) => file,
+            Err(error)
+                if filename != manifest
+                    && error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == ErrorKind::NotFound)
+                    && missing_archive_file(root, &path) =>
+            {
+                crate::console::info!("Warning: {name} skipped missing file {filename}");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let metadata = file.metadata()?;
         ensure!(
             metadata.is_file() && metadata.len() <= MAX_FILE_BYTES.min(remaining) as u64,
@@ -637,6 +650,21 @@ fn stream_name(path: &Path) -> Result<&str> {
     path.file_name()
         .and_then(|name| name.to_str())
         .context("invalid stream file name")
+}
+
+fn missing_archive_file(root: &Path, path: &Path) -> bool {
+    for ancestor in path.ancestors() {
+        match ancestor.symlink_metadata() {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Ok(metadata) if ancestor != path && metadata.is_dir() => {
+                return ancestor
+                    .canonicalize()
+                    .is_ok_and(|dir| dir.starts_with(root));
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn checked_open(root: &Path, path: &Path) -> Result<fs::File> {
@@ -1349,6 +1377,44 @@ mod tests {
                 .windows(b"client-script-probe".len())
                 .any(|bytes| bytes == b"client-script-probe")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_client_files_leave_a_valid_archive_and_can_return_on_restart() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("clothing");
+        fs::create_dir(&root)?;
+        let manifest = root.join("fxmanifest.lua");
+        fs::write(
+            &manifest,
+            "fx_version 'cerulean'\ngame 'gta5'\nfiles {'valid.meta', 'lost.meta', 'other/missing.meta', 'lost.meta'}\ndata_file 'SHOP_PED_APPAREL_META_FILE' 'lost.meta'",
+        )?;
+        fs::write(root.join("valid.meta"), "retained-content")?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let definition = catalog.resource("clothing").unwrap();
+        let mut custom = CustomResources::default();
+        for restored in [false, true] {
+            if restored {
+                fs::write(root.join("lost.meta"), "restored-content")?;
+            }
+            custom.start("clothing", definition)?;
+            let bytes = custom
+                .download("clothing", ARCHIVE_NAME)
+                .unwrap()
+                .bytes()
+                .await?;
+            let contains = |data: &[u8]| bytes.windows(data.len()).any(|part| part == data);
+            assert!(contains(b"retained-content"));
+            assert_eq!(contains(b"restored-content"), restored);
+            custom.stop("clothing");
+        }
+        fs::create_dir(root.join("other"))?;
+        fs::create_dir(root.join("other/missing.meta"))?;
+        assert!(custom.start("clothing", definition).is_err());
+        fs::remove_dir(root.join("other/missing.meta"))?;
+        fs::remove_file(manifest)?;
+        assert!(custom.start("clothing", definition).is_err());
         Ok(())
     }
 
