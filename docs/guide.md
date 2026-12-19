@@ -103,6 +103,23 @@ On 2026-12-14 one FiveM client completed two signed sessions on the Rust host wi
 | Start a custom profile | `cargo run --release --locked -- server.toml +exec server.cfg` |
 | Verify starter data | `python -B tools/verification/check_server_setup.py server-data` |
 
+The [verification workflow](../.github/workflows/verification.yml) runs on pushes and pull requests to `dev` and `main`. Its Windows job also runs the Python framework, portable setup and KVP tests, Node.js resources, txAdmin with a real server executable, structured trace shutdown and simulated network setup. To repeat these checks after a debug workspace test, use PowerShell 7 with a Python virtual environment and Node.js 26.14.0 on PATH.
+
+```powershell
+python -m pip install --only-binary=:all: bcrypt==5.1.0 psutil==7.2.2 rocksdict==0.3.29
+$env:FXSERVER_RUST_BIN = (Resolve-Path target/debug/fxserver-rust.exe).Path
+python -B -m unittest discover -s tests
+$env:NODE_EXECUTABLE = (Get-Command node.exe).Source
+$env:TXADMIN_TEST_BINARY = $env:FXSERVER_RUST_BIN
+cargo test --workspace --locked -- --ignored --test-threads=1 node_ menu_worker_refreshes local_oxmysql --skip screencapture --skip benchmark
+node --test tests/txadmin.test.mjs
+node tests/structured_trace_shutdown.cjs $env:TXADMIN_TEST_BINARY
+./tests/network-setup.ps1
+./tests/live-fivem-pair.ps1
+```
+
+The [two-client visibility checks](fog-of-war.md#live-client-checks) require FiveM and a local game collision export. Run them separately on a disposable server. The PowerShell check above simulates the build switch that can occur before a first connection. The [live driver](../tools/live_fivem_pair.ps1) follows one explicit switch to the expected build on the same local listener and executable. It reads the new log from the beginning, including any connection records written before the listener appeared. Other exits, crashes and switches after joining still fail the test.
+
 The ESX and QBCore character probes only run with `set fxserver_character_probe 1`. Use a disposable test database for those fixtures.
 
 See [compatibility checks](native-compatibility.md) and [benchmarks](benchmarks.md).

@@ -150,6 +150,10 @@ fn indexed_visibility_is_per_observer_and_does_not_override_buckets_or_distance(
 fn position(id: u16, sector: usize) -> ClientClone {
     let mut tree = SyncTree::empty(&PLAYER_TREE);
     set_position(&mut tree, 28, 29, sector, true);
+    sync_update(id, &tree)
+}
+
+fn sync_update(id: u16, tree: &SyncTree) -> ClientClone {
     let mut bits = BitOutput::default();
     bits.write(1, 1);
     emit_client_update(tree.schema, &mut bits, &tree.nodes, true);
@@ -175,15 +179,19 @@ fn camera_pair(root: &tempfile::TempDir) -> OneSync {
 }
 
 fn sit(sync: &mut Replication, ped: u16, vehicle: usize, seat: usize) {
+    sync.entities.get_mut(&ped).unwrap().tree.nodes[4] = Some(seat_node(vehicle, seat));
+}
+
+fn seat_node(vehicle: usize, seat: usize) -> NodeData {
     let mut data = BitOutput::default();
     data.write(30, 1);
     data.write(13, vehicle);
     data.write(1, 1);
     data.write(5, seat);
-    sync.entities.get_mut(&ped).unwrap().tree.nodes[4] = Some(NodeData {
+    NodeData {
         bits: data.bytes,
         len: data.offset,
-    });
+    }
 }
 
 #[test]
@@ -195,7 +203,7 @@ fn rising_camera_sees_across_a_ledge_only_in_its_own_direction() {
         assert!(received(&mut sync, 2).is_empty());
         sync.report_camera(2, &camera_payload(-1, [0., 0., 2.]));
         assert!(received(&mut sync, 3).contains(&WireRecord::Create(1, 14)));
-        acknowledge(&mut sync, 1);
+        acknowledge(&mut sync, 1, &[1]);
         assert!(sync.game_event_in_scope(1, 2));
         let reverse: Vec<_> = sync
             .frame(1, 200)
@@ -250,32 +258,61 @@ fn invalid_or_occluded_camera_cannot_move_the_view_through_a_wall() {
     assert!(sync.replication.players[&2].fog_camera.is_none());
 }
 
+fn turn_car(z: usize) -> ClientClone {
+    let mut tree = SyncTree::empty(&AUTOMOBILE_TREE);
+    let mut rotation = BitOutput::default();
+    rotation.write(2, 3);
+    for component in [1023, 1023, z] {
+        rotation.write(11, component);
+    }
+    tree.nodes[18] = Some(NodeData {
+        bits: rotation.bytes,
+        len: rotation.offset,
+    });
+    sync_update(2, &tree)
+}
+
 #[test]
 fn car_corners_keep_the_driver_in_scope_only_when_the_body_is_exposed() {
     for root in profiles(&panel(27., 0.6, 98., 1, 0)) {
         let mut sync = camera_pair(&root);
         assert!(received(&mut sync, 1).is_empty());
+        let mut driver = SyncTree::empty(&PLAYER_TREE);
+        driver.nodes[4] = Some(seat_node(2, 0));
         sync.route(
             1,
-            &clone_wire(&[land_entity(2, 0, 2), vehicle_position_update(Some(513))]),
+            &clone_wire(&[
+                land_entity(2, 0, 2),
+                vehicle_position_update(Some(513)),
+                sync_update(1, &driver),
+                turn_car(1023),
+            ]),
         )
         .unwrap();
-        sit(&mut sync.replication, 1, 2, 0);
-        let mut rotation = BitOutput::default();
-        rotation.write(2, 3);
-        for _ in 0..3 {
-            rotation.write(11, 1023);
-        }
-        sync.replication.entities.get_mut(&2).unwrap().tree.nodes[18] = Some(NodeData {
-            bits: rotation.bytes,
-            len: rotation.offset,
-        });
+        assert_eq!(sync.replication.player_vehicle(1), Some(2));
         let visible = received(&mut sync, 2);
         for id in [1, 2] {
             assert!(visible.contains(&WireRecord::Create(id, 14)), "{visible:?}");
         }
-        let map = sync.replication.collision.as_ref().unwrap();
-        assert!(!map.target_visible([0., 0., 94.65], [54., 0., 94.], Some(90.)));
+        acknowledge(&mut sync, 1, &[1, 2]);
+        assert!(sync.game_event_in_scope(1, 2));
+        sync.route(1, &clone_wire(&[turn_car(2047)])).unwrap();
+        let hidden = received(&mut sync, 3);
+        for id in [1, 2] {
+            assert!(hidden.contains(&WireRecord::Cull(id, 14)), "{hidden:?}");
+        }
+        assert!(!sync.game_event_in_scope(1, 2));
+        sync.route(1, &clone_wire(&[turn_car(1023)])).unwrap();
+        let waiting = received(&mut sync, 4);
+        assert_eq!(waiting, [WireRecord::Create(2, 14)]);
+        assert!(!sync.game_event_in_scope(1, 2));
+        acknowledge(&mut sync, 1, &[2]);
+        acknowledge(&mut sync, 3, &[1]);
+        let visible = received(&mut sync, 5);
+        assert!(visible.contains(&WireRecord::Create(1, 14)), "{visible:?}");
+        assert!(!visible.contains(&WireRecord::Create(2, 14)), "{visible:?}");
+        acknowledge(&mut sync, 1, &[1]);
+        assert!(sync.game_event_in_scope(1, 2));
     }
 }
 
@@ -368,11 +405,13 @@ fn indexed_seats_use_live_vehicle_coordinates_for_driver_and_passenger() {
     assert!(sync.players[&2].visible.contains_key(&130));
 }
 
-fn acknowledge(sync: &mut OneSync, kind: usize) {
+fn acknowledge(sync: &mut OneSync, kind: usize, objects: &[usize]) {
     let mut bits = BitOutput::default();
-    bits.write(3, kind);
-    bits.write(13, 1);
-    bits.write(16, 14);
+    for &object in objects {
+        bits.write(3, kind);
+        bits.write(13, object);
+        bits.write(16, 14);
+    }
     sync.route(2, &client_wire("netacks", bits));
 }
 
@@ -424,7 +463,7 @@ fn verify_scope_transitions(root: &tempfile::TempDir) {
             assert!(slot_changes(&mut sync.replication, 2).is_empty());
             sync.route(1, &clone_wire(&[position(1, 512)])).unwrap();
             assert!(received(&mut sync, 3).contains(&WireRecord::Create(1, 14)));
-            acknowledge(&mut sync, 1);
+            acknowledge(&mut sync, 1, &[1]);
             assert!(sync.game_event_in_scope(1, 2));
             assert!(sync.pistol_impact_in_scope(1, 2));
             let updates = sync.state_bag_updates(2, &mut sent);
@@ -446,9 +485,9 @@ fn verify_scope_transitions(root: &tempfile::TempDir) {
                     .iter()
                     .all(|r| matches!(r, WireRecord::Cull(1, 14)))
             );
-            acknowledge(&mut sync, 3);
+            acknowledge(&mut sync, 3, &[1]);
             assert!(received(&mut sync, 6).contains(&WireRecord::Create(1, 14)));
-            acknowledge(&mut sync, 1);
+            acknowledge(&mut sync, 1, &[1]);
             assert!(sync.game_event_in_scope(1, 2));
             assert_eq!(sync.state_bag_updates(2, &mut sent).len(), 2);
             if big {

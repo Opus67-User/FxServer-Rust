@@ -112,7 +112,7 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 ## FiveM replication under load
 
 - [ ] Test mixed frame numbering in [handle_clones](src/server/onesync/replication/clones.rs). Send frame 100, an unnumbered sync, frame 102 for another entity and delayed frame 101 for the first. Compare final state with 38781. Check whether preserving the last numbered frame avoids losing valid updates without rolling back newer unnumbered state.
-- [ ] Check the previous owner's grace period after [set_owner](src/server/onesync/replication/ownership.rs). Transfer A to B, apply B's first valid position, then deliver A's older position within one second. Compare both clients and server coordinates with 38781. If B should win, close the grace period on B's first valid update and retain coverage for A's earlier in-flight updates.
+- [ ] Compare [vehicle handoff](docs/benchmarks.md#vehicle-replay) with Windows 38781. Transfer A to B, apply B's first valid position, then deliver A's older position within one second. Record both clients and server coordinates. Check whether stock closes the grace period on B's first nonempty update as Rust now does.
 - [ ] Compare the [vehicle replay](docs/benchmarks.md#vehicle-replay) with two live FiveM clients on Rust and 38781. Verify replacement positions, ownership after delayed takeovers and disappearance after removal retries.
 
 ## FiveM compatibility investigations
@@ -131,8 +131,8 @@ Reproduce each case on Windows FXServer 38781 and Rust with the same inputs befo
 ### OneSync and discovery
 
 - [ ] Keep the first 32 keys changing in [Bags::updates](src/server/onesync/state_bags.rs) while deleting key 33. Check every recipient and the pending deletion count. Try a per-recipient rotating cursor if later keys starve.
-- [ ] In [update_seat](src/server/onesync/world.rs), deliver A entering, B claiming the same seat, then A leaving. Compare seat-to-ped and ped-to-vehicle Lua queries. Reconcile displaced occupants without clearing the new occupant.
-- [ ] In [Arrays::send](src/server/onesync/arrays.rs), move a player from bucket A to B and back with different values at the same index. Verify A is restored without leaking B's data. Invalidate slot delivery records on transitions if needed.
+- [ ] Compare the [conflicting driver sequence](src/server/onesync/replication/tests/seat_conflict.rs) with two live clients on Windows 38781. Check current and last vehicle and seat queries when B takes over before A exits, including A's next movement update.
+- [ ] Compare a live [network array](tests/fixtures/onesync-array-wire) at the same index through A → B → A on Windows 38781 and Rust. Capture the three in-game values and whether an unchanged entry is replayed after an unsuccessful send.
 - [ ] Compare [info_response](src/server/discovery.rs) with eight-byte LAN challenges followed by LF, CRLF or no terminator. Check a ninth byte separately. Apply the length check to the parsed challenge only if the reference does so.
 
 ### Resource and script behavior

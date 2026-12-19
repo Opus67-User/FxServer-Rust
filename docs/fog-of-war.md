@@ -50,7 +50,9 @@ The [server](../src/server/onesync/replication/scope.rs) adds the offset to the 
 
 The server casts segments from that camera position to five samples around the remote player's body. A clear path to any sample keeps the player in scope. A camera above a ridge can see another player even when that player's camera cannot see back. Turning away alone does not remove a player. When a player is seated, distance, spatial indexing and visibility use the synchronized vehicle position. The occupied vehicle uses the same visibility test. For an occupied automobile with a synchronized heading, if the five body rays are blocked, the server also checks four corners at +/-1.8 m lengthwise and +/-0.8 m sideways, 0.1 m above the vehicle origin. A corner needs clear segments to both the camera and the vehicle center at that height. This keeps the car and occupants together when an end is visible around a corner. The heading is part of the bounded visibility cache key. Full cover still removes the remote clones without a streaming grace period. Occupants can see their own vehicle and each other. The server preserves entity owner updates and normal replication for empty vehicles.
 
-While the filter is enabled, the client checks for newly streamed remote player peds when the player count changes and at 100 ms intervals. For up to 500 ms after detection it sets partial alpha to 255 on visible peds unless a network fade is active. It leaves local players, invisible entities, zero alpha and the initial screen fade alone. Resources that deliberately use partial alpha during this short interval can conflict. The display adjustment cannot make a missing clone appear before its network creation arrives.
+While the filter is enabled, the client checks for newly streamed remote player peds when the player count changes and at 100 ms intervals. Each scan drops players that left scope so a returning player can reuse both the slot and the ped handle. While a new ped is loading, the client retries that entry individually. Disabling the filter clears the tracking state immediately.
+
+For up to 500 ms after detection the client sets partial alpha to 255 on visible peds unless a network fade is active. It leaves local players, invisible entities, zero alpha and the initial screen fade alone. Resources that deliberately use partial alpha during this short interval can conflict. The display adjustment cannot make a missing clone appear before its network creation arrives.
 
 For a fully covered player the server withholds the player clone and its updates. A client that previously saw the player receives a scope removal. The normal removal acknowledgements and retries still apply. Returning to scope sends a fresh create. Big mode also releases and reassigns the local slot and emits the usual scope events. Player and ped state bag delivery, routed game events and the built-in pistol impact relay follow scope.
 
@@ -81,11 +83,11 @@ Run `cargo test --locked --bin fxserver-rust -- fog_ ready_banner` for the targe
 
 The [replication tests](../src/server/onesync/replication/tests/fog_of_war.rs) exercise a low obstacle, lowering the camera without moving either player, a blocked camera offset, explicit OneSync camera offsets, invalid reports, vehicle movement with stale ped positions, a driver and passenger in the same car and a third observer in a 128-player indexed world. Tests cover create and removal records for the driver and car and the game event scope during a camera transition.
 
-For the full exterior snapshot set `FX_FOG_ROOT` to a directory containing `fog-of-war.bin` and run the [mountain check](../src/server/onesync/replication/tests/fog_of_war/profile.rs) with each format.
+For the full exterior snapshot set `FX_FOG_ROOT` to a directory containing `fog-of-war.bin` and run the [mountain and street corner checks](../src/server/onesync/replication/tests/fog_of_war/profile.rs).
 
 ```powershell
 $env:FX_FOG_ROOT = (Resolve-Path server-data).Path
-cargo test --release --locked --bin fxserver-rust camera_above_the_mountain -- --ignored --nocapture
+cargo test --release --locked --bin fxserver-rust -- --ignored --nocapture camera_above_the_mountain passing_a_corner
 ```
 
 At (420, 5532, 756.4), an observer 0.65 m above the upper position could not see the lower player at (420, 5520, 749.4). Raising the origin to 2.1 m above the upper position cleared the ledge. The lower player's camera at 1.2 m above their position still had no clear sample on the upper player. A separate search using the collision module found the same 158 directional examples in the raw and packed exports. It sampled a 2 m grid over X 420–542 and Y 5530–5600, with targets 8 or 12 m away along either horizontal axis. Positions were 1 m above the highest collision hit in Z 711–830 rounded to 0.1 m. The search kept drops of 2–10 m with a clear path for the camera rise and the visibility pattern above.
@@ -232,7 +234,7 @@ cargo test --release --locked --test server_administration active_onesync_load -
 
 For the larger run set both player and group counts to 128 and the duration to 15. For the impaired network use 64 for both counts and a duration of 20. Set `LOAD_WAN=1` and `LOAD_LOSS_BPS=5` for that run only.
 
-## Earlier live client checks
+## Live client checks
 
 For the live test use a disposable loopback profile with the built-in Legion Square spawn, the game export above and [onesync_fog_live](../tests/fixtures/onesync_fog_live) as a started resource. Join two FiveM Legacy 3889 clients. After both can see each other, run `fogtest` in the server console. The fixture temporarily freezes and moves both players and switches the convar. Check both client logs and the server's `FOG|done` marker.
 
@@ -245,6 +247,43 @@ Set `max_clients = 2` explicitly. Local game mode defaults to one client. From P
 The launcher waits for each client's INIT_CORE completion, starts the secondary instance with only `-cl2`, then connects over DevCon in spawn order. Omit `-LaunchFiveM` if both clients are already at the menu. Avoid starting another executable with `+connect` during shutdown. In the failed run the shell launch error preceded a cross-thread `msgIQuit` diagnostic (1378659793). The diagnostic alone does not establish a server fault.
 
 The glass stage turns both characters toward the pane and levels the gameplay cameras once. This keeps the third-person camera offsets and allows normal camera input. Avoid moving the cameras during the baseline. A steep overhead view can put opaque building geometry between the camera and the target. Check the logged `FOG|glass|camera` coordinates before interpreting a failed sample. The fixture restores the original position, heading and camera angles on completion or resource stop.
+
+### Camera height and moving cars
+
+Run `fogchase` in the same server console with both players on foot. The fixture uses scripted cameras and networked Adders. At each stationary pose the server checks the synchronized position and, for each car, the heading and driver seat. Each client reports ten samples of the other player's ped and network object. The observer separately checks the car's network ID and the remote driver's seat. The fixture sends test object IDs even during hidden stages so the client can query them. Use only a disposable profile.
+
+| Stage | First client sees second | Second client sees first |
+| --- | --- | --- |
+| Upper camera 0.65 m above the ledge | 0/10 | 0/10 |
+| Upper camera raised to 2.1 m | 10/10 | 0/10 |
+| Car behind cover | 0/10 | 0/10 |
+| Car end exposed | 10/10 | 0/10 |
+| Car rotated 90 degrees at the same position | 0/10 | 0/10 |
+| Car rotated back | 10/10 | 0/10 |
+| Car clear of cover | 10/10 | 10/10 |
+| Car back behind cover | 0/10 | 0/10 |
+| Both cars on the runway | 10/10 | 10/10 |
+
+The observer's camera is at (195, −949, 32.2). The car moves along X = 207 at Z = 31. At Y = −954.5 the exported map blocks all five player samples. At heading zero an end of the car is exposed. Turning the car sideways puts it fully behind cover. The map test also checks 36 positions in 0.1 m increments from the exposed corner to Y = −951.
+
+After turning back the driver moves the car along that segment over one second using scripted coordinates. On the runway both cars start 20 m apart and travel 40 m in one second. Each observer checks the remote driver and vehicle every frame for two seconds. Each `FOG|moving` record requires at least ten frames, less than one metre of missed travel and zero missing frames for the ped, ped object, car or driver seat. The server verifies that the two network IDs for each driver and car are unchanged. These are scripted paths on loopback. Physics, traffic and high network latency can produce different results.
+
+When a hidden player comes back into view with the filter enabled, `FOG|appearance` records alpha at the first positive, visible sample outside an active network fade and the time from that sample to 255. The check allows 150 ms for detection and frame timing. This interval excludes network creation, invisible frames, zero alpha and time before the initial sample. Check for `FOG|done` after the last stage. The fixture removes its cars and scripted cameras on completion, failure or resource stop.
+
+### Beta 7 live checks
+
+Two FiveM Legacy 3889 clients completed both commands on a loopback Rust release build in each slot mode. The nine stationary chase stages matched the table above. Across both modes, all 16 measured reentries started at alpha 255 on the first eligible sample. The moving checks counted frames separately on each observer.
+
+| Slot mode | Corner frames | Runway frames per observer | Missing frames |
+| --- | ---: | --- | ---: |
+| Fixed | 250 | 340 and 246 | 0 |
+| Big with extended IDs | 253 | 323 and 240 | 0 |
+
+The original glass site has a curtain texture. A separate visual check used the Strawberry supermarket window at X = 25.7, Y = −1351.5 and −1347.5, Z = 29.49. With both cameras 0.65 m above their players and aimed at each other, each client saw the remote character through the window and reported the ped and object in all ten samples. The static export cannot account for every visual obstruction.
+
+For a separate driving run, start [local_onesync](../tests/fixtures/local_onesync) and pass `-VerifyDriving` to the pair tool. On fixed slots, both players used vehicle 2, the second player took over, and the target client reported damage to vehicle 66. A later reconnect put players 6 and 7 behind cover at the default spawn. Moving them into the open restored mutual visibility and the clothing probe passed. Both clients later stopped responding during a separate diagnostic. The cause was not established.
+
+### Earlier observations
 
 Before the cache change, two FiveM Legacy 3889 clients passed all six stages in both directions in OneSync big mode and fixed-slot mode. Each client sampled the remote player ped and network object ten times per stage, starting 3.5 seconds after each move. The first fixed-slot connection timed out loading the spawn model. The fixed-slot run was repeated after reconnection with both spawns and mutual player observations confirmed. These are presence checks, independent of how the game renders the surface. The optimized build was tested from the command line with simulated peers.
 

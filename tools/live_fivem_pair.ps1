@@ -20,21 +20,26 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Get-LegacyClient {
-    param([int]$Port, [string]$LogDirectory)
+    param([int]$Port, [string]$LogDirectory, [hashtable]$Replacing)
 
     $isSecond = $Port -eq 29300
     $label = if ($isSecond) { 'Secondary FiveM client' } else { 'Primary FiveM client' }
     $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+    if ($Replacing -and !$listeners.Count) { return }
     if ($listeners.Count -ne 1) {
         throw "$label requires one loopback DevCon listener on port $Port."
     }
-    $process = Get-Process -Id $listeners[0].OwningProcess
+    $process = Get-Process -Id $listeners[0].OwningProcess -ErrorAction SilentlyContinue
+    if ($Replacing -and (!$process -or $process.Id -eq $Replacing.Process.Id)) { return }
     $mode = if ($isSecond) { 'cl2_' } else { '' }
     if ($process.ProcessName -notmatch "^FiveM_${mode}(b[0-9]+)_GTAProcess$" -or !$process.Path) {
         throw "$label DevCon listener is not owned by the expected GTA V Legacy process."
     }
     if ($ExpectedGameBuild -and $Matches[1] -ne "b$ExpectedGameBuild") {
         throw "$label is running $($Matches[1]); expected b$ExpectedGameBuild."
+    }
+    if ($Replacing -and ($process.Path -ne $Replacing.Executable -or $process.StartTime -le $Replacing.Started)) {
+        throw "$label build switch did not start a matching game process."
     }
     $tag = "${mode}$($Matches[1])_GTAProcess"
     $tag = $tag.Substring(0, [Math]::Min(14, $tag.Length))
@@ -47,8 +52,10 @@ function Get-LegacyClient {
         Sort-Object CreationTimeUtc -Descending
     $tagPattern = '\]\s+\[' + [regex]::Escape($tag) + '\]'
     $log = $candidates | Where-Object {
-        Select-String -LiteralPath $_.FullName -Pattern $tagPattern -Quiet
+        (!$Replacing -or ($_.FullName -ne $Replacing.Log -and $_.CreationTimeUtc -gt $Replacing.LogCreated)) -and
+            (Select-String -LiteralPath $_.FullName -Pattern $tagPattern -Quiet)
     } | Select-Object -First 1
+    if ($Replacing -and !$log) { return }
     if (!$log) {
         throw "$label has no matching CitizenFX log for this process."
     }
@@ -56,8 +63,13 @@ function Get-LegacyClient {
         Label = $label
         Port = $Port
         Process = $process
+        Executable = $process.Path
+        Started = $process.StartTime
         Log = $log.FullName
-        Offset = $log.Length
+        LogCreated = $log.CreationTimeUtc
+        Offset = if ($Replacing) { 0 } else { $log.Length }
+        Switching = $false
+        Replaced = [bool]$Replacing
         Stage = 'waiting for connect'
         PlayerId = 0
         SlotId = $null
@@ -119,10 +131,20 @@ function Update-ClientState {
 
     foreach ($line in (Read-NewClientLog -Client $Client)) {
         switch -Regex ($line) {
+            '/ Switching from build [0-9]+ to build ([0-9]+) \(exe ([0-9]+)\)\.\.\.\s*$' {
+                if (!$ExpectedGameBuild -or [int]$Matches[1] -ne $ExpectedGameBuild -or
+                    [int]$Matches[2] -ne $ExpectedGameBuild -or $Client.Replaced -or
+                    $Client.PlayerId -or $null -ne $Client.SlotId) {
+                    throw "$($Client.Label) reported an unexpected game build switch."
+                }
+                $Client.Switching = $true
+                $Client.Stage = "switching to build $ExpectedGameBuild"
+            }
             'OnConnectionProgress: Handshaking with server\.\.\.' {
                 $Client.Stage = 'HTTP handshake'
             }
             'Received connectOK: ServerID ([0-9]+), SlotID ([0-9]+), HostID ([0-9]+)' {
+                $Client.Switching = $false
                 $Client.SlotId = [int]$Matches[2]
                 $Client.Stage = "ENet connected as player $($Matches[1]) in slot $($Matches[2]) with host $($Matches[3])"
             }
@@ -167,6 +189,14 @@ function Update-ClientState {
 
     $Client.Process.Refresh()
     if ($Client.Process.HasExited) {
+        if ($Client.Switching) {
+            $next = Get-LegacyClient -Port $Client.Port -LogDirectory (Split-Path -Parent $Client.Log) -Replacing $Client
+            if ($next) {
+                foreach ($key in $next.Keys) { $Client[$key] = $next[$key] }
+                $Client.Stage = "restarted on build $ExpectedGameBuild"
+            }
+            return
+        }
         throw "$($Client.Label) exited after $($Client.Stage)."
     }
 }

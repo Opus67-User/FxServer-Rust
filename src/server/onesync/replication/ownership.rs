@@ -7,6 +7,29 @@ use super::{
 #[cfg(test)]
 mod tests;
 
+impl Entity {
+    pub(super) fn detach_vehicle(&mut self, vehicle: u16) {
+        let index = match self.entity_type {
+            PLAYER_TYPE => 4,
+            6 => 5,
+            _ => return,
+        };
+        let node = &mut self.tree.nodes[index];
+        let width = codec::id_width(self.tree.extended_ids);
+        if let Some(detached) = node
+            .as_ref()
+            .and_then(|state| ped_state::detach_vehicle(state, width, vehicle))
+        {
+            *node = Some(detached);
+            self.tree.player_sync.vehicle = None;
+            self.revision += 1;
+            if let Some(nodes) = &mut self.node_revisions {
+                nodes[index] = self.revision;
+            }
+        }
+    }
+}
+
 impl Replication {
     pub(in crate::server::onesync) fn remove_peer(&mut self, net_id: u16) -> Vec<(u16, u16)> {
         self.apply_script_removals();
@@ -219,24 +242,7 @@ impl Replication {
         }
         if is_vehicle(entity.entity_type) {
             for ped in self.entities.values_mut() {
-                let index = match ped.entity_type {
-                    PLAYER_TYPE => 4,
-                    6 => 5,
-                    _ => continue,
-                };
-                let node = &mut ped.tree.nodes[index];
-                let width = codec::id_width(ped.tree.extended_ids);
-                if let Some(detached) = node
-                    .as_ref()
-                    .and_then(|state| ped_state::detach_vehicle(state, width, object_id))
-                {
-                    *node = Some(detached);
-                    ped.tree.player_sync.vehicle = None;
-                    ped.revision += 1;
-                    if let Some(nodes) = &mut ped.node_revisions {
-                        nodes[index] = ped.revision;
-                    }
-                }
+                ped.detach_vehicle(object_id);
             }
         }
         if let Some(owner) = self.players.get_mut(&entity.owner) {

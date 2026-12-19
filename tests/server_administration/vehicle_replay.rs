@@ -65,7 +65,7 @@ impl Replay {
         let original = u64::from(owner.id);
         let target = recipient.as_ref().map(|peer| u64::from(peer.id));
         let takeover = |peer| vec![(3, 4), (16, peer), (16, id + 1)];
-        let sender = if matches!(self.phase, 6 | 7) {
+        let sender = if matches!(self.phase, 6 | 8) {
             recipient.context("missing transfer recipient")?
         } else {
             owner
@@ -104,7 +104,7 @@ impl Replay {
             }
             5 if self.visible[0] == Some((15, 413)) && self.second_owner == Some(original) => {
                 let Some(target) = target else {
-                    self.phase = 10;
+                    self.phase = 11;
                     return Ok(());
                 };
                 send(18, takeover(target))?;
@@ -113,13 +113,24 @@ impl Replay {
                 send(19, vehicle(id + 1, 14, 413, false))?;
             }
             7 if self.visible[1] == Some((14, 413)) => {
+                let mut delayed = vehicle(id + 1, 14, 412, false);
+                delayed.extend(vehicle(id, 15, 414, false));
+                send(19, delayed)?;
+            }
+            8 if self.visible[0] == Some((15, 414)) => {
+                ensure!(
+                    self.second_owner == target && self.visible[1] == Some((14, 413)),
+                    "a delayed position from the previous owner replaced the new driver's update"
+                );
                 send(20, takeover(original))?;
             }
-            8 if self.second_owner == Some(original) => {
+            9 if self.second_owner == Some(original) => {
                 send(18, takeover(target.unwrap()))?;
-                send(21, vehicle(id + 1, 14, 414, false))?;
+                let mut updates = vehicle(id + 1, 14, 414, false);
+                updates.extend(vehicle(id, 15, 413, false));
+                send(21, updates)?;
             }
-            9 if self.second_owner == Some(original) && self.visible[1] == Some((14, 414)) => {
+            10 if self.second_owner == Some(original) && self.visible[1] == Some((14, 414)) => {
                 send(22, vehicle(id + 1, 14, 412, false))?;
             }
             _ => return Ok(()),
@@ -186,7 +197,7 @@ impl Replay {
     pub(super) fn verify(&self, original: u16) -> Result<()> {
         println!("VEHICLES {self:?}");
         ensure!(
-            self.phase == 10
+            self.phase == 11
                 && self.second_owner == Some(u64::from(original))
                 && self.removals == 2
                 && self.visible == [Some((15, 413)), Some((14, 412))],

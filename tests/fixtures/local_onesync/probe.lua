@@ -531,11 +531,21 @@ RegisterCommand('rust_onesync_weapon_fire', function()
         end
         SetPedIntoVehicle(ped, tank, -1)
         SetCurrentPedVehicleWeapon(ped, GetHashKey('VEHICLE_WEAPON_TANK'))
-        Wait(1000)
+        local aiming = GetGameTimer()
+        repeat
+            Wait(0)
+            local yaw, pitch = damageAimError(GetEntityCoords(target) + vector3(0.0, 0.0, 1.5))
+            SetGameplayCamRelativeHeading(GetGameplayCamRelativeHeading() + yaw)
+            SetGameplayCamRelativePitch(GetGameplayCamRelativePitch() + pitch, 1.0)
+        until GetGameTimer() - aiming >= 1200
+        if not DoesEntityExist(target) or GetPedInVehicleSeat(tank, -1) ~= ped then
+            mark('weapon-fire', 'lost target or driver')
+            return
+        end
         local coords = GetEntityCoords(target)
         local started = GetGameTimer()
         repeat
-            SetVehicleShootAtTarget(ped, target, coords.x, coords.y, coords.z)
+            SetVehicleShootAtTarget(ped, 0, coords.x, coords.y, coords.z)
             SetControlNormal(0, 69, 1.0)
             Wait(0)
         until GetGameTimer() - started >= 180

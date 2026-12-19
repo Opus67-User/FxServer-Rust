@@ -7,7 +7,7 @@ use std::{
 use crate::{config::StartupState, server::onesync::control::SERVER_OBJECT_SLOT};
 
 use super::{
-    BagId, CloneState, Entity, EntityAdmissionError, EntityData, EntityLockdown,
+    BagId, CloneState, DisplacedPed, Entity, EntityAdmissionError, EntityData, EntityLockdown,
     MAX_PENDING_EVENTS, ObjectIdCounts, OrphanMode, RemovedEntity, ScriptWorld, TRAIN_TYPE,
     WorldEvent, is_vehicle,
 };
@@ -103,7 +103,7 @@ impl ScriptWorld {
         entity_type: u8,
         creation_token: u32,
         data: EntityData,
-    ) -> Result<(), EntityAdmissionError> {
+    ) -> Result<Option<DisplacedPed>, EntityAdmissionError> {
         let default_lockdown = self
             .0
             .config
@@ -194,43 +194,46 @@ impl ScriptWorld {
                 last_vehicle: data.exiting_vehicle,
             },
         );
-        world.update_seat(handle, None, data.coordinates.seat);
         world.handles.insert(handle, object_id);
+        let displaced = world.update_seat(handle, None, data.coordinates.seat);
         if player && let Some(state) = world.players.get_mut(&owner) {
             state.ped = Some(object_id);
             state.last_ped = None;
         }
         world.events.push_back(WorldEvent::Creating(handle));
         self.0.changed.notify_one();
-        Ok(())
+        Ok(displaced)
     }
 
-    pub(in crate::server::onesync) fn update_entity(&self, object_id: u16, data: EntityData) {
+    pub(in crate::server::onesync) fn update_entity(
+        &self,
+        object_id: u16,
+        data: EntityData,
+    ) -> Option<DisplacedPed> {
         let mut world = self.read();
-        if let Some(entity) = world.entities.get_mut(&object_id) {
-            let previous = entity.coordinates.seat;
-            let current = data.coordinates.seat;
-            if current.is_none() {
-                entity.last_vehicle = data
-                    .exiting_vehicle
-                    .or(previous.map(|seat| seat.vehicle))
-                    .or(entity.last_vehicle);
-            }
-            entity.coordinates = data.coordinates;
-            entity.model = data.model;
-            entity.population = data.population;
-            entity.velocity = data.velocity;
-            entity.angular_velocity = data.angular_velocity;
-            entity.rotation = data.rotation;
-            entity.desired_heading = data.desired_heading;
-            entity.health = data.health;
-            entity.flags = data.flags;
-            entity.appearance = data.appearance;
-            entity.player_sync = data.player_sync;
-            entity.train = data.train;
-            let handle = entity.handle;
-            world.update_seat(handle, previous, current);
+        let entity = world.entities.get_mut(&object_id)?;
+        let previous = entity.coordinates.seat;
+        let current = data.coordinates.seat;
+        if current.is_none() {
+            entity.last_vehicle = data
+                .exiting_vehicle
+                .or(previous.map(|seat| seat.vehicle))
+                .or(entity.last_vehicle);
         }
+        entity.coordinates = data.coordinates;
+        entity.model = data.model;
+        entity.population = data.population;
+        entity.velocity = data.velocity;
+        entity.angular_velocity = data.angular_velocity;
+        entity.rotation = data.rotation;
+        entity.desired_heading = data.desired_heading;
+        entity.health = data.health;
+        entity.flags = data.flags;
+        entity.appearance = data.appearance;
+        entity.player_sync = data.player_sync;
+        entity.train = data.train;
+        let handle = entity.handle;
+        world.update_seat(handle, previous, current)
     }
 
     pub(in crate::server::onesync) fn transfer_entity(&self, object_id: u16, owner: u16) {

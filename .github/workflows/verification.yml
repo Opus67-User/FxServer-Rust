@@ -40,15 +40,48 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Check formatting
         run: cargo +stable fmt --all -- --check
-      - name: Check native inventory and Python tools
+      - name: Check native inventory
         shell: bash
         run: |
           "$PYTHON" -B tools/native_inventory.py
-          "$PYTHON" -B -m unittest discover -s tests
       - name: Run Clippy
         run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - name: Run debug tests
         run: cargo +stable test --workspace --locked
+      - name: Install Windows dependencies for the portable setup and KVP tests
+        if: runner.os == 'Windows'
+        run: python -m pip install --only-binary=:all: bcrypt==5.1.0 psutil==7.2.2 rocksdict==0.3.29
+      - name: Check Python tools and resource startup
+        shell: bash
+        env:
+          FXSERVER_RUST_BIN: ${{ runner.os == 'Windows' && 'target/debug/fxserver-rust.exe' || 'target/debug/fxserver-rust' }}
+        run: |
+          "$PYTHON" -B -m unittest discover -s tests
+      - name: Install the portable server's Node.js version
+        if: runner.os == 'Windows'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '26.14.0'
+          package-manager-cache: false
+      - name: Verify Node.js resources, exports and restarts
+        if: runner.os == 'Windows'
+        run: |
+          $env:NODE_EXECUTABLE = (Get-Command node.exe).Source
+          cargo +stable test --workspace --locked -- --ignored --test-threads=1 node_ menu_worker_refreshes local_oxmysql --skip screencapture --skip benchmark
+      - name: Verify txAdmin against the Windows server binary
+        if: runner.os == 'Windows'
+        run: |
+          $env:TXADMIN_TEST_BINARY = (Resolve-Path target/debug/fxserver-rust.exe).Path
+          node --test tests/txadmin.test.mjs
+      - name: Verify structured trace shutdown with slow and blocked readers
+        if: runner.os == 'Windows'
+        run: node tests/structured_trace_shutdown.cjs target/debug/fxserver-rust.exe
+      - name: Verify network setup with simulated gateway and firewall actions
+        if: runner.os == 'Windows'
+        run: ./tests/network-setup.ps1
+      - name: Verify FiveM build switch handling with simulated client logs
+        if: runner.os == 'Windows'
+        run: ./tests/live-fivem-pair.ps1
       - name: Verify managed command permissions and restart
         if: runner.os == 'Windows'
         run: python -B tests/fixtures/fx_audit_12/check_server.py target/debug/fxserver-rust.exe

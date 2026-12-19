@@ -94,6 +94,7 @@ impl Replication {
                 .values()
                 .all(|player| player.pending_removals.len() < MAX_PENDING_REMOVALS);
         for record in records {
+            let mut displaced = None;
             match record {
                 ClientClone::Timestamp(value) => {
                     let timestamp = &mut self.players.get_mut(&net_id)?.timestamp;
@@ -137,24 +138,24 @@ impl Replication {
                         Err("unsupported type")
                     };
                     let result = result.and_then(|mut tree| {
-                        if let Some(world) = &self.script_world
-                            && let Err(error) = world.add_entity(
-                                object_id,
-                                net_id,
-                                entity_type,
-                                creation_token,
-                                tree.entity_data(entity_type),
-                            )
-                        {
-                            return match error {
-                                EntityAdmissionError::Lockdown => {
-                                    player.queue_removal(object_id, uniqifier, None);
-                                    Err("bucket lockdown")
-                                }
-                                EntityAdmissionError::Unavailable => {
-                                    Err("script entity unavailable")
-                                }
-                            };
+                        if let Some(world) = &self.script_world {
+                            displaced = world
+                                .add_entity(
+                                    object_id,
+                                    net_id,
+                                    entity_type,
+                                    creation_token,
+                                    tree.entity_data(entity_type),
+                                )
+                                .map_err(|error| match error {
+                                    EntityAdmissionError::Lockdown => {
+                                        player.queue_removal(object_id, uniqifier, None);
+                                        "bucket lockdown"
+                                    }
+                                    EntityAdmissionError::Unavailable => {
+                                        "script entity unavailable"
+                                    }
+                                })?;
                         }
                         Ok(tree)
                     });
@@ -228,6 +229,9 @@ impl Replication {
                         let status = if payload.is_empty() {
                             "empty sync"
                         } else if let Some(mut changed) = entity.tree.apply(UPDATE, &payload) {
+                            if !late && changed != 0 && is_vehicle(entity.entity_type) {
+                                entity.previous_owner = None;
+                            }
                             entity.timestamp = packet_timestamp.unwrap_or(entity.timestamp);
                             entity.revision += 1;
                             if let Some(nodes) = &mut entity.node_revisions {
@@ -237,7 +241,7 @@ impl Replication {
                                 }
                             }
                             if let Some(world) = &self.script_world {
-                                world.update_entity(
+                                displaced = world.update_entity(
                                     object_id,
                                     entity.tree.entity_data(entity.entity_type),
                                 );
@@ -321,6 +325,11 @@ impl Replication {
                     }
                 }
                 ClientClone::Frame(value) => self.players.get_mut(&net_id)?.ack_frame = Some(value),
+            }
+            if let Some(displaced) = displaced
+                && let Some(ped) = self.entities.get_mut(&displaced.object_id)
+            {
+                ped.detach_vehicle(displaced.vehicle);
             }
         }
         Some(CloneAckBatch {
