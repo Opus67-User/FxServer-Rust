@@ -76,3 +76,15 @@ start_resources = ['oxmysql']
 ## Ox Core
 
 Ox Core 1.5.14 requires MariaDB 11.4+ and OneSync. Import its `install.sql` into a fresh instance, select `overextended`, then start `oxmysql`, `ox_lib`, `ox_core` and `ox_inventory` in order. Set `setr inventory:framework "ox"` before startup. The LAN profile shares one identity, so use one client. [Version pins and required permissions](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/ox-core.md#setup)
+
+### Startup with LAN mode disabled
+
+The reviewed Ox Core bundle sets the inventory framework and NPWD database mapping during startup. Start it before appearance, inventory, banking and NPWD. If inventory queries `owned_vehicles` or NPWD asks for `users.identifier`, check the first Ox Core startup error before changing the schema.
+
+For the Windows startup check, import the profile's Ox Core install script into a disposable MariaDB 13.1.2 instance. Enable OneSync and local OxMySQL, set `sv_lan` to false, load the connection string and ox_lib permissions through the startup CFG, and omit the explicit inventory override. Start the resources in the order above with their dependencies. After two seconds in a Lua thread, check the following values.
+
+- `GetConvarInt("sv_lan", -1)` returned 0 and `GetConvar("inventory:framework", "")` returned `ox`.
+- `npwd:database` selected `characters`, `charId` and `phoneNumber`.
+- `GetResourceState` returned `started` for ox_core, illenium-appearance, ox_inventory, ox_banking, npwd and pe-basicloading. Inventory loaded 218 items.
+
+This check covers startup only. Signed client admission, token handling and character ownership across accounts remain unverified.
