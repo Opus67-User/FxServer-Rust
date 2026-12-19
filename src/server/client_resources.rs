@@ -526,22 +526,25 @@ mod tests {
         let lua = mlua::Lua::new();
         lua.load(
             r#"
-source, now, remote, alpha = 65535, 10, 0, 9
+source, now, remote, alpha, scans = 65535, 10, 0, 9, 0
 threads = {}
 function CreateThread(fn) threads[#threads+1] = coroutine.wrap(fn) end
 Wait = coroutine.yield
 function RegisterNetEvent(name, fn) toggle = fn end
 function PlayerId() return 1 end
 function GetGameTimer() return now end
-function GetNumberOfPlayers() return remote == 0 and 1 or 2 end
-function GetActivePlayers() return remote == 0 and {1} or {1,2} end
+function GetNumberOfPlayers() return (remote ~= 0 or joining) and 2 or 1 end
+function GetActivePlayers()
+    scans = scans + 1
+    return GetNumberOfPlayers() == 1 and {1} or {1,2}
+end
 function GetPlayerPed(i) assert(i==2) return remote end
 function DoesEntityExist(ped) return ped == remote and ped ~= 0 end
 function GetEntityAlpha(ped) return alpha end
 function SetEntityAlpha(ped, value, skin) assert(ped==remote and not skin) alpha = value end
 function IsEntityVisible(ped) return not hidden end
 function NetworkIsEntityFading(ped) return fading end
-function NetworkIsPlayerFading(i) return false end
+function NetworkIsPlayerFading(i) return playerFade end
 "#,
         )
         .exec()?;
@@ -559,12 +562,36 @@ alpha, hidden = 80, true
 assert(scan()==0 and alpha==80)
 hidden, fading = false, true
 assert(scan()==0 and alpha==80)
-alpha, fading = 0, false
+fading, playerFade = false, true
+assert(scan()==0 and alpha==80)
+alpha, playerFade = 0, false
 assert(scan()==0 and alpha==0)
 alpha, now = 55, 510
 assert(scan()==0 and alpha==55)
+remote, now = 0, 520
+assert(scan()==0 and alpha==55)
+remote, now = 22, 530
+assert(scan()==0 and alpha==255)
+toggle(false)
+toggle(true)
+alpha = 75
+assert(scan()==0 and alpha==255)
+remote, now = 0, 540
+assert(scan()==0)
+joining, now = true, 550
+assert(scan()==0)
+local before = scans
+for time = 551, 610 do
+    now = time
+    assert(scan()==0 and scans==before)
+end
+alpha, joining = 75, false
 remote, now = 33, 620
 assert(scan()==0 and alpha==255)
+alpha, now = 65, 1100
+assert(scan()==0 and alpha==255)
+alpha, now = 65, 1120
+assert(scan()==0 and alpha==65)
 toggle(false)
 alpha = 55
 assert(scan()==200 and alpha==55)

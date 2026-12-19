@@ -83,6 +83,30 @@ fn camera_above_the_mountain_ledge_opens_only_the_downhill_view() {
 
 #[test]
 #[ignore = "requires FX_FOG_ROOT with the exported game collision file"]
+fn passing_a_corner_keeps_the_exposed_end_of_the_car_in_view() {
+    let root = std::env::var_os("FX_FOG_ROOT").unwrap();
+    let map = CollisionMap::load(Path::new(&root)).unwrap();
+    let observer = [195., -949., 31.];
+    let eye = [195., -949., 32.2];
+    let covered = [207., -957., 31.];
+    let corner = [207., -954.5, 31.];
+    let open = [207., -951., 31.];
+    assert!(!map.target_visible(eye, covered, Some(0.)));
+    assert!(!map.visible_from(eye, corner));
+    assert!(map.target_visible(eye, corner, Some(0.)));
+    assert!(!map.target_visible(eye, corner, Some(90.)));
+    assert!(map.target_visible(eye, corner, Some(0.)));
+    assert!(!map.visible_from([207., -954.5, 32.2], observer));
+    assert!(map.visible_from(eye, open));
+    assert!(map.visible_from([207., -951., 32.2], observer));
+    for step in 0..=35 {
+        let car = [207., -954.5 + step as f32 * 0.1, 31.];
+        assert!(map.target_visible(eye, car, Some(0.)), "{car:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires FX_FOG_ROOT with the exported game collision file"]
 fn visibility_profile() {
     let root = std::env::var_os("FX_FOG_ROOT").unwrap();
     let start = Instant::now();

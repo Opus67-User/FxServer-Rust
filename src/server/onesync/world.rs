@@ -347,6 +347,12 @@ struct SeatOccupants {
     last: Option<i32>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct DisplacedPed {
+    pub(super) object_id: u16,
+    pub(super) vehicle: u16,
+}
+
 #[derive(Default)]
 pub(super) struct EntityData {
     pub(super) coordinates: Coordinates,
@@ -690,7 +696,7 @@ impl World {
         ped: i32,
         previous: Option<VehicleSeat>,
         current: Option<VehicleSeat>,
-    ) {
+    ) -> Option<DisplacedPed> {
         if previous != current
             && let Some(previous) = previous
             && let Some(known) = self.vehicle_seats.get_mut(&previous)
@@ -698,18 +704,40 @@ impl World {
         {
             known.current = None;
         }
-        if let Some(current) = current
-            && self
-                .entities
-                .get(&current.vehicle)
-                .is_some_and(|entity| entity.kind == 2)
-        {
-            let slot = self.vehicle_seats.entry(current).or_default();
-            if slot.current.is_none() {
-                slot.current = Some(ped);
-                slot.last = Some(ped);
-            }
+        let current = current?;
+        let vehicle = self.entities.get(&current.vehicle)?;
+        if vehicle.kind != 2 || vehicle.state == CloneState::Removed {
+            return None;
         }
+        let claimant = self.entities.get(self.handles.get(&ped)?)?;
+        let displaced = if claimant.bucket != vehicle.bucket {
+            if let Some(slot) = self.vehicle_seats.get_mut(&current)
+                && slot.current == Some(ped)
+            {
+                slot.current = None;
+            }
+            ped
+        } else {
+            let slot = self.vehicle_seats.entry(current).or_default();
+            if slot.current == Some(ped) {
+                return None;
+            }
+            slot.last = Some(ped);
+            slot.current.replace(ped)?
+        };
+        let entity = self.entities.get_mut(self.handles.get(&displaced)?)?;
+        if entity.coordinates.seat != Some(current) {
+            return None;
+        }
+        entity.coordinates.seat = None;
+        entity.player_sync.vehicle = None;
+        if displaced != ped {
+            entity.last_vehicle = Some(current.vehicle);
+        }
+        Some(DisplacedPed {
+            object_id: entity.object_id,
+            vehicle: current.vehicle,
+        })
     }
 
     fn request_entity_deletion(&mut self, handle: i32) {

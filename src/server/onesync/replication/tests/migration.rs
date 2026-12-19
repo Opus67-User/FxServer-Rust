@@ -102,6 +102,57 @@ fn previous_owner_may_finish_an_update_for_one_second_but_cannot_reclaim_or_remo
 }
 
 #[test]
+fn an_empty_or_invalid_vehicle_update_does_not_close_the_handoff_window() {
+    let mut sync = parked_vehicle();
+    let replication = &mut sync.replication;
+    assert_eq!(replication.transfer_entity(1, 2, 2), [(2, 2)]);
+    let entity = &replication.entities[&2];
+    let start = entity.previous_owner.as_ref().unwrap().migrated_at;
+    let first = entity.position_3d().unwrap();
+    for payload in [vec![], vec![0xff]] {
+        replication
+            .handle_clones(
+                2,
+                vec![ClientClone::Sync {
+                    object_id: 2,
+                    uniqifier: 14,
+                    payload,
+                }],
+                |_| true,
+                start + 10,
+            )
+            .unwrap();
+    }
+    replication
+        .handle_clones(
+            1,
+            vec![vehicle_position_update(Some(513))],
+            |_| false,
+            start + 30,
+        )
+        .unwrap();
+    assert_ne!(replication.entities[&2].position_3d().unwrap(), first);
+    replication
+        .handle_clones(
+            2,
+            vec![vehicle_position_update(Some(512))],
+            |_| true,
+            start + 40,
+        )
+        .unwrap();
+    replication
+        .handle_clones(
+            1,
+            vec![vehicle_position_update(Some(514))],
+            |_| false,
+            start + 50,
+        )
+        .unwrap();
+    assert_eq!(replication.entities[&2].position_3d().unwrap(), first);
+    assert_eq!(replication.entities[&2].owner, 2);
+}
+
+#[test]
 fn previous_owner_reports_require_live_visibility_generation_and_unchanged_session() {
     let mut sync = parked_vehicle();
     let replication = &mut sync.replication;

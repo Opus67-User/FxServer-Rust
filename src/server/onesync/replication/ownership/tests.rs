@@ -86,8 +86,7 @@ fn mass_migration_tick() {
 }
 
 #[test]
-#[ignore = "observe delayed vehicle positions pending FXServer 38781 comparison"]
-fn previous_owner_position_after_first_owner_sync() {
+fn previous_owner_cannot_roll_back_a_vehicle_after_the_new_owner_updates_it() {
     fn position(sector: usize, timestamp: u32) -> Vec<ClientClone> {
         let mut bits = BitOutput::default();
         bits.write(4, 0b1011);
@@ -129,14 +128,17 @@ fn previous_owner_position_after_first_owner_sync() {
         .unwrap();
     let entity = &sync.entities[&3];
     let current = entity.position_3d().unwrap();
+    let revision = entity.revision;
     assert!(!entity.awaiting_owner);
     assert_ne!(initial, current);
     assert!(sync.can_request_control(1, 2, 3));
     sync.handle_clones(1, position(512, 50), |_| false, start + 500)
         .unwrap();
     let entity = &sync.entities[&3];
-    let delayed = entity.position_3d().unwrap();
     assert_eq!(entity.owner, 2);
-    assert!(delayed == initial || delayed == current);
-    println!("initial={initial:?} B+10ms={current:?} after_A+500ms={delayed:?}");
+    assert_eq!(entity.position_3d(), Some(current));
+    assert_eq!(entity.revision, revision);
+    assert_eq!(entity.timestamp, 60);
+    assert_eq!(entity.last_received, start + 10);
+    assert!(!entity.needs_owner_update());
 }

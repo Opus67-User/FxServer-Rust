@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 const ELEMENTS: u16 = 50;
 const MAX_DATA: usize = 128;
@@ -10,12 +10,20 @@ const REQUEST_COST: u64 = 1_000;
 pub(super) struct Arrays {
     buckets: HashMap<i32, BTreeMap<(u8, u16), Element>>,
     budgets: HashMap<u16, Budget>,
+    slots: HashMap<u16, Slot>,
+    revision: u64,
 }
 
 struct Element {
     owner: u16,
     data: Vec<u8>,
-    delivered: BTreeSet<u16>,
+    revision: u64,
+}
+
+#[derive(Default)]
+struct Slot {
+    departed_at: u64,
+    delivered: BTreeMap<(u8, u16), u64>,
 }
 
 struct Budget {
@@ -67,24 +75,34 @@ impl Arrays {
         {
             return;
         }
+        self.revision += 1;
+        self.slots
+            .entry(slot)
+            .or_default()
+            .delivered
+            .insert(key, self.revision);
         elements.insert(
             key,
             Element {
                 owner: player,
                 data: data.to_vec(),
-                delivered: BTreeSet::from([slot]),
+                revision: self.revision,
             },
         );
     }
 
     pub(super) fn send(&mut self, slot: u16, bucket: i32, mut send: impl FnMut(&[u8]) -> bool) {
-        let Some(elements) = self.buckets.get_mut(&bucket) else {
+        let Some(elements) = self.buckets.get(&bucket) else {
             return;
         };
-        for (&(handler, index), element) in elements {
-            if element.delivered.contains(&slot) {
+        let slot = self.slots.entry(slot).or_default();
+        for (&key, element) in elements {
+            if element.revision <= slot.departed_at
+                || slot.delivered.get(&key) == Some(&element.revision)
+            {
                 continue;
             }
+            let (handler, index) = key;
             let mut payload = Vec::with_capacity(11 + element.data.len());
             payload.push(handler);
             payload.extend_from_slice(&element.owner.to_le_bytes());
@@ -92,24 +110,34 @@ impl Arrays {
             payload.extend_from_slice(&(element.data.len() as u32).to_le_bytes());
             payload.extend_from_slice(&element.data);
             if send(&payload) {
-                element.delivered.insert(slot);
+                slot.delivered.insert(key, element.revision);
             }
         }
     }
 
     pub(super) fn remove_player(&mut self, player: u16, slot: u16) {
         self.budgets.remove(&player);
+        if self.buckets.is_empty() {
+            return;
+        }
+        self.slots.insert(
+            slot,
+            Slot {
+                departed_at: self.revision,
+                ..Slot::default()
+            },
+        );
         for elements in self.buckets.values_mut() {
-            elements.retain(|_, element| {
-                element.delivered.insert(slot);
-                element.owner != player
-            });
+            elements.retain(|_, element| element.owner != player);
         }
     }
 
     pub(super) fn prune(&mut self, active_buckets: impl Fn(i32) -> bool) {
         self.buckets
             .retain(|bucket, elements| !elements.is_empty() && active_buckets(*bucket));
+        if self.buckets.is_empty() {
+            self.slots.clear();
+        }
     }
 
     pub(super) fn has_elements(&self) -> bool {
@@ -122,7 +150,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "Check bucket re-entry delivery against stock 38781 before changing slot tracking"]
     fn returning_slot_receives_original_bucket_value() {
         let mut arrays = Arrays::default();
         arrays.receive(10, 1, 7, 0, &[4, 49, 0, 1, 0, b'A']);
@@ -146,17 +173,43 @@ mod tests {
     }
 
     #[test]
+    fn only_a_successful_delivery_replaces_the_observers_value() {
+        let mut arrays = Arrays::default();
+        arrays.receive(10, 1, 7, 0, &[4, 49, 0, 1, 0, b'A']);
+        arrays.receive(20, 2, 8, 0, &[4, 49, 0, 1, 0, b'B']);
+        arrays.receive(10, 1, 7, 0, &[7, 49, 0, 1, 0, b'C']);
+
+        arrays.send(1, 7, |_| panic!("owner echo"));
+        let mut attempts = Vec::new();
+        for (bucket, success) in [(8, false), (7, true), (8, true), (7, true)] {
+            arrays.send(1, bucket, |packet| {
+                attempts.push((bucket, packet[0], packet[11]));
+                success
+            });
+        }
+        assert_eq!(attempts, [(8, 4, b'B'), (8, 4, b'B'), (7, 4, b'A')]);
+    }
+
+    #[test]
     fn reused_slot_only_receives_writes_after_departure() {
         let mut arrays = Arrays::default();
         arrays.receive(10, 4, 0, 0, &[4, 1, 0, 1, 0, 3]);
+        arrays.receive(12, 6, 9, 0, &[4, 1, 0, 1, 0, 5]);
+        arrays.send(5, 0, |_| true);
         arrays.remove_player(11, 5);
-        arrays.send(5, 0, |_| panic!("old update replayed to recycled slot"));
+        for bucket in [0, 9, 0] {
+            arrays.send(5, bucket, |_| {
+                panic!("old update replayed to recycled slot")
+            });
+        }
         arrays.receive(10, 4, 0, 1, &[4, 1, 0, 1, 0, 8]);
         let mut received = Vec::new();
-        arrays.send(5, 0, |packet| {
-            received.push(packet[11]);
-            true
-        });
+        for bucket in [0, 9, 0] {
+            arrays.send(5, bucket, |packet| {
+                received.push(packet[11]);
+                true
+            });
+        }
         assert_eq!(received, [8]);
     }
 

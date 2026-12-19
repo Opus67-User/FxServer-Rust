@@ -25,7 +25,7 @@ async fn routes_onesync_arrays_to_late_peers_in_their_bucket() {
 
     let (mut owner, owner_peer) = connect_client(server_address, &tokens[0], 1).await;
     next_kind(&mut owner, HANDSHAKE).await;
-    let (mut other, _) = connect_client(server_address, &tokens[1], 2).await;
+    let (mut other, other_peer) = connect_client(server_address, &tokens[1], 2).await;
     next_kind(&mut other, HANDSHAKE).await;
     assert_eq!(world.set_player_bucket(2, 7), Some(0));
 
@@ -51,6 +51,22 @@ async fn routes_onesync_arrays_to_late_peers_in_their_bucket() {
         read_message(update.data()).unwrap().1,
         [4, 1, 0, 49, 0, 0, 0, 3, 0, 0, 0, b'a', 0, b'b']
     );
+
+    other
+        .peer_mut(other_peer)
+        .send(
+            GAME_CHANNEL,
+            &message(ARRAY_UPDATE_MESSAGE, &[&[4, 49, 0, 1, 0, b'B']]),
+        )
+        .unwrap();
+    other.flush();
+    for (from, to, owner_id, expected) in [(0, 7, 2, &b"B"[..]), (7, 0, 1, &b"a\0b"[..])] {
+        assert_eq!(world.set_player_bucket(3, to), Some(from));
+        let (_, update) = next_kind(&mut late, kind).await;
+        let body = read_message(update.data()).unwrap().1;
+        assert_eq!(body[..7], [4, owner_id, 0, 49, 0, 0, 0]);
+        assert_eq!(&body[11..], expected);
+    }
 
     assert_eq!(world.set_player_bucket(2, 0), Some(7));
     let (_, update) = next_kind(&mut other, kind).await;
