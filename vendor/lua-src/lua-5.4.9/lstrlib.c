@@ -97,6 +97,22 @@ static size_t getendpos (lua_State *L, int arg, lua_Integer def,
 }
 
 
+static int str_trim (lua_State *L) {
+  size_t first = 0, end;
+  const char *input = luaL_checklstring(L, 1, &end);
+  const char *chars = luaL_optstring(L, 2, " \t\r\n\v\f");
+  unsigned char trim[UCHAR_MAX + 1] = {0};
+  trim[0] = 1;
+  while (*chars)
+    trim[(unsigned char)*chars++] = 1;
+  while (first < end && trim[(unsigned char)input[first]])
+    first++;
+  while (end > first && trim[(unsigned char)input[end - 1]])
+    end--;
+  lua_pushlstring(L, input + first, end - first);
+  return 1;
+}
+
 static int str_sub (lua_State *L) {
   size_t l;
   const char *s = luaL_checklstring(L, 1, &l);
@@ -1840,6 +1856,7 @@ static const luaL_Reg strlib[] = {
   {"rep", str_rep},
   {"reverse", str_reverse},
   {"sub", str_sub},
+  {"strtrim", str_trim},
   {"upper", str_upper},
   {"pack", str_pack},
   {"packsize", str_packsize},
