@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use crate::config::{MAX_BIG_CLIENTS, MAX_LOCAL_ONESYNC_CLIENTS, SharedStartupState, StartupState};
 use crate::hash::rage_hash;
@@ -385,12 +385,18 @@ pub(super) struct CloneAckBatch {
 }
 
 impl Replication {
-    pub(super) fn initialize_settings(&mut self, state: &StartupState) -> Result<()> {
-        let settings = ReplicationSettings::from_state(state);
+    pub(super) fn initialize_settings(&mut self, state: &mut StartupState) -> Result<()> {
+        let mut settings = ReplicationSettings::from_state(state);
         if settings.fog_of_war {
-            self.collision = Some(collision::CollisionMap::load(&state.server_root).context(
-                "sv_enableFogOfWar requires fog-of-war.bin from tools/onesync/build_fog_of_war.ps1",
-            )?);
+            match collision::CollisionMap::load(&state.server_root) {
+                Ok(map) => self.collision = Some(map),
+                Err(error) => {
+                    settings.fog_of_war = false;
+                    state.set_convar(b"sv_enableFogOfWar", b"false");
+                    self.update_settings(settings);
+                    return Err(error);
+                }
+            }
         }
         self.update_settings(settings);
         Ok(())

@@ -110,7 +110,10 @@ fn enabling_without_a_loaded_map_cannot_hide_everyone() {
         let mut state = StartupState::write(&sync.state);
         state.server_root = root.path().to_owned();
         state.set_convar(b"sv_enableFogOfWar", b"true");
-        assert!(sync.replication.initialize_settings(&state).is_err());
+        assert!(sync.replication.initialize_settings(&mut state).is_err());
+        assert_eq!(state.text_convar("sv_enableFogOfWar"), "false");
+        assert!(!sync.replication.settings.fog_of_war);
+        state.set_convar(b"sv_enableFogOfWar", b"true");
     }
     sync.refresh_settings();
     assert!(!sync.replication.settings.fog_of_war);
@@ -438,7 +441,7 @@ fn verify_scope_transitions(root: &tempfile::TempDir) {
                 state.set_convar(b"onesync_automaticResend", arq.to_string().as_bytes());
             }
             sync.replication
-                .initialize_settings(&StartupState::read(&sync.state))
+                .initialize_settings(&mut StartupState::write(&sync.state))
                 .unwrap();
             for (peer, id) in [(1, 1), (2, 65)] {
                 sync.add_peer(peer);

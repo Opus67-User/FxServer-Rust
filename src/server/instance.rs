@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::{Sessions, onesync::OneSync, voice::Voice};
 use crate::{
-    config::{ServerConfig, SharedStartupState, StartupState},
+    config::{ServerConfig, SharedStartupState, StartupCommand, StartupState},
     resources::ResourceCatalog,
 };
 
@@ -57,10 +57,11 @@ pub(super) fn on_server_create(
 }
 
 fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
-    let config = &server.config;
+    let config = &mut server.config;
+    let requested_fog =
+        StartupState::read(&server.state).convar(b"sv_enablefogofwar") == Some(b"true");
     ensure!(
-        config.local_onesync
-            || StartupState::read(&server.state).convar(b"sv_enablefogofwar") != Some(b"true"),
+        config.local_onesync || !requested_fog,
         "sv_enableFogOfWar requires OneSync"
     );
     server.onesync = config
@@ -73,6 +74,9 @@ fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
             OneSync::new(path, settings, config.max_clients(), server.state.clone())
         })
         .transpose()?;
+    if requested_fog && !server.onesync.as_ref().is_some_and(OneSync::fog_enabled) {
+        skip_fog_assignments(config);
+    }
     server.voice = config.local_voice.then(Voice::default);
     let commerce = super::commerce::Service::configured(&config.tebex)?;
     server.sessions = config.local_game.then(|| {
@@ -82,6 +86,14 @@ fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
             .with_voice(server.voice.clone())
     });
     Ok(())
+}
+
+fn skip_fog_assignments(config: &mut ServerConfig) {
+    config.startup_commands.retain(|command| match command {
+        StartupCommand::Set { name, .. } => !name.eq_ignore_ascii_case("sv_enableFogOfWar"),
+        StartupCommand::Assign(input) => !input.name.eq_ignore_ascii_case("sv_enableFogOfWar"),
+        _ => true,
+    });
 }
 
 fn mount_resources(server: &mut ServerInstance, directory: Option<&Path>) -> Result<()> {
@@ -140,7 +152,6 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::config::StartupCommand;
 
     fn config(root: &Path, extra: &str) -> Result<ServerConfig> {
         let file = root.join("server.toml");
@@ -151,6 +162,29 @@ mod tests {
             ),
         )?;
         ServerConfig::load(&file)
+    }
+
+    #[test]
+    fn fog_fallback_survives_startup_replay_and_preserves_other_commands() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut config = exec_config(
+            root.path(),
+            "set sv_enableFogOfWar true\nsv_enableFogOfWar 1\nset keep_setting ok",
+        )?;
+        let state = StartupState::new(&config);
+        assert_eq!(
+            StartupState::read(&state).text_convar("sv_enableFogOfWar"),
+            "true"
+        );
+        StartupState::write(&state).set_convar(b"sv_enableFogOfWar", b"false");
+        skip_fog_assignments(&mut config);
+        for action in &config.startup_commands {
+            action.apply(&state);
+        }
+        let state = StartupState::read(&state);
+        assert_eq!(state.text_convar("sv_enableFogOfWar"), "false");
+        assert_eq!(state.text_convar("keep_setting"), "ok");
+        Ok(())
     }
 
     fn resource(root: &Path) -> Result<()> {

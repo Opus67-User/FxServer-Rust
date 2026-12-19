@@ -1,5 +1,7 @@
 #[path = "../network.rs"]
 mod network;
+#[path = "../portable/transfer.rs"]
+mod transfer;
 
 mod console {
     pub(crate) use std::println as info;

@@ -1,8 +1,18 @@
 # OneSync fog of war
 
-The Rust server can hide a remote player and their occupied vehicle from an individual observer behind opaque static geometry. This is an optional extension for GTA V Legacy. It requires OneSync and a private server-side collision file. The built-in `rust_fog` resource reports the observer's camera offset over a FiveM network event.
+The Rust server can hide a remote player and their occupied vehicle from an individual observer behind opaque static geometry. This is an optional extension for GTA V Legacy. It requires OneSync and a server-side collision file. The built-in `rust_fog` resource reports the observer's camera offset over a FiveM network event.
 
 ## Set up the collision file
+
+With OneSync and `sv_enableFogOfWar` enabled, startup looks for `fog-of-war.bin` in the active server data directory. In txAdmin use the profile's server data folder. For an explicit TOML profile use the directory containing the TOML file.
+
+If the file is absent, the server warns once, resets the live convar to false and downloads the [Legacy collision map](https://github.com/delululegend/FxServer-Rust/releases/download/v0.1.0-beta.7/fog-of-war.bin) in the background. The server stays available **without Fog of War**. Wait for the verification message and restart once to activate it. The download uses a temporary file in the same directory and checks all 686,469,948 bytes against SHA-256 `eb24aa47ebe0f91d7bd2e527ab5b10976ad0467a363ac40fdc39caf6e96f68be` before installation. It never replaces an existing file.
+
+For offline use or protection from the first connection, install the file before starting. If the download fails, check GitHub access, free disk space and write permissions. A missing file triggers another attempt on the next enabled startup. A corrupt or inaccessible file disables the filter without triggering a download. Repair or replace it before restarting.
+
+To reproduce the Windows startup check, use a temporary profile bound to `127.0.0.1:0` with a valid OneSync dictionary. Start a Lua resource that prints `GetConvar('sv_enableFogOfWar', 'unset')` and load `set sv_enableFogOfWar true` through `+exec server.cfg`. With no map, the resource observed `false` and the HTTP status endpoint answered during the download. The server also stayed available when the HTTPS proxy was unreachable and when a malformed local file was present. The malformed file was unchanged. After the verified download, restarting offline in fixed-slot and Big modes returned `true` and indexed 77,660,986 opaque triangles. These checks use the standalone game host and do not test Cfx license authentication.
+
+## Build a custom collision file
 
 Run the [Windows builder](../tools/onesync/build_fog_of_war.ps1) from the repository root with a local GTA V Legacy installation and a trusted [CodeWalker](https://github.com/dexyfex/CodeWalker) installation. Set `-ServerRoot` to the active server data directory. For an explicit TOML profile use the directory containing the TOML file. Pass a current release build as `-ServerExe` to pack the map.
 
@@ -38,7 +48,7 @@ try { ..\target\release\fxserver-rust.exe server.toml +exec server.cfg +set sv_e
 finally { Pop-Location }
 ```
 
-Check the startup line for the number of opaque triangles. An enabled startup checks the file format, lengths and block bounds. It also checks each raw record or the checksum of the entire packed file. Missing files and failed checks stop startup. A disabled startup skips the file and omits the camera resource. Upgrading from a previous build only requires a server restart and client reconnect with the same map. If you mirror all client packages externally, include the new `rust_fog` package.
+Check the startup line for the number of opaque triangles. An enabled startup checks the file format, lengths and block bounds. It also checks each raw record or the checksum of the entire packed file. A disabled startup skips the file and the download and omits the camera resource. Upgrading from a previous build only requires a server restart and client reconnect with the same map. If you mirror all client packages externally, include the new `rust_fog` package.
 
 After an enabled startup, use `set sv_enableFogOfWar false` and `set sv_enableFogOfWar true` in the server console to switch live. Turning the filter off or dropping below two connected peers releases cached geometry and answers. The server retains the small spatial index and open map file until shutdown. Enabling without a loaded map reports an error and resets the convar to false. Restart with the setting enabled to load a new file.
 
