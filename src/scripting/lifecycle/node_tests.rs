@@ -204,6 +204,7 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
         const files = fs.readdirSync(dir, {withFileTypes: true});
         assert.equal(files[0].name, 'codec');
         assert(files[0].isDirectory());
+        assert.equal(require('path').relative(dir, files[0].parentPath), '');
         const canonical = fs.realpathSync(dir);
         assert.equal(fs.readdirSync(canonical)[0], 'codec');
         const local = require('path').join(dir, 'roundtrip.txt');
