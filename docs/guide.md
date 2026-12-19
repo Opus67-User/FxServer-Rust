@@ -10,6 +10,14 @@ For the Windows download, follow [txAdmin](txadmin.md). For a source build, inst
 
 For a custom profile, TOML paths are relative to the TOML file. Ordinary `exec` paths use the working directory. See [resource CFGs](txadmin.md#resource-configuration).
 
+### Missing client files
+
+When building `resource.rpf`, the server warns once per missing path and packages the remaining files. For example, `Warning: clothing skipped missing file shop.meta` means the resource can start, but the client may lack the corresponding clothing definitions. Restore the file and run `restart clothing` to include it. The original manifest stays unchanged.
+
+The resource manifest itself is required. Invalid paths, files outside the resource, permission errors, oversized files and failed reads still prevent packaging. Server scripts and shared scripts needed by the server must still load successfully.
+
+The Windows loopback check used eight FiveVault resources with 20 missing metadata files. Beta 8 started none of the eight. With this change, both a fresh startup and a restart using the same stream cache listed all eight in `/info.json`, reported 20 warnings and advertised 19,932 stream entries through `getConfiguration`. Each downloaded `resource.rpf` matched its advertised SHA-1. This checks packaging and delivery only. In-game clothing appearance was not tested.
+
 ### Large streaming resources
 
 Ordinary resources can include up to 65,536 recognized stream files and 32 GiB of packed stream data per resource. Each file must fit within 64 MiB. Asset Escrow staging has separate limits. The client archive still has its own 4,096-file limit.
