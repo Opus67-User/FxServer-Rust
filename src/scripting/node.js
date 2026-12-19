@@ -46,7 +46,7 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, sources, connection, discover, bundledPool] = JSON.parse(read());
+    const [name, scripts, sources, connection, discover, bundledPool, resourceRoot] = JSON.parse(read());
     const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
     const phone = typeof initPhone === "function";
@@ -742,7 +742,7 @@ async function main() {
         context.input = input;
         return run('host.nested(input)');
     };
-    const names = standard ? installBuiltins(context) : [];
+    const names = standard ? installBuiltins(context, resourceRoot) : [];
     if (phone) initPhone(context);
     if (!library && (discover || Object.keys(sources).length)) {
         const loader = run('(' + commonJS.toString() + ')');
