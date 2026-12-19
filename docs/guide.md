@@ -54,6 +54,8 @@ Set `NODE_EXECUTABLE` to an absolute Node path and `SCREENCAPTURE_RESOURCE` to t
 
 Ordinary resource scripts and their nested CommonJS dependencies share [the same built-ins](../src/scripting/node_builtins.js) with bare or `node:` names. Synchronous .mjs dependencies can import default and named exports from these modules. Examples include crypto, buffer, streams, events, assert, url, util, path, string_decoder and zlib. Run `cargo test --locked node_ -- --ignored` with NODE_EXECUTABLE set to verify package loading, binary data, aliases, streams, callbacks and resource restarts.
 
+On Windows, the path returned by `GetResourcePath` can differ from the canonical directory granted to Node.js. The filesystem wrapper resolves paths under either spelling against the verified resource root before checking each child. To exercise this case, set `TEMP` and `TMP` to a directory on a temporary drive alias and run `cargo test --locked node_builtins_are_shared -- --ignored` with `NODE_EXECUTABLE` set. The test reads and writes through both spellings and checks that traversal and hard links are rejected.
+
 Use trusted scripts. The resource VM permits string compilation for bundled dependency wrappers. Its separate Node process uses zero-filled buffers, blocks string compilation in the outer host and runs with Node permissions enabled. The process facade exposes an empty environment. Worker threads, child processes, the host module loader and raw VM access are unavailable through the resource loader. Explicit operator pins and dedicated database and network workers retain their separate checks.
 
 ### Node filesystem and network access

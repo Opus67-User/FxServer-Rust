@@ -525,7 +525,15 @@ pub(super) fn start(
             && StartupState::read(state)
                 .script_convar(name, b"mysql_connection_string")
                 .is_some();
-        serde_json::to_vec(&(name, scripts, modules, (), discover, bundled_pool))?
+        serde_json::to_vec(&(
+            name,
+            scripts,
+            modules,
+            (),
+            discover,
+            bundled_pool,
+            &definition.root,
+        ))?
     };
     let selected = definition
         .metadata

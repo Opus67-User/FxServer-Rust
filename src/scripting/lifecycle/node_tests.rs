@@ -204,6 +204,12 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
         const files = fs.readdirSync(dir, {withFileTypes: true});
         assert.equal(files[0].name, 'codec');
         assert(files[0].isDirectory());
+        const canonical = fs.realpathSync(dir);
+        assert.equal(fs.readdirSync(canonical)[0], 'codec');
+        const local = require('path').join(dir, 'roundtrip.txt');
+        fs.writeFileSync(local, 'inside');
+        assert.equal(fs.readFileSync(require('path').join(canonical, 'roundtrip.txt'), 'utf8'), 'inside');
+        fs.unlinkSync(local);
         assert.throws(() => fs.readdirSync(dir, {recursive: true}), {code: 'ERR_ACCESS_DENIED'});
         assert.throws(() => fs.opendirSync(dir, {recursive: true}), {code: 'ERR_ACCESS_DENIED'});
         assert.throws(() => fs.readdirSync('../'));

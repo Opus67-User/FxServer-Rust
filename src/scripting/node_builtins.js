@@ -1,4 +1,4 @@
-function installBuiltins(context) {
+function installBuiltins(context, resourceRoot) {
     const native = new Set([
         'timers/promises', 'diagnostics_channel', 'constants', 'punycode', 'dgram', 'dns', 'dns/promises', 'http', 'http2', 'https', 'net', 'tls',
         'assert', 'assert/strict', 'async_hooks', 'buffer', 'crypto', 'domain', 'events',
@@ -12,7 +12,7 @@ function installBuiltins(context) {
         stderr: { fd: 2, isTTY: false, write: message => context.console.error(message) },
         nextTick: process.nextTick, cwd: () => '.', pid: 0 });
     const builtin = context.require;
-    const files = resourceFilesystem(context.GetResourcePath(context.GetCurrentResourceName()));
+    const files = resourceFilesystem(resourceRoot, context.GetResourcePath(context.GetCurrentResourceName()));
     const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = context;
     const local = new Map(Object.entries({
         process: system,
@@ -44,12 +44,16 @@ function installBuiltins(context) {
     return [...native, ...local.keys()];
 }
 
-function resourceFilesystem(resourceRoot) {
+function resourceFilesystem(resourceRoot, displayPath) {
     const path = require('node:path');
     const { isUtf8 } = require('node:buffer');
     const { fileURLToPath } = require('node:url');
     const stripPrefix = value => value.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, '');
     const root = path.resolve(stripPrefix(resourceRoot));
+    const displayRoot = path.resolve(stripPrefix(displayPath));
+    function outside(relative) {
+        return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
+    }
     function denied() {
         throw Object.assign(Error('Access outside resource permissions'), { code: 'ERR_ACCESS_DENIED' });
     }
@@ -70,9 +74,10 @@ function resourceFilesystem(resourceRoot) {
         file = stripPrefix(file);
         if (!path.isAbsolute(file) || file.includes('\0')) denied();
         const target = path.resolve(file);
-        const relative = path.relative(root, target);
+        let relative = path.relative(root, target);
+        if (outside(relative) && displayRoot !== root) relative = path.relative(displayRoot, target);
         if (!relative) return allowRoot ? root : denied();
-        if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) denied();
+        if (outside(relative)) denied();
         let current = root;
         for (const part of relative.split(path.sep)) {
             current = childPath(current, part);
@@ -82,7 +87,7 @@ function resourceFilesystem(resourceRoot) {
                 if (error.code !== 'ENOENT') throw error;
             }
         }
-        return target;
+        return current;
     }
     function verifyTree(directory) {
         const pending = [directory];
