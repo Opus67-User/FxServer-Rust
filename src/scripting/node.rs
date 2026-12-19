@@ -483,10 +483,6 @@ pub(super) fn start(
     } else {
         None
     };
-    ensure!(
-        !core || StartupState::read(state).text_convar("sv_lan") == "true",
-        "Ox Core requires local LAN mode"
-    );
     let runtime = runtime.context("missing node_executable")?;
     let mut host = Host {
         workers: Vec::new(),

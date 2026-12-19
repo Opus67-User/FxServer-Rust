@@ -43,7 +43,7 @@ function initOx(context, connection, invoke) {
         },
         GetConvar: (key, fallback) => {
             if (key === 'mysql_connection_string') return 'mysql://127.0.0.1/local';
-            if (key === 'sv_lan') return '1';
+            if (key === 'sv_lan') return context.GetConvarInt(key, 0) === 1 ? '1' : '0';
             return convar(key, fallback);
         },
         GetEntityCoords: id => request('position', id),
