@@ -3,10 +3,12 @@ use std::{env, ffi::OsString, path::PathBuf};
 use anyhow::{Context, Result, ensure};
 #[cfg(not(fxserver_bundle))]
 use std::path::Path;
+pub(crate) mod fog;
 #[cfg(fxserver_bundle)]
 mod setup;
 #[cfg(fxserver_bundle)]
 mod single;
+mod transfer;
 
 pub(crate) enum Launch {
     Dashboard,

@@ -62,13 +62,18 @@ impl OneSync {
             .unwrap_or(3889);
         let mut replication = Replication::new(settings.extended_ids);
         replication.big = settings.big;
-        replication.initialize_settings(&StartupState::read(&state))?;
+        let dictionary = Dictionary::load(dictionary_path)?;
+        let initialized = replication.initialize_settings(&mut StartupState::write(&state));
+        if let Err(error) = initialized {
+            let root = StartupState::read(&state).server_root.clone();
+            crate::portable::fog::unavailable(root, error);
+        }
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
         );
         Ok(Self {
             arrays: arrays::Arrays::default(),
-            dictionary: Dictionary::load(dictionary_path)?,
+            dictionary,
             objects: Arc::new(Mutex::new(ObjectIds::new(settings.extended_ids))),
             replication,
             population: settings.population.then(population::Population::default),
@@ -91,7 +96,7 @@ impl OneSync {
         let mut state = StartupState::write(&self.state);
         state.server_root = root.to_owned();
         state.set_convar(b"sv_enableFogOfWar", b"true");
-        self.replication.initialize_settings(&state)
+        self.replication.initialize_settings(&mut state)
     }
 
     #[cfg(test)]
