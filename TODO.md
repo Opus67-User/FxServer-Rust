@@ -175,3 +175,31 @@ Reproduce each case on Windows FXServer 38781 and Rust with the same inputs befo
 - [ ] Verify signed admission with linked and unlinked accounts, key rotation and provider-issued server identity.
 - [ ] Verify [Windows mDNS discovery](docs/txadmin.md#lan-discovery), UDP responses, downloads, join and reconnect from a second LAN computer before testing internet play.
 - [ ] Verify [licensed registration](docs/txadmin.md#optional-licensed-directory-registration) with provider-issued credentials, a live callback and public directory visibility.
+
+## Dream PvP: stock FXServer vs Rust (added 2026-12-20)
+
+Compared the production Windows FXServer (`DRM\server`, 29 components) with this runtime and the Dream PvP profile. All 385 server natives are registered in Rust, and every `server.cfg` directive is known except the script convars. The items below are behavior differences found in the source or in live play that the roadmap above does not cover.
+
+### Damage and game events
+
+- [ ] **Kill desync in PvP.** The shooter sees the victim die, but the victim stays alive. This happened in Redzone and did not happen on stock FXServer with the same resources. Diagnostic lines (`[sebzes]`, convar `dream_sebzesdiag`) will show whether the framework cancels the event or Rust never forwards it.
+- [ ] **A failed damage parse drops the relay.** `GameEvent::read` returns `None` when `Gameplay::read` fails (`src/server/onesync/events.rs`, the `?` on the `WEAPON_DAMAGE_EVENT` arm). `route_game_event` then returns, so the raw event never reaches the victim. Relay the raw event even when the script payload cannot be parsed, and skip only `weaponDamageEvent`. Verify against stock: as far as I know, stock relays independently of the parser.
+- [ ] **Game build 3095 is untested.** The profile enforces `sv_enforceGameBuild 3095`, but every `GameEvent::read` test uses 3889. Capture real `WEAPON_DAMAGE_EVENT` and reply packets from 3095 clients (pistol, rifle, headshot, melee, vehicle) and add parser fixtures for that build. Do the same for the ped health and game-state sync nodes used by `GetEntityHealth`.
+- [ ] **Game events also require player relevance.** `game_event_in_scope` requires `player_relevant_to(sender, target)` (the target must have created the sender's ped) on top of the bucket check. I believe stock checks only the routing bucket. Players that teleport or change bucket right before a fight can lose hits until the create frame is acknowledged. Compare with stock, and keep the bucket check if relevance is dropped.
+- [ ] **Silent drop when the script queue is full.** Game events with a Lua callback go through `events.incoming.try_send`. When the queue (`INCOMING_EVENT_CAPACITY`) is full, the event, including its relay, is dropped without a log. At minimum, count and log these drops. Better, relay directly when the queue is full.
+- [ ] **Bucket check runs twice.** The relay rechecks `game_event_in_scope` after the Lua handlers. A bucket change inside the handler window drops the hit, whereas stock decides once. Document or align this.
+
+### Downloads
+
+- [ ] **`fileserver_add` behind a reverse proxy returns 403.** The download token is bound to the TCP peer IP (`sessions.rs` `authorizes_http`: `session.ip == peer.ip`). With `fileserver_add ".*" "http://<host>:30121/files"` going through a local nginx and `sv_proxyIPRanges 127.0.0.1/32`, `resource.rpf` fails with HTTP 403. Stock serves this setup. Trust `X-Forwarded-For` / `X-Real-IP` from `sv_proxyIPRanges`, or bind the token to the session rather than the socket. Current workaround: the `fileserver_add` line is commented out, so the 1 MB/s nginx rate limit is not active.
+
+### txAdmin and integrity checks
+
+- [ ] **No customized txAdmin monitor.** `verify_monitor` accepts only the original 8.1.3 fingerprint, and the game server runs the embedded `rust-resources/monitor` (server.lua, menu.lua) instead of `citizen/system_resources/monitor`. Patches to `sv_main.lua` are therefore ignored. This affects the fixed player ID, `TxGetFixId`, `TxGetSourceFromFixId`, display names and the join gate. Either allow an opt-in custom monitor or expose hooks for player IDs and names.
+- [ ] **Escrow fingerprints the whole citizen directory.** The escrow worker hashes all of `txRuntime/citizen` (expected `6c3980e8…` for 38790). Changing any file there, even an unrelated txAdmin file, fails license authentication with "Cfx resource host stopped before authentication. No key was sent". This message is misleading, because the key is present. Report the fingerprint mismatch explicitly, and limit the fingerprint to the files Escrow actually needs.
+- [ ] **The txAdmin join check runs before `playerConnecting`.** In `src/server/client.rs` the native txAdmin check finishes before the Lua handlers start. On stock, both run in parallel as deferrals. This is safer, but resources that detect the txAdmin patch see it as missing. Document the order so resources can tell which one they are running on.
+
+### Third-party resources
+
+- [ ] **XeroShield anticheat does not run on Rust.** Find which natives, events or file paths it depends on.
+- [ ] **C# resources.** Check whether any resource of the profile ships C# assemblies (`*.net.dll`), because only trusted classic assemblies run (see Runtime and service integration).
