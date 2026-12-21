@@ -329,21 +329,25 @@ pub(super) fn download_with_hash<'a>(
         return Some(content);
     }
     if resource == BLIP_RESOURCE && file == ARCHIVE_NAME {
-        return Some((Content::Memory(BLIP_ARCHIVE.0.clone()), None));
+        return Some(built_in(&BLIP_ARCHIVE));
     }
     if resource == FOG_RESOURCE && custom.fog_camera && file == ARCHIVE_NAME {
-        return Some((Content::Memory(FOG_ARCHIVE.0.clone()), None));
+        return Some(built_in(&FOG_ARCHIVE));
     }
     if custom.custom_only || file != ARCHIVE_NAME {
         return None;
     }
     match resource {
-        SPAWN_RESOURCE => Some((Content::Memory(SPAWN_ARCHIVE.0.clone()), None)),
-        PISTOL_RESOURCE => Some((Content::Memory(PISTOL_ARCHIVE.0.clone()), None)),
+        SPAWN_RESOURCE => Some(built_in(&SPAWN_ARCHIVE)),
+        PISTOL_RESOURCE => Some(built_in(&PISTOL_ARCHIVE)),
         #[cfg(feature = "live-onesync-probe")]
-        PROBE_RESOURCE => Some((Content::Memory(PROBE_ARCHIVE.0.clone()), None)),
+        PROBE_RESOURCE => Some(built_in(&PROBE_ARCHIVE)),
         _ => None,
     }
+}
+
+fn built_in((bytes, hash): &'static (Bytes, String)) -> (Content, Option<&'static str>) {
+    (Content::Memory(bytes.clone()), Some(hash))
 }
 
 enum ArchiveNode<'a> {
@@ -820,6 +824,41 @@ assert(next(active) == nil)
             .is_none()
         );
         assert!(download(SPAWN_RESOURCE, "spawn.lua", &CustomResources::default()).is_none());
+    }
+
+    #[tokio::test]
+    async fn built_in_archives_validate_if_range_with_their_advertised_hash() {
+        use axum::http::{HeaderMap, StatusCode, header};
+
+        let custom = CustomResources::default();
+        for (name, archive) in [
+            (SPAWN_RESOURCE, &SPAWN_ARCHIVE),
+            (PISTOL_RESOURCE, &PISTOL_ARCHIVE),
+            (BLIP_RESOURCE, &BLIP_ARCHIVE),
+        ] {
+            let tag = format!("\"{}\"", archive.1);
+            for (condition, status) in [
+                (tag.as_str(), StatusCode::PARTIAL_CONTENT),
+                ("\"stale\"", StatusCode::OK),
+            ] {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::RANGE, "bytes=4-7".parse().unwrap());
+                headers.insert(header::IF_RANGE, condition.parse().unwrap());
+                let (content, hash) = download_with_hash(name, ARCHIVE_NAME, &custom).unwrap();
+                let response = content.serve(&headers, hash);
+                assert_eq!(response.status(), status, "{name}");
+                assert_eq!(response.headers()[header::ETAG], tag, "{name}");
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let expected = if status == StatusCode::OK {
+                    &archive.0[..]
+                } else {
+                    &archive.0[4..8]
+                };
+                assert_eq!(body, expected, "{name}");
+            }
+        }
     }
 
     #[tokio::test]
