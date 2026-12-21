@@ -4,6 +4,7 @@ use std::{
 };
 
 use rusty_enet::PeerID;
+use tokio::sync::mpsc::error::TrySendError;
 
 use crate::{
     config::StartupState,
@@ -21,6 +22,7 @@ use super::GameHost;
 use crate::server::transport::packets::{DATA_CHANNEL, GAME_CHANNEL, client_event, message};
 
 const MAX_DEFERRED_ENTITY_RPCS: usize = 256;
+const MAX_DEFERRED_GAME_EVENTS: usize = 4096;
 
 impl GameHost {
     pub(super) async fn next_server_event(&mut self) -> Option<ServerEvent> {
@@ -340,10 +342,10 @@ impl GameHost {
             name: event.name,
             event: event.event().to_vec(),
         };
-        if let Some(events) = &self.script_events
+        if self.script_events.is_some()
             && let Some((name, arguments)) = event.lua_callback(source)
         {
-            let _ = events.incoming.try_send(IncomingEvent::Game {
+            self.queue_game_event(IncomingEvent::Game {
                 name,
                 arguments,
                 relay,
@@ -353,8 +355,42 @@ impl GameHost {
         }
     }
 
+    fn queue_game_event(&mut self, event: IncomingEvent) {
+        if self.deferred_game_events.len() < MAX_DEFERRED_GAME_EVENTS {
+            self.deferred_game_events.push_back(event);
+            self.flush_game_events();
+            return;
+        }
+        if self.game_event_overflow == 0 {
+            crate::console::error!(
+                "Scripts are not keeping up with game events. Dropping new game events until the queue drains."
+            );
+        }
+        self.game_event_overflow += 1;
+    }
+
+    pub(super) fn flush_game_events(&mut self) {
+        let Some(events) = &self.script_events else {
+            return;
+        };
+        while !self.deferred_game_events.is_empty() {
+            match events.incoming.try_reserve() {
+                Ok(permit) => permit.send(
+                    self.deferred_game_events
+                        .pop_front()
+                        .expect("deferred game event"),
+                ),
+                Err(TrySendError::Full(())) => return,
+                Err(TrySendError::Closed(())) => self.deferred_game_events.clear(),
+            }
+        }
+        let dropped = std::mem::take(&mut self.game_event_overflow);
+        if dropped != 0 {
+            crate::console::error!("Dropped {dropped} game events while scripts were busy.");
+        }
+    }
+
     fn relay_game_event(&mut self, event: GameEventRelay) {
-        let Some(onesync) = &self.onesync else { return };
         let Some(source) = event.source.id() else {
             return;
         };
@@ -365,7 +401,6 @@ impl GameHost {
         for snapshot in &event.targets {
             if let Some(target) = snapshot.id()
                 && let Some(&peer) = self.player_peers.get(&target)
-                && onesync.game_event_in_scope(source, target)
                 && self.host.peer_mut(peer).send(DATA_CHANNEL, &packet).is_ok()
                 && self.trace_enabled
             {
@@ -377,6 +412,10 @@ impl GameHost {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "game_event_queue.rs"]
+mod game_event_queue;
 
 #[cfg(test)]
 #[path = "latent_routing.rs"]

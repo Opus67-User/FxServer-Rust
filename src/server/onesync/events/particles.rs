@@ -39,7 +39,7 @@ fn vector(bits: &mut BitReader<'_>) -> Option<[f32; 3]> {
 
 impl Effect {
     pub(super) fn read(data: &[u8], width: usize) -> Option<Self> {
-        let mut bits = BitReader::new(data);
+        let mut bits = BitReader::zero_filled(data);
         let effect_hash = bits.read(32)? as u32;
         let asset_hash = bits.read(32)? as u32;
         let coordinates = vector(&mut bits)?.map(|v| v as i32);

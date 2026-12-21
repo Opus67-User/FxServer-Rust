@@ -373,7 +373,7 @@ impl GameHost {
             self.pending_drops.clear();
             return;
         };
-        while !self.pending_drops.is_empty() {
+        while !self.pending_drops.is_empty() && self.deferred_game_events.is_empty() {
             match events.incoming.try_reserve() {
                 Ok(permit) => {
                     let drop = self.pending_drops.pop_front().expect("pending drop");

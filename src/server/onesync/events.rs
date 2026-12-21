@@ -152,7 +152,7 @@ impl<'a> GameEvent<'a> {
             None
         };
         let clear_ped_tasks = if name == CLEAR_PED_TASKS && is_reply == 0 {
-            let mut bits = BitReader::new(data);
+            let mut bits = BitReader::zero_filled(data);
             Some(ClearPedTasks {
                 ped_id: bits.read(object_id_bits)? as u16,
                 immediately: bits.read(1)? != 0,
@@ -201,7 +201,7 @@ impl<'a> GameEvent<'a> {
                     object_id_bits,
                 )?)),
                 (PED_TASK, 0) => {
-                    let mut bits = BitReader::new(data);
+                    let mut bits = BitReader::zero_filled(data);
                     Some(ExtraEvent::PedTask {
                         entity_net_id: bits.read(16)? as u16,
                         task_id: bits.read(10)? as u16,
@@ -392,7 +392,7 @@ struct RespawnRequest {
 
 impl Respawn {
     fn read(reply: bool, data: &[u8], object_id_bits: usize) -> Option<Self> {
-        let mut bits = BitReader::new(data);
+        let mut bits = BitReader::zero_filled(data);
         if reply {
             return Some(Self::Reply {
                 failed: bits.read(1)? != 0,
@@ -449,7 +449,7 @@ struct VehicleReply {
 
 impl VehicleControl {
     fn read(reply: bool, data: &[u8], object_id_bits: usize) -> Option<Self> {
-        let mut bits = BitReader::new(data);
+        let mut bits = BitReader::zero_filled(data);
         if reply {
             let is_granted = !data.is_empty() && bits.read(1)? != 0;
             let component_is_seat = is_granted && bits.read(1)? != 0;
@@ -519,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn gameplay_callbacks_require_complete_fixed_and_optional_fields() {
+    fn short_gameplay_payloads_still_reach_lua_and_the_relay() {
         for (name, reply) in [
             ("WEAPON_DAMAGE_EVENT", 0),
             ("WEAPON_DAMAGE_EVENT", 1),
@@ -533,10 +533,14 @@ mod tests {
             for width in [13, 16] {
                 let mut wire = vec![1, 7, 0];
                 wire.extend(rage_hash(name.bytes()).to_le_bytes());
-                wire.extend([1, 0, reply, 255]);
-                assert!(GameEvent::read(&wire, width, 3889).is_none(), "{name}");
-                wire.extend([255; 256]);
-                assert!(GameEvent::read(&wire, width, 3889).is_some(), "{name}");
+                wire.extend([1, 0, reply]);
+                for payload in [vec![], vec![255], vec![255; 257]] {
+                    let mut wire = wire.clone();
+                    wire.extend(payload);
+                    let event = GameEvent::read(&wire, width, 3889).expect(name);
+                    assert_eq!(event.event(), &wire[3..], "{name}");
+                    assert!(event.lua_callback(42).is_some(), "{name}");
+                }
             }
         }
     }
@@ -562,11 +566,12 @@ mod tests {
     }
 
     #[test]
-    fn respawn_callbacks_preserve_reply_flags_and_require_complete_payloads() {
+    fn respawn_callbacks_preserve_reply_flags_and_accept_short_payloads() {
         let mut bytes = vec![1, 7, 0];
         bytes.extend(rage_hash(RESPAWN.bytes()).to_le_bytes());
         bytes.extend([1, 0, 1]);
-        assert!(GameEvent::read(&bytes, 13, 3889).is_none());
+        let reply = GameEvent::read(&bytes, 13, 3889).unwrap();
+        assert_eq!(reply.lua_callback(42).unwrap().0, b"respawnPlayerPedReply");
         bytes.push(128);
         let reply = GameEvent::read(&bytes, 13, 3889).unwrap();
         let (name, data) = reply.lua_callback(42).unwrap();
@@ -577,7 +582,8 @@ mod tests {
         assert!(values["respawnFailedResult"]);
         bytes[9] = 0;
         bytes.resize(10 + 22, 255);
-        assert!(GameEvent::read(&bytes, 16, 3889).is_none());
+        let event = GameEvent::read(&bytes, 16, 3889).unwrap();
+        assert_eq!(event.lua_callback(42).unwrap().0, b"respawnPlayerPedEvent");
         bytes.resize(10 + 34, 255);
         let event = GameEvent::read(&bytes, 16, 3889).unwrap();
         assert_eq!(event.lua_callback(42).unwrap().0, b"respawnPlayerPedEvent");
