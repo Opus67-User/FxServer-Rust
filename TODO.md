@@ -189,6 +189,11 @@ Compared the production Windows FXServer (`DRM\server`, 29 components) with this
 
 - [ ] Verify the [nginx setup](docs/guide.md#nginx-and-other-proxies) with a live client: cached downloads through `fileserver_add`, a proxied connection endpoint and `X-Real-IP` identifiers. Then restore the profile's `fileserver_add` line and its 1 MB/s limit.
 
+### Fog of War
+
+- [ ] Attach the packed `fog-of-war.bin` to a release. No current release contains it, so the [automatic download](docs/fog-of-war.md#set-up-the-collision-file) has nothing to install.
+- [ ] Check [resource maps](docs/fog-of-war.md#resource-maps-and-interiors) with two live clients: an exterior map, an MLO, a map with static YDR collision and an escrowed map. Record load time and memory with the full profile.
+
 ### txAdmin and integrity checks
 
 - [ ] **No customized txAdmin monitor.** `verify_monitor` accepts only the original 8.1.3 fingerprint, and the game server runs the embedded `rust-resources/monitor` (server.lua, menu.lua) instead of `citizen/system_resources/monitor`. Patches to `sv_main.lua` are therefore ignored. This affects the fixed player ID, `TxGetFixId`, `TxGetSourceFromFixId`, display names and the join gate. Either allow an opt-in custom monitor or expose hooks for player IDs and names.

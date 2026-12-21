@@ -6,11 +6,33 @@ The Rust server can hide a remote player and their occupied vehicle from an indi
 
 With OneSync and `sv_enableFogOfWar` enabled, startup looks for `fog-of-war.bin` in the active server data directory. In txAdmin use the profile's server data folder. For an explicit TOML profile use the directory containing the TOML file.
 
-If the file is absent, the server warns once, resets the live convar to false and downloads the [Legacy collision map](https://github.com/delululegend/FxServer-Rust/releases/download/v0.1.0-beta.7/fog-of-war.bin) in the background. The server stays available **without Fog of War**. Wait for the verification message and restart once to activate it. The download uses a temporary file in the same directory and checks all 686,469,948 bytes against SHA-256 `eb24aa47ebe0f91d7bd2e527ab5b10976ad0467a363ac40fdc39caf6e96f68be` before installation. It never replaces an existing file.
+If the file is absent, the server warns once, resets the live convar to false and looks for the newest [release of this repository](https://github.com/Opus67-User/FxServer-Rust/releases) with an asset named exactly `fog-of-war.bin`. It downloads that asset in the background and checks its size and the SHA-256 listed by GitHub before installation. Pre-releases count. The server stays available **without Fog of War**. Wait for the verification message and restart once to activate it. The download uses a temporary file in the same directory and never replaces an existing file.
+
+The server records a downloaded map in `fog-of-war.bin.sha256`. On later enabled starts it compares that record with the newest release. A changed map is saved as `fog-of-war.bin.update` and replaces the old one at the next start. A map you installed or built yourself has no matching record and is never updated. To publish a new map, attach the packed file to a release under the name `fog-of-war.bin`.
 
 For offline use or protection from the first connection, install the file before starting. If the download fails, check GitHub access, free disk space and write permissions. A missing file triggers another attempt on the next enabled startup. A corrupt or inaccessible file disables the filter without triggering a download. Repair or replace it before restarting.
 
 To reproduce the Windows startup check, use a temporary profile bound to `127.0.0.1:0` with a valid OneSync dictionary. Start a Lua resource that prints `GetConvar('sv_enableFogOfWar', 'unset')` and load `set sv_enableFogOfWar true` through `+exec server.cfg`. With no map, the resource observed `false` and the HTTP status endpoint answered during the download. The server also stayed available when the HTTPS proxy was unreachable and when a malformed local file was present. The malformed file was unchanged. After the verified download, restarting offline in fixed-slot and Big modes returned `true` and indexed 77,660,986 opaque triangles. These checks use the standalone game host and do not test Cfx license authentication.
+
+## Resource maps and interiors
+
+With Fog of War active, the server also blocks sight through custom maps in started resources. It reads each resource's `stream` folder in the background at startup and again when resources start or stop. No export or restart is needed.
+
+- **`.ybn` files** use their world position. Interior collision is placed with the position and rotation of the MLO in the `.ymap`. The `.ybn` should have the MLO archetype's name. With a different name, the server uses the only MLO defined by that resource.
+- **`.ydr` models** with embedded collision count when a `.ytyp` marks the archetype as Static and an active `.ymap` or MLO places it. Doors and other movable objects stay transparent to the filter.
+- **Script-loaded `.ymap` files** are skipped because the server cannot tell whether they are active.
+
+The console reports how many triangles were added and names files that could not be used. Up to 20 million triangles are supported. Players may be visible through a new map for a few seconds until its collision is loaded.
+
+### Escrowed maps
+
+[Asset Escrow](https://docs.fivem.net/docs/server-manual/asset-escrow/) lists Lua, YFT, YDD and YDR as its supported file types. Readable `.ybn`, `.ymap` and `.ytyp` files in an escrowed resource therefore work like any other map. The server does not decrypt protected files. If a wall exists only as collision inside a protected `.ydr`, players stay visible through it and the console names the file. Ask the creator for a separate world-space `.ybn` and put it in `fog-of-war-maps` in the server data directory. The folder is read when resources start or stop, and its files are never sent to clients.
+
+### Maps that open existing buildings
+
+Resource maps can only add walls. If a map removes a wall from the original game, for example to open an entrance, `fog-of-war.bin` still contains it and can hide players who should be visible there. Rebuild the base file with the map's replacement `.ybn` files using `-YbnDirectory` below.
+
+Run `cargo test --locked collision::maps` for the placement, escrow and damaged file checks. They use generated files. Real maps and live clients still need a check.
 
 ## Build a custom collision file
 
@@ -72,7 +94,7 @@ The server retains the player, their position and ownership. Connected-player li
 
 - The [exporter](../tools/onesync/CollisionExport.cs) uses CodeWalker's [exterior bounds store](https://github.com/dexyfex/CodeWalker/blob/89e335c194a262cca43874a2ebbead6e1c7835f2/CodeWalker.Core/World/Space.cs) layers 0 and 1. It converts triangle and box polygons into world-space triangles and excludes collision groups restricted to other uses. The builder reports unsupported primitives.
 - The [reader and packer](../src/server/onesync/replication/collision/storage.rs) honor [`FLAG_SEE_THROUGH`](https://github.com/dexyfex/CodeWalker/blob/89e335c194a262cca43874a2ebbead6e1c7835f2/CodeWalker.Core/GameFiles/Resources/Bounds.cs) and filter by [collision material](https://github.com/Sollumz/Sollumz/blob/main/ybn/collision_materials.py). Transparent glass, bulletproof glass, clear plastic, chain link, grilles and unknown materials let sight through. Opaque glass blocks sight. A shoot-through flag alone does not make a surface transparent.
-- Coverage follows the exported collision surfaces. Dynamic doors, moving props, placed interiors, script-controlled map variants, broken objects and visual-only surfaces can disagree with the snapshot. All routing buckets use the same geometry. The body samples approximate a standing player or the center of an occupied vehicle. The additional automobile samples use a generic footprint and yaw only. They can miss crouching players, individual seat offsets and visible ends of long vehicles. Fast camera changes can lead replication by the sampling interval plus network delay. Uncovered areas have no additional occlusion.
+- Coverage follows the exported collision surfaces. Dynamic doors, moving props, original game interiors, script-controlled map variants, broken objects and visual-only surfaces can disagree with the snapshot. All routing buckets use the same geometry. The body samples approximate a standing player or the center of an occupied vehicle. The additional automobile samples use a generic footprint and yaw only. They can miss crouching players, individual seat offsets and visible ends of long vehicles. Fast camera changes can lead replication by the sampling interval plus network delay. Uncovered areas have no additional occlusion.
 
 ## Memory and file format
 
