@@ -94,7 +94,7 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 ### Asset downloads and cache correctness
 
-- [ ] Compare [authenticated RPF downloads](tests/rpf_if_range_probe.py) with 38781. The [selected built-in archive](src/server/client_resources.rs) currently has no ETag. Check matching and stale If-Range, 200/206 responses and exact body bytes for built-in and custom archives. Use the selected archive's hash where required.
+- [ ] Compare [authenticated RPF downloads](tests/rpf_if_range_probe.py) with 38781. Check matching and stale If-Range, 200/206 responses and exact body bytes for built-in and custom archives.
 
 ## Server and scripting
 
@@ -131,7 +131,7 @@ Reproduce each case on Windows FXServer 38781 and Rust with the same inputs befo
 ### OneSync and discovery
 
 - [ ] Keep the first 32 keys changing in [Bags::updates](src/server/onesync/state_bags.rs) while deleting key 33. Check every recipient and the pending deletion count. Try a per-recipient rotating cursor if later keys starve.
-- [ ] Compare the [conflicting driver sequence](src/server/onesync/replication/tests/seat_conflict.rs) with two live clients on Windows 38781. Check current and last vehicle and seat queries when B takes over before A exits, including A's next movement update.
+- [ ] Compare the [conflicting driver sequence](src/server/onesync/replication/tests/seat_conflict.rs) with two live clients on Windows 38781. Check current and last vehicle and seat queries when B takes over before A exits, including A's next movement update. Include [staggered bucket changes](docs/native-compatibility.md#vehicle-seats-across-routing-buckets) of a driver and vehicle.
 - [ ] Compare a live [network array](tests/fixtures/onesync-array-wire) at the same index through A → B → A on Windows 38781 and Rust. Capture the three in-game values and whether an unchanged entry is replayed after an unsuccessful send.
 - [ ] Compare [info_response](src/server/discovery.rs) with eight-byte LAN challenges followed by LF, CRLF or no terminator. Check a ninth byte separately. Apply the length check to the parsed challenge only if the reference does so.
 
@@ -175,3 +175,31 @@ Reproduce each case on Windows FXServer 38781 and Rust with the same inputs befo
 - [ ] Verify signed admission with linked and unlinked accounts, key rotation and provider-issued server identity.
 - [ ] Verify [Windows mDNS discovery](docs/txadmin.md#lan-discovery), UDP responses, downloads, join and reconnect from a second LAN computer before testing internet play.
 - [ ] Verify [licensed registration](docs/txadmin.md#optional-licensed-directory-registration) with provider-issued credentials, a live callback and public directory visibility.
+
+## Dream PvP: stock FXServer vs Rust (added 2026-12-20)
+
+Compared the production Windows FXServer (`DRM\server`, 29 components) with this runtime and the Dream PvP profile. All 385 server natives are registered in Rust, and every `server.cfg` directive is known except the script convars. The items below are behavior differences found in the source or in live play that the roadmap above does not cover.
+
+### Damage and game events
+
+- [ ] **Kill desync in PvP.** The shooter sees the victim die, but the victim stays alive. This happened in Redzone and did not happen on stock FXServer with the same resources. Rust no longer loses hits to short payloads, a full script queue, a bucket change during Lua handlers or an unacknowledged ped create ([current behavior](docs/native-compatibility.md#game-events-between-players)). Repeat the fight with two live clients. The `[sebzes]` lines (convar `dream_sebzesdiag`) show whether the framework cancels the event.
+- [ ] **Game build 3095 is untested.** The profile enforces `sv_enforceGameBuild 3095`, but every `GameEvent::read` test uses 3889. Capture real `WEAPON_DAMAGE_EVENT` and reply packets from 3095 clients (pistol, rifle, headshot, melee, vehicle) and add parser fixtures for that build. Do the same for the ped health and game-state sync nodes used by `GetEntityHealth`.
+
+### Downloads
+
+- [ ] Verify the [nginx setup](docs/guide.md#nginx-and-other-proxies) with a live client: cached downloads through `fileserver_add`, a proxied connection endpoint and `X-Real-IP` identifiers. Then restore the profile's `fileserver_add` line and its 1 MB/s limit.
+
+### Fog of War
+
+- [ ] Attach the packed `fog-of-war.bin` to a release. No current release contains it, so the [automatic download](docs/fog-of-war.md#set-up-the-collision-file) has nothing to install.
+- [ ] Check [resource maps](docs/fog-of-war.md#resource-maps-and-interiors) with two live clients: an exterior map, an MLO, a map with static YDR collision and an escrowed map. Record load time and memory with the full profile.
+
+### txAdmin and integrity checks
+
+- [ ] **No customized txAdmin monitor.** `verify_monitor` accepts only the original 8.1.3 fingerprint, and the game server runs the embedded `rust-resources/monitor` (server.lua, menu.lua) instead of `citizen/system_resources/monitor`. Patches to `sv_main.lua` are therefore ignored. This affects the fixed player ID, `TxGetFixId`, `TxGetSourceFromFixId`, display names and the join gate. Either allow an opt-in custom monitor or expose hooks for player IDs and names.
+- [ ] **Escrow fingerprints the whole citizen directory.** The escrow worker hashes all of `txRuntime/citizen`, so an unrelated change to a txAdmin file stops license authentication. The error now names the mismatch. Limit the fingerprint to the files Escrow needs, using the original 38790 artifact to compute it. Check the new message with a modified citizen file on an MSVC build.
+
+### Third-party resources
+
+- [ ] **XeroShield anticheat does not run on Rust.** Find which natives, events or file paths it depends on.
+- [ ] **C# resources.** Check whether any resource of the profile ships C# assemblies (`*.net.dll`), because only trusted classic assemblies run (see Runtime and service integration).

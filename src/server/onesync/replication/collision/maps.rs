@@ -1,0 +1,447 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::{self, File},
+    io::{BufWriter, Read, Seek, Write},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use anyhow::{Context, Result, ensure};
+
+use super::{CollisionMap, Point, pack, storage};
+use crate::hash::rage_hash;
+
+mod resource;
+use resource::{Archetypes, Entity, Placement, Transform};
+
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_FILES: usize = 65_536;
+const MAX_DEPTH: usize = 32;
+const MAX_MAP_TRIANGLES: usize = 20_000_000;
+const EXTRA_DIRECTORY: &str = "fog-of-war-maps";
+const LOCAL_ORIGIN_DISTANCE: f32 = 400.0;
+
+type Triangle = (u8, u16, [Point; 3]);
+
+#[derive(Clone, PartialEq, Eq)]
+struct Asset {
+    resource: usize,
+    path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Default)]
+struct Issues {
+    unreadable: Vec<String>,
+    protected: Vec<String>,
+    unplaced: Vec<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct MapCollision {
+    assets: Option<Vec<Asset>>,
+}
+
+struct Models {
+    bounds: BTreeMap<String, PathAndHash>,
+    drawables: HashMap<u32, PathBuf>,
+    archetypes: Vec<Archetypes>,
+    placements: Vec<Vec<Placement>>,
+}
+
+struct PathAndHash {
+    resource: usize,
+    hash: u32,
+    path: PathBuf,
+}
+
+struct RawWriter {
+    file: BufWriter<File>,
+    count: usize,
+    skipped: usize,
+}
+
+impl MapCollision {
+    pub(crate) fn update(
+        &mut self,
+        server_root: &Path,
+        resources: &[PathBuf],
+    ) -> Option<Option<CollisionMap>> {
+        let assets = find_assets(server_root, resources);
+        if self.assets.as_ref() == Some(&assets) {
+            return None;
+        }
+        let result = build(&assets, resources.len());
+        self.assets = Some(assets);
+        match result {
+            Ok(map) => Some(map),
+            Err(error) => {
+                crate::console::error!(
+                    "Fog of war could not load resource map collisions: {error:#}"
+                );
+                None
+            }
+        }
+    }
+}
+
+fn find_assets(server_root: &Path, resources: &[PathBuf]) -> Vec<Asset> {
+    let mut assets = Vec::new();
+    for (index, root) in resources.iter().enumerate() {
+        visit(&root.join("stream"), index, 0, &mut assets);
+    }
+    visit(
+        &server_root.join(EXTRA_DIRECTORY),
+        resources.len(),
+        0,
+        &mut assets,
+    );
+    assets.sort_by(|a, b| (a.resource, &a.path).cmp(&(b.resource, &b.path)));
+    assets
+}
+
+fn visit(directory: &Path, resource: usize, depth: usize, assets: &mut Vec<Asset>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            if depth < MAX_DEPTH && !entry.file_name().as_encoded_bytes().starts_with(b".") {
+                visit(&path, resource, depth + 1, assets);
+            }
+        } else if kind.is_file()
+            && assets.len() < MAX_FILES
+            && matches!(extension(&path).as_str(), "ybn" | "ymap" | "ytyp" | "ydr")
+            && let Ok(metadata) = entry.metadata()
+        {
+            assets.push(Asset {
+                resource,
+                path,
+                size: metadata.len(),
+                modified: metadata.modified().ok(),
+            });
+        }
+    }
+}
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn load(path: &Path, issues: &mut Issues) -> Option<Vec<u8>> {
+    let read = || -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= MAX_FILE_BYTES, "file is too large");
+        Ok(bytes)
+    };
+    match read() {
+        Ok(bytes) if !bytes.starts_with(b"RSC7") && is_protected(path, &bytes) => {
+            issues.protected.push(label(path));
+            None
+        }
+        Ok(bytes) => match resource::unpack(&bytes) {
+            Ok(data) => Some(data),
+            Err(_) => {
+                issues.unreadable.push(label(path));
+                None
+            }
+        },
+        Err(_) => {
+            issues.unreadable.push(label(path));
+            None
+        }
+    }
+}
+
+fn is_protected(path: &Path, bytes: &[u8]) -> bool {
+    bytes.starts_with(b"FXAP")
+        || path
+            .ancestors()
+            .skip(1)
+            .take_while(|directory| !directory.ends_with("resources"))
+            .any(|directory| directory.join(".fxap").exists())
+}
+
+fn label(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn index(assets: &[Asset], resources: usize, issues: &mut Issues) -> Models {
+    let mut models = Models {
+        bounds: BTreeMap::new(),
+        drawables: HashMap::new(),
+        archetypes: (0..=resources).map(|_| Archetypes::default()).collect(),
+        placements: (0..=resources).map(|_| Vec::new()).collect(),
+    };
+    for asset in assets {
+        let name = stem(&asset.path);
+        let hash = rage_hash(name.bytes());
+        match extension(&asset.path).as_str() {
+            "ybn" => {
+                models.bounds.insert(
+                    name,
+                    PathAndHash {
+                        resource: asset.resource,
+                        hash,
+                        path: asset.path.clone(),
+                    },
+                );
+            }
+            "ydr" => {
+                models.drawables.insert(hash, asset.path.clone());
+            }
+            "ytyp" => {
+                if let Some(data) = load(&asset.path, issues)
+                    && resource::archetypes(&data, &mut models.archetypes[asset.resource]).is_none()
+                {
+                    issues.unreadable.push(label(&asset.path));
+                }
+            }
+            _ => {
+                if let Some(data) = load(&asset.path, issues) {
+                    match resource::placements(&data) {
+                        Some(found) => models.placements[asset.resource].extend(found),
+                        None => issues.unreadable.push(label(&asset.path)),
+                    }
+                }
+            }
+        }
+    }
+    models
+}
+
+fn build(assets: &[Asset], resources: usize) -> Result<Option<CollisionMap>> {
+    let mut issues = Issues::default();
+    let models = index(assets, resources, &mut issues);
+    let directory = tempfile::Builder::new().prefix("fx-fog-maps-").tempdir()?;
+    let raw = directory.path().join("raw.bin");
+    let mut writer = RawWriter::create(&raw)?;
+    let mut files = 0;
+    for (name, file) in &models.bounds {
+        let Some(data) = load(&file.path, &mut issues) else {
+            continue;
+        };
+        let Some(transforms) = models.bound_transforms(file, &data) else {
+            issues.unplaced.push(format!("{name}.ybn"));
+            continue;
+        };
+        for transform in transforms {
+            if writer.bound(&data, 0, transform)?.is_none() {
+                issues.unreadable.push(format!("{name}.ybn"));
+                break;
+            }
+        }
+        files += 1;
+    }
+    for (&hash, transforms) in &models.static_models() {
+        let path = &models.drawables[&hash];
+        let Some(data) = load(path, &mut issues) else {
+            continue;
+        };
+        let Some(bound) = resource::drawable_bound(&data) else {
+            continue;
+        };
+        for &transform in transforms {
+            if writer.bound(&data, bound, transform)?.is_none() {
+                issues.unreadable.push(label(path));
+                break;
+            }
+        }
+        files += 1;
+    }
+    let (count, skipped) = writer.finish()?;
+    issues.report();
+    if skipped != 0 {
+        crate::console::info!(
+            "^3Warning: Fog of War skipped {skipped} invalid or excess map triangles.^7"
+        );
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    let packed = directory.path().join("fog-of-war.bin");
+    pack::pack(&raw, &packed)?;
+    fs::remove_file(&raw)?;
+    let map = CollisionMap::open(directory.path())?;
+    crate::console::info!("Fog of War added {count} triangles from {files} resource map files.");
+    Ok(Some(map))
+}
+
+impl Models {
+    fn placement(&self, hash: u32) -> Vec<Transform> {
+        self.placements
+            .iter()
+            .flatten()
+            .filter(|placement| placement.active && placement.archetype == hash)
+            .map(|placement| self.transform(placement))
+            .collect()
+    }
+
+    fn is_interior(&self, hash: u32) -> bool {
+        self.archetypes
+            .iter()
+            .any(|types| types.interiors.contains_key(&hash))
+    }
+
+    fn transform(&self, placement: &Placement) -> Transform {
+        placement
+            .entity
+            .transform(placement.interior || self.is_interior(placement.archetype))
+    }
+
+    fn bound_transforms(&self, file: &PathAndHash, data: &[u8]) -> Option<Vec<Transform>> {
+        let known = self.is_interior(file.hash)
+            || self
+                .placements
+                .iter()
+                .flatten()
+                .any(|placement| placement.interior && placement.archetype == file.hash);
+        if known {
+            let transforms = self.placement(file.hash);
+            return (!transforms.is_empty()).then_some(transforms);
+        }
+        let interiors = &self.archetypes[file.resource].interiors;
+        if interiors.is_empty() || !resource::is_near_origin(data, LOCAL_ORIGIN_DISTANCE) {
+            return Some(vec![Transform::IDENTITY]);
+        }
+        let transforms: Vec<_> = interiors
+            .keys()
+            .flat_map(|&hash| self.placement(hash))
+            .collect();
+        if transforms
+            .iter()
+            .any(|transform| transform.distance() < LOCAL_ORIGIN_DISTANCE)
+        {
+            return None;
+        }
+        (interiors.len() == 1 && !transforms.is_empty()).then_some(transforms)
+    }
+
+    fn static_models(&self) -> BTreeMap<u32, Vec<Transform>> {
+        let mut models: BTreeMap<u32, Vec<Transform>> = BTreeMap::new();
+        let mut add = |hash: u32, transform: Transform| {
+            if self.drawables.contains_key(&hash)
+                && self
+                    .archetypes
+                    .iter()
+                    .any(|types| types.fixed.contains(&hash))
+            {
+                models.entry(hash).or_default().push(transform);
+            }
+        };
+        for placement in self.placements.iter().flatten().filter(|p| p.active) {
+            let transform = self.transform(placement);
+            add(placement.archetype, transform);
+            for children in self
+                .archetypes
+                .iter()
+                .filter_map(|types| types.interiors.get(&placement.archetype))
+            {
+                for (hash, entity) in children {
+                    add(*hash, Entity::transform(entity, false).then(transform));
+                }
+            }
+        }
+        models
+    }
+}
+
+impl RawWriter {
+    fn create(path: &Path) -> Result<Self> {
+        let mut file = BufWriter::with_capacity(256 * 1024, File::create_new(path)?);
+        file.write_all(storage::RAW)?;
+        file.write_all(&[0; 4])?;
+        Ok(Self {
+            file,
+            count: 0,
+            skipped: 0,
+        })
+    }
+
+    fn bound(&mut self, data: &[u8], offset: usize, transform: Transform) -> Result<Option<()>> {
+        let mut triangles = Vec::new();
+        let complete = resource::triangles(data, offset, transform, 0, &mut triangles);
+        for triangle in triangles {
+            self.write(triangle)?;
+        }
+        Ok(complete)
+    }
+
+    fn write(&mut self, (material, flags, vertices): Triangle) -> Result<()> {
+        if !storage::opaque(material, flags) {
+            return Ok(());
+        }
+        if self.count == MAX_MAP_TRIANGLES
+            || !vertices
+                .iter()
+                .flatten()
+                .all(|value| value.abs() <= storage::MAX_COORDINATE)
+        {
+            self.skipped += 1;
+            return Ok(());
+        }
+        self.file.write_all(&[material, 0])?;
+        self.file.write_all(&flags.to_le_bytes())?;
+        for value in vertices.iter().flatten() {
+            self.file.write_all(&value.to_le_bytes())?;
+        }
+        self.count += 1;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(usize, usize)> {
+        self.file.seek(std::io::SeekFrom::Start(8))?;
+        self.file.write_all(&(self.count as u32).to_le_bytes())?;
+        self.file.flush().context("writing map collisions")?;
+        Ok((self.count, self.skipped))
+    }
+}
+
+impl Issues {
+    fn report(&mut self) {
+        for (names, problem) in [
+            (
+                &mut self.protected,
+                "are protected by Asset Escrow, so players stay visible through them. Ask the creator for an open .ybn and place it in fog-of-war-maps",
+            ),
+            (
+                &mut self.unplaced,
+                "belong to interiors without one active placement in a .ymap",
+            ),
+            (&mut self.unreadable, "could not be read"),
+        ] {
+            names.sort();
+            names.dedup();
+            if names.is_empty() {
+                continue;
+            }
+            let shown = names.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+            let more = if names.len() > 5 { ", ..." } else { "" };
+            crate::console::info!(
+                "^3Warning: Fog of War skipped {} map files that {problem}: {shown}{more}^7",
+                names.len()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

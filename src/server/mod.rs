@@ -128,6 +128,10 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         )
     })?;
     crate::startup_profile::finish();
+    let map_sources = onesync.as_mut().and_then(onesync::OneSync::watch_maps);
+    if let Some(maps) = &map_sources {
+        let _ = maps.send(scripts.resource_roots());
+    }
     let started_resources: Vec<_> = scripts.names().collect();
     let (package_sender, packages) = watch::channel(scripts.client_packages());
     let peer_blocks = endpoints::PeerBlocks::default();
@@ -324,6 +328,9 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                         resource_status
                             .publish(&names.iter().map(String::as_str).collect::<Vec<_>>());
                         package_sender.send_replace(scripts.client_packages());
+                        if let Some(maps) = &map_sources {
+                            let _ = maps.send(scripts.resource_roots());
+                        }
                     },
                 )
                 .await

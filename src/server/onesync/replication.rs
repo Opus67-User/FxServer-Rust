@@ -1,7 +1,8 @@
 use std::{
     cmp::{Ordering, Reverse},
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
-    sync::Arc,
+    path::PathBuf,
+    sync::{Arc, mpsc},
 };
 
 use anyhow::Result;
@@ -121,6 +122,7 @@ pub(super) struct Replication {
     pub(super) names: BTreeMap<u16, Arc<str>>,
     pub(super) settings: ReplicationSettings,
     collision: Option<collision::CollisionMap>,
+    map_collisions: Option<mpsc::Receiver<Option<collision::CollisionMap>>>,
     players: BTreeMap<u16, Player>,
     entities: BTreeMap<u16, Entity>,
     trace_enabled: bool,
@@ -402,6 +404,43 @@ impl Replication {
         Ok(())
     }
 
+    pub(super) fn watch_maps(
+        &mut self,
+        server_root: PathBuf,
+    ) -> Option<mpsc::Sender<Vec<PathBuf>>> {
+        self.collision.as_ref()?;
+        let (resources, changes) = mpsc::channel::<Vec<PathBuf>>();
+        let (loaded, updates) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("fog-maps".into())
+            .spawn(move || {
+                let mut maps = collision::MapCollision::default();
+                while let Ok(change) = changes.recv() {
+                    let latest = changes.try_iter().last().unwrap_or(change);
+                    if let Some(map) = maps.update(&server_root, &latest)
+                        && loaded.send(map).is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        if let Err(error) = worker {
+            crate::console::error!("Fog of War cannot load resource maps: {error}");
+            return None;
+        }
+        self.map_collisions = Some(updates);
+        Some(resources)
+    }
+
+    pub(super) fn receive_maps(&mut self) {
+        if let Some(updates) = &self.map_collisions
+            && let Some(layer) = updates.try_iter().last()
+            && let Some(map) = &mut self.collision
+        {
+            map.set_layer(layer);
+        }
+    }
+
     pub(super) fn refresh_settings(&mut self, state: &SharedStartupState) {
         let mut settings = ReplicationSettings::from_state(&StartupState::read(state));
         if settings.fog_of_war && self.collision.is_none() {
@@ -493,12 +532,9 @@ impl Replication {
         let Some(entity_id) = self.player_entity_id(sender) else {
             return false;
         };
-        self.players.get(&target).is_some_and(|player| {
-            player
-                .visible
-                .get(&entity_id)
-                .is_some_and(|scope| scope.create_frame.is_some())
-        })
+        self.players
+            .get(&target)
+            .is_some_and(|player| player.visible.contains_key(&entity_id))
     }
 
     pub(in crate::server::onesync) fn can_request_control(

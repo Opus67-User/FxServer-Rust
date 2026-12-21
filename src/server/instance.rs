@@ -84,6 +84,7 @@ fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
             .with_commerce(commerce)
             .with_online(config.online)
             .with_voice(server.voice.clone())
+            .with_proxies(server.state.clone())
     });
     Ok(())
 }

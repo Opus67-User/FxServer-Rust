@@ -10,7 +10,7 @@ mod world;
 
 use std::{
     collections::BTreeSet,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -63,10 +63,16 @@ impl OneSync {
         let mut replication = Replication::new(settings.extended_ids);
         replication.big = settings.big;
         let dictionary = Dictionary::load(dictionary_path)?;
+        let root = StartupState::read(&state).server_root.clone();
+        let requested = StartupState::read(&state).convar(b"sv_enablefogofwar") == Some(b"true");
+        if requested {
+            crate::portable::fog::activate_update(&root);
+        }
         let initialized = replication.initialize_settings(&mut StartupState::write(&state));
-        if let Err(error) = initialized {
-            let root = StartupState::read(&state).server_root.clone();
-            crate::portable::fog::unavailable(root, error);
+        match initialized {
+            Err(error) => crate::portable::fog::unavailable(root, error),
+            Ok(()) if requested => crate::portable::fog::check_for_update(root),
+            Ok(()) => {}
         }
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
@@ -173,7 +179,13 @@ impl OneSync {
         previous != self.arq()
     }
 
+    pub(super) fn watch_maps(&mut self) -> Option<std::sync::mpsc::Sender<Vec<PathBuf>>> {
+        let root = StartupState::read(&self.state).server_root.clone();
+        self.replication.watch_maps(root)
+    }
+
     pub(super) fn process_world(&mut self, now: u64) -> BTreeSet<u16> {
+        self.replication.receive_maps();
         let mut occupied = BTreeSet::new();
         let transfers = self
             .replication

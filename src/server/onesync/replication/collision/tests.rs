@@ -3,7 +3,7 @@ use super::*;
 use std::fs;
 use tempfile::TempDir;
 
-fn fixture(count: usize, mut triangle: impl FnMut(usize) -> (u8, Triangle)) -> TempDir {
+pub(super) fn fixture(count: usize, mut triangle: impl FnMut(usize) -> (u8, Triangle)) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     let mut buffer = b"FXLOS001".to_vec();
     buffer.extend((count as u32).to_le_bytes());
@@ -18,7 +18,7 @@ fn fixture(count: usize, mut triangle: impl FnMut(usize) -> (u8, Triangle)) -> T
     dir
 }
 
-fn compact(dir: &TempDir) -> TempDir {
+pub(super) fn compact(dir: &TempDir) -> TempDir {
     let out = tempfile::tempdir().unwrap();
     pack_fog_of_war(
         &dir.path().join("fog-of-war.bin"),

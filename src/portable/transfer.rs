@@ -164,6 +164,7 @@ pub(super) fn transfer(
         } else {
             request.timeout(Duration::from_secs(300))?;
         }
+        request.useragent("FxServer-Rust")?;
         request.connect_timeout(Duration::from_secs(15))?;
         request.follow_location(true)?;
         request.max_redirections(10)?;
