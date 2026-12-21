@@ -88,7 +88,11 @@ impl Bridge {
             38790 => "6c3980e81e142b212af01d92ee198d2d68004ae9ea4a8e3f36e9215e7cb72189",
             _ => anyhow::bail!("unsupported resource host build"),
         };
-        ensure!(fingerprint == expected, "mismatched citizen runtime");
+        ensure!(
+            fingerprint == expected,
+            "citizen files differ from the original build {} artifact (expected {expected}, found {fingerprint}). Restore the original citizen directory",
+            artifact.build
+        );
         let components = artifact.catalog()?;
         super::super::require_manual_server(&components)?;
         super::super::plan(&components, "svadhesive")?;
@@ -327,7 +331,14 @@ pub(crate) fn worker() -> Result<()> {
         .tempdir_in(std::env::current_dir()?)?;
     std::env::set_current_dir(scratch.path())?;
     fs::create_dir("assets")?;
-    let bridge = Bridge::load(&mut input, &mut output)?;
+    let bridge = match Bridge::load(&mut input, &mut output) {
+        Ok(bridge) => bridge,
+        Err(error) => {
+            let reason: String = format!("{error:#}").chars().take(1024).collect();
+            write_packet(&mut output, &serde_json::to_vec(&json!({"error": reason}))?)?;
+            return Err(error);
+        }
+    };
     let mut runtime = Runtime {
         bridge,
         packages: BTreeMap::new(),
