@@ -710,30 +710,30 @@ impl World {
             return None;
         }
         let claimant = self.entities.get(self.handles.get(&ped)?)?;
-        let displaced = if claimant.bucket != vehicle.bucket {
+        if claimant.bucket != vehicle.bucket {
             if let Some(slot) = self.vehicle_seats.get_mut(&current)
                 && slot.current == Some(ped)
             {
                 slot.current = None;
             }
-            ped
-        } else {
-            let slot = self.vehicle_seats.entry(current).or_default();
-            if slot.current == Some(ped) {
-                return None;
-            }
-            slot.last = Some(ped);
-            slot.current.replace(ped)?
-        };
+            let claimant = self.entities.get_mut(self.handles.get(&ped)?)?;
+            claimant.coordinates.seat = None;
+            claimant.player_sync.vehicle = None;
+            return None;
+        }
+        let slot = self.vehicle_seats.entry(current).or_default();
+        if slot.current == Some(ped) {
+            return None;
+        }
+        slot.last = Some(ped);
+        let displaced = slot.current.replace(ped)?;
         let entity = self.entities.get_mut(self.handles.get(&displaced)?)?;
         if entity.coordinates.seat != Some(current) {
             return None;
         }
         entity.coordinates.seat = None;
         entity.player_sync.vehicle = None;
-        if displaced != ped {
-            entity.last_vehicle = Some(current.vehicle);
-        }
+        entity.last_vehicle = Some(current.vehicle);
         Some(DisplacedPed {
             object_id: entity.object_id,
             vehicle: current.vehicle,
