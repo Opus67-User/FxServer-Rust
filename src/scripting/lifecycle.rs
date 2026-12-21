@@ -4,6 +4,7 @@ mod event_loop;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -254,6 +255,12 @@ impl ScriptRuntime {
                 break;
             }
         }
+    }
+
+    pub(crate) fn resource_roots(&self) -> Vec<PathBuf> {
+        self.names()
+            .filter_map(|name| Some(self.registry.exact(&name)?.definition.root.clone()))
+            .collect()
     }
 
     pub(crate) fn client_packages(&self) -> CustomResources {

@@ -16,19 +16,20 @@ const RAW_BLOCK: usize = 256;
 const RECORD_BYTES: usize = 40;
 const MAX_TRIANGLES: usize = 100_000_000;
 const SEE_THROUGH: u16 = 1 << 2;
-const MAX_COORDINATE: f32 = 100_000.;
+pub(super) const MAX_COORDINATE: f32 = 100_000.;
 
 pub(super) struct Block {
     pub(super) bounds: Bounds,
     offset: u64,
     checksum: u32,
     bytes: u16,
-    triangles: u16,
+    pub(super) triangles: u16,
 }
 
 pub(super) struct Storage {
     file: File,
     packed: bool,
+    pub(super) surfaces: usize,
     buffer: Vec<u8>,
     decoded: Vec<u8>,
     vertices: Vec<Point>,
@@ -64,7 +65,7 @@ pub(super) fn header(reader: &mut impl Read) -> Result<([u8; 8], usize)> {
     Ok((magic, count))
 }
 
-fn opaque(material: u8, flags: u16) -> bool {
+pub(super) fn opaque(material: u8, flags: u16) -> bool {
     flags & SEE_THROUGH == 0
         && matches!(
             material,
@@ -190,36 +191,21 @@ impl Storage {
         let file = open_file(&path).with_context(|| format!("opening {}", path.display()))?;
         let mut reader = BufReader::with_capacity(256 * 1024, file);
         let (magic, count) = header(&mut reader)?;
-        let (blocks, opaque_count) = if &magic == PACKED {
-            packed_blocks(&mut reader, count)?
+        let blocks = if &magic == PACKED {
+            packed_blocks(&mut reader, count)?.0
         } else {
             ensure!(&magic == RAW, "unrecognized collision format");
             let mut blocks = Vec::with_capacity(count.div_ceil(RAW_BLOCK));
-            let opaque = raw_blocks(&mut reader, count, |block, _| {
+            raw_blocks(&mut reader, count, |block, _| {
                 blocks.push(block);
                 Ok(())
             })?;
-            (blocks, opaque)
+            blocks
         };
-        if crate::console::styled() {
-            crate::console::line(
-                "fog of war",
-                format_args!(
-                    "^2Ready^7   /   {:.2}M triangles   /   {} blocks",
-                    opaque_count as f64 / 1_000_000.0,
-                    blocks.len()
-                ),
-                false,
-            );
-        } else {
-            crate::console::info!(
-                "Fog of war indexed {opaque_count} opaque triangles from {count} surfaces in {} blocks",
-                blocks.len()
-            );
-        }
         let source = Self {
             file: reader.into_inner(),
             packed: &magic == PACKED,
+            surfaces: count,
             buffer: Vec::new(),
             decoded: Vec::new(),
             vertices: Vec::new(),
