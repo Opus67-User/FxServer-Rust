@@ -24,6 +24,57 @@ Ordinary resources can include up to 65,536 recognized stream files and 32 GiB o
 
 Leave space under the server root for `.fxserver-stream-index-v1`. Its disk use is roughly the size of the packed assets plus metadata. A rebuild also needs temporary space for the groups being replaced. The server automatically selects up to 16 workers for large packs. Subsequent launches reuse unchanged groups. No configuration change is needed.
 
+### nginx and other proxies
+
+The game server accepts client connections and downloads through an HTTP proxy. It uses `X-Real-IP`, or `X-Forwarded-For` when that header is missing, only from peers in `sv_proxyIPRanges`. The default is `10.0.0.0/8 127.0.0.0/8 192.168.0.0/16 172.16.0.0/12`. List only your proxy addresses, because any host in the range can report another client address and skip the HTTP rate limits.
+
+To serve only the downloads through nginx, add this to `server.cfg` and replace the example names and addresses:
+
+```cfg
+set sv_proxyIPRanges "127.0.0.1/32"
+fileserver_add ".*" "http://files.example.com/files"
+```
+
+```nginx
+proxy_cache_path /var/cache/nginx/fxserver levels=1:2 keys_zone=fxserver:10m max_size=20g inactive=7d;
+
+server {
+    listen 80;
+    server_name files.example.com;
+
+    location /files/ {
+        proxy_pass http://127.0.0.1:30120;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_cache fxserver;
+        proxy_cache_key $uri$is_args$args;
+        proxy_cache_valid 200 7d;
+        proxy_cache_lock on;
+    }
+}
+```
+
+nginx serves a cached file without asking the game server to check the session token. Remove the `proxy_cache` lines if every download must be authorized. Clear the cache after changing a resource. Set `sv_httpFileServerProxyOnly true` to refuse direct downloads other than `resource.rpf`.
+
+To proxy the connection endpoint as well, forward `/` with the same headers and add `proxy_buffering off`, which lets connection deferrals reach the client immediately. The game itself still needs the UDP port. Point clients to it with `set sv_endpoints "203.0.113.10:30120"`, or forward both protocols with the nginx `stream` module on a separate machine. In this example the game server is `10.0.0.5`:
+
+```nginx
+stream {
+    server {
+        listen 30120;
+        proxy_pass 10.0.0.5:30120;
+    }
+    server {
+        listen 30120 udp reuseport;
+        proxy_pass 10.0.0.5:30120;
+    }
+}
+```
+
+Add the `stream` proxy's own address to `sv_proxyIPRanges`. It hides the player's address, so `ip:` identifiers and IP bans see the proxy. Do not combine a proxy with `sv_lan true` unless it sends `X-Real-IP`. Online sessions require an IPv4 client address, so do not publish an AAAA record for the connection endpoint. Run `cargo test --locked prox` for the address and session checks.
+
 ## Script runtimes
 
 The Windows classic C# host supports live `API.GetConvar`, `GetConvarInt`, `GetConvarBool` and `GetConvarFloat` calls on the managed script thread. Rebuild the host and its companion `CitizenFX.Core.Server.dll` together. The server checks each read against the resource name, returns the fallback for private or denied names and uses the Lua numeric parsers. Text ends at the first NUL and .NET replaces malformed UTF-8. Run `cargo test --locked --bin fxserver-rust managed_ -- --include-ignored` with `FX_CLASSIC_REFERENCE` set to the stock classic reference. The attribute fixture reads settings during construction and after a delayed tick to check that changes are visible.
