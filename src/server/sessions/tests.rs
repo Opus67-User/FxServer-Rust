@@ -24,6 +24,61 @@ fn remote_sessions_require_online_mode_and_keep_the_original_ip() {
 }
 
 #[test]
+fn trusted_proxies_match_sessions_by_token_and_strangers_do_not() {
+    let state = StartupState::new(&crate::config::ServerConfig::default());
+    StartupState::write(&state).set_convar(b"sv_proxyIPRanges", b"10.1.0.0/16");
+    let client = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let stranger = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
+    let proxy = IpAddr::V4(Ipv4Addr::new(10, 1, 0, 9));
+    let sessions = Sessions::default()
+        .with_online(true)
+        .with_proxies(state.clone());
+    let token = sessions.admit(client, 42, "Remote".into()).unwrap();
+    let hash = rage_hash(token.bytes());
+
+    assert!(sessions.authorizes_http(client, &token));
+    assert!(sessions.authorizes_http(proxy, &token));
+    assert!(!sessions.authorizes_http(proxy, "unknown"));
+    assert!(!sessions.authorizes_http(stranger, &token));
+    assert!(sessions.allows_token_hash(hash, SocketAddr::new(proxy, 30121)));
+    assert!(!sessions.allows_token_hash(hash, SocketAddr::new(stranger, 30121)));
+    assert!(!sessions.validate_pending(SocketAddr::new(proxy, 30121), "43", &token));
+
+    StartupState::write(&state).set_convar(b"sv_proxyIPRanges", b"");
+    assert!(!sessions.authorizes_http(proxy, &token));
+    StartupState::write(&state).set_convar(b"sv_proxyIPRanges", b"10.1.0.0/16");
+    let peer = SocketAddr::new(proxy, 30121);
+    assert!(sessions.connect(peer, "42", &token).is_some());
+    assert!(!sessions.allows_token_hash(hash, SocketAddr::new(proxy, 30122)));
+    assert!(sessions.voice_snapshot(1, proxy, "Remote").is_some());
+    assert!(sessions.voice_snapshot(1, stranger, "Remote").is_none());
+}
+
+#[test]
+fn a_session_opened_through_a_proxy_accepts_the_direct_game_connection() {
+    let sessions = Sessions::default().with_online(true);
+    let proxy = IpAddr::V4(Ipv4Addr::new(10, 1, 0, 9));
+    let client = SocketAddr::from(([192, 0, 2, 1], 30121));
+    let identity = PlayerIdentity {
+        commerce: Default::default(),
+        identifiers: Arc::default(),
+        tokens: Arc::default(),
+    };
+    let pending = sessions
+        .reserve_connecting(proxy, true, 42, "Remote".into(), identity.clone())
+        .unwrap();
+    assert_eq!(
+        sessions.card_source(client.ip(), &pending.card_token),
+        Some(pending.id)
+    );
+    let token = sessions
+        .admit_with_source(proxy, 42, "Remote".into(), identity, Some(&pending), None)
+        .unwrap();
+    assert!(sessions.connect(client, "43", &token).is_none());
+    assert!(sessions.connect(client, "42", &token).is_some());
+}
+
+#[test]
 fn keeps_a_dropped_network_id_reserved_until_transport_cleanup() {
     let sessions = Sessions::default();
     let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -312,7 +367,7 @@ fn signed_identifiers_follow_the_reservation_and_expire_with_the_peer() {
         tokens: tokens.clone(),
     };
     let pending = sessions
-        .reserve_connecting(peer.ip(), 42, "Test".into(), identity.clone())
+        .reserve_connecting(peer.ip(), false, 42, "Test".into(), identity.clone())
         .unwrap();
     let temporary = pending.id;
     assert_eq!(sessions.player_tokens(temporary), Some(tokens.clone()));

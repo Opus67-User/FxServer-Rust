@@ -5,7 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{hash::rage_hash, resources::RegistryOrder};
+use crate::{
+    config::{SharedStartupState, StartupState},
+    hash::rage_hash,
+    resources::RegistryOrder,
+};
 
 use super::voice::Voice;
 
@@ -19,6 +23,7 @@ pub(crate) struct Sessions {
     capacity: u16,
     entries: Arc<Mutex<Registry>>,
     voice: Option<Voice>,
+    proxies: Option<SharedStartupState>,
 }
 
 struct Registry {
@@ -39,10 +44,10 @@ struct Registry {
 }
 
 impl Registry {
-    fn session_for_peer(&self, hash: u32, peer: SocketAddr) -> Option<usize> {
+    fn session_for_peer(&self, hash: u32, peer: SocketAddr, via_proxy: bool) -> Option<usize> {
         let &index = self.by_token_hash.get(&hash)?;
         let session = self.slots[index].as_ref()?;
-        if session.dropping || session.ip != peer.ip().to_canonical() {
+        if session.dropping || !(via_proxy || session.accepts_ip(peer.ip())) {
             return None;
         }
         let allowed = match session.peer {
@@ -116,6 +121,7 @@ struct ConnectingPlayer {
     guid: u64,
     name: String,
     ip: IpAddr,
+    proxied: bool,
 }
 
 pub(super) struct ConnectingPlayerGuard {
@@ -139,6 +145,7 @@ struct Session {
     identity: PlayerIdentity,
     id: Option<u16>,
     ip: IpAddr,
+    proxied: bool,
     guid: u64,
     name: String,
     token: String,
@@ -151,6 +158,12 @@ struct Session {
     peer_statistics: Option<PeerStatistics>,
     expires: Instant,
     lifetime: Arc<()>,
+}
+
+impl Session {
+    fn accepts_ip(&self, ip: IpAddr) -> bool {
+        self.proxied || self.ip == ip.to_canonical()
+    }
 }
 
 pub(super) enum PlayerUpdate {
@@ -262,7 +275,19 @@ impl Sessions {
                 player_updates: VecDeque::new(),
             })),
             voice: None,
+            proxies: None,
         }
+    }
+
+    pub(super) fn with_proxies(mut self, state: SharedStartupState) -> Self {
+        self.proxies = Some(state);
+        self
+    }
+
+    pub(super) fn trusts_proxy(&self, ip: IpAddr) -> bool {
+        self.proxies
+            .as_ref()
+            .is_some_and(|state| StartupState::read(state).is_status_proxy(ip.to_canonical()))
     }
 
     pub(super) fn with_commerce(mut self, commerce: Option<super::commerce::Service>) -> Self {
@@ -308,10 +333,13 @@ impl Sessions {
     }
 
     pub(super) fn voice_snapshot(&self, id: u16, ip: IpAddr, name: &str) -> Option<PlayerSnapshot> {
+        let via_proxy = self.trusts_proxy(ip);
         self.connected_player(id, |session| {
-            (session.ip == ip.to_canonical() && session.name == name).then(|| PlayerSnapshot {
-                id,
-                lifetime: Arc::downgrade(&session.lifetime),
+            ((via_proxy || session.accepts_ip(ip)) && session.name == name).then(|| {
+                PlayerSnapshot {
+                    id,
+                    lifetime: Arc::downgrade(&session.lifetime),
+                }
             })
         })?
     }
@@ -323,6 +351,7 @@ impl Sessions {
     pub(super) fn reserve_connecting(
         &self,
         ip: IpAddr,
+        proxied: bool,
         guid: u64,
         name: String,
         identity: PlayerIdentity,
@@ -343,7 +372,8 @@ impl Sessions {
                 identity,
                 guid,
                 name,
-                ip,
+                ip: ip.to_canonical(),
+                proxied,
                 card_token: card_token.clone(),
             },
         );
@@ -355,11 +385,14 @@ impl Sessions {
     }
 
     pub(super) fn card_source(&self, ip: IpAddr, token: &str) -> Option<u32> {
+        let via_proxy = self.trusts_proxy(ip);
         self.live_entries()
             .connecting
             .iter()
             .find_map(|(&id, player)| {
-                (player.ip == ip.to_canonical() && player.card_token == token).then_some(id)
+                ((via_proxy || player.proxied || player.ip == ip.to_canonical())
+                    && player.card_token == token)
+                    .then_some(id)
             })
     }
 
@@ -439,14 +472,15 @@ impl Sessions {
             entries.by_token_hash.insert(token_hash, index);
             let now = Instant::now();
             entries.track_expiry(now + JOIN_TIMEOUT);
-            let name = reservation
+            let (name, proxied) = reservation
                 .and_then(|entry| entries.connecting.get(&entry.id))
-                .map_or(name, |entry| entry.name.clone());
+                .map_or((name, false), |entry| (entry.name.clone(), entry.proxied));
             entries.slots[index] = Some(Session {
                 _cfx: cfx,
                 identity,
                 id: None,
                 ip,
+                proxied,
                 guid,
                 name,
                 token: token.clone(),
@@ -466,18 +500,23 @@ impl Sessions {
     }
 
     pub(super) fn authorizes_http(&self, ip: IpAddr, token: &str) -> bool {
-        let ip = ip.to_canonical();
+        let via_proxy = self.trusts_proxy(ip);
         let hash = rage_hash(token.bytes());
         let entries = self.live_entries();
         entries
             .by_token_hash
             .get(&hash)
             .and_then(|&slot| entries.slots[slot].as_ref())
-            .is_some_and(|session| !session.dropping && session.ip == ip && session.token == token)
+            .is_some_and(|session| {
+                !session.dropping && (via_proxy || session.accepts_ip(ip)) && session.token == token
+            })
     }
 
     pub(super) fn allows_token_hash(&self, hash: u32, peer: SocketAddr) -> bool {
-        self.live_entries().session_for_peer(hash, peer).is_some()
+        let via_proxy = self.trusts_proxy(peer.ip());
+        self.live_entries()
+            .session_for_peer(hash, peer, via_proxy)
+            .is_some()
     }
 
     #[cfg(test)]
@@ -498,8 +537,9 @@ impl Sessions {
         token: &str,
         onesync: bool,
     ) -> Option<ConnectedPlayer> {
+        let via_proxy = self.trusts_proxy(peer.ip());
         let mut entries = self.live_entries();
-        let (index, session) = match_session(&mut entries, peer, guid, token)?;
+        let (index, session) = match_session(&mut entries, peer, via_proxy, guid, token)?;
         let slot_index = player_id(index);
         let id = match session.id {
             Some(id) => id,
@@ -524,8 +564,9 @@ impl Sessions {
     }
 
     pub(super) fn validate_pending(&self, peer: SocketAddr, guid: &str, token: &str) -> bool {
+        let via_proxy = self.trusts_proxy(peer.ip());
         let mut entries = self.live_entries();
-        let Some((_, session)) = match_session(&mut entries, peer, guid, token) else {
+        let Some((_, session)) = match_session(&mut entries, peer, via_proxy, guid, token) else {
             return false;
         };
         if session.peer.is_some() {
@@ -536,8 +577,9 @@ impl Sessions {
     }
 
     pub(super) fn cancel_pending(&self, peer: SocketAddr, guid: &str, token: &str) {
+        let via_proxy = self.trusts_proxy(peer.ip());
         let mut entries = self.live_entries();
-        if let Some((index, session)) = match_session(&mut entries, peer, guid, token)
+        if let Some((index, session)) = match_session(&mut entries, peer, via_proxy, guid, token)
             && session.peer.is_none()
         {
             entries.remove(index);
@@ -991,11 +1033,12 @@ fn matching_player<'a>(
 fn match_session<'a>(
     entries: &'a mut Registry,
     peer: SocketAddr,
+    via_proxy: bool,
     guid: &str,
     token: &str,
 ) -> Option<(usize, &'a mut Session)> {
     let guid = guid.parse::<u64>().ok()?;
-    let index = entries.session_for_peer(rage_hash(token.bytes()), peer)?;
+    let index = entries.session_for_peer(rage_hash(token.bytes()), peer, via_proxy)?;
     let session = entries.slots[index].as_mut()?;
     (session.guid == guid && session.token == token).then_some((index, session))
 }
