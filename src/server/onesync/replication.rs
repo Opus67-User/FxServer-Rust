@@ -493,12 +493,9 @@ impl Replication {
         let Some(entity_id) = self.player_entity_id(sender) else {
             return false;
         };
-        self.players.get(&target).is_some_and(|player| {
-            player
-                .visible
-                .get(&entity_id)
-                .is_some_and(|scope| scope.create_frame.is_some())
-        })
+        self.players
+            .get(&target)
+            .is_some_and(|player| player.visible.contains_key(&entity_id))
     }
 
     pub(in crate::server::onesync) fn can_request_control(

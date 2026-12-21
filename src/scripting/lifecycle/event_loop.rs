@@ -17,6 +17,7 @@ use crate::{
 use super::ScriptRuntime;
 
 const TICK: Duration = Duration::from_millis(15);
+const RELAY_TIMEOUT: Duration = Duration::from_millis(250);
 
 impl ScriptRuntime {
     fn nucleus_connected(&self, host: &str) {
@@ -185,7 +186,15 @@ impl ScriptRuntime {
                                     && self.registry.events.trigger_game(name, &arguments)
                                     && let Some(server) = &self.registry.server_events
                                 {
-                                    let _ = server.try_send(ServerEvent::RelayGame(relay));
+                                    let relay = server.send_timeout(
+                                        ServerEvent::RelayGame(relay),
+                                        RELAY_TIMEOUT,
+                                    );
+                                    if relay.await.is_err() {
+                                        crate::console::error!(
+                                            "A game event was dropped because the network queue stayed full."
+                                        );
+                                    }
                                 }
                             }
                         }

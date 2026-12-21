@@ -323,16 +323,36 @@ pub(super) fn id_width(large_ids: bool) -> usize {
 pub(super) struct BitReader<'a> {
     bytes: &'a [u8],
     position: usize,
+    zero_fill: bool,
 }
 
 impl<'a> BitReader<'a> {
     pub(super) fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, position: 0 }
+        Self {
+            bytes,
+            position: 0,
+            zero_fill: false,
+        }
+    }
+
+    pub(super) fn zero_filled(bytes: &'a [u8]) -> Self {
+        Self {
+            zero_fill: true,
+            ..Self::new(bytes)
+        }
     }
 
     pub(super) fn read(&mut self, width: usize) -> Option<u64> {
-        if width > 64 || self.position.checked_add(width)? > self.bytes.len().checked_mul(8)? {
+        let end = self.position.checked_add(width)?;
+        if width > 64 {
             return None;
+        }
+        if end > self.bytes.len().checked_mul(8)? {
+            if !self.zero_fill {
+                return None;
+            }
+            self.position = end;
+            return Some(0);
         }
         let mut remaining = width;
         let mut value = 0;

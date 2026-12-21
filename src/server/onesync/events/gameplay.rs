@@ -90,7 +90,7 @@ impl Gameplay {
         build: u16,
     ) -> Option<Self> {
         let mut p = Payload {
-            bits: BitReader::new(data),
+            bits: BitReader::zero_filled(data),
             width,
             build,
         };
