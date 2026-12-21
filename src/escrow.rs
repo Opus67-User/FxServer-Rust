@@ -28,6 +28,7 @@ const MAX_REQUEST: usize = 8 * 1024 * 1024;
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(45);
+const MAX_STARTUP_REPLY: usize = 8192;
 
 pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
     ensure!(
@@ -140,6 +141,12 @@ pub(crate) fn read_packet(reader: &mut impl Read, limit: usize) -> io::Result<Ve
     Ok(bytes)
 }
 
+fn failure_reason(packet: &[u8]) -> Option<String> {
+    serde_json::from_slice::<BTreeMap<String, String>>(packet)
+        .ok()?
+        .remove("error")
+}
+
 fn authenticate(
     input: &mut impl Write,
     output: &mut impl Read,
@@ -147,9 +154,14 @@ fn authenticate(
     settings: Value,
     profile: bool,
 ) -> Result<BTreeMap<String, String>> {
-    let ready = read_packet(output, 64).context(
+    let ready = read_packet(output, MAX_STARTUP_REPLY).context(
         "Cfx resource host stopped before authentication. No key was sent. Check the Escrow host and component installation"
     )?;
+    if let Some(reason) = failure_reason(&ready) {
+        bail!(
+            "Cfx resource host stopped before authentication. No key was sent. Your sv_licenseKey was not the cause: {reason}"
+        );
+    }
     ensure!(
         matches!(ready.as_slice(), b"38781" | b"38790"),
         "Cfx artifact or bridge rejected"
@@ -167,7 +179,15 @@ fn authenticate(
     };
     write_packet(input, key.as_bytes())?;
     write_packet(input, &serde_json::to_vec(&settings)?)?;
-    let data = read_packet(output, 8192).context("Cfx license authentication failed")?;
+    let data =
+        read_packet(output, MAX_STARTUP_REPLY).context("Cfx license authentication failed")?;
+    if let Some(reason) = failure_reason(&data) {
+        ensure!(
+            !reason.contains(key.as_str()),
+            "Cfx license authentication failed"
+        );
+        bail!("Cfx license authentication failed: {reason}");
+    }
     if let Some((hash_us, started)) = timing {
         crate::console::info!(
             "Cfx startup hash_ms={:.3} auth_ms={:.3}",
@@ -649,6 +669,36 @@ mod tests {
         let result = authenticate(&mut sent, &mut &challenge[..], key, json!({}), false);
         assert!(result.is_err());
         assert!(sent.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn host_failures_report_their_reason_without_the_key() -> Result<()> {
+        let mut startup = Vec::new();
+        write_packet(
+            &mut startup,
+            br#"{"error":"citizen files differ from the original build 38790 artifact"}"#,
+        )?;
+        let mut sent = Vec::new();
+        let key = Zeroizing::new("not-a-real-key".to_owned());
+        let error = authenticate(&mut sent, &mut &startup[..], key, json!({}), false).unwrap_err();
+        assert!(error.to_string().contains("citizen files differ"));
+        assert!(sent.is_empty());
+
+        for (reason, visible) in [("rejected by Cfx", true), ("bad not-a-real-key", false)] {
+            let mut replies = Vec::new();
+            write_packet(&mut replies, b"38790")?;
+            write_packet(
+                &mut replies,
+                &serde_json::to_vec(&json!({"error": reason}))?,
+            )?;
+            let key = Zeroizing::new("not-a-real-key".to_owned());
+            let error = authenticate(&mut io::sink(), &mut &replies[..], key, json!({}), false)
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with("Cfx license authentication failed"));
+            assert_eq!(error.contains(reason), visible);
+        }
         Ok(())
     }
 
