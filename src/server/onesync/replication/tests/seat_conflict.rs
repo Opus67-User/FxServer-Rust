@@ -28,6 +28,58 @@ fn update_driver(sync: &mut Replication, peer: u16, object_id: u16, entering: bo
     .unwrap();
 }
 
+fn move_player(sync: &mut Replication, peer: u16, object_id: u16, sector: usize) {
+    let mut movement = SyncTree::empty(&PLAYER_TREE);
+    set_position(&mut movement, 28, 29, sector, true);
+    let mut packet = BitOutput::default();
+    packet.write(1, 1);
+    emit_client_update(movement.schema, &mut packet, &movement.nodes, true);
+    sync.handle(
+        peer,
+        ClientPacket::Clones(vec![ClientClone::Sync {
+            object_id,
+            uniqifier: 14,
+            payload: packet.bytes,
+        }]),
+        |_| true,
+    )
+    .unwrap();
+}
+
+#[test]
+fn staggered_bucket_changes_keep_the_driver_seated() {
+    let world = ScriptWorld::default();
+    let mut sync = Replication::default();
+    sync.set_script_world(world.clone());
+    near_player(&mut sync, &world, 20, 2);
+    sync.add_peer(10);
+    sync.handle(
+        10,
+        ClientPacket::Clones(vec![automobile(11, 0x1234, 5, 0)]),
+        |_| true,
+    )
+    .unwrap();
+    let car = world.entity_for_object(11).unwrap().handle;
+    assert!(world.resolve_creation(car, true));
+    let driver = world.player_ped(20).unwrap();
+    let seated = || {
+        (
+            world.ped_vehicle(world.entity_for_object(2).unwrap(), false),
+            world.seat_ped(world.entity_for_object(11).unwrap(), 1, false),
+        )
+    };
+    update_driver(&mut sync, 20, 2, true);
+    assert_eq!(seated(), (Some(car), Some(driver)));
+
+    world.set_player_bucket(20, 7);
+    move_player(&mut sync, 20, 2, 514);
+    assert_eq!(seated(), (None, None));
+    world.set_entity_bucket(car, 7);
+    move_player(&mut sync, 20, 2, 515);
+    assert_eq!(seated(), (Some(car), Some(driver)));
+    assert_eq!(sync.player_vehicle(20), Some(11));
+}
+
 #[test]
 fn conflicting_driver_claims() -> anyhow::Result<()> {
     use crate::{
@@ -82,7 +134,7 @@ SetConvar("seat_snapshot", drivers[driver] .. "/" .. vehicles[GetVehiclePedIsIn(
             assert_eq!(world.set_player_bucket(30, 7), Some(0));
             update_driver(&mut sync, 30, 3, true);
             assert_eq!(sync.player_vehicle(20), Some(11));
-            assert_eq!(sync.player_vehicle(30), None);
+            assert_eq!(sync.player_vehicle(30), Some(11));
             let other = world.entity_for_object(3).unwrap();
             assert_eq!(world.ped_vehicle(other, false), None);
             assert_eq!(world.ped_vehicle(other, true), None);
@@ -102,21 +154,7 @@ SetConvar("seat_snapshot", drivers[driver] .. "/" .. vehicles[GetVehiclePedIsIn(
                 world.seat_ped(world.entity_for_object(11).unwrap(), 1, true),
                 Some(b)
             );
-            let mut movement = SyncTree::empty(&PLAYER_TREE);
-            set_position(&mut movement, 28, 29, 514, true);
-            let mut packet = BitOutput::default();
-            packet.write(1, 1);
-            emit_client_update(movement.schema, &mut packet, &movement.nodes, true);
-            sync.handle(
-                20,
-                ClientPacket::Clones(vec![ClientClone::Sync {
-                    object_id: 2,
-                    uniqifier: 14,
-                    payload: packet.bytes,
-                }]),
-                |_| true,
-            )
-            .unwrap();
+            move_player(&mut sync, 20, 2, 514);
             assert_eq!(sync.player_vehicle(20), None);
             assert_eq!(sync.player_vehicle(30), Some(11));
         }
