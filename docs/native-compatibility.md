@@ -122,6 +122,18 @@ Run `cargo test --locked --test server_administration reliable_event_refill_unde
 
 Rust now expires inactive transfers before distributing the outbound fragment budget, even with `sv_enableNetEventReassembly` disabled. Run `cargo test --locked server::latent_events`. A simulated clock verified that incomplete legacy and V2 uploads, a completed transfer ID and a queued default-rate send remained at 119 seconds and expired at 120 seconds. Re-enabling delivery left no stale send. The timeout comparison with stock remains open.
 
+### Game events between players
+
+The server chooses the recipients of a game event once, when it arrives. A recipient must share the sender's routing bucket and have the sender's ped in scope, as in the [stock handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp). Scope starts when the ped's create record is sent and does not wait for the acknowledgement. A bucket change while Lua handlers run no longer removes a hit.
+
+Missing trailing bits in weapon, explosion, fire, projectile, respawn, particle, scripted task and vehicle component payloads read as zero. The Lua event still fires and the original bytes are relayed unless a handler cancels the event. Control requests and synchronized scenes still need complete payloads because the server uses them for permission checks.
+
+When the 256-entry script queue is full, up to 4,096 game events wait in arrival order. The console reports any event dropped beyond that. Player departures wait for the events ahead of them.
+
+### Vehicle seats across routing buckets
+
+Seat queries return no occupant while a ped and its vehicle are in different buckets. The server keeps the client's reported seat and restores the occupant on the next ped update after both are in the same bucket. Run `cargo test --locked staggered_bucket_changes` for the regression.
+
 ## Lua coordinates and output pointers
 
 The [coordinate probe](../tests/native_invoke/coordinate_probe/probe.lua) matched all 53 [Windows FXServer 38781 records](../tests/native_invoke/coordinate_probe/stock-38781.txt) at resource startup with OneSync on and no players connected. The probe checks the following cases.
@@ -173,7 +185,7 @@ python3 -B tests/stream_extensions_probe.py target/release/fxserver-rust
 python3 -B tests/join_interruption_probe.py target/release/fxserver-rust
 ```
 
-- All eight archive bodies matched the requested full or partial contents. The built-in archive omitted the ETag on all four responses and returned 200 for a matching If-Range. The custom archive returned 206 for a match and 200 for a stale validator. The four built-in responses differ from the probe's advertised-hash expectation. A paired 38781 comparison remains open.
+- All eight archive bodies matched the requested full or partial contents. The built-in archive omitted the ETag on all four responses and returned 200 for a matching If-Range. The custom archive returned 206 for a match and 200 for a stale validator. Built-in archives now use their advertised hash as the ETag, so both kinds resume the same way. `cargo test --locked built_in_archives_validate_if_range` checks this. A paired 38781 comparison remains open.
 - Two runs verified sizes, SHA-1 hashes and bytes for 11 synthetic stream types and received 404 for two hidden files and one unsupported extension. Use `--particle` with an actual YPT sample for the asset comparison.
 - The admission probe checked three combinations of pure mode, enhanced host and ScriptHook. After interrupting the transfer at 4,096 bytes, a second identity was denied the only slot immediately and could join at the next check 122 seconds later. The exact release time and [game client behavior](../testing.md#single-client-checks) remain unmeasured.
 
