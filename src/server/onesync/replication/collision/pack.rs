@@ -10,6 +10,15 @@ use std::{
 const SORT_BATCH: usize = PACKED_BLOCK * 512;
 
 pub(crate) fn pack_fog_of_war(input: &Path, output: &Path) -> Result<()> {
+    let (opaque, count) = pack(input, output)?;
+    println!(
+        "Packed {opaque} opaque triangles from {count} surfaces into {}",
+        output.display()
+    );
+    Ok(())
+}
+
+pub(super) fn pack(input: &Path, output: &Path) -> Result<(usize, usize)> {
     ensure!(
         !output.try_exists()?,
         "output already exists: {}",
@@ -57,11 +66,7 @@ pub(crate) fn pack_fog_of_war(input: &Path, output: &Path) -> Result<()> {
     temporary
         .persist_noclobber(output)
         .with_context(|| format!("writing {}", output.display()))?;
-    println!(
-        "Packed {opaque} opaque triangles from {count} surfaces into {}",
-        output.display()
-    );
-    Ok(())
+    Ok((opaque, count))
 }
 
 #[derive(Default)]

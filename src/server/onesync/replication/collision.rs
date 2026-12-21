@@ -1,3 +1,4 @@
+mod maps;
 mod pack;
 mod storage;
 #[cfg(test)]
@@ -8,6 +9,7 @@ use std::{cell::RefCell, collections::HashMap, path::Path};
 
 use anyhow::Result;
 
+pub(super) use maps::MapCollision;
 pub(crate) use pack::pack_fog_of_war;
 use storage::{Block, Storage};
 use tree::{Bounds, Tree};
@@ -24,6 +26,7 @@ pub(super) struct CollisionMap {
     blocks: Vec<Block>,
     tree: Tree,
     cache: RefCell<Cache>,
+    layer: Option<Box<CollisionMap>>,
 }
 
 type Sightline = ([[u32; 3]; 2], Option<u32>);
@@ -65,6 +68,29 @@ impl Ray {
 
 impl CollisionMap {
     pub(super) fn load(root: &Path) -> Result<Self> {
+        let map = Self::open(root)?;
+        let opaque_count: usize = map.blocks.iter().map(|b| usize::from(b.triangles)).sum();
+        if crate::console::styled() {
+            crate::console::line(
+                "fog of war",
+                format_args!(
+                    "^2Ready^7   /   {:.2}M triangles   /   {} blocks",
+                    opaque_count as f64 / 1_000_000.0,
+                    map.blocks.len()
+                ),
+                false,
+            );
+        } else {
+            crate::console::info!(
+                "Fog of war indexed {opaque_count} opaque triangles from {} surfaces in {} blocks",
+                map.cache.borrow().source.surfaces,
+                map.blocks.len()
+            );
+        }
+        Ok(map)
+    }
+
+    fn open(root: &Path) -> Result<Self> {
         let (source, mut blocks) = Storage::open(root)?;
         let tree = Tree::index(&mut blocks);
         let slots = vec![MISSING; blocks.len()];
@@ -81,10 +107,21 @@ impl CollisionMap {
                 recent_blockers: Vec::new(),
                 reported_error: false,
             }),
+            layer: None,
         })
     }
 
+    pub(super) fn set_layer(&mut self, layer: Option<Self>) {
+        let cache = self.cache.get_mut();
+        cache.answers.clear();
+        cache.recent_blockers.clear();
+        self.layer = layer.map(Box::new);
+    }
+
     pub(super) fn clear_cache(&mut self) {
+        if let Some(layer) = &mut self.layer {
+            layer.clear_cache();
+        }
         let cache = self.cache.get_mut();
         cache.pages = Vec::new();
         cache.slots.fill(MISSING);
@@ -117,7 +154,7 @@ impl CollisionMap {
         target: Point,
         car_heading: Option<f32>,
     ) -> bool {
-        if self.blocks.is_empty() {
+        if self.blocks.is_empty() && self.layer.is_none() {
             return true;
         }
         let mut cache = self.cache.borrow_mut();
@@ -206,6 +243,14 @@ impl CollisionMap {
     }
 
     fn blocker(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Triangle>> {
+        let hit = self.nearest_block(ray, cache)?;
+        match &self.layer {
+            Some(layer) if hit.is_none() => layer.blocker(ray, &mut layer.cache.borrow_mut()),
+            _ => Ok(hit),
+        }
+    }
+
+    fn nearest_block(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Triangle>> {
         for range in self.tree.intersections(ray) {
             for key in range {
                 let block = &self.blocks[key];
