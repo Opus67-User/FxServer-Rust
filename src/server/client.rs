@@ -1,7 +1,11 @@
 mod ticket;
 
 use std::{
-    borrow::Cow, collections::BTreeMap, convert::Infallible, net::SocketAddr, sync::Arc,
+    borrow::Cow,
+    collections::BTreeMap,
+    convert::Infallible,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
     time::Duration,
 };
 
@@ -9,7 +13,7 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     extract::{ConnectInfo, Path, Request, State},
-    http::{Method, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{any, get},
 };
@@ -32,6 +36,8 @@ use super::{
 };
 
 const TOKEN_HEADER: &str = "x-citizenfx-token";
+const REAL_IP_HEADER: &str = "x-real-ip";
+const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 const SESSION_UNAVAILABLE: &str =
     "FxServer-Rust detected your FiveM client, but game sessions are not available yet.";
 
@@ -45,6 +51,46 @@ struct ClientState {
     custom_resources: watch::Receiver<client_resources::CustomResources>,
     startup: SharedStartupState,
     txadmin: Option<Intercom>,
+}
+
+#[derive(Clone, Copy)]
+struct LocalSession<'a> {
+    sessions: &'a Sessions,
+    peer: SocketAddr,
+    client: SocketAddr,
+}
+
+fn client_address(peer: SocketAddr, headers: &HeaderMap, state: &StartupState) -> SocketAddr {
+    let mut client = peer.ip().to_canonical();
+    if state.is_status_proxy(client) {
+        let parse = |value: &str| {
+            value
+                .trim()
+                .parse::<IpAddr>()
+                .ok()
+                .map(|ip| ip.to_canonical())
+        };
+        if let Some(ip) = headers
+            .get(REAL_IP_HEADER)
+            .and_then(|value| parse(value.to_str().ok()?))
+        {
+            client = ip;
+        } else {
+            let hops: Vec<_> = headers
+                .get_all(FORWARDED_FOR_HEADER)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .collect();
+            for ip in hops.into_iter().rev().map_while(parse) {
+                client = ip;
+                if !state.is_status_proxy(ip) {
+                    break;
+                }
+            }
+        }
+    }
+    SocketAddr::new(client, peer.port())
 }
 
 pub(super) fn router(
@@ -81,14 +127,20 @@ async fn handle(State(state): State<Arc<ClientState>>, request: Request) -> Resp
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .copied();
-    let local_session =
-        state
-            .sessions
-            .as_ref()
-            .zip(peer)
-            .filter(|(sessions, ConnectInfo(peer))| {
-                sessions.allows_peer(peer.ip()) && !request.headers().contains_key(header::ORIGIN)
-            });
+    let local_session = state
+        .sessions
+        .as_ref()
+        .zip(peer)
+        .map(|(sessions, ConnectInfo(peer))| LocalSession {
+            sessions,
+            peer,
+            client: client_address(peer, request.headers(), &StartupState::read(&state.startup)),
+        })
+        .filter(|session| {
+            session.sessions.allows_peer(session.peer.ip())
+                && session.sessions.allows_peer(session.client.ip())
+                && !request.headers().contains_key(header::ORIGIN)
+        });
     let admission_events = request
         .extensions()
         .get::<Arc<super::HttpEndpoint>>()
@@ -120,7 +172,7 @@ async fn handle(State(state): State<Arc<ClientState>>, request: Request) -> Resp
         Some("getEndpoints") => {
             let value = match field(&fields, "token") {
                 Some(token) => match local_session {
-                    Some((sessions, ConnectInfo(peer)))
+                    Some(LocalSession { sessions, peer, .. })
                         if sessions.authorizes_http(peer.ip(), token) =>
                     {
                         configured_endpoints(&StartupState::read(&state.startup))
@@ -136,9 +188,14 @@ async fn handle(State(state): State<Arc<ClientState>>, request: Request) -> Resp
                 local_session,
                 config_token.as_ref().and_then(|token| token.to_str().ok()),
             ) {
-                (Some((sessions, ConnectInfo(peer))), Some(token))
-                    if sessions.authorizes_http(peer.ip(), token) =>
-                {
+                (
+                    Some(LocalSession {
+                        sessions,
+                        peer,
+                        client,
+                    }),
+                    Some(token),
+                ) if sessions.authorizes_http(peer.ip(), token) => {
                     let filter = field(&fields, "resources");
                     let (service, base) = {
                         let custom = state.custom_resources.borrow();
@@ -168,7 +225,7 @@ async fn handle(State(state): State<Arc<ClientState>>, request: Request) -> Resp
                         )
                     };
                     service
-                        .configuration(peer, token, filter, base)
+                        .configuration(client, token, filter, base)
                         .await
                         .unwrap_or_else(|_| error("Cfx resource configuration unavailable."))
                 }
@@ -204,13 +261,13 @@ fn configured_endpoints(state: &StartupState) -> Value {
 
 fn submit_card(
     fields: &Fields<'_>,
-    local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
+    local_session: Option<LocalSession<'_>>,
     events: Option<mpsc::Sender<IncomingEvent>>,
 ) -> Value {
     let (Some(token), Some(data)) = (field(fields, "token"), field(fields, "data")) else {
         return error("fields missing");
     };
-    let Some((sessions, ConnectInfo(peer))) = local_session else {
+    let Some(LocalSession { sessions, peer, .. }) = local_session else {
         return error("no client");
     };
     let Some(source) = sessions.card_source(peer.ip(), token) else {
@@ -236,7 +293,7 @@ fn submit_card(
 
 async fn init_connect(
     fields: &Fields<'_>,
-    local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
+    local_session: Option<LocalSession<'_>>,
     state: &ClientState,
     events: Option<mpsc::Sender<IncomingEvent>>,
 ) -> Response {
@@ -246,6 +303,7 @@ async fn init_connect(
     };
     let reservation = match admission.sessions.reserve_connecting(
         admission.address.ip(),
+        admission.proxied,
         admission.guid,
         admission.name.clone(),
         admission.identity.clone(),
@@ -392,6 +450,7 @@ struct Admission {
     identity: PlayerIdentity,
     sessions: Sessions,
     address: SocketAddr,
+    proxied: bool,
     guid: u64,
     name: String,
     game: String,
@@ -403,7 +462,7 @@ struct Admission {
 
 async fn parse_connection(
     fields: &Fields<'_>,
-    local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
+    local_session: Option<LocalSession<'_>>,
     client: &ClientState,
 ) -> Result<Admission, String> {
     let (Some(name), Some(guid), Some(version)) = (
@@ -424,7 +483,12 @@ async fn parse_connection(
     if game != intended && !(game.is_empty() && intended == "gta5") {
         return Err(format!("Client/Server game mismatch: {game}/{intended}"));
     }
-    let Some((sessions, ConnectInfo(peer))) = local_session else {
+    let Some(LocalSession {
+        sessions,
+        peer,
+        client: address,
+    }) = local_session
+    else {
         if intended == "rdr3" {
             return Err(SESSION_UNAVAILABLE.replace("FiveM", "RedM"));
         }
@@ -446,13 +510,14 @@ async fn parse_connection(
     let mut cfx = if let Some(service) = service {
         Some(
             service
-                .admit(peer, json!(fields))
+                .admit(address, json!(fields))
                 .await
                 .map_err(|error| error.to_string())?,
         )
     } else {
         None
     };
+    let proxied = sessions.trusts_proxy(peer.ip());
     let state = StartupState::read(&client.startup);
     let onesync = client.onesync;
     let (mut identifiers, tokens) = if let Some(verified) = &mut cfx {
@@ -460,7 +525,10 @@ async fn parse_connection(
             std::mem::take(&mut verified.identifiers),
             std::mem::take(&mut verified.tokens),
         )
-    } else if peer.ip().to_canonical().is_loopback() && state.convar(b"sv_lan") == Some(b"true") {
+    } else if peer.ip().to_canonical().is_loopback()
+        && address.ip().is_loopback()
+        && state.convar(b"sv_lan") == Some(b"true")
+    {
         (Vec::new(), Vec::new())
     } else {
         let ticket =
@@ -472,7 +540,7 @@ async fn parse_connection(
             .verify(ticket, guid, intended)?
     };
     if !identifiers.iter().any(|id| id.starts_with("ip:")) {
-        identifiers.push(format!("ip:{}", peer.ip().to_canonical()));
+        identifiers.push(format!("ip:{}", address.ip()));
     }
     let providers: Vec<_> = identifiers
         .iter()
@@ -500,7 +568,8 @@ async fn parse_connection(
         enhanced_host_support: onesync.is_none()
             && state.convar(b"sv_enhancedhostsupport") == Some(b"true"),
         sessions: sessions.clone(),
-        address: peer,
+        address,
+        proxied,
         guid,
         name,
         game: game.to_owned(),
@@ -626,7 +695,8 @@ async fn download(
     }
     let service = StartupState::read(&state.startup).escrow.clone();
     if let Some(service) = service.filter(|s| s.contains(&resource)) {
-        return match service.download(peer, token, &resource, &file).await {
+        let client = client_address(peer, request.headers(), &StartupState::read(&state.startup));
+        return match service.download(client, token, &resource, &file).await {
             Ok(bytes) => bytes.into_response(),
             Err(_) => StatusCode::FORBIDDEN.into_response(),
         };
@@ -668,6 +738,124 @@ fn protocol(value: &str) -> i32 {
 mod tests {
     use super::*;
     use crate::config::ServerConfig;
+
+    const PROXY: &str = "127.0.0.1:41000";
+
+    fn client_state(online: bool) -> Arc<ClientState> {
+        let startup = StartupState::new(&ServerConfig::default());
+        StartupState::write(&startup).set_convar(b"sv_proxyIPRanges", b"127.0.0.1/32");
+        Arc::new(ClientState {
+            verifier: None,
+            sessions: Some(
+                Sessions::new(2)
+                    .with_online(online)
+                    .with_proxies(startup.clone()),
+            ),
+            file_server: String::new(),
+            onesync: None,
+            custom_resources: watch::channel(Default::default()).1,
+            startup,
+            txadmin: None,
+        })
+    }
+
+    async fn post(state: &Arc<ClientState>, peer: &str, real_ip: &str, form: &str) -> Value {
+        let mut request = Request::post("/client")
+            .header(REAL_IP_HEADER, real_ip)
+            .body(Body::from(form.to_owned()))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        let response = handle(State(state.clone()), request).await;
+        let body = to_bytes(response.into_body(), 65_536).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[test]
+    fn forwarded_addresses_are_used_only_from_configured_proxies() {
+        let state = client_state(true);
+        let settings = StartupState::read(&state.startup);
+        let resolve = |peer: &str, headers: &[(&'static str, &str)]| {
+            let headers = headers
+                .iter()
+                .map(|(name, value)| (name.parse().unwrap(), value.parse().unwrap()))
+                .collect();
+            client_address(peer.parse().unwrap(), &headers, &settings).to_string()
+        };
+        let real = (REAL_IP_HEADER, "192.0.2.7");
+        assert_eq!(resolve(PROXY, &[real]), "192.0.2.7:41000");
+        assert_eq!(
+            resolve("[::ffff:127.0.0.1]:41000", &[real]),
+            "192.0.2.7:41000"
+        );
+        assert_eq!(resolve("192.0.2.1:41000", &[real]), "192.0.2.1:41000");
+        assert_eq!(resolve(PROXY, &[]), PROXY);
+        assert_eq!(resolve(PROXY, &[(REAL_IP_HEADER, "invalid")]), PROXY);
+        for (value, expected) in [
+            ("203.0.113.9, 192.0.2.8", "192.0.2.8:41000"),
+            ("203.0.113.9, 192.0.2.8, 127.0.0.1", "192.0.2.8:41000"),
+            ("192.0.2.8, invalid", PROXY),
+        ] {
+            assert_eq!(resolve(PROXY, &[(FORWARDED_FOR_HEADER, value)]), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn proxied_clients_keep_their_session_across_requests_and_downloads() {
+        let state = client_state(true);
+        let sessions = state.sessions.as_ref().unwrap();
+        let token = sessions
+            .admit("192.0.2.7".parse().unwrap(), 42, "Remote".into())
+            .unwrap();
+        let form = format!("method=getEndpoints&token={token}");
+        assert_eq!(post(&state, PROXY, "192.0.2.7", &form).await, json!([]));
+        assert_eq!(
+            post(&state, "192.0.2.8:41000", "192.0.2.7", &form).await,
+            json!(false)
+        );
+
+        for (peer, expected) in [
+            (PROXY, StatusCode::OK),
+            ("192.0.2.7:41000", StatusCode::OK),
+            ("192.0.2.8:41000", StatusCode::FORBIDDEN),
+        ] {
+            let request = Request::get("/files/rust_spawn/resource.rpf")
+                .header(TOKEN_HEADER, &token)
+                .body(Body::empty())
+                .unwrap();
+            let response = download(
+                State(state.clone()),
+                ConnectInfo(peer.parse().unwrap()),
+                Path(("rust_spawn".into(), "resource.rpf".into())),
+                request,
+            )
+            .await;
+            assert_eq!(response.status(), expected, "{peer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn lan_admission_never_covers_a_forwarded_remote_client() {
+        let form = "method=initConnect&name=Test&guid=42&protocol=12&gameName=gta5";
+        let state = client_state(true);
+        StartupState::write(&state.startup).set_convar(b"sv_lan", b"true");
+        assert_eq!(
+            post(&state, PROXY, "192.0.2.7", form).await["error"],
+            "No authentication ticket was specified."
+        );
+        assert!(post(&state, PROXY, "127.0.0.1", form).await["token"].is_string());
+        StartupState::write(&state.startup).set_convar(b"sv_proxyIPRanges", b"192.0.2.0/24");
+        assert_eq!(
+            post(&state, "192.0.2.7:41000", "127.0.0.1", form).await["error"],
+            "No authentication ticket was specified."
+        );
+        let offline = client_state(false);
+        assert_eq!(
+            post(&offline, PROXY, "192.0.2.7", form).await["error"],
+            SESSION_UNAVAILABLE
+        );
+    }
 
     #[test]
     fn scores_only_recognized_verified_providers() {
