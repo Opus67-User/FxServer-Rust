@@ -74,6 +74,18 @@ Check the startup line for the number of opaque triangles. An enabled startup ch
 
 After an enabled startup, use `set sv_enableFogOfWar false` and `set sv_enableFogOfWar true` in the server console to switch live. Turning the filter off or dropping below two connected peers releases cached geometry and answers. The server retains the small spatial index and open map file until shutdown. Enabling without a loaded map reports an error and resets the convar to false. Restart with the setting enabled to load a new file.
 
+## Let admins see through cover
+
+Grant the `bypassFOW` ACE to an existing admin group in the active `server.cfg`.
+
+```cfg
+add_ace group.admin bypassFOW allow
+```
+
+Only observers with the permission receive players and their occupied vehicles through cover. Routing buckets, streaming distances and player slot limits still apply. The admin remains subject to other observers' Fog of War checks.
+
+The server uses the same player and identifier principals as `IsPlayerAceAllowed(source, "bypassFOW")`. It evaluates the permission when a player joins and refreshes it after changes to this ACE or to principal inheritance. To revoke the group grant live, run `remove_ace group.admin bypassFOW allow` in the server console. Remove the corresponding line from the configuration to keep the change after a restart.
+
 ## What the observer receives
 
 The filter runs after routing bucket and distance checks. It waits for the observer and target positions. The [camera script](../src/server/client_resources/camera.lua) samples `GetFinalRenderedCamCoord()` relative to the player's ped or networked vehicle with a 15 ms wait while enabled. A camera displacement of at least 25 cm can trigger a report after 33 ms. Smaller changes of at least 2 cm require 50 ms. The script reports vehicle changes immediately and refreshes an unchanged offset after 250 ms. Frame timing and network latency affect delivery. These events count against the peer's reliable event budget. Clients report only their own camera offset and vehicle ID. The server runs the ray tests and never sends the collision map to clients.

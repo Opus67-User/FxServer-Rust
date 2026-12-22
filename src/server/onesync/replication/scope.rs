@@ -139,6 +139,9 @@ impl StreamScope<'_> {
         if self.settings.fog_of_war
             && recipient.id != entity.owner
             && (player || self.occupied.contains(&object))
+            && !self
+                .world
+                .is_some_and(|world| world.bypasses_fog(recipient.id))
         {
             let vehicle = if player {
                 entity.seated_in(self.entities)

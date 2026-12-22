@@ -170,7 +170,10 @@ impl ScriptRuntime {
                     if let Some(event) = event {
                         self.lifecycle.reset_budgets();
                         match event {
-                            IncomingEvent::PlayerJoining { source, previous } => self.registry.events.trigger_joining(source, previous),
+                            IncomingEvent::PlayerJoining { source, previous } => {
+                                self.registry.admin.refresh_fog_bypass(Some(source));
+                                self.registry.events.trigger_joining(source, previous);
+                            }
                             IncomingEvent::PlayerDropped(notice) => self.player_dropped(notice),
                             IncomingEvent::CardSubmission { source, data } => {
                                 if let Err(error) = self.registry.events.submit_card(source, &data) {

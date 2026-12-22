@@ -26,6 +26,7 @@ const MAX_NESTING: usize = 32;
 const MAX_PENDING: usize = 1024;
 const MAX_PENDING_ACE_BYTES: usize = 1024;
 const MAX_PLAYER_OUTPUT: usize = 64 * 1024;
+const BYPASS_FOW: &str = "bypassFOW";
 const BUILTINS: &[(&str, i32)] = &[
     ("add_ace", 3),
     ("add_convar_permission", 3),
@@ -240,6 +241,12 @@ impl Administration {
     pub(super) fn player_allowed(&self, id: u16, object: &str) -> bool {
         self.player_principals(id)
             .is_some_and(|principals| self.allowed(&principals, object))
+    }
+
+    pub(super) fn refresh_fog_bypass(&self, observer: Option<u16>) {
+        if let Some(world) = &self.world {
+            world.refresh_fog_bypass(observer, |id| self.player_allowed(id, BYPASS_FOW));
+        }
     }
 
     pub(super) fn current_allowed(&self, object: &str) -> bool {
@@ -574,11 +581,15 @@ impl Administration {
                 self.acl
                     .borrow_mut()
                     .entry(principal, object, access, name == "add_ace");
+                if object.eq_ignore_ascii_case(BYPASS_FOW) {
+                    self.refresh_fog_bypass(None);
+                }
             }
             ("add_principal" | "remove_principal", [child, parent]) => {
                 self.acl
                     .borrow_mut()
                     .inherit(child, parent, name == "add_principal");
+                self.refresh_fog_bypass(None);
             }
             ("test_ace", [principal, object]) => {
                 self.console_output(&format!(

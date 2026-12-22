@@ -147,6 +147,7 @@ struct Player {
     generation: u64,
     initial_bag_revision: u64,
     bucket: i32,
+    bypass_fow: bool,
     ped: Option<u16>,
     last_ped: Option<Arc<Entity>>,
     culling_radius_squared: f32,
@@ -772,6 +773,12 @@ impl World {
 
     pub(super) fn player_bucket(&self, player: u16) -> Option<i32> {
         self.players.get(&player).map(|state| state.bucket)
+    }
+
+    pub(super) fn bypasses_fog(&self, observer: u16) -> bool {
+        self.players
+            .get(&observer)
+            .is_some_and(|player| player.bypass_fow)
     }
 
     fn entity_position(&self, entity: &Entity) -> [f32; 3] {

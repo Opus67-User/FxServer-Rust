@@ -4,6 +4,33 @@ use super::{
 };
 
 impl ScriptWorld {
+    pub(crate) fn refresh_fog_bypass(&self, observer: Option<u16>, allowed: impl Fn(u16) -> bool) {
+        let observers = {
+            let world = self.read();
+            match observer {
+                Some(id) => {
+                    let Some(player) = world.players.get(&id) else {
+                        return;
+                    };
+                    vec![(id, player.generation)]
+                }
+                None => world
+                    .players
+                    .iter()
+                    .map(|(&id, player)| (id, player.generation))
+                    .collect(),
+            }
+        };
+        for (id, generation) in observers {
+            let bypass = allowed(id);
+            if let Some(player) = self.read().players.get_mut(&id)
+                && player.generation == generation
+            {
+                player.bypass_fow = bypass;
+            }
+        }
+    }
+
     pub(in crate::server::onesync) fn add_player(&self, id: u16) {
         let mut world = self.read();
         let generation = world.next_player_generation;
