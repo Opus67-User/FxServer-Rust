@@ -65,13 +65,16 @@ CreateThread(function()
                 local vehicle = car == 0 and -1 or NetworkGetNetworkIdFromEntity(car)
                 local offset = GetFinalRenderedCamCoord() - GetEntityCoords(car == 0 and ped or car)
                 local now = GetGameTimer()
-                if not lastOffset or vehicle ~= lastVehicle or #(offset - lastOffset) >= 0.02
-                    or now < lastSent or now - lastSent >= 250 then
+                local elapsed = lastSent and now - lastSent or 0
+                local movement = lastOffset and #(offset - lastOffset) or 0
+                if not lastOffset or vehicle ~= lastVehicle or elapsed < 0 or elapsed >= 250
+                    or (elapsed >= 33 and movement >= 0.25)
+                    or (elapsed >= 50 and movement >= 0.02) then
                     TriggerServerEvent('rust_fog:camera', vehicle, offset.x, offset.y, offset.z)
                     lastOffset, lastVehicle, lastSent = offset, vehicle, now
                 end
             end
         end
-        Wait(enabled and 50 or 200)
+        Wait(enabled and 15 or 200)
     end
 end)

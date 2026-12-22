@@ -12,6 +12,10 @@ pub(super) struct FogCamera {
     received: Instant,
 }
 
+fn eye_position([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x, y, z + 0.65]
+}
+
 impl Entity {
     pub(super) fn seated_in(&self, entities: &BTreeMap<u16, Entity>) -> Option<u16> {
         let vehicle = self.tree.player_vehicle()?;
@@ -141,18 +145,24 @@ impl StreamScope<'_> {
             } else {
                 Some(object)
             };
-            if vehicle.is_none() || vehicle != recipient.vehicle {
-                let heading = vehicle
-                    .and_then(|id| self.entities.get(&id))
+            if vehicle.is_some() && vehicle == recipient.vehicle {
+                return Some(distant);
+            }
+            let map = self.collision?;
+            let camera = recipient.fog_origin?;
+            let visible = if let Some(vehicle) = vehicle {
+                let heading = self
+                    .entities
+                    .get(&vehicle)
                     .filter(|car| car.entity_type == 0)
                     .and_then(|car| car.tree.vehicle_rotation())
                     .map(|r| r[2]);
-                if !self
-                    .collision?
-                    .target_visible(recipient.fog_origin?, position?, heading)
-                {
-                    return None;
-                }
+                map.target_visible(camera, position?, heading)
+            } else {
+                map.player_visible(camera, eye_position(recipient.focus?), position?, known)
+            };
+            if !visible {
+                return None;
             }
         }
         Some(distant)
@@ -227,8 +237,7 @@ impl Replication {
         focus: [f32; 3],
         synced: Option<[f32; 3]>,
     ) -> [f32; 3] {
-        let [x, y, z] = focus;
-        let eye = [x, y, z + 0.65];
+        let eye = eye_position(focus);
         let reported = self.players[&id]
             .fog_camera
             .filter(|sample| {

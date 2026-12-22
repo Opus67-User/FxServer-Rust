@@ -17,6 +17,9 @@ use tree::{Bounds, Tree};
 const MAX_CACHED_TRIANGLES: usize = 1_572_864;
 const MAX_ANSWERS: usize = 16_384;
 const RECENT_BLOCKERS: usize = 4;
+const EDGE_DEPTH: f32 = 3.0;
+const EDGE_ENTER: f32 = 0.75;
+const EDGE_STAY: f32 = 1.0;
 const MISSING: u16 = u16::MAX;
 
 type Point = [f32; 3];
@@ -29,7 +32,11 @@ pub(super) struct CollisionMap {
     layer: Option<Box<CollisionMap>>,
 }
 
-type Sightline = ([[u32; 3]; 2], Option<u32>);
+#[derive(PartialEq, Eq, Hash)]
+enum Sightline {
+    Player([[u32; 3]; 3], bool),
+    Vehicle([[u32; 3]; 2], Option<u32>),
+}
 
 struct Cache {
     source: Storage,
@@ -145,7 +152,23 @@ impl CollisionMap {
 
     #[cfg(test)]
     pub(super) fn visible_from(&self, observer: Point, target: Point) -> bool {
-        self.target_visible(observer, target, None)
+        self.player_visible(observer, observer, target, false)
+    }
+
+    pub(super) fn player_visible(
+        &self,
+        camera: Point,
+        eye: Point,
+        target: Point,
+        known: bool,
+    ) -> bool {
+        let key = Sightline::Player([camera, eye, target].map(|p| p.map(f32::to_bits)), known);
+        self.cached(key, |cache| {
+            if self.trace(camera, target, None, cache)? {
+                return Ok(true);
+            }
+            self.edge_visible(eye, target, known, cache)
+        })
     }
 
     pub(super) fn target_visible(
@@ -154,19 +177,23 @@ impl CollisionMap {
         target: Point,
         car_heading: Option<f32>,
     ) -> bool {
+        let heading = car_heading.filter(|h| h.is_finite());
+        let key = Sightline::Vehicle(
+            [observer, target].map(|p| p.map(f32::to_bits)),
+            heading.map(f32::to_bits),
+        );
+        self.cached(key, |cache| self.trace(observer, target, heading, cache))
+    }
+
+    fn cached(&self, key: Sightline, trace: impl FnOnce(&mut Cache) -> Result<bool>) -> bool {
         if self.blocks.is_empty() && self.layer.is_none() {
             return true;
         }
         let mut cache = self.cache.borrow_mut();
-        let heading = car_heading.filter(|h| h.is_finite());
-        let key = (
-            [observer, target].map(|p| p.map(f32::to_bits)),
-            heading.map(f32::to_bits),
-        );
         if let Some(&answer) = cache.answers.get(&key) {
             return answer;
         }
-        match self.trace(observer, target, heading, &mut cache) {
+        match trace(&mut cache) {
             Ok(answer) => {
                 if cache.answers.len() == MAX_ANSWERS {
                     cache.answers.clear();
@@ -176,6 +203,42 @@ impl CollisionMap {
             }
             Err(error) => cache.read_failure(error),
         }
+    }
+
+    fn edge_visible(
+        &self,
+        eye: Point,
+        [x, y, z]: Point,
+        known: bool,
+        cache: &mut Cache,
+    ) -> Result<bool> {
+        let chest = [x, y, z + 0.4];
+        let direction @ [dx, dy, _] = subtract(chest, eye);
+        let distance = (dx * dx + dy * dy).sqrt();
+        if distance < 0.01 {
+            return Ok(false);
+        }
+        if distance > EDGE_DEPTH * 2.0 {
+            let step = direction.map(|d| d * (EDGE_DEPTH / distance));
+            let start = std::array::from_fn(|i| eye[i] + step[i]);
+            if !self.sample_clear(start, subtract(chest, step), cache)? {
+                return Ok(false);
+            }
+        }
+        for width in std::iter::once(EDGE_ENTER).chain(known.then_some(EDGE_STAY)) {
+            let scale = width / distance;
+            for (from, center) in [(eye, chest), (chest, eye)] {
+                for side in [-scale, scale] {
+                    let edge = [center[0] + dy * side, center[1] - dx * side, center[2]];
+                    if self.sample_clear(from, edge, cache)?
+                        && self.sample_clear(center, edge, cache)?
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn trace(

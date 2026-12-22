@@ -651,7 +651,7 @@ toggle(true)
 assert(tick()==200 and #sent==1)
 source=65535
 toggle(true)
-assert(tick()==50 and table.concat(sent[2],',')=='rust_fog:camera,-1,1,2,3')
+assert(tick()==15 and table.concat(sent[2],',')=='rust_fog:camera,-1,1,2,3')
 now=50
 tick()
 assert(#sent==2)
@@ -661,6 +661,7 @@ assert(#sent==3)
 car=10
 tick()
 assert(table.concat(sent[4],',')=='rust_fog:camera,55,-2,2,3')
+now=283
 height=14
 tick()
 assert(sent[5][5]==4)
