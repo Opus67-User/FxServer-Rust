@@ -12,6 +12,9 @@ RUN.CMD
   SHA-256 checked. The standalone command is FXServer.exe +exec server.cfg.
   To use an existing server-data directory, open a terminal there and run
   "C:\path to release\FXServer.exe" +exec server.cfg from that directory.
+  The starter server.cfg runs spawnmanager and freeroam, a small spawn script
+  in resources\[local]. mapmanager and baseevents are installed for scripts
+  that depend on them. Deleted base resources are not installed again.
   In FiveM (GTA V Legacy build 3889), press F8 and type
   connect 127.0.0.1:30120
   Check http://127.0.0.1:30120/dynamic.json and type quit to stop.

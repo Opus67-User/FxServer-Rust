@@ -43,8 +43,8 @@ try {
         'tools/server-data/server.toml' = 'server.toml'
         'tools/portable/monitor/fxmanifest.lua' = 'system_resources/monitor/fxmanifest.lua'
         'tools/portable/monitor/server.lua' = 'system_resources/monitor/server.lua'
-        'resources/[local]/example/fxmanifest.lua' = 'resources/[local]/example/fxmanifest.lua'
-        'resources/[local]/example/server.lua' = 'resources/[local]/example/server.lua'
+        'resources/[local]/freeroam/fxmanifest.lua' = 'resources/[local]/freeroam/fxmanifest.lua'
+        'resources/[local]/freeroam/client.lua' = 'resources/[local]/freeroam/client.lua'
     }
     foreach ($entry in $files.GetEnumerator()) {
         $path = Join-Path $stage $entry.Value

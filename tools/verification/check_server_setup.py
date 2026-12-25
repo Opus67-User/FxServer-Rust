@@ -24,7 +24,7 @@ def request(port, path, body=None, headers=None):
         connection.close()
 
 
-def probe(server, port, chat, portable=False, fog=False):
+def probe(server, port, expected, portable=False):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and server.poll() is None:
         try:
@@ -35,15 +35,12 @@ def probe(server, port, chat, portable=False, fog=False):
     else:
         raise RuntimeError("Server did not start")
 
-    expected = {"mapmanager", "spawnmanager", "baseevents", "basic-gamemode", "fivem-map-hipster", "example"}
-    if chat:
-        expected.add("chat")
     resources = info["resources"]
-    started = expected | {"monitor"} if portable else expected
+    started = expected | {"setup_probe"} | ({"monitor"} if portable else set())
     if resources[:1] != ["hardcap"] or sorted(resources[1:]) != sorted(started):
         raise RuntimeError(f"Unexpected resources {info['resources']}")
     status = json.loads(request(port, "/dynamic.json"))
-    if (status["gametype"], status["mapname"], status["sv_maxclients"]) != ("Freeroam", "fivem-map-hipster", "32"):
+    if (status["gametype"], status["sv_maxclients"]) != ("Freeroam", "32") or not status["mapname"]:
         raise RuntimeError(f"Unexpected map or capacity {status}")
     if json.loads(request(port, "/players.json")) != []:
         raise RuntimeError("Expected an empty roster")
@@ -65,9 +62,7 @@ def probe(server, port, chat, portable=False, fog=False):
     headers = {"X-CitizenFX-Token": admission["token"]}
     config = json.loads(request(port, "/client", "method=getConfiguration", headers))
     packages = config["resources"]
-    required = expected | {"rust_blips"}
-    if fog:
-        required.add("rust_fog")
+    required = expected | {"rust_client"}
     if sorted(item["name"] for item in packages) != sorted(required):
         raise RuntimeError(f"Unexpected packages {[item['name'] for item in packages]}")
     for item in packages:
@@ -75,20 +70,21 @@ def probe(server, port, chat, portable=False, fog=False):
         data = request(port, f"/files/{name}/resource.rpf", headers=headers)
         if not data.startswith(b"RPF2") or hashlib.sha1(data).hexdigest() != item["files"]["resource.rpf"]:
             raise RuntimeError(f"Invalid archive for {name}")
-        if name == "rust_fog" and not all(marker in data for marker in (b"GetFinalRenderedCamCoord", b"rust_fog:camera")):
-            raise RuntimeError("Missing camera script in rust_fog")
+        if name == "rust_client" and not all(marker in data for marker in (b"GetFinalRenderedCamCoord", b"rust_client:camera")):
+            raise RuntimeError("Missing camera script in rust_client")
     for guid in range(2, 33):
         if not admit(guid).get("token"):
             raise RuntimeError(f"Local slot {guid} unavailable")
     if admit(33).get("error") != "The local game server is full.":
         raise RuntimeError("Expected the 33rd pending admission to be refused")
-    print(f"Freeroam, status, UDP, OneSync admission, 32-slot capacity and {len(packages)} resource archives passed")
+    print(f"{', '.join(sorted(started))} running with {status['gametype']} status")
+    print(f"UDP, OneSync admission, 32-slot capacity and {len(packages)} resource archives passed")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Check a fresh Windows server-data installation in a temporary directory.")
     parser.add_argument("installation", type=Path)
-    parser.add_argument("--fog-of-war", action="store_true", help="Enable the installed fog-of-war.bin and check the camera package")
+    parser.add_argument("--fog-of-war", action="store_true", help="Enable the installed fog-of-war.bin")
     args = parser.parse_args()
     source = args.installation.resolve()
     with tempfile.TemporaryDirectory(prefix="FX Server ") as directory:
@@ -110,20 +106,27 @@ def main():
             collision = source / "fog-of-war.bin"
             if not collision.is_file() or collision.is_symlink():
                 parser.error(f"Expected a regular file at {collision}")
-            try:
-                os.link(collision, root / collision.name)
-            except OSError:
-                shutil.copyfile(collision, root / collision.name)
+            for file in (collision, source / "fog-of-war-props.bin"):
+                if file.is_file():
+                    try:
+                        os.link(file, root / file.name)
+                    except OSError:
+                        shutil.copyfile(file, root / file.name)
             configuration += "\nset sv_enableFogOfWar true\n"
-        use_chat = "ensure chat" in configuration.splitlines()
-        with (root / "resources/[local]/example/server.lua").open("a", encoding="utf-8") as script:
-            script.write('\nprint("SETUP_HARDCAP_STATE=" .. GetResourceState("hardcap"))\n')
-            if use_chat:
-                script.write("""
+        expected = {line.split()[1] for line in configuration.splitlines() if line.startswith("ensure ")}
+        use_chat = "chat" in expected
+        script = 'print("SETUP_HARDCAP_STATE=" .. GetResourceState("hardcap"))\n'
+        if use_chat:
+            script += """
 AddEventHandler("chatMessage", function(player, author, message)
     print(("SETUP_CHAT %d %s %s"):format(player, author, message))
 end)
-""")
+"""
+        check = root / "resources/setup_probe"
+        check.mkdir()
+        (check / "fxmanifest.lua").write_text("fx_version 'cerulean'\ngame 'gta5'\nserver_only 'yes'\nserver_script 'server.lua'\n")
+        (check / "server.lua").write_text(script)
+        configuration += "\nensure setup_probe\n"
         chat = Path("citizen/system_resources/chat")
         if (source / chat).is_dir():
             shutil.copytree(source / chat, root / chat)
@@ -135,12 +138,12 @@ end)
         cfg.write_text(configuration.replace("127.0.0.1:30120", endpoint).replace("0.0.0.0:30120", endpoint), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("CFX_")}
         with subprocess.Popen(
-            ["cmd.exe", "/d", "/c", "run.cmd"], cwd=root, env=env,
+            ["cmd.exe", "/d", "/c", r".\run.cmd"], cwd=root, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NO_WINDOW,
         ) as server:
             try:
-                probe(server, port, use_chat, portable, args.fog_of_war)
+                probe(server, port, expected, portable)
             finally:
                 commands = b"say setup-message\r\n" if use_chat else b""
                 output, _ = server.communicate(commands + b"quit setup-check\r\n", timeout=15)

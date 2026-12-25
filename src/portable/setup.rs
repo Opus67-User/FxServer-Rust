@@ -16,6 +16,17 @@ use std::{
 const DICTIONARY: &str = "e3d8f77b3e90bb475910b74feaa6315db4a39b2bb13adfd4585c632d4c0dfdd6";
 const REVISION: &str = "bb4991a608977650e59c647961dcf39d7ea98599";
 const BASE_HASH: &str = "5f1b6d1196577e1678255b98eb3701ce17acec6e11fb2730166cefebf7809b33";
+const BASE_RESOURCES: [(&str, &str); 3] = [
+    (
+        "[managers]/mapmanager",
+        "fxmanifest.lua mapmanager_shared.lua mapmanager_client.lua mapmanager_server.lua",
+    ),
+    ("[managers]/spawnmanager", "fxmanifest.lua spawnmanager.lua"),
+    (
+        "[system]/baseevents",
+        "fxmanifest.lua server.lua deathevents.lua vehiclechecker.lua",
+    ),
+];
 const PREVIOUS_HOST_HASH: &str = "6fef8c145dfc190dbd5e7ec1d6c87921d45763afec8830276b69f98ea2ab0172";
 const PREVIOUS_INSTANCE_HASH: &str =
     "3d17937edf8eaa4228017867495551b5b22492eedc3668459002c2962dc5107a";
@@ -328,27 +339,17 @@ fn dictionary(root: &Path) -> Result<()> {
     install(&target, &bytes)
 }
 
-fn resources(root: &Path) -> Result<()> {
+fn resources(root: &Path, unpack: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let folder = root.join("resources");
+    let installed = folder.join("base-resources.txt");
+    let present = BASE_RESOURCES
+        .iter()
+        .any(|(name, _)| folder.join(name).is_dir());
+    if installed.try_exists()? || present && root.join("onesync-dictionary.bin").try_exists()? {
+        return Ok(());
+    }
     let mut missing = Vec::new();
-    for (folder, names) in [
-        (
-            "[managers]/mapmanager",
-            "fxmanifest.lua mapmanager_shared.lua mapmanager_client.lua mapmanager_server.lua",
-        ),
-        ("[managers]/spawnmanager", "fxmanifest.lua spawnmanager.lua"),
-        (
-            "[gamemodes]/basic-gamemode",
-            "fxmanifest.lua basic_client.lua",
-        ),
-        (
-            "[gamemodes]/[maps]/fivem-map-hipster",
-            "fxmanifest.lua map.lua",
-        ),
-        (
-            "[system]/baseevents",
-            "fxmanifest.lua server.lua deathevents.lua vehiclechecker.lua",
-        ),
-    ] {
+    for (folder, names) in BASE_RESOURCES {
         for name in names.split_whitespace() {
             let path = Path::new("resources").join(folder).join(name);
             if !root.join(&path).try_exists()? {
@@ -356,20 +357,15 @@ fn resources(root: &Path) -> Result<()> {
             }
         }
     }
-    if missing.is_empty() {
-        return Ok(());
+    if !missing.is_empty() {
+        let temp = tempfile::tempdir()?;
+        unpack(temp.path())?;
+        let source = temp.path().join(format!("cfx-server-data-{REVISION}"));
+        for file in missing {
+            install(&root.join(&file), &fs::read(source.join(file))?)?;
+        }
     }
-    let temp = tempfile::tempdir()?;
-    unpack_zip(
-        &format!("https://codeload.github.com/citizenfx/cfx-server-data/zip/{REVISION}"),
-        BASE_HASH,
-        temp.path(),
-    )?;
-    let source = temp.path().join(format!("cfx-server-data-{REVISION}"));
-    for file in missing {
-        install(&root.join(&file), &fs::read(source.join(file))?)?;
-    }
-    Ok(())
+    install(&installed, REVISION.as_bytes())
 }
 
 fn node_runtime(root: &Path) -> Result<()> {
@@ -1113,8 +1109,16 @@ fn install_dependencies(
 pub(crate) fn base(root: &Path) -> Result<()> {
     let started = Instant::now();
     setup_status("FXSERVER-RUST  |  Standalone setup");
+    phase("Base resources", || {
+        resources(root, |target| {
+            unpack_zip(
+                &format!("https://codeload.github.com/citizenfx/cfx-server-data/zip/{REVISION}"),
+                BASE_HASH,
+                target,
+            )
+        })
+    })?;
     runtime_dependencies(root, false)?;
-    phase("Base resources", || resources(root))?;
     setup_status(&format!(
         "[OK] Setup complete in {:.2}s",
         started.elapsed().as_secs_f64()
@@ -1890,6 +1894,55 @@ mod tests {
         fs::write(&path, b"existing")?;
         ensure_wmic(&path)?;
         assert_eq!(fs::read(path)?, b"existing");
+        Ok(())
+    }
+
+    fn unpack_base(target: &Path) -> Result<()> {
+        let source = target
+            .join(format!("cfx-server-data-{REVISION}"))
+            .join("resources");
+        for (folder, names) in BASE_RESOURCES {
+            for name in names.split_whitespace() {
+                install(&source.join(folder).join(name), b"stock")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn deleted_base_resources_stay_deleted_after_setup_completes_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let folder = root.join("resources");
+        assert!(resources(root, |_| anyhow::bail!("offline")).is_err());
+        let edited = folder.join("[managers]/spawnmanager/spawnmanager.lua");
+        install(&edited, b"edited")?;
+        resources(root, unpack_base)?;
+        assert_eq!(fs::read(&edited)?, b"edited");
+        for (name, _) in BASE_RESOURCES {
+            assert!(folder.join(name).join("fxmanifest.lua").is_file());
+        }
+        assert!(!folder.join("[gamemodes]").exists());
+        assert!(!folder.join("[local]").exists());
+        for (name, _) in BASE_RESOURCES {
+            fs::remove_dir_all(folder.join(name))?;
+            resources(root, |_| anyhow::bail!("unexpected download"))?;
+            assert!(!folder.join(name).exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn earlier_installations_keep_their_resources_without_a_download() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let gamemode = root.join("resources/[gamemodes]/basic-gamemode/fxmanifest.lua");
+        install(&gamemode, b"old")?;
+        install(&root.join("onesync-dictionary.bin"), b"")?;
+        fs::create_dir_all(root.join("resources/[managers]/spawnmanager"))?;
+        resources(root, |_| anyhow::bail!("unexpected download"))?;
+        assert_eq!(fs::read(gamemode)?, b"old");
+        assert!(!root.join("resources/[system]").exists());
         Ok(())
     }
 

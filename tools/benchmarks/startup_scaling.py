@@ -19,7 +19,8 @@ def freeroam(root, data):
     lines = (template / "server.cfg").read_text().splitlines()
     (root / "server.cfg").write_text("\n".join(line for line in lines if not line.startswith("endpoint_add_")))
     names = [line.split()[1] for line in lines if line.startswith("ensure ")]
-    return names, {"exec_cfg": "server.cfg", "toml": toml}
+    discovered = sum(1 for _ in (root / "resources").rglob("fxmanifest.lua"))
+    return names, {"exec_cfg": "server.cfg", "toml": toml, "discovered": discovered}
 
 
 def startup(root, count, vms=None, at=False, mixed=False):
@@ -116,7 +117,7 @@ def main():
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--rounds", type=int, default=9)
     parser.add_argument("--suite", choices=["all", "startup", "streams", "freeroam"], default="all")
-    parser.add_argument("--server-data", type=Path, help="Include a clean six-resource setup from setup-server.ps1")
+    parser.add_argument("--server-data", type=Path, help="Include a clean Freeroam setup from setup-server.ps1")
     args = parser.parse_args()
     binaries = [p.resolve(strict=True) for p in args.binaries]
     if not __debug__ or args.rounds < 1 or len({p.stem for p in binaries}) != len(binaries):

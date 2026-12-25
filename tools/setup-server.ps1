@@ -61,17 +61,21 @@ function Install-BaseResources {
     $resources = @{
         '[managers]/mapmanager' = 'fxmanifest.lua', 'mapmanager_shared.lua', 'mapmanager_client.lua', 'mapmanager_server.lua'
         '[managers]/spawnmanager' = 'fxmanifest.lua', 'spawnmanager.lua'
-        '[gamemodes]/basic-gamemode' = 'fxmanifest.lua', 'basic_client.lua'
-        '[gamemodes]/[maps]/fivem-map-hipster' = 'fxmanifest.lua', 'map.lua'
         '[system]/baseevents' = 'fxmanifest.lua', 'server.lua', 'deathevents.lua', 'vehiclechecker.lua'
     }
+    $installed = Join-Path $destinationPath 'resources/base-resources.txt'
+    $present = @($resources.Keys | Where-Object { [IO.Directory]::Exists((Join-Path $destinationPath "resources/$_")) })
+    if ([IO.File]::Exists($installed) -or ($present -and [IO.File]::Exists($dictionary))) { return }
     $missing = foreach ($folder in $resources.Keys) {
         foreach ($file in $resources[$folder]) {
             $relative = "resources/$folder/$file"
             if (![IO.File]::Exists((Join-Path $destinationPath $relative))) { $relative }
         }
     }
-    if (!$missing) { return }
+    if (!$missing) {
+        [IO.File]::WriteAllText($installed, $revision)
+        return
+    }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Path]::GetTempFileName()
@@ -94,6 +98,7 @@ function Install-BaseResources {
         } finally {
             $archive.Dispose()
         }
+        [IO.File]::WriteAllText($installed, $revision)
     } finally {
         Remove-Item -LiteralPath $zip
     }
@@ -130,8 +135,12 @@ try {
     if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing $binary." }
 
     Install-BaseResources
-    $example = 'resources\[local]\example'
-    [void][IO.Directory]::CreateDirectory((Join-Path $destinationPath $example))
+    $files = 'server.toml', 'server.cfg', 'run.cmd'
+    if (![IO.File]::Exists((Join-Path $destinationPath 'server.cfg'))) {
+        $freeroam = 'resources\[local]\freeroam'
+        [void][IO.Directory]::CreateDirectory((Join-Path $destinationPath $freeroam))
+        $files = @("$freeroam\fxmanifest.lua", "$freeroam\client.lua") + $files
+    }
     $installed = Join-Path $destinationPath 'fxserver-rust.exe'
     $staged = Join-Path $destinationPath ([IO.Path]::GetRandomFileName())
     try {
@@ -145,7 +154,7 @@ try {
         if ([IO.File]::Exists($staged)) { Remove-Item -LiteralPath $staged }
     }
     if (![IO.File]::Exists($dictionary)) { [IO.File]::WriteAllBytes($dictionary, $bytes) }
-    foreach ($file in 'server.toml', 'server.cfg', 'run.cmd', "$example\fxmanifest.lua", "$example\server.lua") {
+    foreach ($file in $files) {
         $target = Join-Path $destinationPath $file
         if (![IO.File]::Exists($target)) {
             $base = if ($file.StartsWith('resources\')) { $repository } else { Join-Path $PSScriptRoot 'server-data' }
@@ -155,7 +164,7 @@ try {
                 [IO.File]::WriteAllText($target, [IO.File]::ReadAllText($template) + "`nsystem_resources_dir = `"$path`"`n")
             } elseif ($configureChat -and $file -eq 'server.cfg') {
                 $cfg = [IO.File]::ReadAllText($template).Replace('set resources_useSystemChat 0', 'set resources_useSystemChat 1')
-                [IO.File]::WriteAllText($target, $cfg.Replace('ensure example', "ensure chat`nensure example"))
+                [IO.File]::WriteAllText($target, $cfg.Replace('ensure freeroam', "ensure chat`nensure freeroam"))
             } else {
                 [IO.File]::Copy($template, $target)
             }

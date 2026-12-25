@@ -30,6 +30,11 @@ macro_rules! bundled {
 fn standalone_defaults(root: &Path, mode: crate::network::NetworkMode) -> Result<()> {
     let cfg = root.join("server.cfg");
     if !cfg.try_exists()? {
+        bundled!(
+            root,
+            "resources/[local]/freeroam/fxmanifest.lua",
+            "resources/[local]/freeroam/client.lua",
+        );
         let template = include_str!(concat!(env!("FXSERVER_BUNDLE"), "/server.cfg"));
         if mode == crate::network::NetworkMode::Local {
             setup::install(
@@ -45,8 +50,6 @@ fn standalone_defaults(root: &Path, mode: crate::network::NetworkMode) -> Result
     bundled!(
         root,
         "server.toml",
-        "resources/[local]/example/fxmanifest.lua",
-        "resources/[local]/example/server.lua",
         "system_resources/monitor/fxmanifest.lua",
         "system_resources/monitor/server.lua",
     );
@@ -160,9 +163,14 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         standalone_defaults(root, crate::network::NetworkMode::Local)?;
+        let freeroam = root.join("resources/[local]/freeroam");
+        assert!(freeroam.join("fxmanifest.lua").is_file());
+        assert!(freeroam.join("client.lua").is_file());
         std::fs::write(root.join("server.cfg"), "custom")?;
         std::fs::remove_file(root.join("server.toml"))?;
+        std::fs::remove_dir_all(&freeroam)?;
         standalone_defaults(root, crate::network::NetworkMode::Local)?;
+        assert!(!freeroam.exists());
         assert_eq!(std::fs::read(root.join("server.cfg"))?, b"custom");
         assert!(root.join("server.toml").is_file());
         assert!(!root.join("portable-setup.exe").exists());
