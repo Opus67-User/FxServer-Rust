@@ -26,8 +26,6 @@ Many defects below were reproduced only on Rust or found in source. Confirm the 
 - [ ] **C# support.** Only trusted classic assemblies run. Check whether the Dream PvP profile ships any `*.net.dll`. Resolve the [vMenu.Enhanced CLR failure](docs/managed-vmenu.md) and support exports between C# resources.
 - [ ] **Expired callbacks.** Function references between Lua and Node stop working after [512 newer callbacks](docs/native-compatibility.md#node-event-bytes-and-callback-lifetime), even while they are still in use.
 - [ ] **Entity and Player proxies.** [Rust proxies](src/scripting/natives/state_bags.lua) accept writes to arbitrary fields and lose their identity when passed between resources.
-- [ ] **Failed dependency cycles.** If A fails in an A → B → A cycle, B stays started. Roll back only the resources started by that attempt.
-- [ ] **Missing console and manifest functions.** Add `toggle`, `vstr`, `+vstr` and `-vstr` to the console and `json.decode` to the manifest environment.
 
 ## Fog of War
 
@@ -38,7 +36,6 @@ Many defects below were reproduced only on Rust or found in source. Confirm the 
 
 - [ ] **No customized txAdmin monitor.** `verify_monitor` accepts only the original 8.1.3 fingerprint, and the game server runs the embedded `rust-resources/monitor` (server.lua, menu.lua) instead of `citizen/system_resources/monitor`. Patches to `sv_main.lua` are therefore ignored. This affects the fixed player ID, `TxGetFixId`, `TxGetSourceFromFixId`, display names and the join gate. Either allow an opt-in custom monitor or expose hooks for player IDs and names.
 - [ ] **Escrow fingerprints the whole citizen directory.** The escrow worker hashes all of `txRuntime/citizen`, so an unrelated change to a txAdmin file stops license authentication. The error now names the mismatch. Limit the fingerprint to the files Escrow needs, using the original 38790 artifact to compute it. Check the new message with a modified citizen file on an MSVC build.
-- [ ] **Hung menu requests.** Requests pending in the [txAdmin menu](tools/portable/monitor/menu.lua) never get a reply when the admin list changes. Answer each one once before clearing the sessions.
 
 ## Voice, discovery and hosting
 

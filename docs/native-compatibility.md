@@ -153,6 +153,27 @@ Rust previously ignored another resource's handler, replaced a handler regardles
 
 The Windows release build passed 737 tests, and debug passed the same suite plus 31 optional Node tests. `rust_pair_benchmark.py` against `7566c3e2a` returned equal Lua checksums in every run. Established HTTP connections ran at 11,917–13,632 requests/s after the change and 10,811–13,244 before it. In the repeated Lua control, 5,000 named calls took 5.96 → 6.08 ms and 5.83 → 5.87 ms in the two launch orders, and hashed calls 7.30 → 7.48 ms and 7.16 → 7.14 ms. `GetConvarInt` measured 7% slower in both orders, but two copies of the same executable differed by 10% in that case. No speed change is claimed.
 
+## Console variables, manifest JSON and vector errors
+
+On December 25, 2026 the same resources and console lines ran on the original Windows 38781 server and on Rust with no players connected. Of 120 observed lines, 118 matched.
+
+- `toggle NAME` switches between `1` and `0`, reading `true` as `1` and `false` as `0`. `toggle NAME A B` switches between the two given values. An undefined variable stays undefined.
+- `vstr NAME` runs the value of a variable as console commands, separated by `;`. `+vstr DOWN UP` runs the first variable and `-vstr DOWN UP` the second.
+- `json.decode` works in a manifest and returns nil for invalid input. The two differing lines are the names in the manifest `json` table, where stock also has LPeg and version fields, and the warning for changing `version`, which Rust does not print.
+- When A fails in an A → B → A dependency cycle, B stays started on both servers.
+
+Rust does not let `toggle` or `vstr` use credentials such as `sv_licenseKey`. A variable that runs itself stops at the limit of 1,024 commands. Run `cargo test --locked --bin fxserver-rust -- toggle_and_vstr manifests_decode`.
+
+All 100 vector constructor cases gave the same acceptance on both servers, so `vector3(nil)` and `vector3('1', 2, 3)` are errors on stock too. Rust now names the script line and the called function in constructor and arithmetic errors. In the full set of 120 cases nine lines still differ. `GetPlayerPed(nil)` and `GetPlayerPed(0)` raise an error on stock and return 0 in Rust, `GetEntityCoords` of a missing entity returns arbitrary numbers on stock and zeros in Rust, and `vector3 + '1'` has a different error text.
+
+## Client files after a resource restart
+
+Connected clients receive `msgResStop` and `msgResStart` when a resource with a client side stops or starts, in the format of the pinned [ResourcePacket.h](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/ResourcePacket.h). Rust previously sent neither, so players kept the old files until they reconnected. The start message goes out after the new files are available for download. Resources marked `server_only` are not announced.
+
+Run `cargo test --locked --bin fxserver-rust announces_restarts`. Two simulated ENet clients stay connected while a client script changes and `ensure` runs. Both receive the two messages in order. A FiveM client has not been checked.
+
+The Windows debug and release builds each passed 741 tests, and debug passed 31 optional Node tests. `rust_pair_benchmark.py` against `3c875ca7d` returned equal Lua checksums. With the old build launched first, the median named native sample took 0.614 → 0.711 ms and the hashed one 0.750 → 0.842 ms. With the new build first they took 0.625 → 0.540 ms and 0.794 → 0.675 ms. Reused HTTP connections ran at 7,423–12,906 requests/s before and 7,455–12,694 after. The launch order changes the direction, so no speed change is claimed.
+
 ## Lua coordinates and output pointers
 
 The [coordinate probe](../tests/native_invoke/coordinate_probe/probe.lua) matched all 53 [Windows FXServer 38781 records](../tests/native_invoke/coordinate_probe/stock-38781.txt) at resource startup with OneSync on and no players connected. The probe checks the following cases.

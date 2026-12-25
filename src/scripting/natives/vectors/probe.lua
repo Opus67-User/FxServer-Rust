@@ -29,6 +29,13 @@ rejects(function() return vec2({1}) end, "vector2 requires 1 or 2 values")
 rejects(function() return vec3(quat()) end, "invalid vector dimensions")
 rejects(function() return vec2(1,2,3) end, "bad argument #3")
 rejects(function() return vec("2") end, "invalid vector type")
+do
+    local line = tonumber(select(2, pcall(function() error("") end)):match(":(%d+):")) + 1
+    local ok, message = pcall(function() local value = vector3("1", 2, 3) return value end)
+    check(not ok and message:find(":" .. line .. ": bad argument #1 to 'vector3'", 1, true))
+    ok, message = pcall(function() local value = vector3(1, 2, 3) + {} return value end)
+    check(not ok and message:find(":" .. (line + 2) .. ": attempt to", 1, true))
+end
 rejects(function() return vec({1,vec2(1)}) end, "invalid vector type")
 
 local q = quat(4,1,2,3)

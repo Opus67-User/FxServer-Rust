@@ -709,6 +709,8 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
                 );
                 const PREVIOUS_MENU: &str =
                     "fb61f857e71698725f5e2fdb93b84d32f776f06168ea7db9d3d338afb899dd73";
+                const STATIC_MENU: &str =
+                    "8c2000d01a56dfae20683e6fece04babe64325c8bbb49dd5d8de17f6f492722f";
                 let (backup, expected) = match name {
                     "server.lua" => (
                         "monitor-before-beta4.lua",
@@ -716,6 +718,9 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
                     ),
                     "menu.lua" if hash == PREVIOUS_MENU => {
                         ("menu-before-join-lookup.lua", PREVIOUS_MENU)
+                    }
+                    "menu.lua" if hash == STATIC_MENU => {
+                        ("menu-before-live-status.lua", STATIC_MENU)
                     }
                     "menu.lua" => (
                         "menu-before-latent.lua",

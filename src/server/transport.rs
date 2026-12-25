@@ -13,7 +13,7 @@ use tokio::{net::UdpSocket, sync::watch};
 
 use super::{
     onesync::OneSync,
-    script_events::GameEvents,
+    script_events::{GameEvents, ResourceChange},
     sessions::{PlayerSnapshot, Sessions},
 };
 use crate::{
@@ -32,6 +32,7 @@ pub(super) struct Transport {
     commands: Option<mpsc::Sender<CommandRequest>>,
     command_output: Option<mpsc::Receiver<(PlayerSnapshot, String)>>,
     convars: Option<ReplicatedConvars>,
+    resource_changes: Option<mpsc::UnboundedReceiver<ResourceChange>>,
 }
 
 impl Transport {
@@ -43,6 +44,7 @@ impl Transport {
             commands: None,
             command_output: None,
             convars: None,
+            resource_changes: None,
         }
     }
 
@@ -63,6 +65,14 @@ impl Transport {
     ) -> Self {
         self.commands = Some(commands);
         self.command_output = Some(output);
+        self
+    }
+
+    pub(super) fn with_resource_changes(
+        mut self,
+        changes: mpsc::UnboundedReceiver<ResourceChange>,
+    ) -> Self {
+        self.resource_changes = Some(changes);
         self
     }
 

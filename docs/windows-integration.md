@@ -6,9 +6,9 @@ Both `cargo test --locked` and `cargo test --release --locked` passed 620 tests 
 
 ## Portable setup
 
-Run `python -B tools/verification/check_monitor_upgrade.py target/release PATH_TO_SYSTEM_RESOURCES` from a checkout with Git history after `cargo build --release --locked`. The first argument can also be the extracted Windows package. Supply the stock `citizen/system_resources` folder containing chat and monitor. The probe copies both into a temporary directory and runs the packaged `portable-setup.exe dashboard-resources` entry point without launching a live panel.
+Run `python -B tools/verification/check_monitor_upgrade.py target/release PATH_TO_SYSTEM_RESOURCES` from a checkout with Git history after `cargo build --release --locked`. The first argument can also be the extracted Windows package. Supply the `citizen/system_resources` folder of txAdmin 8.1.3 containing chat and monitor. The probe copies both into a temporary directory and runs the packaged `portable-setup.exe dashboard-resources` entry point without launching a live panel.
 
-The probe restores the old menu from `cc4651438` and the old server script from `c96d8527b` in turn. An open Windows file handle prevents replacement after backup creation. Both attempts failed with the original intact. Both retries installed the current file and reused the matching backup. A repeated run preserved contents, modification times and file IDs of both scripts and their backups.
+The probe restores the old menu from `cc4651438` and the old server script from `c96d8527b` in turn, along with the later menus from `6ee1fdb9a` and `3c875ca7d`. An open Windows file handle prevents replacement after backup creation. Both attempts failed with the original intact. Both retries installed the current file and reused the matching backup. A repeated run preserved contents, modification times and file IDs of both scripts and their backups.
 
 The setup tests use a counting Node installer and loopback HTTP 403 responses. Invalid installations triggered zero requests. A valid installation missing Node required one request across two runs. Simultaneous archive, dictionary and Node failures reported each component once. Each isolated failure and a successful retry were also tested.
 

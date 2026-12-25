@@ -150,12 +150,4 @@ if __name__ == "__main__":
     menu = (Path(__file__).resolve().parents[1] / "tools/portable/monitor/menu.lua").read_text(
         encoding="utf-8"
     )
-    reset = "    sessions, failed, TX_ADMINS = {}, {}, {}"
-    if menu.count(reset) != 1:
-        raise ValueError("Check the adminsUpdated reset before running this experiment")
-    drain = """    for _, session in pairs(sessions) do
-        for _, respond in ipairs(session.pending) do respond(403, '{}') end
-    end
-"""
-    run(binary, menu, 0)
-    run(binary, menu.replace(reset, drain + reset), 4)
+    run(binary, menu, 4)

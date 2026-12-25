@@ -34,7 +34,7 @@ pub(crate) use script_events::{
     BLIP_HANDLE_BASE, BlipOperation, BlipRpc, ClientEvent, ConnectionNotice, ConnectionRequest,
     EntityCreation, EntityCreationRpc, EntityRpc, EntityRpcOperation, IncomingEvent,
     MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, PlayerDrop, PlayerRpcOperation,
-    ServerEvent,
+    ResourceChange, ServerEvent,
 };
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
@@ -111,6 +111,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     let mdns_port = mdns::game_port(config, &StartupState::read(&state), primary_tcp);
     let (incoming, mut client_events) = mpsc::channel(INCOMING_EVENT_CAPACITY);
     let (server_events, outgoing) = mpsc::channel(INCOMING_EVENT_CAPACITY);
+    let (change_sender, resource_changes) = mpsc::unbounded_channel();
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
         incoming: incoming.clone(),
         outgoing,
@@ -272,6 +273,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                             .with_onesync(onesync)
                             .with_script_events(game_events)
                             .with_convars(state)
+                            .with_resource_changes(resource_changes)
                             .with_commands(command_tx, output_rx)
                             .run_many(sockets, discovery, game_shutdown, move || {
                                 #[cfg(windows)]
@@ -328,6 +330,9 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                         resource_status
                             .publish(&names.iter().map(String::as_str).collect::<Vec<_>>());
                         package_sender.send_replace(scripts.client_packages());
+                        for change in scripts.take_client_changes() {
+                            let _ = change_sender.send(change);
+                        }
                         if let Some(maps) = &map_sources {
                             let _ = maps.send(scripts.resource_roots());
                         }

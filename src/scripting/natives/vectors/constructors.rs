@@ -1,4 +1,4 @@
-use super::{Vector, arithmetic, math, vector};
+use super::{Vector, arithmetic, location, math, vector};
 use mlua::{Error, IntoLua, Lua, MultiValue, Result, Value};
 
 #[derive(Clone, Copy)]
@@ -76,9 +76,14 @@ fn construct(lua: &Lua, name: &str, kind: Kind, size: usize, args: MultiValue) -
     let mut len = 0;
     for (i, arg) in args.iter().enumerate() {
         let invalid = |reason| {
+            let called = lua
+                .inspect_stack(0, |frame| frame.names().name.map(|name| name.into_owned()))
+                .flatten();
             Error::runtime(format!(
-                "bad argument #{} to '{name}' (invalid vector {reason})",
-                i + 1
+                "{}bad argument #{} to '{}' (invalid vector {reason})",
+                location(lua, 1),
+                i + 1,
+                called.as_deref().unwrap_or(name)
             ))
         };
         if len == capacity {
@@ -112,21 +117,16 @@ fn construct(lua: &Lua, name: &str, kind: Kind, size: usize, args: MultiValue) -
         }
     }
     if size != 0 && len != size {
-        let message = format!("vector{size} requires 1 or {size} values");
-        let location = lua
-            .inspect_stack(1, |frame| {
-                Some(format!(
-                    "{}:{}: ",
-                    frame.source().short_src?,
-                    frame.current_line()?
-                ))
-            })
-            .flatten()
-            .unwrap_or_default();
-        return Err(Error::runtime(format!("{location}{message}")));
+        return Err(Error::runtime(format!(
+            "{}vector{size} requires 1 or {size} values",
+            location(lua, 1)
+        )));
     }
     match len {
-        0 => Err(Error::runtime("vector requires 1 to 4 values")),
+        0 => Err(Error::runtime(format!(
+            "{}vector requires 1 to 4 values",
+            location(lua, 1)
+        ))),
         1 if size == 1 && args.len() == 1 && kind.cast(&args[0]).is_some() => {
             Ok(Value::Number(components[0] as f32 as f64))
         }

@@ -70,6 +70,18 @@ impl Vector {
     }
 }
 
+fn location(lua: &Lua, level: usize) -> String {
+    lua.inspect_stack(level, |frame| {
+        Some(format!(
+            "{}:{}: ",
+            frame.source().short_src?,
+            frame.current_line()?
+        ))
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
 impl IntoLua for Vector {
     fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
         let Some(cache) = lua.named_registry_value::<Option<Table>>("resource.vectors")? else {
@@ -259,6 +271,6 @@ mod tests {
             .set_name("Vector probe")
             .eval::<usize>()
             .unwrap();
-        assert_eq!(checked, 63);
+        assert_eq!(checked, 65);
     }
 }

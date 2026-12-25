@@ -1,4 +1,4 @@
-use super::{Vector, vector};
+use super::{Vector, location, vector};
 use mlua::{Error, Function, IntoLua, Lua, MetaMethod, UserDataFields, UserDataMethods, Value};
 
 const QUATERNION: i8 = 23;
@@ -34,7 +34,10 @@ pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
                     } else {
                         "unsupported operation"
                     };
-                    Error::runtime(format!("attempt to perform {kind} on a vector value"))
+                    Error::runtime(format!(
+                        "{}attempt to perform {kind} on a vector value",
+                        location(lua, 2)
+                    ))
                 })?;
                 Ok((false, result.into_lua(lua)?))
             })?;

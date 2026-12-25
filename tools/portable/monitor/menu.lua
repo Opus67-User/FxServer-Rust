@@ -26,11 +26,17 @@ local function replyWhenReady(id, session, poll, callback, waitForAuth)
     SetTimeout(0, receive)
 end
 
-local function reject(id, reason)
-    local pending = sessions[id].pending
+local function close(id)
+    local session = sessions[id]
     sessions[id], TX_ADMINS[id] = nil, nil
+    for _, pending in ipairs({session.pending, session.live}) do
+        for _, respond in ipairs(pending) do respond(403, '{}') end
+    end
+end
+
+local function reject(id, reason)
+    close(id)
     failed[id] = GetGameTimer()
-    for _, respond in ipairs(pending) do respond(403, '{}') end
     TriggerClientEvent('txcl:setAdmin', tonumber(id), false, false, reason)
     TriggerEvent('txAdmin:events:adminAuth', {netid = tonumber(id), isAdmin = false})
 end
@@ -40,7 +46,7 @@ local function authenticate(id)
     if not src or not DoesPlayerExist(src) then return end
     if sessions[id] and sessions[id].checking then return end
     if failed[id] and GetGameTimer() - failed[id] < 15000 then return end
-    local session = sessions[id] or {pending = {}}
+    local session = sessions[id] or {pending = {}, live = {}}
     session.checking = true
     sessions[id], TX_ADMINS[id] = session, nil
     local poll = request and request(src, 'GET', '/auth/self', '')
@@ -90,7 +96,10 @@ AddEventHandler('playerJoining', function()
 end)
 
 AddEventHandler('txAdmin:events:adminsUpdated', function()
-    sessions, failed, TX_ADMINS = {}, {}, {}
+    local open = {}
+    for id in pairs(sessions) do open[#open + 1] = id end
+    for _, id in ipairs(open) do close(id) end
+    failed = {}
     TriggerClientEvent('txcl:reAuth', -1)
     TriggerEvent('txAdmin:events:adminAuth', {netid = -1, isAdmin = false})
 end)
@@ -133,17 +142,19 @@ RegisterNetEvent('txsv:webpipe:req', function(callback, method, path, _, body)
     end
     local session = sessions[id]
     if not session or not TX_ADMINS[id] then return respond(403, '{}') end
-    if #session.pending >= 4 then return respond(429, '{}') end
     if type(method) ~= 'string' or type(path) ~= 'string' or type(body) ~= 'string' or #path > 500 then
         return respond(400, '{}')
     end
+    local live = path:match('^/?socket%.io/') ~= nil
+    local queue = live and session.live or session.pending
+    if #queue >= (live and 16 or 4) then return respond(429, '{}') end
     local poll = request(src, method, path, body)
     if not poll then return respond(403, '{}') end
-    table.insert(session.pending, respond)
+    table.insert(queue, respond)
     replyWhenReady(id, session, poll, function(status, data, html)
-        for i, pending in ipairs(session.pending) do
+        for i, pending in ipairs(queue) do
             if pending == respond then
-                table.remove(session.pending, i)
+                table.remove(queue, i)
                 break
             end
         end

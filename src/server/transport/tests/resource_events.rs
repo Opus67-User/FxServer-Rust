@@ -1,5 +1,104 @@
 use super::*;
 
+fn client_archive_hash(scripts: &crate::scripting::ScriptRuntime) -> String {
+    let packages = scripts.client_packages();
+    let (_, hash) = packages.download_with_hash("hud", "resource.rpf").unwrap();
+    hash.unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn announces_restarts_to_every_connected_client_after_publishing_new_files() -> Result<()> {
+    use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
+    use std::fs;
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("resources");
+    for (name, extra) in [
+        ("hud", "client_script 'client.lua'"),
+        ("private", "server_only 'yes'"),
+    ] {
+        fs::create_dir_all(root.join(name))?;
+        fs::write(
+            root.join(name).join("fxmanifest.lua"),
+            format!("fx_version 'cerulean'\ngame 'gta5'\n{extra}\n"),
+        )?;
+    }
+    let client_file = root.join("hud/client.lua");
+    fs::write(&client_file, "print('old')")?;
+    let mut config = ServerConfig::default();
+    config.server_root = directory.path().to_path_buf();
+    config.local_game = true;
+    config.start_resources = vec!["hud".into(), "private".into()];
+    let mut scripts = ScriptRuntime::start(&ResourceCatalog::discover(&root)?, &config)?;
+    let started = scripts.take_client_changes();
+    assert_eq!(started.len(), 1);
+    assert!(started[0].started && started[0].name == "hud");
+    let before = client_archive_hash(&scripts);
+    fs::write(&client_file, "print('new')")?;
+
+    let local = Ipv4Addr::LOCALHOST;
+    let socket = UdpSocket::bind((local, 0)).await?;
+    let address = socket.local_addr()?;
+    let sessions = Sessions::new(2);
+    let tokens = [42, 43].map(|id| {
+        sessions
+            .admit(local.into(), id, format!("Guest {id}"))
+            .unwrap()
+    });
+    let (send, changes) = mpsc::unbounded_channel();
+    let task = tokio::spawn(
+        Transport::new(sessions.clone())
+            .with_onesync(Some(OneSync::for_test(2)))
+            .with_resource_changes(changes)
+            .run(socket, Discovery::new("Restart", "", "", "2".into(), 0)),
+    );
+    let (mut first, _) = connect_client(address, &tokens[0], 42).await;
+    next_kind(&mut first, HANDSHAKE).await;
+    let (mut second, _) = connect_client(address, &tokens[1], 43).await;
+    next_kind(&mut second, HANDSHAKE).await;
+    let (commands, receiver) = mpsc::channel(4);
+    for line in ["ensure hud", "ensure private"] {
+        assert!(
+            commands
+                .send(CommandRequest::Terminal(line.into()))
+                .await
+                .is_ok()
+        );
+    }
+    let (_incoming, mut events) = mpsc::channel(1);
+    let (_requests, http) = mpsc::channel(1);
+    let mut published = before.clone();
+    let exercise = async {
+        for client in [&mut first, &mut second] {
+            let mut received = Vec::new();
+            while received.len() < 2 {
+                let (channel, packet) = next_packet(client).await;
+                let (kind, body) = read_message(packet.data()).unwrap();
+                for name in ["msgResStop", "msgResStart"] {
+                    if kind == packet_type(name) {
+                        assert_eq!((channel, body), (GAME_CHANNEL, b"hud".as_slice()));
+                        received.push(name);
+                    }
+                }
+            }
+            assert_eq!(received, ["msgResStop", "msgResStart"]);
+        }
+    };
+    tokio::select! {
+        reason = scripts.run(&config, receiver, mpsc::channel(1).0, &mut events, http, |scripts| {
+            published = client_archive_hash(scripts);
+            for change in scripts.take_client_changes() {
+                assert_ne!(published, before);
+                assert!(send.send(change).is_ok());
+            }
+        }) => anyhow::bail!("script loop stopped: {reason}"),
+        () = exercise => {}
+    }
+    assert_ne!(published, before);
+    task.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn player_rpc_does_not_follow_a_reused_legacy_id() -> Result<()> {
     use crate::server::script_events::{IncomingEvent, PlayerRpcOperation, ServerEvent};

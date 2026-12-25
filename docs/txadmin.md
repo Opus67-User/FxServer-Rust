@@ -87,13 +87,21 @@ The in-game panel opens the server log through WebPipe. The launcher checks 66 s
 
 The game version of `/server/server-log?refresh12345678` in 8.1.2 references the module and stylesheet under `nui://monitor/panel/`. Legacy pages use `nui://monitor/web/public/`. Both prefixes must resolve through `https://monitor/WebPipe/` because the portable resource stores the files under `nui/dashboard/`. Check the first HTML response as well as the nested log when diagnosing an empty tab.
 
-In a disposable profile the downloaded monitor archive contained byte-identical copies of both entry files. A separate Chromium test used the captured page, simulated admin data and a placeholder log. With the rewritten URLs the dashboard rendered and requested `/WebPipe/legacy/serverLog`. This check excludes live Socket.IO updates and a connected FiveM client.
+In a disposable profile the downloaded monitor archive contained byte-identical copies of both entry files. A separate Chromium test used the captured page, simulated admin data and a placeholder log. With the rewritten URLs the dashboard rendered and requested `/WebPipe/legacy/serverLog`. This check excludes a connected FiveM client.
 
 The default Node host uses Windows PowerShell CIM for the process tree and memory samples. The original Cfx dashboard host can still require WMIC. Both `/perf` and the dashboard's `/perf/` use the same metrics handler and credentials.
 
 Run `cargo test --locked txadmin::menu` to check authentication, HTML, legacy script links, route filtering and session changes. For a packaged check, start a disposable profile, request `/perf/` from the game port, and check for 15 buckets each for `svMain`, `svSync` and `svNetwork`. Leave the server running for at least one minute and check the dashboard console for process or metrics errors. In an isolated Windows run with txAdmin 8.1.2 and zero players, the first data record in `txData/default/data/stats_svRuntime.json` contained 2,947 network ticks, 2,947 sync ticks, 1,006 main ticks and 26.02 MiB of game server memory. The separate Node heap field was null. The Rust monitor does not load the stock game-side V8 heap reporter.
 
 A local Lua callback probe returned the expected byte lengths for all 66 files and rejected an invalid origin. Rendering inside FiveM still needs visual verification.
+
+### Live status in the panel
+
+Before this fix the bridge rejected the panel's `/socket.io/` requests. The header showed `unconfigured`, the server log stayed on its loading bars and the dashboard failed on its performance chart. The bridge now forwards live updates for the status, dashboard and server log, and accepts the chart path with a trailing slash. The live console remains blocked in the game.
+
+On December 25, 2026 the original txAdmin 8.1.3 menu ran in a browser against a disposable txAdmin 8.1.3 profile through a proxy with the same route rules. The server name, live server log, dashboard chart and ten other pages loaded. The proxy still refused the two allowlist data requests. A connected FiveM client was not tested.
+
+When the admin list changes, each pending menu request gets one 403 reply. Run `python -B tests/menu_admins_updated_probe.py target/debug/fxserver-rust.exe`, which expects four replies for normal and latent delivery. Setup replaces the previous bundled `menu.lua` and keeps it as `txRuntime/menu-before-live-status.lua`.
 
 ### Signed moderation and restart
 

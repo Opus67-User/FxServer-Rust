@@ -203,7 +203,8 @@ fn evaluate_lua(path: &Path, source: Vec<u8>) -> Result<Manifest> {
             .push(value.to_vec());
         Ok(())
     })?;
-    let json = lua.create_table()?;
+    super::json::register(&lua)?;
+    let json: Table = lua.globals().raw_get("json")?;
     json.raw_set(
         "encode",
         lua.create_function(|_, value: Value| {
@@ -212,7 +213,6 @@ fn evaluate_lua(path: &Path, source: Vec<u8>) -> Result<Manifest> {
             serde_json::to_string(&value).map_err(Error::external)
         })?,
     )?;
-    lua.globals().raw_set("json", json)?;
     lua.globals().raw_set("AddMetaData", record)?;
 
     super::builtin::MANIFEST.load(&lua)?.call::<()>(())?;
@@ -409,6 +409,23 @@ mod tests {
             evaluate(path, dynamic.to_vec(), true)?.entries,
             evaluate(path, dynamic.to_vec(), false)?.entries
         );
+        Ok(())
+    }
+
+    #[test]
+    fn manifests_decode_json_and_ignore_invalid_input() -> Result<()> {
+        let source = br#"local data = json.decode('{"a":["x","y"],"b":{"c":"z"},"d":null}')
+author(data.a[2] .. data.b.c .. tostring(data.d))
+description(tostring((json.decode('{"broken'))))
+version(json.encode({1, 2}))"#;
+        let manifest = evaluate_lua(Path::new("fxmanifest.lua"), source.to_vec())?;
+        for (key, value) in [
+            (b"author".as_slice(), b"yznil".as_slice()),
+            (b"description", b"nil"),
+            (b"version", b"[1,2]"),
+        ] {
+            assert_eq!(manifest.entries[key], [value.to_vec()]);
+        }
         Ok(())
     }
 

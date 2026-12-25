@@ -184,7 +184,7 @@ impl CustomResources {
         Some(self.download_with_hash(name, file)?.0)
     }
 
-    pub(super) fn download_with_hash(
+    pub(in crate::server) fn download_with_hash(
         &self,
         name: &str,
         file: &str,

@@ -247,8 +247,11 @@ impl Intercom {
         handle.url(&format!("http://{}{path}", self.0.destination))?;
         handle.proxy("")?;
         handle.follow_location(false)?;
+        let live = path.starts_with("/socket.io/");
         handle.timeout(Duration::from_secs(if path == "/player/checkJoin" {
             30
+        } else if live {
+            45
         } else {
             2
         }))?;
@@ -258,11 +261,12 @@ impl Intercom {
         if let Some(payload) = payload {
             handle.post_fields_copy(payload)?;
         }
+        let limit = if live { 384_000 } else { 256 * 1024 };
         let mut response = Vec::new();
         {
             let mut transfer = handle.transfer();
             transfer.write_function(|chunk| {
-                if response.len() + chunk.len() > 256 * 1024 {
+                if response.len() + chunk.len() > limit {
                     return Ok(0);
                 }
                 response.extend_from_slice(chunk);

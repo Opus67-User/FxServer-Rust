@@ -143,6 +143,17 @@ impl Transport {
                     flush = true;
                 }
             }
+            if let Some(changes) = self.resource_changes.as_mut() {
+                while let Ok(change) = changes.try_recv() {
+                    let kind = if change.started {
+                        "msgResStart"
+                    } else {
+                        "msgResStop"
+                    };
+                    game.broadcast(&message(kind, &[change.name.as_bytes()]));
+                    flush = true;
+                }
+            }
             if flush {
                 game.host.flush();
             }

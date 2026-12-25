@@ -96,6 +96,11 @@ pub(crate) struct GameEventRelay {
     pub(super) event: Vec<u8>,
 }
 
+pub(crate) struct ResourceChange {
+    pub(crate) name: String,
+    pub(crate) started: bool,
+}
+
 pub(crate) enum ServerEvent {
     RelayGame(GameEventRelay),
     Resource {

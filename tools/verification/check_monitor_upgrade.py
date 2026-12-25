@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = [
     ("menu.lua", "cc4651438", "menu-before-latent.lua"),
     ("menu.lua", "6ee1fdb9a", "menu-before-join-lookup.lua"),
+    ("menu.lua", "3c875ca7d", "menu-before-live-status.lua"),
     ("server.lua", "c96d8527b", "monitor-before-beta4.lua"),
 ]
 

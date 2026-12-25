@@ -28,6 +28,8 @@ const MAX_PENDING_ACE_BYTES: usize = 1024;
 const MAX_PLAYER_OUTPUT: usize = 64 * 1024;
 const BYPASS_FOW: &str = "bypassFOW";
 const BUILTINS: &[(&str, i32)] = &[
+    ("+vstr", 2),
+    ("-vstr", 2),
     ("add_ace", 3),
     ("add_convar_permission", 3),
     ("add_filesystem_permission", 3),
@@ -59,7 +61,10 @@ const BUILTINS: &[(&str, i32)] = &[
     ("start", 1),
     ("stop", 1),
     ("test_ace", 2),
+    ("toggle", 3),
+    ("toggle", 1),
     ("unblock_net_game_event", 1),
+    ("vstr", 1),
 ];
 
 pub(crate) enum CommandRequest {
@@ -71,6 +76,14 @@ pub(crate) enum CommandRequest {
 pub(super) enum Effect {
     Resource(ResourceCommand),
     Quit(String),
+    Console(BufferedCommand),
+}
+
+pub(super) struct BufferedCommand {
+    input: ConsoleInput,
+    principals: Vec<String>,
+    source: u16,
+    caller: Option<String>,
 }
 
 struct Registered {
@@ -411,6 +424,23 @@ impl Administration {
         }
     }
 
+    pub(super) fn run_buffered(&self, command: BufferedCommand) {
+        self.dispatch(
+            command.input,
+            command.principals,
+            command.source,
+            command.caller.as_deref(),
+        );
+    }
+
+    fn readable_convar(&self, caller: Option<&str>, name: &str) -> Option<String> {
+        let state = StartupState::read(&self.state);
+        (!private_convar(name)
+            && state.convar(name.as_bytes()).is_some()
+            && state.can_read_convar(caller, name.as_bytes()))
+        .then(|| state.text_convar(name))
+    }
+
     fn dispatch(
         &self,
         input: ConsoleInput,
@@ -650,6 +680,33 @@ impl Administration {
                 };
                 self.update_convar(caller, variable, value, mode);
             }
+            ("toggle", [variable, values @ ..]) => {
+                let (first, second) = match values {
+                    [first, second] => (*first, *second),
+                    _ => ("1", "0"),
+                };
+                if let Some(value) = self.readable_convar(caller, variable) {
+                    let value = match value.as_str() {
+                        "true" => "1",
+                        "false" => "0",
+                        value => value,
+                    };
+                    let next = if value == first { second } else { first };
+                    self.update_convar(caller, variable, next, ConvarMode::Plain);
+                }
+            }
+            ("vstr" | "+vstr", [variable, ..]) | ("-vstr", [_, variable]) => {
+                if let Some(commands) = self.readable_convar(caller, variable) {
+                    for input in ConsoleInput::line(&commands) {
+                        self.queue(Effect::Console(BufferedCommand {
+                            input,
+                            principals: principals.clone(),
+                            source,
+                            caller: caller.map(str::to_owned),
+                        }));
+                    }
+                }
+            }
             (_, [value]) if convar => {
                 self.update_convar(caller, name, value, ConvarMode::Plain);
             }
@@ -758,5 +815,62 @@ mod tests {
             "Could not convert argument 1 (unwanted) to float\n"
         );
         assert_eq!(run("ONESYNC_CLEARAREA 1 2 3 4"), "");
+    }
+
+    #[test]
+    fn toggle_and_vstr_follow_stock_and_keep_private_values_out_of_the_console() {
+        let state = StartupState::new(&ServerConfig::default());
+        let admin = Administration::new(state.clone(), None, None, Rc::default(), Rc::default());
+        let run = |command| {
+            admin.player_output.replace(Some(String::new()));
+            admin.terminal(ConsoleInput::single(command).unwrap());
+            let mut limit = 0;
+            while limit < 64 {
+                match admin.take_effect() {
+                    Some(Effect::Console(command)) => admin.run_buffered(command),
+                    Some(_) => panic!("unexpected effect"),
+                    None => break,
+                }
+                limit += 1;
+            }
+            (admin.player_output.take().unwrap(), limit)
+        };
+        let value = |name: &str| StartupState::read(&state).text_convar(name);
+        run("set flag true");
+        for expected in ["0", "1", "0"] {
+            run("TOGGLE flag");
+            assert_eq!(value("flag"), expected);
+        }
+        for expected in ["a", "b", "a"] {
+            run("toggle flag a b");
+            assert_eq!(value("flag"), expected);
+        }
+        run("toggle absent");
+        assert!(StartupState::read(&state).convar(b"absent").is_none());
+        assert_eq!(
+            run("toggle flag a").0,
+            "Argument count mismatch (passed 2, wanted 3)\n"
+        );
+
+        run("set down \"set first 1; set second 2\"");
+        run("set up \"vstr nested\"");
+        run("set nested \"set third 3\"");
+        run("+vstr down up");
+        assert_eq!((value("first"), value("second")), ("1".into(), "2".into()));
+        assert_eq!(value("third"), "");
+        run("-vstr down up");
+        assert_eq!(value("third"), "3");
+        run("set loop \"vstr loop\"");
+        assert_eq!(run("vstr loop").1, 64);
+        while admin.take_effect().is_some() {}
+
+        state
+            .write()
+            .unwrap()
+            .set_convar(b"sv_licenseKey", b"set leaked 1");
+        run("vstr sv_licenseKey");
+        run("toggle sv_licenseKey");
+        assert_eq!(value("leaked"), "");
+        assert_eq!(value("sv_licenseKey"), "set leaked 1");
     }
 }

@@ -30,6 +30,23 @@ fn panel_page(path: &str) -> bool {
     )
 }
 
+fn live_route(method: &str, path: &str) -> bool {
+    let Some(query) = path.strip_prefix("/socket.io/?") else {
+        return false;
+    };
+    let mut rooms = 0;
+    matches!(method, "GET" | "POST")
+        && form_urlencoded::parse(query.as_bytes()).all(|(name, value)| match name.as_ref() {
+            "rooms" => {
+                rooms += 1;
+                matches!(value.as_ref(), "status" | "dashboard" | "serverlog")
+            }
+            "transport" => value == "polling",
+            _ => true,
+        })
+        && rooms == 1
+}
+
 fn menu_route(method: &str, path: &str) -> bool {
     if path.len() > 500
         || path
@@ -38,10 +55,16 @@ fn menu_route(method: &str, path: &str) -> bool {
     {
         return false;
     }
+    if live_route(method, path) {
+        return true;
+    }
     if method == "GET"
         && (panel_page(path)
             || matches!(
-                path.split('?').next().unwrap_or_default(),
+                path.split('?')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end_matches('/'),
                 "/serverLog/partial"
                     | "/player/search"
                     | "/player/stats"
@@ -123,12 +146,15 @@ impl Intercom {
                     return Ok(None);
                 };
                 let html = panel_page(&path);
+                let live = live_route(&method, &path);
                 let client = connection.clone();
                 let (send, mut receive) = oneshot::channel();
                 runtime.spawn_blocking(move || {
                     let payload = (method == "POST").then_some(body.as_bytes());
                     let result = if html {
                         client.panel_request(&identifiers, &path)
+                    } else if live {
+                        client.live_request(&identifiers, &path, payload)
                     } else {
                         client
                             .menu_request(&identifiers, &path, payload)
@@ -159,6 +185,16 @@ impl Intercom {
             },
         )?;
         lua.globals().raw_set("__txAdminMenuRequest", begin)
+    }
+
+    fn live_request(
+        &self,
+        identifiers: &str,
+        path: &str,
+        payload: Option<&[u8]>,
+    ) -> Result<(u32, String)> {
+        let (status, data) = self.request_bytes(path, self.menu_headers(identifiers)?, payload)?;
+        Ok((status, String::from_utf8(data)?))
     }
 
     fn panel_request(&self, identifiers: &str, path: &str) -> Result<(u32, String)> {
@@ -227,12 +263,28 @@ mod tests {
             "/legacy/adminManager?name=Example",
             "/systemLog/action",
             "/systemLog/console",
+            "/perfChartData/svMain/",
             "/server/server-log?refresh12345678",
             "/legacy/serverLog",
             "/serverLog/partial?dir=older&ref=1234567890123",
         ] {
             assert!(menu_route("GET", path));
             assert!(!menu_route("POST", path));
+        }
+        for room in ["status", "dashboard", "serverlog"] {
+            let path = format!("/socket.io/?rooms={room}&EIO=4&transport=polling&t=x&sid=y");
+            assert!(menu_route("GET", &path) && menu_route("POST", &path));
+            assert!(!menu_route("DELETE", &path));
+        }
+        for query in [
+            "",
+            "EIO=4&transport=polling",
+            "rooms=liveconsole&transport=polling",
+            "rooms=status%2Cliveconsole&transport=polling",
+            "rooms=status&rooms=liveconsole&transport=polling",
+            "rooms=status&transport=websocket",
+        ] {
+            assert!(!menu_route("GET", &format!("/socket.io/?{query}")));
         }
         assert!(!menu_route("GET", "/server/server-log/../intercom/monitor"));
         assert!(!menu_route("GET", "/server/server-log?refresh\r\nX-Test:1"));
@@ -318,6 +370,47 @@ mod tests {
             r#"<base href="https://monitor/WebPipe/"><script src="nui://monitor/web/public/js/txadmin/base.js?txVer=8.1.3"></script>"#,
         )?;
         assert!(html.contains("https://monitor/WebPipe/js/txadmin/base.js?txVer=8.1.3"));
+        Ok(())
+    }
+
+    #[test]
+    fn live_updates_forward_the_raw_poll_and_payload() -> Result<()> {
+        use std::io::Read;
+
+        const PATH: &str = "/socket.io/?rooms=status&transport=polling&sid=1";
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let client = test_client(&listener)?;
+        let server = std::thread::spawn(move || {
+            for (method, sent, reply) in [("GET", "", "42[\"status\",{}]"), ("POST", "40", "ok")] {
+                let (socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    reader.read_line(&mut head).unwrap();
+                }
+                assert!(head.starts_with(&format!("{method} {PATH} HTTP/1.1\r\n")));
+                assert!(head.contains("X-TxAdmin-Token: fixture-only\r\n"));
+                assert!(head.contains("X-TxAdmin-Identifiers: fivem:42\r\n"));
+                let mut body = vec![0; sent.len()];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(body, sent.as_bytes());
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(
+            client.live_request("fivem:42", PATH, None)?,
+            (200, "42[\"status\",{}]".into())
+        );
+        assert_eq!(
+            client.live_request("fivem:42", PATH, Some(b"40"))?,
+            (200, "ok".into())
+        );
+        server.join().unwrap();
         Ok(())
     }
 
@@ -414,6 +507,9 @@ mod tests {
                 if path == '/server/server-log?refresh12345678' then
                     return function() return 200, panel, true end
                 end
+                if path == '/socket.io/?rooms=status&transport=polling' then
+                    return function() return 200, 'live' end
+                end
                 assert(path == '/auth/self')
                 return function() return authStatus or 200, 'fixture' end
             end
@@ -461,8 +557,11 @@ mod tests {
             assert(calls[reply][2] == 2 and calls[reply][3] == 200)
             lookup(3)
             handlers['txAdmin:events:adminsUpdated']()
+            assert(calls[reply][2] == 3 and calls[reply][3] == 403)
+            local closed = #replies
             step()
-            assert(calls[reply][2] == 2)
+            assert(#replies == closed)
+            table.remove(replies)
             assert(not TX_ADMINS['7'] and calls['txcl:reAuth'])
             handlers['txsv:webpipe:req'](1, 'GET', '/player', {}, '')
             assert(calls['txcl:webpipe:resp'][3] == 403)
@@ -477,6 +576,13 @@ mod tests {
             step()
             for n = 5, 9 do lookup(n) end
             assert(calls[reply][2] == 9 and calls[reply][3] == 429)
+            local function live(n)
+                handlers['txsv:webpipe:req'](n, 'GET', '/socket.io/?rooms=status&transport=polling', {}, '')
+            end
+            live(20)
+            step(#ticks)
+            assert(calls[reply][2] == 20 and calls[reply][3] == 200 and calls[reply][4] == 'live')
+            table.remove(replies)
             authStatus = 403
             check()
             step(5)

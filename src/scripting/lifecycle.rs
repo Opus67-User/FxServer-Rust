@@ -18,7 +18,7 @@ use crate::config::ConsoleInput;
 use crate::{
     config::{ResourceCommand, ServerConfig, SharedStartupState, StartupCommand},
     resources::ResourceCatalog,
-    server::{CustomResources, ScriptWorld, ServerEvent, Sessions},
+    server::{CustomResources, ResourceChange, ScriptWorld, ServerEvent, Sessions},
 };
 
 use super::{
@@ -68,6 +68,7 @@ pub(super) struct ResourceLifecycle {
     pending_builds: RefCell<BTreeSet<String>>,
     notifications: RefCell<VecDeque<(&'static [u8], String)>>,
     resource_revision: Cell<u64>,
+    client_changes: RefCell<Vec<ResourceChange>>,
     managed: Option<crate::config::ManagedConfig>,
     database_url: crate::config::DatabaseUrl,
     local_oxmysql: bool,
@@ -148,6 +149,7 @@ impl ScriptRuntime {
             pending_builds: RefCell::default(),
             notifications: RefCell::default(),
             resource_revision: Cell::default(),
+            client_changes: RefCell::default(),
             managed: config.managed.clone(),
             database_url: config.database_url.clone(),
             local_oxmysql: config.local_oxmysql,
@@ -263,6 +265,10 @@ impl ScriptRuntime {
             .collect()
     }
 
+    pub(crate) fn take_client_changes(&self) -> Vec<ResourceChange> {
+        self.lifecycle.client_changes.take()
+    }
+
     pub(crate) fn client_packages(&self) -> CustomResources {
         self.registry.client_packages.borrow().clone()
     }
@@ -279,6 +285,7 @@ impl ScriptRuntime {
                     self.quit_reason = Some(reason);
                     return;
                 }
+                Some(Effect::Console(command)) => self.registry.admin.run_buffered(command),
                 None => return,
             }
         }
@@ -921,6 +928,7 @@ impl ResourceLifecycle {
         }
         TickQueue::attach(&self.ticks, &started, &self.budget_epoch);
         self.resources.borrow_mut().push(started);
+        self.record_client_change(name, resource, true);
         self.resource_revision
             .set(self.resource_revision.get().wrapping_add(1));
         self.notifications
@@ -998,6 +1006,7 @@ impl ResourceLifecycle {
                 scheduler::cancel_all(lua);
             }
             self.unregister(name);
+            self.record_client_change(name, resource, false);
             resource.status.set(ResourceState::Stopped)?;
             resource.status.own_lua_state.borrow_mut().take();
             crate::config::StartupState::read(&self.state)
@@ -1013,6 +1022,21 @@ impl ResourceLifecycle {
             crate::console::line("resources", format_args!("Stopped resource {name}"), false);
         }
         Ok(())
+    }
+
+    fn record_client_change(&self, name: &str, resource: &super::ScriptResource, started: bool) {
+        if self.local_game
+            && resource
+                .definition
+                .metadata
+                .entries(b"server_only")
+                .is_empty()
+        {
+            self.client_changes.borrow_mut().push(ResourceChange {
+                name: name.to_owned(),
+                started,
+            });
+        }
     }
 
     fn unregister(&self, name: &str) {
