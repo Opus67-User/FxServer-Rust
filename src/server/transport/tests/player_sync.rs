@@ -130,7 +130,7 @@ async fn query(client: &mut Host<StdUdpSocket>, peer: PeerID, stage: &str) -> Re
     let event = b"sync_pos:query\0";
     let args = rmp_serde::to_vec(&(stage,))?;
     let request = message(
-        pistol::SERVER_EVENT,
+        SERVER_EVENT,
         &[&(event.len() as u16).to_le_bytes(), event, &args],
     );
     client.peer_mut(peer).send(GAME_CHANNEL, &request)?;

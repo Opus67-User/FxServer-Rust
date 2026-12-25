@@ -14,9 +14,9 @@ impl Input {
     fn packet(self, player: u8, value: u8) -> Packet {
         let name = b"probe:burst";
         match self {
-            Self::Bulk => message(pistol::SERVER_EVENT, &[b"\x0b\x00probe:many\x00\x90"]),
+            Self::Bulk => message(SERVER_EVENT, &[b"\x0b\x00probe:many\x00\x90"]),
             Self::Resource => message(
-                pistol::SERVER_EVENT,
+                SERVER_EVENT,
                 &[
                     &((name.len() + 1) as u16).to_le_bytes(),
                     name,

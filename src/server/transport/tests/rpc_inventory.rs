@@ -108,7 +108,7 @@ async fn drives_rpc_inventory_comparison() -> Result<()> {
         client.peer_mut(peer).send(
             GAME_CHANNEL,
             &message(
-                pistol::SERVER_EVENT,
+                SERVER_EVENT,
                 &[&(event.len() as u16).to_le_bytes(), event, &args],
             ),
         )?;

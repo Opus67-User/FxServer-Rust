@@ -5,6 +5,7 @@ use crate::hash::rage_hash;
 pub(super) const GAME_CHANNEL: u8 = 0;
 pub(super) const DATA_CHANNEL: u8 = 1;
 pub(super) const HANDSHAKE: u32 = 1;
+pub(super) const SERVER_EVENT: &str = "msgServerEvent";
 
 pub(super) fn read_message(packet: &[u8]) -> Option<(u32, &[u8])> {
     let (kind, body) = packet.split_at_checked(4)?;

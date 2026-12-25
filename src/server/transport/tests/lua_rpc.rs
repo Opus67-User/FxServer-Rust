@@ -358,11 +358,11 @@ assert(SetPedHairColor(1, 7, 8) == false)
     );
 
     expect_blips(&mut late, resource).await;
-    let ready = b"rust_blips:ready\0";
+    let ready = b"rust_client:ready\0";
     late.peer_mut(late_peer).send(
         GAME_CHANNEL,
         &message(
-            pistol::SERVER_EVENT,
+            SERVER_EVENT,
             &[&(ready.len() as u16).to_le_bytes(), ready, &[0x90]],
         ),
     )?;
@@ -372,7 +372,7 @@ assert(SetPedHairColor(1, 7, 8) == false)
             let (channel, packet) = next_kind(&mut late, packet_type("msgNetEvent")).await;
             let (_, body) = read_message(packet.data()).unwrap();
             let (name, args) = split_client_event(&body[2..]).unwrap();
-            if name == b"rust_blips:apply" {
+            if name == b"rust_client:blip" {
                 assert_eq!(channel, GAME_CHANNEL);
                 break args.to_vec();
             }
@@ -383,6 +383,10 @@ assert(SetPedHairColor(1, 7, 8) == false)
         assert_eq!(values.len(), 5);
         assert_eq!(values[0], 9.0 + token as f32);
     }
+    let (_, packet) = next_kind(&mut late, packet_type("msgNetEvent")).await;
+    let (name, args) = split_client_event(&packet.data()[6..]).unwrap();
+    assert_eq!(name, b"rust_client:fog");
+    assert_eq!(rmp_serde::from_slice::<[bool; 1]>(args)?, [false]);
     expect_rpc(
         &mut owner,
         0x4cff_c654_54c9_3a49,

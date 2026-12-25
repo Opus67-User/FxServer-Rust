@@ -72,7 +72,7 @@ pub(super) async fn query(
 ) -> Result<Vec<String>> {
     let args = rmp_serde::to_vec(&(stage,))?;
     let request = message(
-        pistol::SERVER_EVENT,
+        SERVER_EVENT,
         &[&(event.len() as u16).to_le_bytes(), event, &args],
     );
     client.peer_mut(peer).send(GAME_CHANNEL, &request)?;

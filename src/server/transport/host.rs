@@ -28,7 +28,7 @@ use crate::{
         discovery::Discovery,
         latent_events::{LatentPeer, Version as LatentVersion},
         onesync::{
-            OneSync, pistol,
+            OneSync,
             state_bags::{SentBags, ingress as state_bag_ingress},
         },
         script_events::{
@@ -42,8 +42,8 @@ use crate::{
 use super::{
     ReplicatedConvars, Transport,
     packets::{
-        DATA_CHANNEL, GAME_CHANNEL, HANDSHAKE, client_event, message, packet_type, read_command,
-        read_message,
+        DATA_CHANNEL, GAME_CHANNEL, HANDSHAKE, SERVER_EVENT, client_event, message, packet_type,
+        read_command, read_message,
     },
     socket::GameSocket,
 };
@@ -202,7 +202,6 @@ struct GamePeer {
     waiting: Option<WaitingConnection>,
     last_packet: Instant,
     last_frame: Instant,
-    last_pistol_impact: Option<Instant>,
     script_budget: EventBudget,
     latent_script_budget: EventBudget,
     latent: LatentPeer,
@@ -357,7 +356,6 @@ impl GameHost {
                             waiting: None,
                             last_packet: Instant::now(),
                             last_frame: Instant::now(),
-                            last_pistol_impact: None,
                             script_budget: EventBudget::default(),
                             latent_script_budget: EventBudget::default(),
                             latent: LatentPeer::default(),
@@ -425,7 +423,7 @@ impl GameHost {
                 .unwrap_or("Dropped.".into());
             self.host.peer_mut(peer).disconnect_now(0);
             self.remove(peer, &reason, CLIENT_DROP_RESOURCE, 2);
-        } else if kind == packet_type(pistol::SERVER_EVENT) {
+        } else if kind == packet_type(SERVER_EVENT) {
             self.receive_server_event(peer, source, body);
         } else if kind == packet_type(LatentVersion::V2.message()) {
             self.receive_latent_event(peer, source, LatentVersion::V2, body);

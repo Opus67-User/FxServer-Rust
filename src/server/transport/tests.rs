@@ -52,7 +52,7 @@ use crate::{
         discovery::Discovery,
         latent_events::{Version as LatentVersion, outgoing_payload},
         onesync::{
-            ARRAY_UPDATE_MESSAGE, GAME_EVENT_MESSAGE, OneSync, pistol,
+            ARRAY_UPDATE_MESSAGE, GAME_EVENT_MESSAGE, OneSync,
             state_bags::ingress as state_bag_ingress,
         },
         script_events::{GameEvents, split_client_event},
@@ -63,8 +63,8 @@ use crate::{
 use super::{
     Transport,
     packets::{
-        DATA_CHANNEL, GAME_CHANNEL, HANDSHAKE, host_change, message, packet_type, read_message,
-        token_hash,
+        DATA_CHANNEL, GAME_CHANNEL, HANDSHAKE, SERVER_EVENT, host_change, message, packet_type,
+        read_message, token_hash,
     },
 };
 use rpc_peer::{

@@ -184,7 +184,7 @@ async fn disconnects_only_the_peer_exceeding_the_resource_event_byte_burst() {
         .send(
             GAME_CHANNEL,
             &message(
-                pistol::SERVER_EVENT,
+                SERVER_EVENT,
                 &[&(name.len() as u16).to_le_bytes(), name, &payload],
             ),
         )
@@ -320,7 +320,7 @@ end)
             first.peer_mut(first_peer).send(
                 GAME_CHANNEL,
                 &message(
-                    pistol::SERVER_EVENT,
+                    SERVER_EVENT,
                     &[&(event.len() as u16).to_le_bytes(), event, payload],
                 ),
             )?;
@@ -417,7 +417,7 @@ end)
         StartupState::write(&state).set_convar(b"sv_enableNetEventReassembly", b"false");
         let ask = b"probe:attempt-latent\0";
         let ask_packet = message(
-            pistol::SERVER_EVENT,
+            SERVER_EVENT,
             &[&(ask.len() as u16).to_le_bytes(), ask, b"\x90"],
         );
         first

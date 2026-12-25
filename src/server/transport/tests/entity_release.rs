@@ -22,7 +22,7 @@ async fn drives_entity_release_comparison_peer() -> Result<()> {
         client.peer_mut(peer).send(
             GAME_CHANNEL,
             &message(
-                pistol::SERVER_EVENT,
+                SERVER_EVENT,
                 &[&(name.len() as u16).to_le_bytes(), name, &args],
             ),
         )?;
@@ -125,7 +125,7 @@ async fn drives_four_peer_ownership_comparison() -> Result<()> {
         client.peer_mut(*peer).send(
             GAME_CHANNEL,
             &message(
-                pistol::SERVER_EVENT,
+                SERVER_EVENT,
                 &[&(name.len() as u16).to_le_bytes(), name, &args],
             ),
         )?;

@@ -23,7 +23,7 @@ use crate::server::transport::{
 
 pub(super) fn fog_status(enabled: bool) -> Packet {
     client_event(
-        b"rust_fog:enabled\0",
+        b"rust_client:fog\0",
         &rmp_serde::to_vec(&[enabled]).unwrap(),
     )
 }

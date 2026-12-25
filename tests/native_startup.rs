@@ -1050,7 +1050,7 @@ fn redm_session_requires_explicit_title_and_serves_only_custom_resources() -> Re
         request_http(
             address,
             "GET",
-            "/files/rust_spawn/resource.rpf",
+            "/files/rust_client/resource.rpf",
             &headers,
             ""
         )?
@@ -1314,12 +1314,12 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     )?;
     let configuration: Value = serde_json::from_slice(&configuration)?;
     ensure!(configuration["fileServer"] == format!("http://{address}/files"));
-    ensure!(configuration["resources"][0]["name"] == "rust_spawn");
+    ensure!(configuration["resources"][0]["name"] == "rust_client");
     ensure!(configuration["resources"][0]["files"]["resource.rpf"].is_string());
     let (status, archive) = request_http(
         address,
         "GET",
-        "/files/rust_spawn/resource.rpf",
+        "/files/rust_client/resource.rpf",
         &token_header,
         "",
     )?;
@@ -1373,7 +1373,7 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     let (missing, _) = request_http(
         address,
         "GET",
-        "/files/rust_spawn/server.toml",
+        "/files/rust_client/server.toml",
         &token_header,
         "",
     )?;

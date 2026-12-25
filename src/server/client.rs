@@ -702,7 +702,12 @@ async fn download(
         };
     }
     let resources = state.custom_resources.borrow();
-    match client_resources::download_with_hash(&resource, &file, &resources) {
+    match client_resources::download_with_hash(
+        &resource,
+        &file,
+        state.onesync.is_some(),
+        &resources,
+    ) {
         Some((content, hash)) => content.serve(request.headers(), hash),
         None => StatusCode::NOT_FOUND.into_response(),
     }
@@ -820,14 +825,14 @@ mod tests {
             ("192.0.2.7:41000", StatusCode::OK),
             ("192.0.2.8:41000", StatusCode::FORBIDDEN),
         ] {
-            let request = Request::get("/files/rust_spawn/resource.rpf")
+            let request = Request::get("/files/rust_client/resource.rpf")
                 .header(TOKEN_HEADER, &token)
                 .body(Body::empty())
                 .unwrap();
             let response = download(
                 State(state.clone()),
                 ConnectInfo(peer.parse().unwrap()),
-                Path(("rust_spawn".into(), "resource.rpf".into())),
+                Path(("rust_client".into(), "resource.rpf".into())),
                 request,
             )
             .await;

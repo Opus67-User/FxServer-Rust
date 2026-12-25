@@ -12,7 +12,7 @@ async fn configure(requester: &mut ScenePeer, stage: &str, object: u16) -> Resul
     requester.host.peer_mut(requester.peer).send(
         GAME_CHANNEL,
         &message(
-            pistol::SERVER_EVENT,
+            SERVER_EVENT,
             &[&(name.len() as u16).to_le_bytes(), name, &args],
         ),
     )?;
@@ -243,7 +243,7 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
         sender.host.peer_mut(sender.peer).send(
             GAME_CHANNEL,
             &message(
-                pistol::SERVER_EVENT,
+                SERVER_EVENT,
                 &[
                     &(config_event.len() as u16).to_le_bytes(),
                     config_event,

@@ -102,7 +102,7 @@ async fn routes_onesync_arrays_to_late_peers_in_their_bucket() {
 async fn fog_camera_events_change_only_the_senders_view_over_enet() -> Result<()> {
     fn send(client: &mut Host<StdUdpSocket>, peer: PeerID, name: &[u8], args: &[u8]) -> Result<()> {
         let packet = message(
-            pistol::SERVER_EVENT,
+            SERVER_EVENT,
             &[&(name.len() as u16).to_le_bytes(), name, args],
         );
         client.peer_mut(peer).send(GAME_CHANNEL, &packet)?;
@@ -114,7 +114,7 @@ async fn fog_camera_events_change_only_the_senders_view_over_enet() -> Result<()
         loop {
             let (_, event) = next_kind(client, packet_type("msgNetEvent")).await;
             let (name, args) = split_client_event(&event.data()[6..]).unwrap();
-            if name == b"rust_fog:enabled" {
+            if name == b"rust_client:fog" {
                 assert_eq!(rmp_serde::from_slice::<[bool; 1]>(args).unwrap(), [enabled]);
                 return;
             }
@@ -184,7 +184,7 @@ async fn fog_camera_events_change_only_the_senders_view_over_enet() -> Result<()
             ],
         );
         next_kind(client, packet_type("msgPackedAcks")).await;
-        send(client, peer, b"rust_fog:ready\0", &[0x90])?;
+        send(client, peer, b"rust_client:ready\0", &[0x90])?;
         status(client, true).await;
     }
     let short = Duration::from_millis(120);
@@ -192,7 +192,7 @@ async fn fog_camera_events_change_only_the_senders_view_over_enet() -> Result<()
     send(
         &mut a,
         pa,
-        b"rust_fog:camera\0",
+        b"rust_client:camera\0",
         &rmp_serde::to_vec(&(-1, 0., 0., 3.))?,
     )?;
     assert_eq!(

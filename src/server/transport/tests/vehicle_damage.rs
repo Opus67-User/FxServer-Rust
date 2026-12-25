@@ -115,7 +115,7 @@ async fn query_damage(
     client.peer_mut(peer).send(
         GAME_CHANNEL,
         &message(
-            pistol::SERVER_EVENT,
+            SERVER_EVENT,
             &[&(name.len() as u16).to_le_bytes(), name, &args],
         ),
     )?;

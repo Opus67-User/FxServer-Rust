@@ -100,7 +100,7 @@ def observe(process, start, ports, link):
         panel_ms, html = dashboard.result()
         game_ms, info = server.result()
     status = json.loads(info)
-    if b"txAdmin" not in html or sorted(status["resources"]) != ["hardcap", "monitor", "rust_spawn"]:
+    if b"txAdmin" not in html or sorted(status["resources"]) != ["hardcap", "monitor", "rust_client"]:
         raise ValueError("Unexpected dashboard or game response")
     time.sleep(0.5)
     if process.poll() is not None:

@@ -2,7 +2,6 @@ mod arrays;
 mod codec;
 pub(super) mod control;
 mod events;
-pub(super) mod pistol;
 mod population;
 mod replication;
 pub(super) mod state_bags;
@@ -211,10 +210,6 @@ impl OneSync {
         self.replication.rpc_target(handle)
     }
 
-    pub(super) fn pistol_impact_in_scope(&self, sender: u16, target: u16) -> bool {
-        self.replication.pistol_impact_in_scope(sender, target)
-    }
-
     pub(super) fn big(&self) -> bool {
         self.replication.big
     }
@@ -383,11 +378,6 @@ impl OneSync {
         sender != target
             && self.replication.peers_share_bucket(sender, target)
             && self.replication.player_relevant_to(sender, target)
-    }
-
-    pub(super) fn pistol_impact(&self, player: u16, body: &[u8]) -> Option<[f32; 3]> {
-        let position = self.replication.player_position(player)?;
-        pistol::impact(body, position)
     }
 
     pub(super) fn reap_state_bags<'a>(

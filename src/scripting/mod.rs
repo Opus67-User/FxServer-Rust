@@ -313,9 +313,7 @@ impl ScriptResources {
             Rc::clone(&references),
         ));
         let primary_port = crate::config::StartupState::read(&state).primary_tcp_port;
-        let mut packages = CustomResources::new(&config.server_root, config.builtin_resources());
-        packages.fog_camera =
-            crate::config::StartupState::read(&state).convar(b"sv_enablefogofwar") == Some(b"true");
+        let packages = CustomResources::new(&config.server_root, config.builtin_resources());
         let admin = Rc::new(administration::Administration::new(
             state,
             sessions.clone(),

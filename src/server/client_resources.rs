@@ -9,71 +9,48 @@ use sha1::{Digest, Sha1};
 
 pub(crate) use custom::{Content, CustomResources};
 
-pub(super) const SPAWN_RESOURCE: &str = "rust_spawn";
-const BLIP_RESOURCE: &str = "rust_blips";
-const FOG_RESOURCE: &str = "rust_fog";
-static FOG_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
-    archive([
-        (
-            "fxmanifest.lua",
-            b"fx_version 'cerulean'\ngame 'gta5'\nclient_script 'camera.lua'\n",
-        ),
-        ("camera.lua", include_bytes!("client_resources/camera.lua")),
-    ])
-});
-static BLIP_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
-    archive([
-        (
-            "fxmanifest.lua",
-            b"fx_version 'cerulean'\ngame 'gta5'\nclient_script 'blips.lua'\n",
-        ),
-        ("blips.lua", include_bytes!("client_resources/blips.lua")),
-    ])
-});
-const PISTOL_RESOURCE: &str = "rust_pistol";
+type Archive = (Bytes, String);
+type Script = (&'static str, &'static [u8]);
+
+pub(super) const CLIENT_RESOURCE: &str = "rust_client";
 const ARCHIVE_NAME: &str = "resource.rpf";
 const SECTOR_SIZE: usize = 2048;
-const SPAWN_FILES: [(&str, &[u8]); 2] = [
-    (
-        "fxmanifest.lua",
-        include_bytes!("client_resources/fxmanifest.lua"),
-    ),
-    ("spawn.lua", include_bytes!("client_resources/spawn.lua")),
-];
-static SPAWN_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| archive(SPAWN_FILES));
-static PISTOL_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
-    archive([
-        (
-            "fxmanifest.lua",
-            include_bytes!("client_resources/pistol/fxmanifest.lua"),
-        ),
-        (
-            "pistol.lua",
-            include_bytes!("client_resources/pistol/pistol.lua"),
-        ),
-    ])
-});
+const ONESYNC_SCRIPT: Script = ("client.lua", include_bytes!("client_resources/client.lua"));
+const SPAWN_SCRIPT: Script = ("spawn.lua", include_bytes!("client_resources/spawn.lua"));
 #[cfg(feature = "live-onesync-probe")]
 const PROBE_RESOURCE: &str = "rust_onesync_probe";
 #[cfg(feature = "live-onesync-probe")]
-static PROBE_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
-    archive([
-        (
-            "fxmanifest.lua",
-            include_bytes!("../../tests/fixtures/local_onesync/fxmanifest.lua"),
-        ),
-        (
-            "probe.lua",
-            include_bytes!("../../tests/fixtures/local_onesync/probe.lua"),
-        ),
-    ])
+static PROBE_ARCHIVE: LazyLock<Archive> = LazyLock::new(|| {
+    package_scripts(&[(
+        "probe.lua",
+        include_bytes!("../../tests/fixtures/local_onesync/probe.lua"),
+    )])
 });
 
-fn archive<const N: usize>(files: [(&str, &[u8]); N]) -> (Bytes, String) {
-    package(BTreeMap::from(files))
+fn client_archive(onesync: bool, spawn: bool) -> Option<&'static Archive> {
+    static ONESYNC: LazyLock<Archive> = LazyLock::new(|| package_scripts(&[ONESYNC_SCRIPT]));
+    static SPAWN: LazyLock<Archive> = LazyLock::new(|| package_scripts(&[SPAWN_SCRIPT]));
+    static BOTH: LazyLock<Archive> =
+        LazyLock::new(|| package_scripts(&[ONESYNC_SCRIPT, SPAWN_SCRIPT]));
+    match (onesync, spawn) {
+        (true, true) => Some(&BOTH),
+        (true, false) => Some(&ONESYNC),
+        (false, true) => Some(&SPAWN),
+        (false, false) => None,
+    }
 }
 
-fn package<K: AsRef<str>, V: AsRef<[u8]>>(files: BTreeMap<K, V>) -> (Bytes, String) {
+fn package_scripts(scripts: &[Script]) -> Archive {
+    let mut manifest = String::from("fx_version 'cerulean'\ngame 'gta5'\n");
+    for (name, _) in scripts {
+        manifest.push_str(&format!("client_script '{name}'\n"));
+    }
+    let mut files = BTreeMap::from_iter(scripts.iter().copied());
+    files.insert("fxmanifest.lua", manifest.as_bytes());
+    package(files)
+}
+
+fn package<K: AsRef<str>, V: AsRef<[u8]>>(files: BTreeMap<K, V>) -> Archive {
     let mut archive = rpf2_header(
         files
             .iter()
@@ -280,28 +257,17 @@ pub(super) fn configuration(
         .take_while(|name| !name.is_empty());
     let requested = requested.collect::<Vec<_>>();
     let packaged = [
-        (SPAWN_RESOURCE, &SPAWN_ARCHIVE),
-        (PISTOL_RESOURCE, &PISTOL_ARCHIVE),
-        (BLIP_RESOURCE, &BLIP_ARCHIVE),
-        (FOG_RESOURCE, &FOG_ARCHIVE),
+        CLIENT_RESOURCE,
         #[cfg(feature = "live-onesync-probe")]
-        (PROBE_RESOURCE, &PROBE_ARCHIVE),
+        PROBE_RESOURCE,
     ];
     let resources = packaged
         .into_iter()
-        .filter(|(name, _)| match *name {
-            BLIP_RESOURCE => onesync,
-            FOG_RESOURCE => onesync && custom.fog_camera,
-            PISTOL_RESOURCE => onesync && !custom.custom_only,
-            _ => !custom.custom_only,
-        })
-        .filter(|(name, _)| requested.is_empty() || requested.contains(name))
-        .map(|(name, archive)| {
-            Package::new(
-                name,
-                archive.1.clone(),
-                RawValue::from_string("{}".into()).expect("empty stream map"),
-            )
+        .filter(|name| requested.is_empty() || requested.contains(name))
+        .filter_map(|name| {
+            let (_, hash) = built_in_archive(name, onesync, custom)?;
+            let streams = RawValue::from_string("{}".into()).expect("empty stream map");
+            Some(Package::new(name, hash.clone(), streams))
         })
         .chain(custom.configuration(&requested))
         .map(|mut resource| {
@@ -316,38 +282,42 @@ pub(super) fn configuration(
 }
 
 #[cfg(test)]
-fn download(resource: &str, file: &str, custom: &CustomResources) -> Option<Content> {
-    Some(download_with_hash(resource, file, custom)?.0)
+fn download(
+    resource: &str,
+    file: &str,
+    onesync: bool,
+    custom: &CustomResources,
+) -> Option<Content> {
+    Some(download_with_hash(resource, file, onesync, custom)?.0)
 }
 
 pub(super) fn download_with_hash<'a>(
     resource: &str,
     file: &str,
+    onesync: bool,
     custom: &'a CustomResources,
 ) -> Option<(Content, Option<&'a str>)> {
     if let Some(content) = custom.download_with_hash(resource, file) {
         return Some(content);
     }
-    if resource == BLIP_RESOURCE && file == ARCHIVE_NAME {
-        return Some(built_in(&BLIP_ARCHIVE));
-    }
-    if resource == FOG_RESOURCE && custom.fog_camera && file == ARCHIVE_NAME {
-        return Some(built_in(&FOG_ARCHIVE));
-    }
-    if custom.custom_only || file != ARCHIVE_NAME {
+    if file != ARCHIVE_NAME {
         return None;
     }
-    match resource {
-        SPAWN_RESOURCE => Some(built_in(&SPAWN_ARCHIVE)),
-        PISTOL_RESOURCE => Some(built_in(&PISTOL_ARCHIVE)),
-        #[cfg(feature = "live-onesync-probe")]
-        PROBE_RESOURCE => Some(built_in(&PROBE_ARCHIVE)),
-        _ => None,
-    }
+    let (bytes, hash) = built_in_archive(resource, onesync, custom)?;
+    Some((Content::Memory(bytes.clone()), Some(hash)))
 }
 
-fn built_in((bytes, hash): &'static (Bytes, String)) -> (Content, Option<&'static str>) {
-    (Content::Memory(bytes.clone()), Some(hash))
+fn built_in_archive(
+    resource: &str,
+    onesync: bool,
+    custom: &CustomResources,
+) -> Option<&'static Archive> {
+    match resource {
+        CLIENT_RESOURCE => client_archive(onesync, !custom.custom_only),
+        #[cfg(feature = "live-onesync-probe")]
+        PROBE_RESOURCE if !custom.custom_only => Some(&PROBE_ARCHIVE),
+        _ => None,
+    }
 }
 
 enum ArchiveNode<'a> {
@@ -525,18 +495,53 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn fog_appearance_only_resets_new_visible_remote_peds() -> mlua::Result<()> {
+    fn client_script(natives: &str) -> mlua::Result<mlua::Lua> {
         let lua = mlua::Lua::new();
         lua.load(
             r#"
-source, now, remote, alpha, scans = 65535, 10, 0, 9, 0
-threads = {}
-function CreateThread(fn) threads[#threads+1] = coroutine.wrap(fn) end
+source, now = 65535, 0
+events, sent, threads = {}, {}, {}
+function RegisterNetEvent(name, fn) assert(not events[name]) events[name] = fn end
+function AddEventHandler(name, fn) events[name] = fn end
+function TriggerServerEvent(...) sent[#sent+1] = table.concat({...}, ',') end
+function GetCurrentResourceName() return 'rust_client' end
+function CreateThread(fn) threads[#threads+1] = coroutine.create(fn) end
 Wait = coroutine.yield
-function RegisterNetEvent(name, fn) toggle = fn end
-function PlayerId() return 1 end
 function GetGameTimer() return now end
+function step(thread)
+    local ok, delay = coroutine.resume(thread)
+    assert(ok, delay)
+    return delay
+end
+function running()
+    local count = 0
+    for _, thread in ipairs(threads) do
+        if coroutine.status(thread) ~= 'dead' then count = count + 1 end
+    end
+    return count
+end
+"#,
+        )
+        .exec()?;
+        lua.load(natives).exec()?;
+        lua.load(ONESYNC_SCRIPT.1).exec()?;
+        lua.load(
+            r#"
+blip, fog, stop = events['rust_client:blip'], events['rust_client:fog'], events.onClientResourceStop
+assert(#threads == 1 and step(threads[1]) == nil and running() == 0)
+assert(#sent == 1 and sent[1] == 'rust_client:ready')
+"#,
+        )
+        .exec()?;
+        Ok(lua)
+    }
+
+    #[test]
+    fn fog_appearance_only_resets_new_visible_remote_peds() -> mlua::Result<()> {
+        client_script(
+            r#"
+now, remote, alpha, scans = 10, 0, 9, 0
+function PlayerId() return 1 end
 function GetNumberOfPlayers() return (remote ~= 0 or joining) and 2 or 1 end
 function GetActivePlayers()
     scans = scans + 1
@@ -550,16 +555,12 @@ function IsEntityVisible(ped) return not hidden end
 function NetworkIsEntityFading(ped) return fading end
 function NetworkIsPlayerFading(i) return playerFade end
 "#,
-        )
-        .exec()?;
-        lua.load(include_str!("client_resources/camera.lua"))
-            .exec()?;
-        lua.load(
+        )?
+        .load(
             r#"
-local scan = threads[1]
-assert(scan()==200)
-toggle(true)
-assert(scan()==0 and #threads==2)
+fog(true)
+local function scan() return step(threads[2]) end
+assert(scan()==0 and #threads==3)
 remote = 22
 assert(scan()==0 and alpha==255)
 alpha, hidden = 80, true
@@ -575,10 +576,6 @@ assert(scan()==0 and alpha==55)
 remote, now = 0, 520
 assert(scan()==0 and alpha==55)
 remote, now = 22, 530
-assert(scan()==0 and alpha==255)
-toggle(false)
-toggle(true)
-alpha = 75
 assert(scan()==0 and alpha==255)
 remote, now = 0, 540
 assert(scan()==0)
@@ -596,135 +593,247 @@ alpha, now = 65, 1100
 assert(scan()==0 and alpha==255)
 alpha, now = 65, 1120
 assert(scan()==0 and alpha==65)
-toggle(false)
+fog(false)
+fog(true)
+alpha = 75
+assert(scan()==nil and alpha==75)
+assert(step(threads[4])==0 and alpha==255)
+fog(false)
 alpha = 55
-assert(scan()==200 and alpha==55)
+assert(step(threads[4])==nil and alpha==55)
 "#,
         )
         .exec()
     }
 
     #[test]
-    fn fog_camera_package_tracks_rendered_offsets_and_pauses_when_disabled() -> mlua::Result<()> {
-        let mut custom = CustomResources::new(std::path::Path::new("."), false);
-        let mappings = crate::config::FileServers::default();
-        assert!(download(FOG_RESOURCE, ARCHIVE_NAME, &custom).is_none());
-        custom.fog_camera = true;
-        let document = configuration("", Some(FOG_RESOURCE), true, &custom, &mappings);
-        assert_eq!(document["resources"][0]["name"], FOG_RESOURCE);
-        assert!(download(FOG_RESOURCE, ARCHIVE_NAME, &custom).is_some());
-        assert_eq!(
-            configuration("", None, false, &custom, &mappings)["resources"],
-            json!([])
-        );
-        let lua = mlua::Lua::new();
-        lua.load(
+    fn fog_camera_tracks_rendered_offsets_only_while_enabled() -> mlua::Result<()> {
+        client_script(
             r#"
-source = 65535
-now, car, height = 0, 0, 13
-sent = {}
+car, height = 0, 13
 local mt = {}
 function point(x,y,z) return setmetatable({x=x,y=y,z=z},mt) end
 function mt.__sub(a,b) return point(a.x-b.x,a.y-b.y,a.z-b.z) end
 function mt.__len(a) return math.sqrt(a.x*a.x+a.y*a.y+a.z*a.z) end
-function RegisterNetEvent(name, fn) assert(name=='rust_fog:enabled') toggle=fn end
-function TriggerServerEvent(...) sent[#sent+1] = {...} end
-function CreateThread(fn) tick=coroutine.wrap(fn) end
-Wait = coroutine.yield
 function PlayerPedId() return 7 end
 function GetVehiclePedIsIn(ped,last) assert(ped==7 and not last) return car end
 function NetworkGetEntityIsNetworked(entity) return entity==10 end
 function NetworkGetNetworkIdFromEntity(entity) assert(entity==10) return 55 end
 function GetEntityCoords(id) return point(id,0,10) end
 function GetFinalRenderedCamCoord() return point(8,2,height) end
-function GetGameTimer() return now end
 "#,
-        )
-        .exec()?;
-        lua.load(include_str!("client_resources/camera.lua"))
-            .exec()?;
-        lua.load(
+        )?
+        .load(
             r#"
-assert(tick()==200 and sent[1][1]=='rust_fog:ready')
-source=0
-toggle(true)
-assert(tick()==200 and #sent==1)
-source=65535
-toggle(true)
-assert(tick()==15 and table.concat(sent[2],',')=='rust_fog:camera,-1,1,2,3')
-now=50
-tick()
-assert(#sent==2)
-now=250
-tick()
-assert(#sent==3)
-car=10
-tick()
-assert(table.concat(sent[4],',')=='rust_fog:camera,55,-2,2,3')
-now=283
-height=14
-tick()
-assert(sent[5][5]==4)
-car=20
-tick()
-toggle(false)
-assert(tick()==200 and #sent==5)
+source = 0
+fog(true)
+source = 65535
+fog(false)
+fog('true')
+assert(#threads==1)
+fog(true)
+source = 0
+fog(false)
+source = 65535
+assert(#threads==3 and running()==2)
+local function tick() return step(threads[3]) end
+assert(tick()==15 and sent[2]=='rust_client:camera,-1,1,2,3')
+now = 50
+assert(tick()==15 and #sent==2)
+now, height = 82, 13.24
+assert(tick()==15 and #sent==3)
+now, height = 114, 14
+assert(tick()==15 and #sent==3)
+now = 115
+assert(tick()==15 and #sent==4)
+now, height = 164, 14.1
+assert(tick()==15 and #sent==4)
+now = 165
+assert(tick()==15 and #sent==5)
+now = 414
+assert(tick()==15 and #sent==5)
+now = 415
+assert(tick()==15 and #sent==6)
+car = 10
+assert(tick()==15 and sent[7]=='rust_client:camera,55,-2,2,4.1')
+car = 20
+assert(tick()==15 and #sent==7)
+car = 10
+fog(true)
+assert(#threads==3 and tick()==15 and #sent==8)
+fog(false)
+assert(tick()==nil and #sent==8)
+fog(true)
+fog(false)
+fog(true)
+fog(true)
+assert(#threads==7)
+for index = 4, 5 do assert(step(threads[index])==nil) end
+assert(#sent==8 and step(threads[7])==15 and #sent==9)
 "#,
         )
         .exec()
     }
 
     #[test]
-    fn blip_client_keeps_coincident_markers_separate_across_replays() -> mlua::Result<()> {
-        let lua = mlua::Lua::new();
-        lua.load(
+    fn repeated_fog_toggles_leave_one_pair_of_threads() -> mlua::Result<()> {
+        client_script(
             r#"
-source = 65535
-local serial = 0
-active = {}
-function RegisterNetEvent(name, fn) apply = fn end
-function AddEventHandler(name, fn) stop = fn end
-function GetCurrentResourceName() return 'rust_blips' end
-function CreateThread(fn) end
-function DoesBlipExist(id) return active[id] ~= nil end
-function RemoveBlip(id) assert(active[id]) active[id] = nil end
-function SetBlipSprite(id, sprite) assert(active[id]) active[id] = sprite end
-function AddBlipForCoord(x,y,z)
-    assert(x == 10 and y == 20 and z == 30)
-    serial = serial + 1
-    active[serial] = true
-    return serial
-end
+function PlayerId() return 1 end
+function GetNumberOfPlayers() return 1 end
+function GetActivePlayers() return {1} end
+function PlayerPedId() return 7 end
+function GetVehiclePedIsIn() return 20 end
+function NetworkGetEntityIsNetworked() return false end
 "#,
-        )
-        .exec()?;
-        lua.load(include_str!("client_resources/blips.lua"))
-            .exec()?;
-        lua.load(
+        )?
+        .load(
             r#"
-local point = {10,20,30}
-apply(3,'coord',point)
-apply(4,'coord',point)
-apply(4,'coord',point)
-apply(4,'sprite',280)
-assert(active[1] and active[2] == 280 and not active[3])
-source = 0
-apply(4,'remove')
-assert(active[2])
-source = 65535
-apply(3,'remove')
-apply(3,'remove')
-assert(not active[1] and active[2])
-apply(4,'remove')
-assert(next(active) == nil)
-apply(5,'coord',point)
-stop('other')
-assert(active[3])
-stop('rust_blips')
-assert(next(active) == nil)
+local function advance()
+    for _, thread in ipairs(threads) do
+        if coroutine.status(thread) ~= 'dead' then step(thread) end
+    end
+    return running()
+end
+assert(advance()==0)
+fog(true)
+assert(advance()==2)
+for _ = 1, 5 do
+    fog(false)
+    fog(true)
+    fog(true)
+end
+assert(advance()==2)
+fog(false)
+assert(advance()==0)
+fog(true)
+assert(advance()==2)
+fog(false)
+assert(advance()==0)
 "#,
         )
         .exec()
+    }
+
+    const BLIP_NATIVES: &str = r#"
+serial, active, entities, checks = 0, {}, {}, 0
+local function add(kind)
+    return function(...)
+        serial = serial + 1
+        active[serial] = kind .. ':' .. table.concat({...}, ',')
+        return serial
+    end
+end
+AddBlipForCoord, AddBlipForArea = add('coord'), add('area')
+AddBlipForRadius, AddBlipForEntity = add('radius'), add('entity')
+function DoesBlipExist(id) checks = checks + 1 return active[id] ~= nil end
+function RemoveBlip(id) assert(active[id]) active[id] = nil end
+function SetBlipSprite(id, sprite) assert(active[id]) active[id] = sprite end
+function NetworkDoesEntityExistWithNetworkId(id) checks = checks + 1 return entities[id] ~= nil end
+function NetworkGetEntityFromNetworkId(id) return entities[id] end
+function DoesEntityExist(entity) return entity ~= 0 end
+"#;
+
+    #[test]
+    fn blip_client_keeps_coincident_markers_separate_across_replays() -> mlua::Result<()> {
+        client_script(BLIP_NATIVES)?
+            .load(
+                r#"
+local point = {10,20,30}
+blip(3,'coord',point)
+blip(4,'coord',point)
+blip(4,'coord',point)
+assert(active[1]=='coord:10,20,30' and active[2]==active[1] and not active[3])
+blip(4,'sprite',280)
+assert(active[2]==280)
+source = 0
+blip(4,'remove')
+blip(6,'coord',point)
+assert(active[2] and not active[3])
+source = 65535
+blip(3,'remove')
+blip(3,'remove')
+assert(not active[1] and active[2])
+blip(4,'remove')
+assert(next(active) == nil)
+blip(5,'radius',{1,2,3,4})
+blip(6,'area',{1,2,3,4,5})
+blip(7,'unknown',point)
+assert(active[3]=='radius:1,2,3,4' and active[4]=='area:1,2,3,4,5' and serial==4)
+stop('other')
+assert(active[3] and active[4])
+stop('rust_client')
+assert(next(active) == nil and #threads == 1)
+"#,
+            )
+            .exec()
+    }
+
+    #[test]
+    fn blip_client_polls_only_while_entity_blips_exist() -> mlua::Result<()> {
+        client_script(BLIP_NATIVES)?
+            .load(
+                r#"
+blip(1,'coord',{1,2,3})
+blip(1,'sprite',5)
+assert(#threads==1)
+blip(2,'entity',40)
+blip(2,'sprite',8)
+blip(3,'entity',41)
+assert(#threads==2 and serial==1)
+local poll = threads[2]
+assert(step(poll)==500 and step(poll)==500 and serial==1)
+entities[40] = 90
+assert(step(poll)==500 and active[2]==8 and serial==2)
+active[2] = nil
+assert(step(poll)==500 and active[3]==8)
+blip(2,'remove')
+assert(step(poll)==500 and not active[3])
+entities[41] = 91
+blip(3,'remove')
+local before = checks
+assert(step(poll)==nil and running()==0 and checks==before and serial==3)
+blip(3,'entity',41)
+blip(3,'entity',41)
+assert(#threads==3 and active[4]=='entity:91')
+assert(step(threads[3])==500 and step(threads[3])==500 and serial==4)
+stop('rust_client')
+assert(next(active)==nil)
+"#,
+            )
+            .exec()
+    }
+
+    #[tokio::test]
+    async fn client_package_contains_only_the_scripts_each_mode_needs() {
+        let mappings = crate::config::FileServers::default();
+        for (onesync, local, scripts) in [
+            (true, true, vec![ONESYNC_SCRIPT, SPAWN_SCRIPT]),
+            (true, false, vec![ONESYNC_SCRIPT]),
+            (false, true, vec![SPAWN_SCRIPT]),
+            (false, false, vec![]),
+        ] {
+            let custom = CustomResources::new(std::path::Path::new("."), local);
+            let document = configuration("", Some(CLIENT_RESOURCE), onesync, &custom, &mappings);
+            let packages = document["resources"].as_array().unwrap();
+            let archive = download(CLIENT_RESOURCE, ARCHIVE_NAME, onesync, &custom);
+            if scripts.is_empty() {
+                assert!(packages.is_empty() && archive.is_none());
+                continue;
+            }
+            assert_eq!(packages.len(), 1);
+            assert_eq!(packages[0]["name"], CLIENT_RESOURCE);
+            let archive = archive.unwrap().bytes().await.unwrap();
+            assert_eq!(packages[0]["files"][ARCHIVE_NAME], sha1_hex(&archive));
+            let mut manifest = "fx_version 'cerulean'\ngame 'gta5'\n".to_owned();
+            for (name, _) in &scripts {
+                manifest += &format!("client_script '{name}'\n");
+            }
+            let mut files: Vec<(&str, &[u8])> = scripts;
+            files.push(("fxmanifest.lua", manifest.as_bytes()));
+            files.sort_unstable();
+            assert_archive(&archive, &files);
+        }
     }
 
     #[test]
@@ -733,18 +842,16 @@ assert(next(active) == nil)
         let mappings = crate::config::FileServers::default();
         let packages = configuration("http://127.0.0.1/files", None, true, &custom, &mappings);
         assert_eq!(packages["resources"].as_array().unwrap().len(), 1);
-        assert_eq!(packages["resources"][0]["name"], BLIP_RESOURCE);
-        assert!(download(BLIP_RESOURCE, ARCHIVE_NAME, &custom).is_some());
+        assert_eq!(packages["resources"][0]["name"], CLIENT_RESOURCE);
         assert_eq!(
             configuration("", None, false, &custom, &mappings)["resources"],
             json!([])
         );
-        for filter in [Some(PISTOL_RESOURCE), Some(SPAWN_RESOURCE)] {
-            let response =
-                configuration("http://127.0.0.1/files", filter, true, &custom, &mappings);
+        for name in ["rust_spawn", "rust_blips", "rust_fog", "rust_onesync_probe"] {
+            let response = configuration("", Some(name), true, &custom, &mappings);
             assert_eq!(response["resources"], json!([]));
+            assert!(download(name, ARCHIVE_NAME, true, &custom).is_none());
         }
-        assert!(download(SPAWN_RESOURCE, ARCHIVE_NAME, &custom).is_none());
     }
 
     #[tokio::test]
@@ -753,13 +860,13 @@ assert(next(active) == nil)
         let custom = CustomResources::default();
         let mappings = crate::config::FileServers::default();
         let response = configuration(file_server, None, false, &custom, &mappings);
-        let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME, &CustomResources::default())
+        let archive = download(CLIENT_RESOURCE, ARCHIVE_NAME, false, &custom)
             .unwrap()
             .bytes()
             .await
             .unwrap();
         assert_eq!(response["fileServer"], file_server);
-        assert_eq!(response["resources"][0]["name"], SPAWN_RESOURCE);
+        assert_eq!(response["resources"][0]["name"], CLIENT_RESOURCE);
         let hash = response["resources"][0]["files"][ARCHIVE_NAME]
             .as_str()
             .unwrap();
@@ -783,7 +890,7 @@ assert(next(active) == nil)
         assert_eq!(
             configuration(
                 file_server,
-                Some("other;rust_spawn"),
+                Some("other;rust_client"),
                 false,
                 &custom,
                 &mappings,
@@ -793,50 +900,25 @@ assert(next(active) == nil)
         assert_eq!(
             configuration(
                 file_server,
-                Some("other;;rust_spawn"),
+                Some("other;;rust_client"),
                 false,
                 &custom,
                 &mappings,
             )["resources"],
             json!([])
         );
-        assert_eq!(
-            configuration(
-                file_server,
-                Some(PISTOL_RESOURCE),
-                false,
-                &custom,
-                &mappings
-            )["resources"],
-            json!([])
-        );
-        assert_eq!(
-            configuration(file_server, Some(PISTOL_RESOURCE), true, &custom, &mappings)["resources"]
-                [0]["name"],
-            PISTOL_RESOURCE
-        );
-        assert!(download("example", ARCHIVE_NAME, &CustomResources::default()).is_none());
-        assert!(
-            download(
-                SPAWN_RESOURCE,
-                "../resource.rpf",
-                &CustomResources::default()
-            )
-            .is_none()
-        );
-        assert!(download(SPAWN_RESOURCE, "spawn.lua", &CustomResources::default()).is_none());
+        assert!(download("example", ARCHIVE_NAME, false, &custom).is_none());
+        assert!(download(CLIENT_RESOURCE, "../resource.rpf", false, &custom).is_none());
+        assert!(download(CLIENT_RESOURCE, "spawn.lua", false, &custom).is_none());
     }
 
     #[tokio::test]
     async fn built_in_archives_validate_if_range_with_their_advertised_hash() {
         use axum::http::{HeaderMap, StatusCode, header};
 
-        let custom = CustomResources::default();
-        for (name, archive) in [
-            (SPAWN_RESOURCE, &SPAWN_ARCHIVE),
-            (PISTOL_RESOURCE, &PISTOL_ARCHIVE),
-            (BLIP_RESOURCE, &BLIP_ARCHIVE),
-        ] {
+        for (onesync, local) in [(true, true), (true, false), (false, true)] {
+            let custom = CustomResources::new(std::path::Path::new("."), local);
+            let archive = client_archive(onesync, local).unwrap();
             let tag = format!("\"{}\"", archive.1);
             for (condition, status) in [
                 (tag.as_str(), StatusCode::PARTIAL_CONTENT),
@@ -845,10 +927,11 @@ assert(next(active) == nil)
                 let mut headers = HeaderMap::new();
                 headers.insert(header::RANGE, "bytes=4-7".parse().unwrap());
                 headers.insert(header::IF_RANGE, condition.parse().unwrap());
-                let (content, hash) = download_with_hash(name, ARCHIVE_NAME, &custom).unwrap();
+                let (content, hash) =
+                    download_with_hash(CLIENT_RESOURCE, ARCHIVE_NAME, onesync, &custom).unwrap();
                 let response = content.serve(&headers, hash);
-                assert_eq!(response.status(), status, "{name}");
-                assert_eq!(response.headers()[header::ETAG], tag, "{name}");
+                assert_eq!(response.status(), status);
+                assert_eq!(response.headers()[header::ETAG], tag);
                 let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
                     .unwrap();
@@ -857,30 +940,26 @@ assert(next(active) == nil)
                 } else {
                     &archive.0[4..8]
                 };
-                assert_eq!(body, expected, "{name}");
+                assert_eq!(body, expected);
             }
         }
     }
 
-    #[tokio::test]
-    async fn archive_contains_two_sorted_unencrypted_lua_files() {
-        let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME, &CustomResources::default())
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap();
+    fn assert_archive(archive: &[u8], files: &[(&str, &[u8])]) {
         let field = |offset| u32::from_le_bytes(archive[offset..offset + 4].try_into().unwrap());
+        let count = files.len() as u32;
         assert_eq!(&archive[..4], b"RPF2");
         assert_eq!(field(4), 4096);
-        assert_eq!(field(8), 3);
+        assert_eq!(field(8), count + 1);
         assert_eq!(field(16), 0);
         assert_eq!(field(2048), 0);
-        assert_eq!(field(2052), 2);
+        assert_eq!(field(2052), count);
         assert_eq!(field(2056), 0x8000_0001);
-        assert_eq!(field(2060), 2);
-        for (index, (name, contents)) in SPAWN_FILES.into_iter().enumerate() {
+        assert_eq!(field(2060), count);
+        let names = 2048 + 16 * (files.len() + 1);
+        for (index, &(name, contents)) in files.iter().enumerate() {
             let entry = 2048 + 16 * (index + 1);
-            let name_offset = 2096 + field(entry) as usize;
+            let name_offset = names + field(entry) as usize;
             let size = field(entry + 4) as usize;
             let offset = field(entry + 8) as usize;
             assert_eq!(field(entry + 12) as usize, size);

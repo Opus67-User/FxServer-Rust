@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::{
-    client_resources::SPAWN_RESOURCE,
+    client_resources::CLIENT_RESOURCE,
     discovery::Discovery,
     endpoints::PeerBlocks,
     event_limits::{Bucket, Limit},
@@ -253,9 +253,9 @@ impl StatusResponses {
         let include_spawn = sessions.is_some() && state.local_builtin_resources;
         let resources =
             std::iter::once("hardcap")
-                .chain(include_spawn.then_some(SPAWN_RESOURCE))
+                .chain(include_spawn.then_some(CLIENT_RESOURCE))
                 .chain(started_resources.iter().copied().filter(|&name| {
-                    name != "hardcap" && !(include_spawn && name == SPAWN_RESOURCE)
+                    name != "hardcap" && !(include_spawn && name == CLIENT_RESOURCE)
                 }))
                 .collect::<Vec<_>>();
         let mut info = json!({

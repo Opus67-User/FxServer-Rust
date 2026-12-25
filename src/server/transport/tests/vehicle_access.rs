@@ -17,7 +17,7 @@ async fn drives_vehicle_access_comparison_peers() -> Result<()> {
     vehicle_owner.host.peer_mut(vehicle_owner.peer).send(
         GAME_CHANNEL,
         &message(
-            pistol::SERVER_EVENT,
+            SERVER_EVENT,
             &[&(name.len() as u16).to_le_bytes(), name, &args],
         ),
     )?;

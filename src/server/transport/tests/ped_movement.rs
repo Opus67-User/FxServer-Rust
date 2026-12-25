@@ -17,7 +17,7 @@ async fn drives_ped_movement_comparison_peers() -> Result<()> {
     target_owner.host.peer_mut(target_owner.peer).send(
         GAME_CHANNEL,
         &message(
-            pistol::SERVER_EVENT,
+            SERVER_EVENT,
             &[&(name.len() as u16).to_le_bytes(), name, &args],
         ),
     )?;

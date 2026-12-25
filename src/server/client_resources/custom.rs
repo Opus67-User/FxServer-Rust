@@ -14,10 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{resources::ResourceDefinition, scripting::manifest};
 
-use super::{
-    ARCHIVE_NAME, BLIP_RESOURCE, FOG_RESOURCE, PISTOL_RESOURCE, SECTOR_SIZE, SPAWN_RESOURCE,
-    StreamHash, rpf2_header, sha1_hex,
-};
+use super::{ARCHIVE_NAME, CLIENT_RESOURCE, SECTOR_SIZE, StreamHash, rpf2_header, sha1_hex};
 
 mod index;
 mod packed;
@@ -36,7 +33,6 @@ const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, Default)]
 pub(crate) struct CustomResources {
-    pub(crate) fog_camera: bool,
     pub(super) custom_only: bool,
     packages: Vec<(String, Arc<Resource>)>,
     pub(super) responses: Arc<Mutex<super::Responses>>,
@@ -88,10 +84,8 @@ impl CustomResources {
     }
 
     pub(crate) fn start(&mut self, name: &str, definition: &ResourceDefinition) -> Result<()> {
-        if matches!(
-            name,
-            SPAWN_RESOURCE | BLIP_RESOURCE | FOG_RESOURCE | PISTOL_RESOURCE | "rust_onesync_probe"
-        ) || !definition.metadata.entries(b"server_only").is_empty()
+        if matches!(name, CLIENT_RESOURCE | "rust_onesync_probe")
+            || !definition.metadata.entries(b"server_only").is_empty()
         {
             return Ok(());
         }
@@ -824,7 +818,7 @@ mod tests {
         let mut custom = CustomResources::default();
         for index in 0..512 {
             let name = format!("asset{index:03}");
-            let (archive, hash) = super::super::archive([("data", name.as_bytes())]);
+            let (archive, hash) = super::super::package(BTreeMap::from([("data", &name)]));
             let resource = Resource {
                 file_bytes: archive.len(),
                 archive,
@@ -864,7 +858,7 @@ mod tests {
                             .map(String::as_str),
                     )
                 } else {
-                    super::super::download_with_hash(black_box(name), ARCHIVE_NAME, &custom)
+                    super::super::download_with_hash(black_box(name), ARCHIVE_NAME, false, &custom)
                         .unwrap()
                 };
                 drop(black_box(content.serve(&headers, hash)));
@@ -1153,7 +1147,7 @@ mod tests {
         let mut custom = CustomResources::new(directory.path(), true);
         custom.start("assets", definition)?;
         let (original, hash) =
-            super::super::download_with_hash("assets", ARCHIVE_NAME, &custom).unwrap();
+            super::super::download_with_hash("assets", ARCHIVE_NAME, false, &custom).unwrap();
         let hash = hash.unwrap().to_owned();
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(axum::http::header::RANGE, "bytes=0-3".parse()?);
@@ -1167,13 +1161,13 @@ mod tests {
         fs::write(&path, b"changed")?;
         custom.start("assets", definition)?;
         let (first, validator) =
-            super::super::download_with_hash("assets", ARCHIVE_NAME, &custom).unwrap();
+            super::super::download_with_hash("assets", ARCHIVE_NAME, false, &custom).unwrap();
         assert_eq!(validator, Some(hash.as_str()));
         assert_eq!(sha1_hex(&first.bytes().await?), hash);
         custom.stop("assets");
         custom.start("assets", definition)?;
         let (current, validator) =
-            super::super::download_with_hash("assets", ARCHIVE_NAME, &custom).unwrap();
+            super::super::download_with_hash("assets", ARCHIVE_NAME, false, &custom).unwrap();
         assert!(current.resident_bytes() < 1024 * 1024);
         assert_ne!(validator.unwrap(), hash);
         assert_eq!(current.serve(&headers, validator).status(), 200);

@@ -30,7 +30,7 @@ def probe(connection, headers, name, digest):
         if case == "full":
             full = data
             validator = etag
-            if validator != tag and (name != "rust_spawn" or validator is not None):
+            if validator != tag and (name != "rust_client" or validator is not None):
                 raise AssertionError((name, validator, tag))
             if len(full) < 4128 or hashlib.sha1(full).hexdigest() != digest:
                 raise AssertionError(f"{name} archive differs from getConfiguration")
@@ -67,7 +67,7 @@ def main():
             headers = {"X-CitizenFX-Token": json.loads(reply)["token"]}
             config = request(conn, "POST", "/client", "method=getConfiguration", headers)
             hashes = {item["name"]: item["files"]["resource.rpf"] for item in json.loads(config)["resources"]}
-            differences = sum(probe(conn, headers, name, hashes[name]) for name in ("rust_spawn", "probe000"))
+            differences = sum(probe(conn, headers, name, hashes[name]) for name in ("rust_client", "probe000"))
     print(f"{differences}/8 responses differ from advertised-hash ETag expectations")
     if args.require_advertised_etag and differences:
         raise SystemExit(1)

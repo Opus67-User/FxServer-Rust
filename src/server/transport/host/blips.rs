@@ -15,7 +15,7 @@ pub(super) struct BlipPackets {
 
 fn command<T: serde::Serialize>(token: u32, op: &str, value: T) -> Packet {
     client_event(
-        b"rust_blips:apply\0",
+        b"rust_client:blip\0",
         &rmp_serde::to_vec(&(token, op, value)).expect("serializable blip update"),
     )
 }

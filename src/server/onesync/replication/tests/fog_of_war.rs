@@ -462,13 +462,11 @@ fn verify_scope_transitions(root: &tempfile::TempDir) {
             assert!(received(&mut sync, 2).is_empty());
             assert!(sync.state_bag_updates(2, &mut sent).is_empty());
             assert!(!sync.game_event_in_scope(1, 2));
-            assert!(!sync.pistol_impact_in_scope(1, 2));
             assert!(slot_changes(&mut sync.replication, 2).is_empty());
             sync.route(1, &clone_wire(&[position(1, 512)])).unwrap();
             assert!(received(&mut sync, 3).contains(&WireRecord::Create(1, 14)));
             acknowledge(&mut sync, 1, &[1]);
             assert!(sync.game_event_in_scope(1, 2));
-            assert!(sync.pistol_impact_in_scope(1, 2));
             let updates = sync.state_bag_updates(2, &mut sent);
             assert_eq!(updates.len(), 2);
             for update in updates {
@@ -477,7 +475,6 @@ fn verify_scope_transitions(root: &tempfile::TempDir) {
             sync.route(1, &clone_wire(&[position(1, 513)])).unwrap();
             assert_eq!(received(&mut sync, 4), [WireRecord::Cull(1, 14)]);
             assert!(!sync.game_event_in_scope(1, 2));
-            assert!(!sync.pistol_impact_in_scope(1, 2));
             assert!(world.set_state_bag(b"entity:1", b"key", &[2], true));
             assert!(sync.state_bag_updates(2, &mut sent).is_empty());
             assert!(world.player_ped(1).is_some());

@@ -458,11 +458,6 @@ impl Replication {
         self.update_settings(settings);
     }
 
-    pub(super) fn pistol_impact_in_scope(&self, sender: u16, target: u16) -> bool {
-        self.peers_share_bucket(sender, target)
-            && (!self.settings.fog_of_war || self.player_relevant_to(sender, target))
-    }
-
     pub(in crate::server::onesync) fn new(extended_ids: bool) -> Self {
         Self {
             extended_ids,

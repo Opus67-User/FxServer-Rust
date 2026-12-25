@@ -59,7 +59,7 @@ async fn drives_vehicle_rpc_comparison_peers() -> Result<()> {
     first.peer_mut(first_peer).send(
         GAME_CHANNEL,
         &message(
-            pistol::SERVER_EVENT,
+            SERVER_EVENT,
             &[&(name.len() as u16).to_le_bytes(), name, &[0x90]],
         ),
     )?;
@@ -254,7 +254,7 @@ async fn drive_ped_probe(
     observer.peer_mut(observer_peer).send(
         GAME_CHANNEL,
         &message(
-            pistol::SERVER_EVENT,
+            SERVER_EVENT,
             &[&(name.len() as u16).to_le_bytes(), name, &payload],
         ),
     )?;
@@ -318,7 +318,7 @@ async fn drives_player_control_comparison_peers() -> Result<()> {
     observer.peer_mut(peer).send(
         GAME_CHANNEL,
         &message(
-            pistol::SERVER_EVENT,
+            SERVER_EVENT,
             &[&(name.len() as u16).to_le_bytes(), name, &args],
         ),
     )?;

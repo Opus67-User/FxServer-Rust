@@ -1,7 +1,4 @@
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 
 use rusty_enet::PeerID;
 use tokio::sync::mpsc::error::TrySendError;
@@ -10,7 +7,7 @@ use crate::{
     config::StartupState,
     server::{
         latent_events::{Receive as LatentReceive, Version as LatentVersion, outgoing_payload},
-        onesync::{GAME_EVENT_MESSAGE, RpcTarget, pistol},
+        onesync::{GAME_EVENT_MESSAGE, RpcTarget},
         script_events::{
             ClientEvent, EntityRpc, EventLimits, GameEventRelay, IncomingEvent,
             ResourceEventDecision, ServerEvent, split_client_event,
@@ -158,28 +155,21 @@ impl GameHost {
                 return;
             }
         }
-        if name == b"rust_fog:camera" {
+        if name == b"rust_client:camera" {
             if let Some(sync) = self.onesync.as_mut() {
                 sync.report_camera(source, payload);
             }
             return;
         }
-        if name == b"rust_fog:ready" {
+        if name == b"rust_client:ready" {
             if let Some(sync) = &self.onesync {
-                let packet = super::replication::fog_status(sync.fog_enabled());
-                let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
+                let fog = super::replication::fog_status(sync.fog_enabled());
+                if !std::mem::replace(&mut state.managed_blips, true) {
+                    self.replay_blips(peer);
+                }
+                let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &fog);
             }
             return;
-        }
-        if name == b"rust_blips:ready" {
-            if !state.managed_blips && self.onesync.is_some() {
-                state.managed_blips = true;
-                self.replay_blips(peer);
-            }
-            return;
-        }
-        if name == b"rustPistol:impact" {
-            self.route_pistol_impact(peer, source, body);
         }
         if let Some(events) = &self.script_events {
             let _ = events
@@ -273,43 +263,6 @@ impl GameHost {
                     ResourceEventDecision::Throttle | ResourceEventDecision::ByteLimit => {}
                 }
             }
-        }
-    }
-
-    fn route_pistol_impact(&mut self, peer: PeerID, source: u16, body: &[u8]) {
-        let Some([x, y, z]) = self
-            .onesync
-            .as_ref()
-            .and_then(|sync| sync.pistol_impact(source, body))
-        else {
-            return;
-        };
-        let Some(sender) = self.peers.get_mut(&peer) else {
-            return;
-        };
-        if sender
-            .last_pistol_impact
-            .is_some_and(|last| last.elapsed() < Duration::from_millis(60))
-        {
-            return;
-        }
-        sender.last_pistol_impact = Some(Instant::now());
-        let args =
-            rmp_serde::to_vec(&(source, x, y, z)).expect("pistol impact serializes to MessagePack");
-        let packet = client_event(pistol::RENDER_EVENT, &args);
-        for (&target, state) in &self.peers {
-            if target != peer
-                && state.player.as_ref().is_some_and(|player| {
-                    self.onesync
-                        .as_ref()
-                        .is_some_and(|sync| sync.pistol_impact_in_scope(source, player.id))
-                })
-            {
-                let _ = self.host.peer_mut(target).send(GAME_CHANNEL, &packet);
-            }
-        }
-        if self.trace_enabled {
-            eprintln!("OneSync pistol impact: shooter={source} point={x:.4},{y:.4},{z:.4}");
         }
     }
 

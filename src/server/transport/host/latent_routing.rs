@@ -75,7 +75,6 @@ fn join(game: &mut GameHost, index: u16) -> u16 {
             waiting: None,
             last_packet: Instant::now(),
             last_frame: Instant::now(),
-            last_pistol_impact: None,
             script_budget: EventBudget::default(),
             latent_script_budget: EventBudget::default(),
             latent: LatentPeer::default(),
