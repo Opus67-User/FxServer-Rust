@@ -1367,7 +1367,7 @@ On December 25, 2026 [rust_pair_benchmark.py](../tools/benchmarks/rust_pair_benc
 | --- | ---: | ---: |
 | Named natives | 0.621 | 0.555 |
 | Hashed natives | 0.690 | 0.671 |
-| State bags | 1.225 | 1.195 |
+| Resource state | 1.225 | 1.195 |
 | Registry | 16.145 | 17.008 |
 | KVP writes | 9.152 | 8.624 |
 | Files | 129.553 | 135.063 |
