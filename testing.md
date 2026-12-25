@@ -1,6 +1,6 @@
 # FiveM client testing
 
-These checks still need a FiveM client. Use the same resources, startup order, OneSync settings, accounts and game build on Windows FXServer **38790** and the Rust revision under test. Use **38781** for the earlier comparison fixtures and label each build separately. Start with **GTA V Legacy 3889**. Record any other build separately. The [roadmap](TODO.md) tracks server-side investigations and [earlier measurements](docs/windows-roadmap-checks.md) give the local baselines.
+These checks still need a FiveM client. Use the same resources, startup order, OneSync settings, accounts and game build on Windows FXServer **38790** and the Rust revision under test. Use **38781** for the earlier comparison fixtures and label each build separately. Start with **GTA V Legacy 3889**. Record any other build separately. The [roadmap](TODO.md) tracks known defects and [earlier measurements](docs/windows-roadmap-checks.md) give the local baselines.
 
 ## Set up a run
 

@@ -2,11 +2,11 @@
 
 Reviewed Rust revision `36eec30fb` against Windows build 38781, pinned to [8cbec36a](https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08). The 30 reviews sampled server-facing behavior across the project. Each row gives the highest-priority finding or comparison to run in that area. The audit does not establish line-by-line coverage or an overall compatibility percentage.
 
-**Reading the evidence**. Rows linking upstream files describe source comparisons. Confirm the observable effect on the Windows executable before changing behavior. Rows marked **Capture** refer to existing recorded observations. **Probe** identifies an unverified integration question. The [roadmap](../TODO.md) tracks work. Keep the intentional blip behavior separate from missing APIs.
+**Reading the evidence**. Rows linking upstream files describe source comparisons. Confirm the observable effect on the Windows executable before changing behavior. Rows marked **Capture** refer to existing recorded observations. **Probe** identifies an unverified integration question. The [roadmap](../TODO.md) tracks planned fixes. Keep the intentional blip behavior separate from missing APIs.
 
 ## Follow-up reviews
 
-Fifteen reviews started from Rust `fd6e2a3` on `dev`. The table combines overlapping findings. The reference column describes the pinned CitizenFX source for 38781. **Local** means a Linux Rust run, **Source** means code inspection only. No new Windows 38781 executable capture or live GTA session was available. Use the [open comparisons](../TODO.md#follow-up-from-15-compatibility-reviews) to track paired results.
+Fifteen reviews started from Rust `fd6e2a3` on `dev`. The table combines overlapping findings. The reference column describes the pinned CitizenFX source for 38781. **Local** means a Linux Rust run, **Source** means code inspection only. No new Windows 38781 executable capture or live GTA session was available. The [roadmap](../TODO.md) lists the differences that need a fix.
 
 ### Player departure
 
