@@ -1,7 +1,7 @@
 use mlua::{Lua, LuaString, Table, Value};
 
 use super::super::arguments::{ScalarArgument, c_string, convert_string, string_argument};
-use super::super::players::player_id;
+use super::super::players::{player_id, wrap_query};
 use super::entity;
 use crate::server::ScriptWorld;
 
@@ -93,26 +93,25 @@ pub(super) fn register(
         })?,
     )?;
 
-    for (name, query) in [
+    for (name, hash, query) in [
         (
             "GetPlayerPed",
+            0x6e31_e993,
             ScriptWorld::player_ped as fn(&ScriptWorld, u16) -> Option<i32>,
         ),
-        ("GetPlayerRoutingBucket", ScriptWorld::player_bucket),
+        (
+            "GetPlayerRoutingBucket",
+            0x5244_1c34,
+            ScriptWorld::player_bucket,
+        ),
     ] {
         let read = world.clone();
-        let stringify = string_argument(lua)?;
-        globals.raw_set(
-            name,
-            lua.create_function(move |_, id: Value| {
-                let text = stringify.call::<Option<LuaString>>(id)?;
-                Ok(text
-                    .as_ref()
-                    .and_then(|text| player_id(&text.as_bytes()))
-                    .and_then(|id| query(read.as_ref()?, id))
-                    .unwrap_or_default())
-            })?,
-        )?;
+        let lookup = lua.create_function(move |_, id: LuaString| {
+            Ok(player_id(&id.as_bytes())
+                .and_then(|id| query(read.as_ref()?, id))
+                .unwrap_or_default())
+        })?;
+        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
     }
     Ok(())
 }

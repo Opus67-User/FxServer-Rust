@@ -28,6 +28,12 @@ const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 6] = [
 ];
 const AUTH_MIN_TRUST: &str = "sv_authmintrust";
 const AUTH_MAX_VARIANCE: &str = "sv_authmaxvariance";
+const SERVER_VERSION: &str = "version";
+const REFERENCE_VERSION: &str = if cfg!(windows) {
+    "FXServer-master SERVER v1.0.0.38781 win32"
+} else {
+    "FXServer-master SERVER v1.0.0.38781 linux"
+};
 const AUTH_THRESHOLDS: [(&str, i32); 2] = [(AUTH_MIN_TRUST, 1), (AUTH_MAX_VARIANCE, 5)];
 const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
     ("sv_enablenetworkedsounds", true),
@@ -131,6 +137,9 @@ impl ServerConfig {
             }
         }
         variables.insert(POOL_SIZES.to_ascii_lowercase(), String::new());
+        variables
+            .entry(SERVER_VERSION.into())
+            .or_insert_with(|| REFERENCE_VERSION.into());
         variables.entry("sv_icon".into()).or_default();
         variables.entry(CLIENT_ENDPOINTS.into()).or_default();
         let request_size = variables

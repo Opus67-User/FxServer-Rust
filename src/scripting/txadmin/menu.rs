@@ -30,6 +30,10 @@ fn panel_page(path: &str) -> bool {
     )
 }
 
+fn panel_path(path: &str) -> String {
+    format!("/{}", path.trim_start_matches('/'))
+}
+
 fn live_route(method: &str, path: &str) -> bool {
     let Some(query) = path.strip_prefix("/socket.io/?") else {
         return false;
@@ -137,7 +141,7 @@ impl Intercom {
                 let Some(identifiers) = signed_identifiers(&ids) else {
                     return Ok(None);
                 };
-                let path = format!("/{}", path.trim_start_matches('/'));
+                let path = panel_path(&path);
                 let auth = method == "GET" && path == "/auth/self";
                 if (!auth && !menu_route(&method, &path)) || body.len() > 16384 {
                     return Ok(None);
@@ -267,7 +271,10 @@ mod tests {
             "/server/server-log?refresh12345678",
             "/legacy/serverLog",
             "/serverLog/partial?dir=older&ref=1234567890123",
+            "//whitelist/requests?",
+            "//whitelist/approvals",
         ] {
+            let path = &panel_path(path);
             assert!(menu_route("GET", path));
             assert!(!menu_route("POST", path));
         }

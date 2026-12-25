@@ -982,6 +982,14 @@ assert(not pcall(Citizen.PointerValueIntInitialized, 1.25))
                 "native 0000000098eff6f1: arg[0]: expected pointer, got non-zero integer",
             ),
             (
+                "GetPlayerPed(nil)",
+                "native 000000006e31e993: Argument at index 0 was null.",
+            ),
+            (
+                "Citizen.InvokeNative(0x52441c34, 0, Citizen.ResultAsInteger())",
+                "native 0000000052441c34: Argument at index 0 was null.",
+            ),
+            (
                 "Citizen.InvokeNative(0x98eff6f1, nil, Citizen.ResultAsInteger())",
                 "native 0000000098eff6f1: Argument at index 0 was null.",
             ),

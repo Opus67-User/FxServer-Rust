@@ -99,7 +99,7 @@ A local Lua callback probe returned the expected byte lengths for all 66 files a
 
 Before this fix the bridge rejected the panel's `/socket.io/` requests. The header showed `unconfigured`, the server log stayed on its loading bars and the dashboard failed on its performance chart. The bridge now forwards live updates for the status, dashboard and server log, and accepts the chart path with a trailing slash. The live console remains blocked in the game.
 
-On December 25, 2026 the original txAdmin 8.1.3 menu ran in a browser against a disposable txAdmin 8.1.3 profile through a proxy with the same route rules. The server name, live server log, dashboard chart and ten other pages loaded. The proxy still refused the two allowlist data requests. A connected FiveM client was not tested.
+On December 25, 2026 the original txAdmin 8.1.3 menu ran in a browser against a disposable txAdmin 8.1.3 profile through a proxy with the same route rules. The server name, live server log, dashboard chart and ten other pages loaded. The test proxy also refused two allowlist requests because the old page sends them as `//whitelist/...`. The server bridge already removes the extra slash, and `rejects_lan_only_identities_and_non_menu_routes` now covers both paths. The allowlist page can read data in the game, but its approve, deny, add and remove buttons remain blocked by the bridge. A connected FiveM client was not tested.
 
 When the admin list changes, each pending menu request gets one 403 reply. Run `python -B tests/menu_admins_updated_probe.py target/debug/fxserver-rust.exe`, which expects four replies for normal and latent delivery. Setup replaces the previous bundled `menu.lua` and keeps it as `txRuntime/menu-before-live-status.lua`.
 

@@ -155,16 +155,25 @@ The Windows release build passed 737 tests, and debug passed the same suite plus
 
 ## Console variables, manifest JSON and vector errors
 
-On December 25, 2026 the same resources and console lines ran on the original Windows 38781 server and on Rust with no players connected. Of 120 observed lines, 118 matched.
+On December 25, 2026 the same resources and console lines ran on the original Windows 38781 server and on Rust with no players connected. Of 120 observed lines, 118 matched before the `version` fix below.
 
 - `toggle NAME` switches between `1` and `0`, reading `true` as `1` and `false` as `0`. `toggle NAME A B` switches between the two given values. An undefined variable stays undefined.
 - `vstr NAME` runs the value of a variable as console commands, separated by `;`. `+vstr DOWN UP` runs the first variable and `-vstr DOWN UP` the second.
-- `json.decode` works in a manifest and returns nil for invalid input. The two differing lines are the names in the manifest `json` table, where stock also has LPeg and version fields, and the warning for changing `version`, which Rust does not print.
+- `json.decode` works in a manifest and returns nil for invalid input. The names in the manifest `json` table differ because stock also has LPeg and version fields.
 - When A fails in an A → B → A dependency cycle, B stays started on both servers.
 
 Rust does not let `toggle` or `vstr` use credentials such as `sv_licenseKey`. A variable that runs itself stops at the limit of 1,024 commands. Run `cargo test --locked --bin fxserver-rust -- toggle_and_vstr manifests_decode`.
 
-All 100 vector constructor cases gave the same acceptance on both servers, so `vector3(nil)` and `vector3('1', 2, 3)` are errors on stock too. Rust now names the script line and the called function in constructor and arithmetic errors. In the full set of 120 cases nine lines still differ. `GetPlayerPed(nil)` and `GetPlayerPed(0)` raise an error on stock and return 0 in Rust, `GetEntityCoords` of a missing entity returns arbitrary numbers on stock and zeros in Rust, and `vector3 + '1'` has a different error text.
+All 100 vector constructor cases gave the same acceptance on both servers, so `vector3(nil)` and `vector3('1', 2, 3)` are errors on stock too. Rust now names the script line and the called function in constructor and arithmetic errors. In the full set of 120 cases six lines still differ. All six read `GetEntityCoords` of a missing entity, which returns arbitrary numbers on stock and zeros in Rust.
+
+A second paired run covered null players, 504 vector expressions and protected variables. Of 548 lines, 516 matched.
+
+- `GetPlayerPed` and `GetPlayerRoutingBucket` raise `Argument at index 0 was null` for nil, false and numeric zero, also through `Citizen.InvokeNative`. Text such as `'0'` or an unknown ID still returns 0.
+- Failed vector arithmetic uses the stock message, for example `attempt to add a 'string' with a 'string'` or `attempt to perform arithmetic on a nil value`, with the script line.
+- Thirty differing lines are bitwise operations with a string on the left, where stock adds the constant or variable name. Stock can add such names to other operand errors too. The other two are `gamename`, which Rust defines by default, and `citizen_dir`, which was passed only to the stock command line.
+- `version` reads `FXServer-master SERVER v1.0.0.38781 win32`, so scripts that parse the server build find the reference version. Linux builds end in `linux`, which was not compared with stock. `info.json` still reports FxServer-Rust. Commands and script natives cannot change the variable and print the stock warning. Stock accepts a `set version` line from the startup CFG despite the warning, while Rust keeps its value. A `version` entry in `server.toml` does override it. A resource command named `version` runs in Rust and does not run on stock.
+
+Run `cargo test --locked --bin fxserver-rust -- unsupported_arithmetic toggle_and_vstr invoke`.
 
 ## Client files after a resource restart
 

@@ -400,6 +400,10 @@ impl StartupState {
             eprintln!("'{POOL_SIZES}' is an internal ConVar and cannot be changed.");
             return None;
         }
+        if name.eq_ignore_ascii_case(SERVER_VERSION.as_bytes()) {
+            eprintln!("Warning: '{SERVER_VERSION}' is an internal ConVar and cannot be changed.");
+            return None;
+        }
         if std::str::from_utf8(name).is_ok_and(private_convar) {
             return None;
         }

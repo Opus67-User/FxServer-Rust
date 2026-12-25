@@ -28,18 +28,10 @@ pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
                 if operation == MetaMethod::Concat {
                     return concat(lua, left, right).map(|result| (false, result));
                 }
-                let result = evaluate(operation, &left, &right).ok_or_else(|| {
-                    let kind = if is_bitwise(operation) {
-                        "bitwise operation"
-                    } else {
-                        "unsupported operation"
-                    };
-                    Error::runtime(format!(
-                        "{}attempt to perform {kind} on a vector value",
-                        location(lua, 2)
-                    ))
-                })?;
-                Ok((false, result.into_lua(lua)?))
+                match evaluate(operation, &left, &right) {
+                    Some(result) => Ok((false, result.into_lua(lua)?)),
+                    None => Err(operand_error(lua, operation, left, right)?),
+                }
             })?;
             lua.load(
                 r#"
@@ -55,6 +47,40 @@ pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
             .call::<Function>(dispatch)
         });
     }
+}
+
+fn operand_error(
+    lua: &Lua,
+    operation: MetaMethod,
+    left: Value,
+    right: Value,
+) -> mlua::Result<Error> {
+    let bitwise = is_bitwise(operation);
+    let string_left = left.is_string();
+    let message = if !bitwise && (string_left || right.is_string()) {
+        let other = if string_left && lua.coerce_number(left)?.is_none() {
+            "vector"
+        } else {
+            "string"
+        };
+        let name = operation.name().trim_start_matches('_');
+        format!("attempt to {name} a 'string' with a '{other}'")
+    } else {
+        let vector_left = vector(&left).is_some();
+        let kind = match (bitwise, vector_left) {
+            (true, _) => "bitwise operation",
+            (false, true) => "unsupported operation",
+            (false, false) => "arithmetic",
+        };
+        let operand = if vector_left || number(&left).is_some() {
+            "vector"
+        } else {
+            left.type_name()
+        };
+        format!("attempt to perform {kind} on a {operand} value")
+    };
+    let level = if string_left && !bitwise { 3 } else { 2 };
+    Ok(Error::runtime(format!("{}{message}", location(lua, level))))
 }
 
 fn concat(lua: &Lua, left: Value, right: Value) -> mlua::Result<Value> {
@@ -80,10 +106,11 @@ fn concat(lua: &Lua, left: Value, right: Value) -> mlua::Result<Value> {
 }
 
 pub(super) fn register<M: UserDataMethods<Vector>>(methods: &mut M) {
-    methods.add_meta_method(MetaMethod::BNot, |_, _, ()| -> mlua::Result<()> {
-        Err(Error::runtime(
-            "attempt to perform bitwise operation on a vector value",
-        ))
+    methods.add_meta_method(MetaMethod::BNot, |lua, _, ()| -> mlua::Result<()> {
+        Err(Error::runtime(format!(
+            "{}attempt to perform bitwise operation on a vector value",
+            location(lua, 1)
+        )))
     });
 }
 
@@ -292,37 +319,82 @@ mod tests {
     fn rejects_unsupported_arithmetic_operand_orders_and_types() {
         let lua = Lua::new();
         super::super::register(&lua).unwrap();
-        for (expression, kind) in [
-            ("vector2(1, 2) + vector3(1, 2, 3)", "unsupported operation"),
-            ("vector2(1, 2) + '2'", "unsupported operation"),
-            ("'2' * vector2(1, 2)", "unsupported operation"),
-            ("2 ^ vector2(1, 2)", "unsupported operation"),
-            ("2 % vector2(1, 2)", "unsupported operation"),
-            ("2 // vector2(1, 2)", "unsupported operation"),
-            ("quat(1, 2, 3, 4) + 2", "unsupported operation"),
-            ("quat(1, 2, 3, 4) - 2", "unsupported operation"),
+        for (expression, message) in [
+            (
+                "vector2(1, 2) + vector3(1, 2, 3)",
+                "perform unsupported operation on a vector value",
+            ),
+            ("vector2(1, 2) + '2'", "add a 'string' with a 'string'"),
+            ("'2' * vector2(1, 2)", "mul a 'string' with a 'string'"),
+            ("'a' // vector2(1, 2)", "idiv a 'string' with a 'vector'"),
+            (
+                "vector3(1, 2, 3) + nil",
+                "perform unsupported operation on a vector value",
+            ),
+            (
+                "nil + vector3(1, 2, 3)",
+                "perform arithmetic on a nil value",
+            ),
+            (
+                "true - vector3(1, 2, 3)",
+                "perform arithmetic on a boolean value",
+            ),
+            (
+                "{} / quat(1, 2, 3, 4)",
+                "perform arithmetic on a table value",
+            ),
+            ("2 ^ vector2(1, 2)", "perform arithmetic on a vector value"),
+            ("2 % vector2(1, 2)", "perform arithmetic on a vector value"),
+            ("2 // vector2(1, 2)", "perform arithmetic on a vector value"),
+            (
+                "quat(1, 2, 3, 4) + 2",
+                "perform unsupported operation on a vector value",
+            ),
+            (
+                "quat(1, 2, 3, 4) - 2",
+                "perform unsupported operation on a vector value",
+            ),
             (
                 "quat(1, 2, 3, 4) / quat(1, 2, 3, 4)",
-                "unsupported operation",
+                "perform unsupported operation on a vector value",
             ),
-            ("quat(1, 2, 3, 4) * vector2(1, 2)", "unsupported operation"),
+            (
+                "quat(1, 2, 3, 4) * vector2(1, 2)",
+                "perform unsupported operation on a vector value",
+            ),
             (
                 "quat(1, 2, 3, 4) + vector4(1, 2, 3, 4)",
-                "unsupported operation",
+                "perform unsupported operation on a vector value",
             ),
-            ("2 & vector2(1, 2)", "bitwise operation"),
-            ("vector2(1, 2) & 2.0", "bitwise operation"),
-            ("quat(1, 2, 3, 4) & 2", "bitwise operation"),
-            ("~vector2(1, 2)", "bitwise operation"),
+            (
+                "2 & vector2(1, 2)",
+                "perform bitwise operation on a vector value",
+            ),
+            (
+                "nil & vector2(1, 2)",
+                "perform bitwise operation on a nil value",
+            ),
+            (
+                "vector2(1, 2) & 2.0",
+                "perform bitwise operation on a vector value",
+            ),
+            (
+                "quat(1, 2, 3, 4) & 2",
+                "perform bitwise operation on a vector value",
+            ),
+            (
+                "~vector2(1, 2)",
+                "perform bitwise operation on a vector value",
+            ),
         ] {
             let error = lua
-                .load(format!("return {expression}"))
+                .load(format!("local result = {expression} return result"))
+                .set_name("=probe")
                 .eval::<Value>()
-                .unwrap_err();
+                .unwrap_err()
+                .to_string();
             assert!(
-                error
-                    .to_string()
-                    .contains(&format!("{kind} on a vector value")),
+                error.contains(&format!("probe:1: attempt to {message}")),
                 "{expression}: {error}"
             );
         }

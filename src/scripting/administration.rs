@@ -845,6 +845,18 @@ mod tests {
             run("toggle flag a b");
             assert_eq!(value("flag"), expected);
         }
+        let version = value("version");
+        assert!(version.starts_with("FXServer-master SERVER v1.0.0.38781 "));
+        for command in [
+            "set VERSION 1",
+            "sets version 1",
+            "setr version 1",
+            "version 1",
+            "toggle version",
+        ] {
+            run(command);
+            assert_eq!(value("version"), version);
+        }
         run("toggle absent");
         assert!(StartupState::read(&state).convar(b"absent").is_none());
         assert_eq!(
