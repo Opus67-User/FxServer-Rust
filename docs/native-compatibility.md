@@ -134,6 +134,25 @@ When the 256-entry script queue is full, up to 4,096 game events wait in arrival
 
 Seat queries return no occupant while a ped and its vehicle are in different buckets. The server keeps the client's reported seat and restores the occupant on the next ped update after both are in the same bucket. Run `cargo test --locked staggered_bucket_changes` for the regression.
 
+## Exports and command permissions
+
+On December 25, 2026 the same fixtures ran on the original Windows 38781 server and on Rust, both on loopback. All three export count records, five export replacement records and 15 command records matched.
+
+- An export returning `1, nil, nil` delivers one value to another resource in both directions. The Lua scheduler packs results without trailing nils. See [export_nil_49](../tests/fixtures/export_nil_49).
+- When a running resource replaces an export, a caller which already used it keeps the first function until the owner stops. A new caller gets the replacement. See [export_replacement](../tests/fixtures/export_replacement).
+- Registering a command again with the same spelling replaces its handler, including from another resource. The first owner, spelling and access mode stay. A different letter case leaves the handler alone. If the second resource stops, the command remains registered but does nothing.
+- Stopping the first owner removes the `builtin.everyone` allow entry for its commands, including one added by hand and for restricted commands. To keep a grant across restarts, assign it to a group or player principal.
+
+Rust previously ignored another resource's handler, replaced a handler regardless of letter case and kept a manual grant on restricted commands. Run `cargo test --locked --test resource_lifecycle matches_stock_command` to compare with the [saved stock records](../tests/fixtures/command_ownership/stock.log). To capture them again, start `command_observer` on the original server and enter the lines of [commands.txt](../tests/fixtures/command_ownership/commands.txt) in its console.
+
+## Node module paths, database parameters and C# cancellation
+
+- `require('./a/')`, `./a/.` and a path ending in `..` load the folder even when `a.js` exists. Only a folder named exactly `node_modules` ends a package scope, so `app_node_modules` can hold its own `package.json` and dependencies. The same files gave the same results under plain Node 26.14.0. Set `NODE_EXECUTABLE` and run `cargo test --locked module_folders_and_package_boundaries -- --ignored`.
+- A Lua table used more than once in an oxmysql request has its invalid UTF-8 bytes converted at every use. The caller's table is unchanged. Run `cargo test --locked shared_binary_parameters -- --ignored` with `NODE_EXECUTABLE` set.
+- The C# host accepts up to 65,536 bytes per batch. A request cancellation that does not fit is sent in the next batch. Run `python -B tests/managed_cancel_queue.py target/release/fxserver-rust.exe` on Windows with the .NET Framework 4 compiler.
+
+The Windows release build passed 737 tests, and debug passed the same suite plus 31 optional Node tests. `rust_pair_benchmark.py` against `7566c3e2a` returned equal Lua checksums in every run. Established HTTP connections ran at 11,917–13,632 requests/s after the change and 10,811–13,244 before it. In the repeated Lua control, 5,000 named calls took 5.96 → 6.08 ms and 5.83 → 5.87 ms in the two launch orders, and hashed calls 7.30 → 7.48 ms and 7.16 → 7.14 ms. `GetConvarInt` measured 7% slower in both orders, but two copies of the same executable differed by 10% in that case. No speed change is claimed.
+
 ## Lua coordinates and output pointers
 
 The [coordinate probe](../tests/native_invoke/coordinate_probe/probe.lua) matched all 53 [Windows FXServer 38781 records](../tests/native_invoke/coordinate_probe/stock-38781.txt) at resource startup with OneSync on and no players connected. The probe checks the following cases.

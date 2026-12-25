@@ -920,6 +920,34 @@ fn matches_stock_aircraft_control_defaults() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_command_ownership_and_teardown() -> Result<()> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/command_ownership");
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    copy_fixture(&source, root)?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("HTTP status listening")
+    })?;
+    input.write_all(&fs::read(root.join("commands.txt"))?)?;
+    input.flush()?;
+    let log = wait_for_log(&mut server, &path, |log| {
+        log.contains("command-owner end ") && log.ends_with('\n')
+    })?;
+    let records = log
+        .lines()
+        .filter_map(|line| {
+            line.find("command-owner ")
+                .map(|start| line[start..].trim())
+        })
+        .collect::<Vec<_>>();
+    let stock = fs::read_to_string(source.join("stock.log"))?;
+    assert_eq!(records, stock.lines().collect::<Vec<_>>());
+    Ok(())
+}
+
 fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

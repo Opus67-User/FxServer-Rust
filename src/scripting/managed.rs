@@ -740,6 +740,7 @@ impl Host {
             self.input
                 .try_send(std::mem::take(&mut self.incoming))
                 .context("sending managed tick")?;
+            self.retry_cancellations();
             self.sent = Some(now);
             let interval = Duration::from_millis(50);
             self.next_tick += interval;

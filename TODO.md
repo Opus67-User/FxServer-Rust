@@ -24,15 +24,9 @@ Many defects below were reproduced only on Rust or found in source. Confirm the 
 
 - [ ] **XeroShield anticheat does not run on Rust.** Find which natives, events or file paths it depends on.
 - [ ] **C# support.** Only trusted classic assemblies run. Check whether the Dream PvP profile ships any `*.net.dll`. Resolve the [vMenu.Enhanced CLR failure](docs/managed-vmenu.md) and support exports between C# resources.
-- [ ] **Lost nil results.** An export returning `1, nil, nil` delivers one value to another resource. Preserve the count in [pack_results and unpack_values](src/scripting/messagepack.rs).
-- [ ] **Stale exports.** Replacing an export inside a running resource leaves callers on the old function. Invalidate the [cached lookup](src/scripting/natives/exports.lua) if the reference exposes the replacement.
 - [ ] **Expired callbacks.** Function references between Lua and Node stop working after [512 newer callbacks](docs/native-compatibility.md#node-event-bytes-and-callback-lifetime), even while they are still in use.
 - [ ] **Entity and Player proxies.** [Rust proxies](src/scripting/natives/state_bags.lua) accept writes to arbitrary fields and lose their identity when passed between resources.
 - [ ] **Failed dependency cycles.** If A fails in an A → B → A cycle, B stays started. Roll back only the resources started by that attempt.
-- [ ] **Command permissions.** Stopping a public command removes a [manually granted ACE](src/scripting/administration.rs) for the same name. Registering a command again changes its handler but keeps the first public or restricted setting.
-- [ ] **Binary database parameters.** Using the same parameter table twice in one [oxmysql request](src/scripting/node.lua) converts invalid UTF-8 bytes only on the first use.
-- [ ] **Node module paths.** `require('./a/')` picks `a.js` over `a/index.js`, and a folder such as `app_node_modules` is mistaken for a package boundary in [CommonJS](src/scripting/node_commonjs.js).
-- [ ] **Managed HTTP cancellation.** A cancelled C# request is not reported when the [callback queue](src/scripting/managed/callbacks.rs) is at its 64 KiB limit.
 - [ ] **Missing console and manifest functions.** Add `toggle`, `vstr`, `+vstr` and `-vstr` to the console and `json.decode` to the manifest environment.
 
 ## Fog of War

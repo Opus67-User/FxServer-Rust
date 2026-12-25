@@ -1,0 +1,15 @@
+command-owner ready
+command-owner start owned=false locked=false open=false twice=true first=false second=false list=twice@command_observer
+command-owner twice replacement
+command-owner case original
+command-owner granted owned=false locked=true open=true twice=true first=false second=false list=twice@command_observer
+command-owner first owned=true locked=true open=true twice=true first=true second=true list=Mixed@command_first,owned@command_first,twice@command_observer
+command-owner handler first
+command-owner mixed first
+command-owner second owned=true locked=true open=true twice=true first=true second=true list=Mixed@command_first,owned@command_first,twice@command_observer
+command-owner handler second
+command-owner mixed first
+command-owner second-stopped owned=true locked=true open=true twice=true first=true second=true list=Mixed@command_first,owned@command_first,twice@command_observer
+command-owner mixed first
+command-owner first-stopped owned=false locked=false open=false twice=true first=false second=false list=twice@command_observer
+command-owner end owned=false locked=false open=false twice=true first=false second=false list=twice@command_observer

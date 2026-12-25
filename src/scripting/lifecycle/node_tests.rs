@@ -326,6 +326,65 @@ fn local_oxmysql_starts_an_unpinned_custom_version_offline() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn local_oxmysql_converts_shared_binary_parameters() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resource = root.join("oxmysql");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'build.js'",
+    )?;
+    std::fs::write(
+        resource.join("build.js"),
+        r#"
+function require_promise() { return {}; }
+for (const name of ['query', 'single', 'scalar', 'insert', 'update', 'prepare',
+                    'rawExecute', 'transaction', 'execute', 'fetch']) {
+    exports(name + '_async', (sql, parameters) => JSON.stringify(parameters));
+}
+exports('startTransaction', () => {});
+exports('awaitConnection', () => {});
+exports('isReady', () => true);
+"#,
+    )?;
+    let probe = root.join("probe");
+    std::fs::create_dir(&probe)?;
+    std::fs::write(
+        probe.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+    )?;
+    std::fs::write(
+        probe.join("probe.lua"),
+        r#"
+CreateThread(function()
+    local row = {string.char(255)}
+    result = exports.oxmysql:query_async('fixture', {row, row})
+    unchanged = row[1] == string.char(255)
+end)
+"#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.local_oxmysql = true;
+    config.database_url.0 = Some("mysql://fixture@127.0.0.1/fixture".into());
+    config.start_resources = vec!["oxmysql".into(), "probe".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    let caller = Rc::clone(&runtime.lifecycle.resources.borrow()[1]);
+    let globals = caller.test_lua().globals();
+    let metrics = crate::metrics::Metrics::default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !globals.contains_key("unchanged")? {
+        runtime.tick(&metrics);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(globals.raw_get::<String>("result")?, r#"[["ÿ"],["ÿ"]]"#);
+    assert!(globals.raw_get::<bool>("unchanged")?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_resource_exports() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
@@ -743,6 +802,62 @@ fn node_resource_commonjs() -> Result<()> {
     runtime.lifecycle.stop_one("packages")?;
     std::fs::write(demo.join("server/main.js"), "require('../../private.json')")?;
     assert!(runtime.lifecycle.start_one("demo", 0).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_module_folders_and_package_boundaries() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("paths");
+    for (path, source) in [
+        (
+            "fxmanifest.lua",
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'main.js'",
+        ),
+        ("package.json", r##"{"imports":{"#x":"./value.js"}}"##),
+        ("value.js", "module.exports = 'root';"),
+        ("a.js", "module.exports = 'file';"),
+        ("a/index.js", "module.exports = 'folder';"),
+        ("a/nested/up.js", "module.exports = require('..');"),
+        (
+            "app_node_modules/package.json",
+            r##"{"imports":{"#x":"./value.js"}}"##,
+        ),
+        ("app_node_modules/value.js", "module.exports = 'local';"),
+        (
+            "app_node_modules/node_modules/dependency.js",
+            "module.exports = 'nested';",
+        ),
+        (
+            "app_node_modules/probe.js",
+            "module.exports = require('#x') + '|' + require('dependency');",
+        ),
+        ("node_modules/dependency.js", "module.exports = 'root';"),
+        (
+            "main.js",
+            r#"
+for (const [id, expected] of [['./a', 'file'], ['./a/', 'folder'], ['./a/.', 'folder'],
+                              ['./a/nested/..', 'folder'], ['./a/nested/up.js', 'folder'],
+                              ['./a/index.js', 'folder'], ['./app_node_modules/probe.js', 'local|nested']]) {
+    const value = require(id);
+    if (value !== expected) throw Error(id + ' loaded ' + value);
+}
+let code;
+try { require('./value.js/'); } catch (error) { code = error.code; }
+if (code !== 'MODULE_NOT_FOUND') throw Error('file with trailing slash: ' + code);
+"#,
+        ),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().context("missing fixture folder")?)?;
+        std::fs::write(path, source)?;
+    }
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["paths".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    assert_eq!(runtime.names().collect::<Vec<_>>(), ["paths"]);
     Ok(())
 }
 

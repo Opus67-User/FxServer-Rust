@@ -1,0 +1,23 @@
+observe start
+twice
+case
+add_ace builtin.everyone command.locked allow
+add_ace builtin.everyone command.open allow
+observe granted
+ensure command_first
+observe first
+owned
+mixed
+ensure command_second
+observe second
+owned
+mixed
+stop command_second
+observe second-stopped
+owned
+mixed
+ensure command_second
+stop command_first
+observe first-stopped
+owned
+observe end

@@ -23,6 +23,7 @@ function commonJS(readFile, compile, evaluate, names) {
     }
     const builtin = globalThis.require;
     const directory = file => file.slice(0, file.lastIndexOf('/') + 1);
+    const packages = dir => /(?:^|\/)node_modules\/$/.test(dir);
     function normalize(path) {
         const result = [];
         for (const part of path.split('/')) {
@@ -36,8 +37,8 @@ function commonJS(readFile, compile, evaluate, names) {
     function fileAt(base) {
         return [base, base + '.js', base + '.json'].find(key => source(key) != null);
     }
-    function find(base) {
-        const direct = fileAt(base);
+    function find(base, folder = false) {
+        const direct = !folder && fileAt(base);
         if (direct) return direct;
         const info = manifest(base ? base + '/' : '');
         if (info) {
@@ -125,7 +126,7 @@ function commonJS(readFile, compile, evaluate, names) {
     }
     function scope(parent) {
         let dir = directory(parent);
-        while (!dir.endsWith('node_modules/')) {
+        while (!packages(dir)) {
             const info = manifest(dir);
             if (info) return {dir, info};
             if (!dir) return;
@@ -135,7 +136,7 @@ function commonJS(readFile, compile, evaluate, names) {
     function resolve(id, parent, condition = 'require') {
         if (typeof id !== 'string' || !id || /[\\:\0]/.test(id) || id.startsWith('/')) return;
         let dir = directory(parent);
-        if (/^\.\.?($|\/)/.test(id)) return find(normalize(dir + id));
+        if (/^\.\.?($|\/)/.test(id)) return find(normalize(dir + id), /(?:^|\/)\.{0,2}$/.test(id));
         if (id.split('/').some(part => !part || part === '.' || part === '..')) return;
         const local = parent && scope(parent);
         if (parent && id.startsWith('#')) return mapped(local?.dir, local?.info, id, true, condition);
@@ -147,7 +148,7 @@ function commonJS(readFile, compile, evaluate, names) {
             return mapped(local.dir, local.info, subpath, false, condition);
         }
         for (;;) {
-            if (!dir.endsWith('node_modules/')) {
+            if (!packages(dir)) {
                 const base = dir + 'node_modules/' + name;
                 const info = manifest(base + '/');
                 if (info?.exports != null) return mapped(base + '/', info, subpath, false, condition);

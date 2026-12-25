@@ -363,9 +363,10 @@ local function databaseStrings(value, seen)
     if type(value) == 'string' and not utf8.len(value) then
         return (value:gsub('[\128-\255]', function(byte) return utf8.char(byte:byte()) end))
     end
-    if type(value) ~= 'table' or seen[value] then return value end
+    if type(value) ~= 'table' then return value end
+    if seen[value] then return seen[value] end
     local copy = {}
-    seen[value] = true
+    seen[value] = copy
     for key, item in pairs(value) do copy[key] = databaseStrings(item, seen) end
     return copy
 end

@@ -14,6 +14,7 @@ use super::super::StartedResource;
 pub(super) struct Pending {
     next: u64,
     replies: HashMap<u64, Reply>,
+    cancelled: Vec<u64>,
 }
 
 struct Reply {
@@ -127,8 +128,16 @@ impl super::Host {
     }
 
     fn cancel_request(&mut self, id: u64) -> Option<Reply> {
-        self.enqueue(&format!("!-{id}"));
+        if !self.enqueue(&format!("!-{id}")) {
+            self.pending_http.cancelled.push(id);
+        }
         self.pending_http.replies.remove(&id)
+    }
+
+    pub(super) fn retry_cancellations(&mut self) {
+        for id in std::mem::take(&mut self.pending_http.cancelled) {
+            self.cancel_request(id);
+        }
     }
 
     fn request_body(&mut self, id: u64, body: mlua::LuaString) -> mlua::Result<()> {

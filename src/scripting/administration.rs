@@ -76,7 +76,6 @@ pub(super) enum Effect {
 struct Registered {
     name: String,
     resource: String,
-    unrestricted: bool,
     handler: Function,
 }
 
@@ -150,7 +149,7 @@ impl Administration {
 
         let mut registered = self.registered.borrow_mut();
         if let Some(command) = registered.get_mut(&key) {
-            if command.resource == resource {
+            if command.name == name {
                 command.handler = handler;
             }
             return;
@@ -172,7 +171,6 @@ impl Administration {
             Registered {
                 name: name.to_owned(),
                 resource: resource.to_owned(),
-                unrestricted: !restricted,
                 handler,
             },
         );
@@ -191,9 +189,7 @@ impl Administration {
             }
             let object = format!("command.{key}");
             acl.entry(&owner, &object, Access::Allow, false);
-            if entry.unrestricted {
-                acl.entry(EVERYONE, &object, Access::Allow, false);
-            }
+            acl.entry(EVERYONE, &object, Access::Allow, false);
             false
         });
     }

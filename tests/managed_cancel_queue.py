@@ -141,8 +141,6 @@ def run(binary, base, size):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--expect-drop", action="store_true",
-                        help="Verify the known lost cancellation on cf5cccb95")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory() as directory:
@@ -151,6 +149,5 @@ if __name__ == "__main__":
         for size, expected in [(24558, 65528), (24561, 65536)]:
             result = run(binary, base, size)
             print("bytes,cancellations,pending =", result)
-            counts = "0,1" if args.expect_drop and expected == 65536 else "1,0"
-            if result != f"{expected},{counts}":
-                raise SystemExit(f"expected {expected},{counts}")
+            if result != f"{expected},1,0":
+                raise SystemExit(f"expected {expected},1,0")

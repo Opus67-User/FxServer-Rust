@@ -2,6 +2,8 @@
 
 The starting point was `dev` at `cf5cccb95`. The item numbers below refer to the unchecked lines of that revision in file order. These checks cover local Rust behavior, synthetic workloads and isolated comparisons. There was no paired licensed Windows 38781 session. No new stock matches, named bindings or hash coverage are claimed.
 
+Later fixes to the module paths, shared database parameters and C# cancellation are described under [compatibility](native-compatibility.md#node-module-paths-database-parameters-and-c-cancellation). Trailing nil results, cached exports and command teardown were later [compared with stock](native-compatibility.md#exports-and-command-permissions). The rows below keep the original observations.
+
 ## Repeating the checks
 
 Run `cargo build --release --locked` and use the absolute path to the release executable for the Python probes. For example, run `python -B tests/rpf_if_range_probe.py target/release/fxserver-rust.exe`. The tests use disposable profiles. For the original measurements use the executable built at the starting revision. For module tests use `cargo test --release --locked --bin fxserver-rust FILTER -- --include-ignored --nocapture --test-threads=1` with a specific filter. Some ignored tests intentionally expose unconfirmed behavior. Do not treat every ignored test as a passing gate.
