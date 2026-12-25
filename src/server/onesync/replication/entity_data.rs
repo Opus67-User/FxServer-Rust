@@ -4,6 +4,9 @@ use super::{
     player_sync, player_wanted, train_state, vehicle_state,
 };
 
+const OWNED_BY_MAP: usize = 0;
+const OWNED_BY_FRAGMENT: usize = 2;
+
 struct SectorPosition {
     sector: [Option<f32>; 3],
     offset: [Option<f32>; 3],
@@ -457,6 +460,18 @@ impl SyncTree {
         let sector = self.nodes[sector_node].as_ref()?.reader();
         let offset = self.sector_offset(offset_node, player)?;
         Some((sector, offset))
+    }
+
+    pub(super) fn map_prop_position(&self) -> Option<[f32; 3]> {
+        let mut creation = self.nodes[0].as_ref()?.reader();
+        if !matches!(creation.read(5)?, OWNED_BY_MAP | OWNED_BY_FRAGMENT) {
+            return None;
+        }
+        let scale = |range: f32, bits: u32| range / ((1_u32 << bits) - 1) as f32;
+        let mut horizontal = || Some(creation.read_signed(31)? as f32 * scale(27648.0, 30));
+        let [x, y] = [horizontal()?, horizontal()?];
+        let z = creation.read(31)? as f32 * scale(4416.0, 31) - 1700.0;
+        Some([x, y, z])
     }
 
     pub(super) fn object_position(&self) -> Option<[f32; 2]> {

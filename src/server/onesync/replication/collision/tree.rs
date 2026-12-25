@@ -1,4 +1,4 @@
-use super::{Block, Point, Ray, Triangle};
+use super::{Point, Ray, Triangle, maps::Transform};
 use std::ops::Range;
 
 pub(super) const LEAF_SIZE: usize = 8;
@@ -31,6 +31,20 @@ impl Bounds {
             self.min[axis] = self.min[axis].min(value);
             self.max[axis] = self.max[axis].max(value);
         }
+    }
+
+    pub(super) fn transformed(self, transform: Transform) -> Self {
+        let mut bounds = Self::empty();
+        for corner in 0..8 {
+            bounds.extend(transform.apply(std::array::from_fn(|axis| {
+                if corner >> axis & 1 == 0 {
+                    self.min[axis]
+                } else {
+                    self.max[axis]
+                }
+            })));
+        }
+        bounds
     }
 
     pub(super) fn longest_axis(self) -> usize {
@@ -78,11 +92,11 @@ struct Node {
 }
 
 impl Tree {
-    pub(super) fn index(blocks: &mut [Block]) -> Self {
+    pub(super) fn index<T>(items: &mut [T], bounds: fn(&T) -> Bounds) -> Self {
         let mut tree = Self::default();
-        if !blocks.is_empty() {
-            tree.reserve(blocks.len(), BLOCK_LEAF);
-            tree.index_range(blocks, 0);
+        if !items.is_empty() {
+            tree.reserve(items.len(), BLOCK_LEAF);
+            tree.index_range(items, bounds, 0);
         }
         tree
     }
@@ -113,21 +127,24 @@ impl Tree {
         self.nodes[index].subtree_end = self.nodes.len() as u32;
     }
 
-    fn index_range(&mut self, blocks: &mut [Block], start: usize) {
-        let index = self.begin(start + blocks.len());
+    fn index_range<T>(&mut self, items: &mut [T], bounds_of: fn(&T) -> Bounds, start: usize) {
+        let index = self.begin(start + items.len());
         let mut bounds = Bounds::empty();
-        for block in &*blocks {
-            bounds.extend(block.bounds.min);
-            bounds.extend(block.bounds.max);
+        for item in items.iter().map(bounds_of) {
+            bounds.extend(item.min);
+            bounds.extend(item.max);
         }
-        if blocks.len() > BLOCK_LEAF {
+        if items.len() > BLOCK_LEAF {
             let axis = bounds.longest_axis();
-            let center = |b: &Block| b.bounds.min[axis] + b.bounds.max[axis];
-            let middle = blocks.len() / 2;
-            blocks.select_nth_unstable_by(middle, |a, b| center(a).total_cmp(&center(b)));
-            let (left, right) = blocks.split_at_mut(middle);
-            self.index_range(left, start);
-            self.index_range(right, start + middle);
+            let center = |item: &T| {
+                let bounds = bounds_of(item);
+                bounds.min[axis] + bounds.max[axis]
+            };
+            let middle = items.len() / 2;
+            items.select_nth_unstable_by(middle, |a, b| center(a).total_cmp(&center(b)));
+            let (left, right) = items.split_at_mut(middle);
+            self.index_range(left, bounds_of, start);
+            self.index_range(right, bounds_of, start + middle);
         }
         self.finish(index, bounds);
     }

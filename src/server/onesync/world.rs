@@ -31,6 +31,7 @@ const CREATION_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const TRAIN_TYPE: u8 = 13;
 
 pub(super) const BOAT_TYPE: u8 = 2;
+pub(super) const OBJECT_TYPE: u8 = 5;
 
 #[derive(Clone, Default)]
 pub(crate) struct ScriptWorld(Arc<SharedWorld>);

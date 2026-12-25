@@ -1,18 +1,24 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
 use anyhow::{Context, Result, ensure};
 
-use super::{CollisionMap, Point, pack, storage};
+use super::{
+    CollisionMap, Point, dot, pack,
+    props::{FILE, Library, Model, Props},
+    storage,
+};
 use crate::hash::rage_hash;
 
 mod resource;
-use resource::{Archetypes, Entity, Placement, Transform};
+use resource::{Archetypes, Placement};
+pub(super) use resource::{Entity, Transform};
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FILES: usize = 65_536;
@@ -43,7 +49,13 @@ pub(crate) struct MapCollision {
     assets: Option<Vec<Asset>>,
 }
 
+pub(crate) struct MapLayers {
+    pub(super) map: Option<CollisionMap>,
+    pub(super) props: Option<Props>,
+}
+
 struct Models {
+    maps: HashSet<u32>,
     bounds: BTreeMap<String, PathAndHash>,
     drawables: HashMap<u32, PathBuf>,
     archetypes: Vec<Archetypes>,
@@ -67,15 +79,15 @@ impl MapCollision {
         &mut self,
         server_root: &Path,
         resources: &[PathBuf],
-    ) -> Option<Option<CollisionMap>> {
+    ) -> Option<MapLayers> {
         let assets = find_assets(server_root, resources);
         if self.assets.as_ref() == Some(&assets) {
             return None;
         }
-        let result = build(&assets, resources.len());
+        let result = build(server_root, &assets, resources.len());
         self.assets = Some(assets);
         match result {
-            Ok(map) => Some(map),
+            Ok(layers) => Some(layers),
             Err(error) => {
                 crate::console::error!(
                     "Fog of war could not load resource map collisions: {error:#}"
@@ -186,6 +198,7 @@ fn label(path: &Path) -> String {
 
 fn index(assets: &[Asset], resources: usize, issues: &mut Issues) -> Models {
     let mut models = Models {
+        maps: HashSet::new(),
         bounds: BTreeMap::new(),
         drawables: HashMap::new(),
         archetypes: (0..=resources).map(|_| Archetypes::default()).collect(),
@@ -216,6 +229,7 @@ fn index(assets: &[Asset], resources: usize, issues: &mut Issues) -> Models {
                 }
             }
             _ => {
+                models.maps.insert(hash);
                 if let Some(data) = load(&asset.path, issues) {
                     match resource::placements(&data) {
                         Some(found) => models.placements[asset.resource].extend(found),
@@ -228,9 +242,11 @@ fn index(assets: &[Asset], resources: usize, issues: &mut Issues) -> Models {
     models
 }
 
-fn build(assets: &[Asset], resources: usize) -> Result<Option<CollisionMap>> {
+fn build(server_root: &Path, assets: &[Asset], resources: usize) -> Result<MapLayers> {
     let mut issues = Issues::default();
     let models = index(assets, resources, &mut issues);
+    let mut library = load_library(server_root);
+    let props = models.props(library.as_mut(), &mut issues);
     let directory = tempfile::Builder::new().prefix("fx-fog-maps-").tempdir()?;
     let raw = directory.path().join("raw.bin");
     let mut writer = RawWriter::create(&raw)?;
@@ -251,7 +267,7 @@ fn build(assets: &[Asset], resources: usize) -> Result<Option<CollisionMap>> {
         }
         files += 1;
     }
-    for (&hash, transforms) in &models.static_models() {
+    for (&hash, transforms) in &models.static_models(library.as_ref()) {
         let path = &models.drawables[&hash];
         let Some(data) = load(path, &mut issues) else {
             continue;
@@ -274,15 +290,56 @@ fn build(assets: &[Asset], resources: usize) -> Result<Option<CollisionMap>> {
             "^3Warning: Fog of War skipped {skipped} invalid or excess map triangles.^7"
         );
     }
+    if let Some(props) = &props {
+        crate::console::info!("Fog of War added {} props.", props.len());
+    }
     if count == 0 {
-        return Ok(None);
+        return Ok(MapLayers { map: None, props });
     }
     let packed = directory.path().join("fog-of-war.bin");
     pack::pack(&raw, &packed)?;
     fs::remove_file(&raw)?;
     let map = CollisionMap::open(directory.path())?;
     crate::console::info!("Fog of War added {count} triangles from {files} resource map files.");
-    Ok(Some(map))
+    Ok(MapLayers {
+        map: Some(map),
+        props,
+    })
+}
+
+fn load_library(server_root: &Path) -> Option<Library> {
+    if !server_root.join(FILE).exists() {
+        return None;
+    }
+    Library::load(server_root)
+        .inspect_err(|error| {
+            crate::console::error!("Fog of War cannot use {FILE}: {error:#}");
+        })
+        .ok()
+}
+
+fn drawable_model(path: &Path, issues: &mut Issues) -> Option<Arc<Model>> {
+    let data = load(path, issues)?;
+    let mut triangles = Vec::new();
+    resource::triangles(
+        &data,
+        resource::drawable_bound(&data)?,
+        Transform::IDENTITY,
+        0,
+        &mut triangles,
+    )?;
+    let opaque = triangles
+        .into_iter()
+        .filter(|&(material, flags, vertices)| {
+            storage::opaque(material, flags)
+                && vertices
+                    .iter()
+                    .flatten()
+                    .all(|value| value.abs() <= storage::MAX_COORDINATE)
+        })
+        .map(|(_, _, vertices)| vertices)
+        .collect();
+    Model::new(opaque, true).map(Arc::new)
 }
 
 impl Models {
@@ -335,32 +392,78 @@ impl Models {
         (interiors.len() == 1 && !transforms.is_empty()).then_some(transforms)
     }
 
-    fn static_models(&self) -> BTreeMap<u32, Vec<Transform>> {
-        let mut models: BTreeMap<u32, Vec<Transform>> = BTreeMap::new();
-        let mut add = |hash: u32, transform: Transform| {
-            if self.drawables.contains_key(&hash)
-                && self
-                    .archetypes
-                    .iter()
-                    .any(|types| types.fixed.contains(&hash))
-            {
-                models.entry(hash).or_default().push(transform);
-            }
-        };
+    fn placed(&self) -> Vec<(u32, Transform)> {
+        let mut placed = Vec::new();
         for placement in self.placements.iter().flatten().filter(|p| p.active) {
             let transform = self.transform(placement);
-            add(placement.archetype, transform);
+            placed.push((placement.archetype, transform));
             for children in self
                 .archetypes
                 .iter()
                 .filter_map(|types| types.interiors.get(&placement.archetype))
             {
-                for (hash, entity) in children {
-                    add(*hash, Entity::transform(entity, false).then(transform));
-                }
+                placed.extend(
+                    children
+                        .iter()
+                        .map(|(hash, entity)| (*hash, entity.transform(false).then(transform))),
+                );
+            }
+        }
+        placed
+    }
+
+    fn is_movable(&self, library: Option<&Library>, hash: u32) -> Option<bool> {
+        self.archetypes
+            .iter()
+            .find_map(|types| types.movable.get(&hash).copied())
+            .or_else(|| library?.is_movable(hash))
+    }
+
+    fn static_models(&self, library: Option<&Library>) -> BTreeMap<u32, Vec<Transform>> {
+        let mut models: BTreeMap<u32, Vec<Transform>> = BTreeMap::new();
+        for (hash, transform) in self.placed() {
+            if self.drawables.contains_key(&hash) && self.is_movable(library, hash) == Some(false) {
+                models.entry(hash).or_default().push(transform);
             }
         }
         models
+    }
+
+    fn props(&self, mut library: Option<&mut Library>, issues: &mut Issues) -> Option<Props> {
+        let mut placed = Vec::new();
+        let mut failure = None;
+        if let Some(library) = &mut library {
+            match library.placed(|map, interior| {
+                self.maps.contains(&map) || interior != 0 && self.is_interior(interior)
+            }) {
+                Ok(props) => placed = props,
+                Err(error) => failure = Some(error),
+            }
+        }
+        let mut custom = HashMap::new();
+        for (hash, transform) in self.placed() {
+            let model = match self.drawables.get(&hash) {
+                None => library
+                    .as_mut()
+                    .and_then(|library| {
+                        library
+                            .model(hash)
+                            .map_err(|error| failure = Some(error))
+                            .ok()
+                    })
+                    .flatten(),
+                Some(path) if self.is_movable(library.as_deref(), hash) == Some(true) => custom
+                    .entry(hash)
+                    .or_insert_with(|| drawable_model(path, issues))
+                    .clone(),
+                Some(_) => None,
+            };
+            placed.extend(model.map(|model| (model, transform)));
+        }
+        if let Some(error) = failure {
+            crate::console::error!("Fog of War could not read {FILE}: {error:#}");
+        }
+        Props::new(placed)
     }
 }
 

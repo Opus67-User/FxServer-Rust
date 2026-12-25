@@ -18,8 +18,8 @@ Many defects below were reproduced only on Rust or found in source. Confirm the 
 
 ## Fog of War
 
-- [ ] Attach the packed `fog-of-war.bin` to a release. No current release contains it, so the [automatic download](docs/fog-of-war.md#set-up-the-collision-file) has nothing to install.
-- [ ] Check [resource maps](docs/fog-of-war.md#resource-maps-and-interiors) with two live clients: an exterior map, an MLO, a map with static YDR collision and an escrowed map. Record load time and memory with the full profile.
+- [ ] Attach the packed `fog-of-war.bin` and `fog-of-war-props.bin` to a release. No current release contains them, so the [automatic download](docs/fog-of-war.md#set-up-the-collision-file) has nothing to install.
+- [ ] Check [resource maps](docs/fog-of-war.md#resource-maps-and-interiors) with two live clients: an exterior map, an MLO, a map with its own YDR models and an escrowed map. Record load time and memory with the full profile.
 
 ## Hosting
 

@@ -1,5 +1,6 @@
 mod maps;
 mod pack;
+mod props;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -9,8 +10,9 @@ use std::{cell::RefCell, collections::HashMap, path::Path};
 
 use anyhow::Result;
 
-pub(super) use maps::MapCollision;
+pub(super) use maps::{MapCollision, MapLayers};
 pub(crate) use pack::pack_fog_of_war;
+use props::Props;
 use storage::{Block, Storage};
 use tree::{Bounds, Tree};
 
@@ -20,6 +22,7 @@ const RECENT_BLOCKERS: usize = 4;
 const EDGE_DEPTH: f32 = 3.0;
 const EDGE_ENTER: f32 = 0.75;
 const EDGE_STAY: f32 = 1.0;
+const PROP_MARGIN: f32 = 0.4;
 const MISSING: u16 = u16::MAX;
 
 type Point = [f32; 3];
@@ -30,6 +33,7 @@ pub(super) struct CollisionMap {
     tree: Tree,
     cache: RefCell<Cache>,
     layer: Option<Box<CollisionMap>>,
+    props: Option<Props>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -99,7 +103,7 @@ impl CollisionMap {
 
     fn open(root: &Path) -> Result<Self> {
         let (source, mut blocks) = Storage::open(root)?;
-        let tree = Tree::index(&mut blocks);
+        let tree = Tree::index(&mut blocks, |block| block.bounds);
         let slots = vec![MISSING; blocks.len()];
         Ok(Self {
             blocks,
@@ -115,14 +119,40 @@ impl CollisionMap {
                 reported_error: false,
             }),
             layer: None,
+            props: None,
         })
     }
 
-    pub(super) fn set_layer(&mut self, layer: Option<Self>) {
+    pub(super) fn set_layers(&mut self, layers: MapLayers) {
+        self.layer = layers.map.map(Box::new);
+        self.props = layers.props;
+        self.forget_answers();
+    }
+
+    pub(super) fn displace_prop(&mut self, object: u16, position: Point) {
+        if self
+            .props
+            .as_mut()
+            .is_some_and(|props| props.displace(object, position))
+        {
+            self.forget_answers();
+        }
+    }
+
+    pub(super) fn restore_prop(&mut self, object: u16) {
+        if self
+            .props
+            .as_mut()
+            .is_some_and(|props| props.restore(object))
+        {
+            self.forget_answers();
+        }
+    }
+
+    fn forget_answers(&mut self) {
         let cache = self.cache.get_mut();
         cache.answers.clear();
         cache.recent_blockers.clear();
-        self.layer = layer.map(Box::new);
     }
 
     pub(super) fn clear_cache(&mut self) {
@@ -143,11 +173,21 @@ impl CollisionMap {
     }
 
     pub(super) fn clear_segment(&self, from: Point, to: Point) -> bool {
+        let direction @ [dx, dy, _] = subtract(to, from);
         let mut cache = self.cache.borrow_mut();
-        match self.blocker(Ray::new(from, subtract(to, from)), &mut cache) {
-            Ok(hit) => hit.is_none(),
-            Err(error) => cache.read_failure(error),
+        match self.map_blocker(Ray::new(from, direction), &mut cache) {
+            Ok(None) => {}
+            Ok(Some(_)) => return false,
+            Err(error) => return cache.read_failure(error),
         }
+        let Some(props) = &self.props else {
+            return true;
+        };
+        let scale = PROP_MARGIN / dx.hypot(dy).max(0.01);
+        [0., -scale, scale].into_iter().any(|side| {
+            let start = [from[0] + dy * side, from[1] - dx * side, from[2]];
+            props.blocker(Ray::new(start, direction)).is_none()
+        })
     }
 
     #[cfg(test)]
@@ -186,7 +226,7 @@ impl CollisionMap {
     }
 
     fn cached(&self, key: Sightline, trace: impl FnOnce(&mut Cache) -> Result<bool>) -> bool {
-        if self.blocks.is_empty() && self.layer.is_none() {
+        if self.blocks.is_empty() && self.layer.is_none() && self.props.is_none() {
             return true;
         }
         let mut cache = self.cache.borrow_mut();
@@ -306,6 +346,11 @@ impl CollisionMap {
     }
 
     fn blocker(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Triangle>> {
+        let hit = self.map_blocker(ray, cache)?;
+        Ok(hit.or_else(|| self.props.as_ref()?.blocker(ray)))
+    }
+
+    fn map_blocker(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Triangle>> {
         let hit = self.nearest_block(ray, cache)?;
         match &self.layer {
             Some(layer) if hit.is_none() => layer.blocker(ray, &mut layer.cache.borrow_mut()),

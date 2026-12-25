@@ -161,26 +161,29 @@ impl Replication {
                     });
                     let status = match result {
                         Ok(tree) => {
-                            self.entities.insert(
-                                object_id,
-                                Entity {
-                                    owner: net_id,
-                                    owner_frame: frame.map(OwnerFrame::Received),
-                                    entity_type,
-                                    uniqifier,
-                                    token: creation_token,
-                                    previous_owner: None,
-                                    timestamp: packet_timestamp.unwrap_or_default(),
-                                    revision: 1,
-                                    node_revisions: (is_vehicle(entity_type)
-                                        || entity_type == PLAYER_TYPE)
-                                        .then(|| Box::new([1; NODE_COUNT])),
-                                    awaiting_owner: false,
-                                    last_received: now,
-                                    server_slot: false,
-                                    tree,
-                                },
-                            );
+                            let entity = Entity {
+                                owner: net_id,
+                                owner_frame: frame.map(OwnerFrame::Received),
+                                entity_type,
+                                uniqifier,
+                                token: creation_token,
+                                previous_owner: None,
+                                timestamp: packet_timestamp.unwrap_or_default(),
+                                revision: 1,
+                                node_revisions: (is_vehicle(entity_type)
+                                    || entity_type == PLAYER_TYPE)
+                                    .then(|| Box::new([1; NODE_COUNT])),
+                                awaiting_owner: false,
+                                last_received: now,
+                                server_slot: false,
+                                tree,
+                            };
+                            if let Some(map) = &mut self.collision
+                                && let Some(position) = entity.map_prop_position()
+                            {
+                                map.displace_prop(object_id, position);
+                            }
+                            self.entities.insert(object_id, entity);
                             player.removed_clones.remove(&object_id);
                             player.owned.insert(object_id);
                             if entity_type == PLAYER_TYPE {

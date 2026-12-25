@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Point, Triangle};
+use super::{Point, Triangle, dot};
 use crate::hash::rage_hash;
 
 const HEADER: usize = 16;
@@ -14,17 +14,19 @@ const BOX: u8 = 3;
 const GEOMETRY: [u8; 2] = [4, 8];
 const MAP_WEAPON: u32 = 1 << 1;
 const FIXED_ARCHETYPE: u32 = 1 << 5;
+const OBJECT_ARCHETYPE: u32 = 1 << 17;
+const DOOR_ARCHETYPE: u32 = 1 << 26;
 const SCRIPTED_MAP: u32 = 1;
 const DRAWABLE_BOUND: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Transform([Point; 4]);
+pub(in super::super) struct Transform([Point; 4]);
 
 #[derive(Clone, Copy)]
-pub(super) struct Entity {
-    position: Point,
-    rotation: [f32; 4],
-    scale: [f32; 2],
+pub(in super::super) struct Entity {
+    pub(in super::super) position: Point,
+    pub(in super::super) rotation: [f32; 4],
+    pub(in super::super) scale: [f32; 2],
 }
 
 pub(super) struct Placement {
@@ -36,7 +38,7 @@ pub(super) struct Placement {
 
 #[derive(Default)]
 pub(super) struct Archetypes {
-    pub(super) fixed: HashSet<u32>,
+    pub(super) movable: HashMap<u32, bool>,
     pub(super) interiors: HashMap<u32, Vec<(u32, Entity)>>,
 }
 
@@ -49,7 +51,22 @@ impl Transform {
         std::array::from_fn(|i| x * a[i] + y * b[i] + z * c[i])
     }
 
-    fn apply(self, point: Point) -> Point {
+    pub(in super::super) fn origin(self) -> Point {
+        self.0[3]
+    }
+
+    pub(in super::super) fn to_local(self, direction: Point) -> Point {
+        std::array::from_fn(|i| {
+            let row = self.0[i];
+            dot(direction, row) / dot(row, row)
+        })
+    }
+
+    pub(in super::super) fn is_invertible(self) -> bool {
+        self.0[..3].iter().all(|&row| dot(row, row) > 1e-6)
+    }
+
+    pub(in super::super) fn apply(self, point: Point) -> Point {
         let rotated = self.rotate(point);
         std::array::from_fn(|i| rotated[i] + self.0[3][i])
     }
@@ -71,7 +88,7 @@ impl Transform {
 }
 
 impl Entity {
-    pub(super) fn transform(&self, interior: bool) -> Transform {
+    pub(in super::super) fn transform(&self, interior: bool) -> Transform {
         let [x, y, z, w] = self.rotation;
         let sign = if interior { 1. } else { -1. };
         let [x, y, z] = [x * sign, y * sign, z * sign];
@@ -451,8 +468,12 @@ pub(super) fn archetypes(data: &[u8], output: &mut Archetypes) -> Option<()> {
     let blocks = meta_blocks(data)?;
     for (name, size) in [("CBaseArchetypeDef", 144), ("CTimeArchetypeDef", 160)] {
         for offset in items(data, &blocks, name, size) {
-            if word(data, offset + 12)? & FIXED_ARCHETYPE != 0 {
-                output.fixed.insert(word(data, offset + 88)?);
+            let flags = word(data, offset + 12)?;
+            if flags & DOOR_ARCHETYPE == 0 {
+                output.movable.insert(
+                    word(data, offset + 88)?,
+                    flags & OBJECT_ARCHETYPE != 0 && flags & FIXED_ARCHETYPE == 0,
+                );
             }
         }
     }

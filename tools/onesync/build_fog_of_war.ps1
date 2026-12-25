@@ -4,11 +4,13 @@ param(
     [string]$Game,
     [string]$YbnDirectory,
     [string]$ServerExe,
+    [switch]$PropsOnly,
     [Parameter(Mandatory)][string]$ServerRoot
 )
 
 $ErrorActionPreference = 'Stop'
 if (!$Game -and !$YbnDirectory) { throw 'Supply -Game, -YbnDirectory or both.' }
+if ($PropsOnly -and !$Game) { throw 'Supply -Game with -PropsOnly.' }
 $references = foreach ($name in 'SharpDX.dll', 'SharpDX.Mathematics.dll', 'CodeWalker.Core.dll') {
     $file = (Resolve-Path -LiteralPath (Join-Path $CodeWalker $name)).ProviderPath
     [void][Reflection.Assembly]::LoadFrom($file)
@@ -19,10 +21,18 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 } else {
     $references += 'mscorlib.dll', 'netstandard.dll', 'System.Collections.dll', 'System.Console.dll'
 }
-Add-Type -Path (Join-Path $PSScriptRoot 'CollisionExport.cs') -ReferencedAssemblies $references
+$sources = 'CollisionExport.cs', 'PropExport.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+Add-Type -Path $sources -ReferencedAssemblies $references
 if ($Game) { $Game = (Resolve-Path -LiteralPath $Game).ProviderPath }
 if ($YbnDirectory) { $YbnDirectory = (Resolve-Path -LiteralPath $YbnDirectory).ProviderPath }
-$outputPath = Join-Path (Resolve-Path -LiteralPath $ServerRoot).ProviderPath 'fog-of-war.bin'
+$root = (Resolve-Path -LiteralPath $ServerRoot).ProviderPath
+if ($Game) {
+    $props = Join-Path $root 'fog-of-war-props.bin'
+    [PropExport]::Build($Game, $props)
+    Write-Output "Saved the prop collision library to $props"
+}
+if ($PropsOnly) { return }
+$outputPath = Join-Path $root 'fog-of-war.bin'
 if (!$ServerExe) {
     [CollisionExport]::Build($Game, $YbnDirectory, $outputPath)
     return

@@ -33,6 +33,16 @@ local chase = {
     stage('covered-again', {observer, car(-957.0, 0.0)}, 0),
     runway,
 }
+local cabin = {{-1270.0, -3142.2, 14.95, 0.65}, {-1270.0, -3137.8, 14.95, 0.65}}
+local pushed = stage('pushed', cabin, 10)
+pushed.push = {-1270.0, -3140.0, 13.95}
+local props = {
+    stage('game-prop', {{509.74, -2112.5, 6.0, 0.65}, {504.74, -2110.24, 6.0, 0.65}}, 0),
+    stage('custom-prop', {{-1310.0, -3143.5, 14.95, 0.65}, {-1310.0, -3136.5, 14.95, 0.65}}, 0),
+    stage('beside-prop', {{-1295.0, -3143.5, 14.95, 0.65}, {-1295.0, -3136.5, 14.95, 0.65}}, 10),
+    stage('cabin', cabin, 0),
+    pushed,
+}
 local busy, sequence, reports = false, 0, {}
 
 RegisterNetEvent('fogProbe:result', function(token, present, streamed, vehicles, seated, firstAlpha, alphaDelay)
@@ -119,12 +129,13 @@ local function check(players, plan)
         sequence, reports = sequence + 1, {}
         SetConvar('sv_enableFogOfWar', tostring(step.enabled))
         for i, id in ipairs(players) do
-            local target = plan == chase and step.points[3 - i] or nil
+            local target = plan ~= stages and step.points[3 - i] or nil
             local previous = plan[index - 1]
             local appearance = step.enabled and previous and previous.expected[i] == 0 and step.expected[i] == 10
             reports[id] = {stage = step.name, appearance = appearance}
             TriggerClientEvent('fogProbe:move', id, step.points[i], target or false, appearance and players[3 - i] or false)
         end
+        if step.push then TriggerClientEvent('fogProbe:push', players[1], step.push) end
         Wait(3500)
         for i, id in ipairs(players) do
             local other = players[3 - i]
@@ -170,6 +181,7 @@ local function run(source, plan)
 end
 
 RegisterCommand('fogtest', function(source) run(source, stages) end, true)
+RegisterCommand('fogprops', function(source) run(source, props) end, true)
 RegisterCommand('fogchase', function(source) run(source, chase) end, true)
 AddEventHandler('onResourceStop', function(name)
     if name == GetCurrentResourceName() then restore() end

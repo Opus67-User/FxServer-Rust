@@ -1,5 +1,9 @@
+use sha2::Digest;
+
+use super::super::super::{BitOutput, ClientClone, ClientPacket, Replication};
 use super::super::tests::{compact, fixture};
 use super::*;
+use std::sync::mpsc;
 
 struct Builder(Vec<u8>);
 
@@ -138,6 +142,10 @@ impl Server {
     }
 
     fn update(&mut self, resources: &[&str]) -> Option<Option<CollisionMap>> {
+        self.layers(resources).map(|layers| layers.map)
+    }
+
+    fn layers(&mut self, resources: &[&str]) -> Option<MapLayers> {
         let roots: Vec<_> = resources
             .iter()
             .map(|name| self.root.path().join("resources").join(name))
@@ -200,14 +208,14 @@ fn a_resource_layer_combines_with_the_base_map_and_can_be_replaced() {
     }));
     let mut map = CollisionMap::load(base.path()).unwrap();
     assert!(!blocked_along_x(&map, [900., 0., 0.]));
-    map.set_layer(server.update(&["map"]).unwrap());
+    map.set_layers(server.layers(&["map"]).unwrap());
     for point in [[100., 0., 0.], [900., 0., 0.]] {
         assert!(blocked_along_x(&map, point));
         assert!(!map.clear_segment([point[0] - 1., 0., 0.], [point[0] + 1., 0., 0.]));
     }
     map.clear_cache();
     assert!(blocked_along_x(&map, [900., 0., 0.]));
-    map.set_layer(None);
+    map.set_layers(server.layers(&[]).unwrap());
     assert!(!blocked_along_x(&map, [900., 0., 0.]));
     assert!(blocked_along_x(&map, [100., 0., 0.]));
 }
@@ -263,7 +271,7 @@ fn only_static_models_with_readable_collision_block_sight() {
     server.write("resources/city/stream/locked.ydr", b"FXAPprotected");
     let fixed = [
         archetype("tower", 144, 32),
-        archetype("door", 144, 0),
+        archetype("door", 144, 1 << 26),
         archetype("locked", 144, 32),
     ]
     .concat();
@@ -340,4 +348,338 @@ fn damaged_and_protected_files_do_not_discard_readable_maps() {
         let mut output = Vec::new();
         let _ = resource::triangles(&damaged, 0, Transform::IDENTITY, 0, &mut output);
     }
+}
+
+const CRATE: u32 = 1 << 17;
+
+fn panel(x: f32) -> Vec<[Point; 3]> {
+    let points = [[x, -1., -1.], [x, 1., -1.], [x, 1., 1.], [x, -1., 1.]];
+    [[0, 1, 2], [2, 3, 0]]
+        .map(|corners| corners.map(|corner: usize| points[corner]))
+        .to_vec()
+}
+
+fn prop_library(models: &[(&str, bool)], groups: &[(&str, &str, &str, Point)]) -> Vec<u8> {
+    let mut data = (models.len() as u32).to_le_bytes().to_vec();
+    let mut shapes = Vec::new();
+    for (name, movable) in models {
+        data.extend(rage_hash(name.bytes()).to_le_bytes());
+        data.extend(u16::from(*movable).to_le_bytes());
+        let triangles = panel(0.);
+        data.extend((triangles.len() as u16).to_le_bytes());
+        let shape: Vec<u8> = triangles
+            .iter()
+            .flatten()
+            .flatten()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let shape = miniz_oxide::deflate::compress_to_vec(&shape, 6);
+        data.extend((shapes.len() as u32).to_le_bytes());
+        data.extend((shape.len() as u32).to_le_bytes());
+        shapes.extend(shape);
+    }
+    data.extend((groups.len() as u32).to_le_bytes());
+    for (map, interior, model, position) in groups {
+        let hash = |name: &str| {
+            if name.is_empty() {
+                0
+            } else {
+                rage_hash(name.bytes())
+            }
+        };
+        data.extend(hash(map).to_le_bytes());
+        data.extend(hash(interior).to_le_bytes());
+        data.extend(1_u32.to_le_bytes());
+        let index = models.iter().position(|(name, _)| name == model).unwrap();
+        data.extend((index as u32).to_le_bytes());
+        for value in position.iter().chain(&[0., 0., 0., 1., 1., 1.]) {
+            data.extend(value.to_le_bytes());
+        }
+    }
+    let mut file = b"FXPROPS1".to_vec();
+    file.extend((data.len() as u32).to_le_bytes());
+    let mut body = miniz_oxide::deflate::compress_to_vec(&data, 6);
+    file.extend((body.len() as u32).to_le_bytes());
+    body.extend(shapes);
+    file.extend(sha2::Sha256::digest(&body));
+    file.extend(body);
+    file
+}
+
+fn open_world() -> CollisionMap {
+    let far = compact(&fixture(1, |_| {
+        (1, [[9000., 0., 0.], [9000., 1., 0.], [9000., 0., 1.]])
+    }));
+    CollisionMap::load(far.path()).unwrap()
+}
+
+#[test]
+fn base_game_props_hide_players_where_the_game_and_custom_maps_place_them() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("container", false), ("dumpster", true)],
+            &[
+                ("street_props", "", "container", [100., 0., 30.]),
+                ("street_props", "", "dumpster", [200., 0., 30.]),
+                ("shops", "shop", "container", [300., 0., 30.]),
+            ],
+        ),
+    );
+    let entities = |flags: u32| {
+        let mut list = placed("container", 128, [400., 0., 30.], [0., 0., 0., 1.]);
+        list.extend(placed("dumpster", 128, [500., 0., 30.], QUARTER_TURN));
+        list.extend(placed("unknown_prop", 128, [600., 0., 30.], QUARTER_TURN));
+        Builder::meta(&[map_data(flags), ("CEntityDef", list)])
+    };
+    server.write("resources/custom/stream/my_map.ymap", &entities(0));
+    server.write("resources/scripted/stream/event.ymap", &entities(1));
+    let mut map = open_world();
+    for x in [100., 200., 300., 400.] {
+        assert!(!blocked_along_x(&map, [x, 0., 30.]));
+    }
+
+    map.set_layers(server.layers(&["scripted"]).unwrap());
+    for x in [100., 200., 300.] {
+        assert!(blocked_along_x(&map, [x, 0., 30.]), "{x}");
+        assert!(!blocked_along_x(&map, [x, 4., 30.]));
+    }
+    assert!(!blocked_along_x(&map, [400., 0., 30.]));
+
+    map.set_layers(server.layers(&["custom"]).unwrap());
+    assert!(blocked_along_x(&map, [400., 0., 30.]));
+    assert!(blocked_along_y(&map, [500., 0., 30.]));
+    assert!(!blocked_along_x(&map, [500., 0., 30.]));
+    assert!(!blocked_along_y(&map, [600., 0., 30.]));
+
+    server.write(
+        "resources/custom/stream/street_props.ymap",
+        &Builder::meta(&[map_data(0)]),
+    );
+    server.write(
+        "resources/custom/stream/shop.ytyp",
+        &Builder::meta(&[("CMloArchetypeDef", archetype("shop", 240, 0))]),
+    );
+    map.set_layers(server.layers(&["custom"]).unwrap());
+    for x in [100., 200., 300.] {
+        assert!(!blocked_along_x(&map, [x, 0., 30.]), "{x}");
+    }
+    assert!(blocked_along_x(&map, [400., 0., 30.]));
+}
+
+#[test]
+fn a_moved_prop_stops_hiding_players_until_the_game_puts_it_back() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("container", false), ("dumpster", true)],
+            &[
+                ("street", "", "container", [100., 0., 30.]),
+                ("street", "", "dumpster", [200., 0., 30.]),
+            ],
+        ),
+    );
+    let mut map = open_world();
+    map.set_layers(server.layers(&[]).unwrap());
+    assert!(blocked_along_x(&map, [200., 0., 30.]));
+    map.displace_prop(7, [200., 0., 31.]);
+    assert!(blocked_along_x(&map, [200., 0., 30.]));
+    map.displace_prop(7, [200.1, -0.1, 30.1]);
+    map.displace_prop(8, [200., 0., 30.]);
+    map.displace_prop(9, [100., 0., 30.]);
+    assert!(!blocked_along_x(&map, [200., 0., 30.]));
+    assert!(blocked_along_x(&map, [100., 0., 30.]));
+    map.restore_prop(7);
+    assert!(!blocked_along_x(&map, [200., 0., 30.]));
+    map.restore_prop(8);
+    assert!(blocked_along_x(&map, [200., 0., 30.]));
+}
+
+fn map_object(object_id: u16, owned_by: usize, [x, y, z]: Point) -> ClientClone {
+    let mut creation = BitOutput::default();
+    creation.write(13, 98);
+    creation.write(5, owned_by);
+    for value in [x, y] {
+        creation.write(1, usize::from(value < 0.));
+        creation.write(30, (f64::from(value.abs()) / 27648. * 1073741823.) as usize);
+    }
+    creation.write(31, ((f64::from(z) + 1700.) / 4416. * 2147483647.) as usize);
+    creation.write(24, 0);
+    ClientClone::Create {
+        object_id,
+        entity_type: 5,
+        uniqifier: 14,
+        creation_token: 0,
+        payload: creation.bytes,
+    }
+}
+
+#[test]
+fn a_networked_map_object_opens_the_place_it_was_pushed_away_from() {
+    let server = Server::new();
+    let place = [-812.25, 143.5, 71.75];
+    server.write(
+        FILE,
+        &prop_library(&[("crate", true)], &[("street", "", "crate", place)]),
+    );
+    let mut sync = Replication {
+        collision: Some(open_world()),
+        ..Replication::default()
+    };
+    sync.add_peer(1);
+    let layers = |server: &Server| {
+        MapCollision::default()
+            .update(server.root.path(), &[])
+            .unwrap()
+    };
+    let blocked = |sync: &Replication| blocked_along_x(sync.collision.as_ref().unwrap(), place);
+    let map = sync.collision.as_mut().unwrap();
+    map.set_layers(layers(&server));
+    assert!(blocked(&sync));
+    let create = |sync: &mut Replication, object, owned_by| {
+        let clone = map_object(object, owned_by, place);
+        sync.handle(1, ClientPacket::Clones(vec![clone]), |_| true)
+            .unwrap();
+        assert!(sync.entities.contains_key(&object));
+    };
+    create(&mut sync, 20, 4);
+    assert!(blocked(&sync));
+    create(&mut sync, 21, 0);
+    create(&mut sync, 22, 2);
+    assert!(!blocked(&sync));
+    sync.remove_entity(21, None);
+    let (sender, updates) = mpsc::channel();
+    sync.map_collisions = Some(updates);
+    sender.send(layers(&server)).unwrap();
+    sync.receive_maps();
+    assert!(!blocked(&sync));
+    sync.remove_entity(22, None);
+    assert!(blocked(&sync));
+}
+
+#[test]
+fn a_narrow_prop_cannot_reject_the_reported_camera_but_a_wide_one_does() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("container", false)],
+            &[("street", "", "container", [100., 0., 30.])],
+        ),
+    );
+    let mut map = open_world();
+    map.set_layers(server.layers(&[]).unwrap());
+    assert!(!map.clear_segment([98., 0., 30.], [102., 0., 30.]));
+    assert!(map.clear_segment([98., 0.8, 30.], [102., 0.8, 30.]));
+    assert!(!map.clear_segment([98., 0.5, 30.], [102., 0.5, 30.]));
+}
+
+#[test]
+fn custom_objects_block_while_doors_stay_transparent() {
+    let mut server = Server::new();
+    let mut model = Builder::new(512);
+    model.link(200, 208);
+    model.wall(208, [0.; 3], 1);
+    let model = model.file();
+    let mut types = Vec::new();
+    let mut list = Vec::new();
+    for (i, (name, flags)) in [("house", 0), ("crate", CRATE), ("door", CRATE | 1 << 26)]
+        .into_iter()
+        .enumerate()
+    {
+        server.write(&format!("resources/map/stream/{name}.ydr"), &model);
+        types.extend(archetype(name, 144, flags));
+        list.extend(placed(
+            name,
+            128,
+            [100. * i as f32, 0., 30.],
+            [0., 0., 0., 1.],
+        ));
+    }
+    server.write(
+        "resources/map/stream/types.ytyp",
+        &Builder::meta(&[("CBaseArchetypeDef", types)]),
+    );
+    server.write(
+        "resources/map/stream/map.ymap",
+        &Builder::meta(&[map_data(0), ("CEntityDef", list)]),
+    );
+    let mut map = open_world();
+    map.set_layers(server.layers(&["map"]).unwrap());
+    assert!(blocked_along_x(&map, [0., 0., 30.]));
+    assert!(blocked_along_x(&map, [100., 0., 30.]));
+    assert!(!blocked_along_x(&map, [200., 0., 30.]));
+    map.displace_prop(1, [100., 0., 30.]);
+    map.displace_prop(2, [0., 0., 30.]);
+    assert!(blocked_along_x(&map, [0., 0., 30.]));
+    assert!(!blocked_along_x(&map, [100., 0., 30.]));
+}
+
+#[test]
+fn a_damaged_prop_library_is_rejected_without_losing_resource_maps() {
+    let valid = prop_library(
+        &[("container", false)],
+        &[("street", "", "container", [100., 0., 30.])],
+    );
+    let mut damaged = valid.clone();
+    damaged[20] ^= 1;
+    for bytes in [
+        &valid[..valid.len() - 8],
+        &valid[..30],
+        &damaged,
+        b"FXPROPS0",
+    ] {
+        let mut server = Server::new();
+        server.write(FILE, bytes);
+        server.write("resources/map/stream/hall.ybn", &ybn([900., 0., 0.], 1));
+        assert!(Library::load(server.root.path()).is_err());
+        let layers = server.layers(&["map"]).unwrap();
+        assert!(layers.props.is_none());
+        assert!(blocked_along_x(&layers.map.unwrap(), [900., 0., 0.]));
+    }
+}
+
+#[test]
+#[ignore = "requires FX_FOG_ROOT with both exported game collision files"]
+fn game_props_close_the_sight_lines_the_exterior_map_leaves_open() {
+    const OFF_SEAM: f32 = 0.013;
+    let root = PathBuf::from(std::env::var_os("FX_FOG_ROOT").unwrap());
+    let started = std::time::Instant::now();
+    let mut map = CollisionMap::load(&root).unwrap();
+    let placed = Library::load(&root).unwrap().placed(|_, _| false).unwrap();
+    let mut sites = Vec::new();
+    for (model, transform) in &placed {
+        let ([x0, y0, z0], [x1, y1, z1]) = model.extent();
+        let [width, depth] = [x1 - x0, y1 - y0];
+        if !(1.0..15.).contains(&width.max(depth)) || !(1.9..10.).contains(&(z1 - z0)) {
+            continue;
+        }
+        let middle = [(x0 + x1) / 2., (y0 + y1) / 2., z0 + 1.];
+        let side = if width < depth {
+            [width / 2. + 1.5, OFF_SEAM, 0.]
+        } else {
+            [OFF_SEAM, depth / 2. + 1.5, 0.]
+        };
+        let at = |sign: f32| {
+            transform.apply(std::array::from_fn(|axis| middle[axis] + side[axis] * sign))
+        };
+        sites.push((at(-1.), at(1.)));
+    }
+    let open: Vec<_> = sites.iter().map(|&(a, b)| map.visible(a, b)).collect();
+    let layers = MapCollision::default().update(&root, &[]).unwrap();
+    println!("FOG_PROPS ready_ms={}", started.elapsed().as_millis());
+    map.set_layers(layers);
+    let hidden = sites
+        .iter()
+        .zip(&open)
+        .filter(|&(&(a, b), &open)| open && !map.visible(a, b))
+        .count();
+    let before = open.iter().filter(|&&open| open).count();
+    println!(
+        "FOG_PROPS sites={} visible_without_props={before} hidden_by_props={hidden}",
+        sites.len()
+    );
+    assert!(hidden * 3 > before);
 }

@@ -1,4 +1,4 @@
-use super::collision::CollisionMap;
+use super::collision::{CollisionMap, MapCollision};
 use std::{path::Path, time::Instant};
 
 const SITES: [[f32; 3]; 12] = [
@@ -110,7 +110,7 @@ fn passing_a_corner_keeps_the_exposed_end_of_the_car_in_view() {
 fn visibility_profile() {
     let root = std::env::var_os("FX_FOG_ROOT").unwrap();
     let start = Instant::now();
-    let map = CollisionMap::load(Path::new(&root)).unwrap();
+    let mut map = CollisionMap::load(Path::new(&root)).unwrap();
     println!("FOG_LOAD ms={}", start.elapsed().as_millis());
     for (a, b, visible) in [
         ([195., -934., 31.], [203., -934., 31.], true),
@@ -120,8 +120,29 @@ fn visibility_profile() {
         assert_eq!(map.visible(a, b), visible);
         assert_eq!(map.visible(b, a), visible);
     }
-    measure(&map, "plaza", &SITES[..1], 8, 3., false);
-    measure(&map, "city", &SITES[1..2], 8, 6., true);
-    measure(&map, "dispersed", &SITES, 4, 8., true);
-    measure(&map, "long", &SITES[..2], 5, 65., true);
+    let scenes = |map: &CollisionMap, suffix: &str| {
+        for (name, sites, width, spacing, moving) in [
+            ("plaza", &SITES[..1], 8, 3., false),
+            ("city", &SITES[1..2], 8, 6., true),
+            ("dispersed", &SITES, 4, 8., true),
+            ("long", &SITES[..2], 5, 65., true),
+        ] {
+            measure(
+                map,
+                &format!("{name}{suffix}"),
+                sites,
+                width,
+                spacing,
+                moving,
+            );
+        }
+    };
+    scenes(&map, "");
+    let start = Instant::now();
+    let layers = MapCollision::default()
+        .update(Path::new(&root), &[])
+        .unwrap();
+    println!("FOG_PROPS ms={}", start.elapsed().as_millis());
+    map.set_layers(layers);
+    scenes(&map, "+props");
 }

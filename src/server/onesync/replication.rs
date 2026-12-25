@@ -20,8 +20,8 @@ use super::{
 };
 
 use super::world::{
-    BOAT_TYPE, Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, PlayerSync,
-    TRAIN_TYPE, TrainState, VehicleAppearance, VehicleSeat,
+    BOAT_TYPE, Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, OBJECT_TYPE,
+    PlayerSync, TRAIN_TYPE, TrainState, VehicleAppearance, VehicleSeat,
 };
 
 use bits::{BitOutput, Bits};
@@ -122,7 +122,7 @@ pub(super) struct Replication {
     pub(super) names: BTreeMap<u16, Arc<str>>,
     pub(super) settings: ReplicationSettings,
     collision: Option<collision::CollisionMap>,
-    map_collisions: Option<mpsc::Receiver<Option<collision::CollisionMap>>>,
+    map_collisions: Option<mpsc::Receiver<collision::MapLayers>>,
     players: BTreeMap<u16, Player>,
     entities: BTreeMap<u16, Entity>,
     trace_enabled: bool,
@@ -417,8 +417,8 @@ impl Replication {
                 let mut maps = collision::MapCollision::default();
                 while let Ok(change) = changes.recv() {
                     let latest = changes.try_iter().last().unwrap_or(change);
-                    if let Some(map) = maps.update(&server_root, &latest)
-                        && loaded.send(map).is_err()
+                    if let Some(layers) = maps.update(&server_root, &latest)
+                        && loaded.send(layers).is_err()
                     {
                         return;
                     }
@@ -434,10 +434,15 @@ impl Replication {
 
     pub(super) fn receive_maps(&mut self) {
         if let Some(updates) = &self.map_collisions
-            && let Some(layer) = updates.try_iter().last()
+            && let Some(layers) = updates.try_iter().last()
             && let Some(map) = &mut self.collision
         {
-            map.set_layer(layer);
+            map.set_layers(layers);
+            for (&object_id, entity) in &self.entities {
+                if let Some(position) = entity.map_prop_position() {
+                    map.displace_prop(object_id, position);
+                }
+            }
         }
     }
 

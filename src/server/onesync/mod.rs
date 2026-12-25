@@ -66,12 +66,12 @@ impl OneSync {
         let root = StartupState::read(&state).server_root.clone();
         let requested = StartupState::read(&state).convar(b"sv_enablefogofwar") == Some(b"true");
         if requested {
-            crate::portable::fog::activate_update(&root);
+            crate::portable::fog::activate_updates(&root);
         }
         let initialized = replication.initialize_settings(&mut StartupState::write(&state));
         match initialized {
             Err(error) => crate::portable::fog::unavailable(root, error),
-            Ok(()) if requested => crate::portable::fog::check_for_update(root),
+            Ok(()) if requested => crate::portable::fog::check_for_updates(root),
             Ok(()) => {}
         }
         replication.set_trace(

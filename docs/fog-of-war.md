@@ -10,7 +10,9 @@ If the file is absent, the server warns once, resets the live convar to false an
 
 The server records a downloaded map in `fog-of-war.bin.sha256`. On later enabled starts it compares that record with the newest release. A changed map is saved as `fog-of-war.bin.update` and replaces the old one at the next start. A map you installed or built yourself has no matching record and is never updated. To publish a new map, attach the packed file to a release under the name `fog-of-war.bin`.
 
-For offline use or protection from the first connection, install the file before starting. If the download fails, check GitHub access, free disk space and write permissions. A missing file triggers another attempt on the next enabled startup. A corrupt or inaccessible file disables the filter without triggering a download. Repair or replace it before restarting.
+A second file, `fog-of-war-props.bin`, holds the collision of the game's own props. Put it next to `fog-of-war.bin`. Without it the filter works, but players stay visible behind props. A missing prop file is reported and downloaded the same way, and a restart activates it. Its download record and updates follow the same rules.
+
+For offline use or protection from the first connection, install both files before starting. If the download fails, check GitHub access, free disk space and write permissions. A missing file triggers another attempt on the next enabled startup. A corrupt or inaccessible file disables the filter without triggering a download. Repair or replace it before restarting.
 
 To reproduce the Windows startup check, use a temporary profile bound to `127.0.0.1:0` with a valid OneSync dictionary. Start a Lua resource that prints `GetConvar('sv_enableFogOfWar', 'unset')` and load `set sv_enableFogOfWar true` through `+exec server.cfg`. With no map, the resource observed `false` and the HTTP status endpoint answered during the download. The server also stayed available when the HTTPS proxy was unreachable and when a malformed local file was present. The malformed file was unchanged. After the verified download, restarting offline in fixed-slot and Big modes returned `true` and indexed 77,660,986 opaque triangles. These checks use the standalone game host and do not test Cfx license authentication.
 
@@ -19,10 +21,22 @@ To reproduce the Windows startup check, use a temporary profile bound to `127.0.
 With Fog of War active, the server also blocks sight through custom maps in started resources. It reads each resource's `stream` folder in the background at startup and again when resources start or stop. No export or restart is needed.
 
 - **`.ybn` files** use their world position. Interior collision is placed with the position and rotation of the MLO in the `.ymap`. The `.ybn` should have the MLO archetype's name. With a different name, the server uses the only MLO defined by that resource.
-- **`.ydr` models** with embedded collision count when a `.ytyp` marks the archetype as Static and an active `.ymap` or MLO places it. Doors and other movable objects stay transparent to the filter.
+- **Game props** placed by an active `.ymap` or MLO use the shapes in `fog-of-war-props.bin`. No model file is needed in the resource.
+- **`.ydr` models** with embedded collision count when a `.ytyp` declares the archetype and an active `.ymap` or MLO places it. Models with door physics stay transparent to the filter.
+- **Replaced game maps** drop the original props. If a resource streams a `.ymap` with the name of a game map, or a `.ytyp` that defines a game interior, only the props in the resource's version count.
 - **Script-loaded `.ymap` files** are skipped because the server cannot tell whether they are active.
 
-The console reports how many triangles were added and names files that could not be used. Up to 20 million triangles are supported. Players may be visible through a new map for a few seconds until its collision is loaded.
+The console reports how many triangles and props were added and names files that could not be used. Up to 20 million triangles are supported. Players may be visible through a new map for a few seconds until its collision is loaded.
+
+### Game props
+
+`fog-of-war-props.bin` contains the shape of every game model with its own collision and the places where active game maps put them. The server keeps each shape once and tests a sight line in the local space of the prop. Props that the exterior map already covers are left out.
+
+The exporter compares each collision face with the visible model and keeps it only if solid material is within 35 cm of at least three quarters of its sample points. Gaps between fence boards, chain link, leaves and glass therefore stay open even when the game uses a simple collision box. Models under 0.5 m high or 0.4 m wide are skipped.
+
+A prop hides a player only if it covers all the [checked points](#what-the-observer-receives). A standing player's head shows above a dumpster, and streetlights, signs and thin trunks cannot cover a body. The corner margin also keeps a player visible behind a prop narrower than about 1.5 m when one of the two stands close to it and the other is far away.
+
+Some props can be pushed or broken. When that happens the game turns the prop into a networked object that carries its original position. The server stops using the prop at that position until the object is removed. A modified client could forge such an object, which opens movable props only. Walls, containers and other fixed props are not affected. Props hidden by scripts, for example with `CreateModelHide`, still block sight, and props spawned by scripts do not.
 
 ### Escrowed maps
 
@@ -42,6 +56,8 @@ Run the [Windows builder](../tools/onesync/build_fog_of_war.ps1) from the reposi
 cargo build --release --locked --bin fxserver-rust
 powershell.exe -NoProfile -File tools/onesync/build_fog_of_war.ps1 -CodeWalker 'C:\Tools\CodeWalker' -Game 'D:\Games\GTAV' -ServerRoot 'D:\Server\server-data' -ServerExe '.\target\release\fxserver-rust.exe'
 ```
+
+The builder also writes `fog-of-war-props.bin`. Add `-PropsOnly` to build just that file and keep the existing map. It took about 4 minutes on the game snapshot below.
 
 The builder creates or replaces `fog-of-war.bin` after a successful export. During packing, allow disk space for both the temporary raw export and the new file, about 4 GB together on the game snapshot below. Keep the map private, outside resources, HTTP file mirrors and source control. The server only needs this file at runtime. Use the same map version as the clients and rebuild after map changes.
 
@@ -110,7 +126,7 @@ The server retains the player, their position and ownership. Connected-player li
 
 - The [exporter](../tools/onesync/CollisionExport.cs) uses CodeWalker's [exterior bounds store](https://github.com/dexyfex/CodeWalker/blob/89e335c194a262cca43874a2ebbead6e1c7835f2/CodeWalker.Core/World/Space.cs) layers 0 and 1. It converts triangle and box polygons into world-space triangles and excludes collision groups restricted to other uses. The builder reports unsupported primitives.
 - The [reader and packer](../src/server/onesync/replication/collision/storage.rs) honor [`FLAG_SEE_THROUGH`](https://github.com/dexyfex/CodeWalker/blob/89e335c194a262cca43874a2ebbead6e1c7835f2/CodeWalker.Core/GameFiles/Resources/Bounds.cs) and filter by [collision material](https://github.com/Sollumz/Sollumz/blob/main/ybn/collision_materials.py). Transparent glass, bulletproof glass, clear plastic, chain link, grilles and unknown materials let sight through. Opaque glass blocks sight. A shoot-through flag alone does not make a surface transparent.
-- Coverage follows the exported collision surfaces. Dynamic doors, moving props, original game interiors, script-controlled map variants, broken objects and visual-only surfaces can disagree with the snapshot. All routing buckets use the same geometry. The body samples approximate a standing player or the center of an occupied vehicle. The additional automobile samples use a generic footprint and yaw only. They can miss crouching players, individual seat offsets and visible ends of long vehicles. Fast camera changes can lead replication by the sampling interval plus network delay. Uncovered areas have no additional occlusion.
+- Coverage follows the exported collision surfaces. Doors, props spawned or hidden by scripts, the shells of original game interiors, script-controlled map variants, broken objects and visual-only surfaces can disagree with the snapshot. All routing buckets use the same geometry. The body samples approximate a standing player or the center of an occupied vehicle. The additional automobile samples use a generic footprint and yaw only. They can miss crouching players, individual seat offsets and visible ends of long vehicles. Fast camera changes can lead replication by the sampling interval plus network delay. Uncovered areas have no additional occlusion.
 
 ## Memory and file format
 
@@ -120,6 +136,8 @@ Both formats accept 1 to 100 million source triangles. Multibyte numbers are lit
 
 - `FXLOS001` starts with the magic and a 32-bit count. Each 40-byte record contains a material byte, a zero byte, 16-bit flags and nine 32-bit floats for the three vertices. The server groups up to 256 records per block and skips fully transparent blocks.
 - `FXLOS002` stores the magic, 32-bit source and opaque counts and a CRC32 over the blocks followed by the two counts. The [packer](../src/server/onesync/replication/collision/pack.rs) spatially orders batches of up to 262,144 opaque triangles. Each block contains up to 512 triangles, six 32-bit floats for minimum and maximum XYZ, a 16-bit payload length and an LZ4 block. The payload groups the 12 bytes of each distinct vertex and the two bytes of each vertex index into separate byte planes. The three indices per triangle reconstruct the original vertex bits without rounding.
+
+`fog-of-war-props.bin` starts with the magic `FXPROPS1`, the 32-bit unpacked and packed sizes of the index and a SHA-256 over the rest of the file. The Deflate-compressed index lists each model with its name hash, a movable flag, the triangle count and the position of its shape. It then lists the placements by game map and interior. Each shape is a separate Deflate block of nine 32-bit floats per triangle. The [reader](../src/server/onesync/replication/collision/props.rs) checks the hash and loads only the shapes that a map uses.
 
 On a cache miss the server rechecks the block checksum, decodes the data and validates vertex references and bounds. If a read or decode fails it withholds the affected player, reports the first error and retries on a later query. Use a trusted local file on fast storage. First visits and widely scattered players can incur synchronous reads. The OS may keep file data in its own reclaimable cache.
 
@@ -155,6 +173,36 @@ The loose-file export of 12 YBN files produced 89,253 triangles and skipped 195 
 Before the camera resource was added, an isolated copy of a 32-slot starter profile with system chat also passed the [setup probe](../tools/verification/check_server_setup.py) on fresh loopback ports. All four runs verified eight resource archives. Only the three enabled starts indexed the 151,682 packed blocks.
 
 For a full cache test set `FX_FOG_ROOT` to the server root and run `cargo test --release --locked --bin fxserver-rust full_map_cache_sweep -- --ignored --nocapture`. Three fresh processes per format each read all 77,660,986 triangles through the cache, cleared it and rechecked the concrete and glass paths. The raw reader retained 6,144 of 319,403 nonempty blocks. The packed reader retained 3,072 of 151,682. Median peak test-process working sets were 99.9 and 87.4 MiB respectively. These peaks include the test harness and index.
+
+### Prop checks
+
+On the same game snapshot the prop export kept 8,100 of 17,294 models with collision, 4,821,244 triangles and 136,465 placements in a 47,859,733-byte file. Two separate exports were byte-identical. One file could not be read.
+
+The full-map test picks the 27,530 placed props that are 1–15 m wide and 1.9–10 m high and puts two standing players on opposite sides, 1.5 m from the prop. The exterior map alone left 24,066 of these sight lines open. The prop file closed 8,910 of them. A check of the remaining models by placement count found mainly streetlights, signs, traffic lights, parasols, thin or branching plants and fences with gaps. Set `FX_FOG_ROOT` to a directory with both files.
+
+```powershell
+$env:FX_FOG_ROOT = (Resolve-Path server-data).Path
+cargo test --release --locked --bin fxserver-rust game_props_close -- --ignored --nocapture
+```
+
+These are medians of three starts with an idle server and the packed map. The prop file is read in the background, so the last column for that case is the time until props are active.
+
+| Build and files | Working set (MiB) | Private memory (MiB) | Peak working set (MiB) | Ready (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `ccf985c95`, map | 20.1 | 13.3 | 20.1 | 160 |
+| With this change, map | 20.8 | 13.5 | 20.8 | 184 |
+| With this change, map and props | 64.4 | 71.3 | 80.7 | 372 |
+
+The query test ran three times in fresh processes and measures each scene without and then with props. Entries are the median of the three subsequent-frame medians.
+
+| Scene | Pairs per frame | Map (ms) | Map and props (ms) |
+| --- | ---: | ---: | ---: |
+| 64 stationary, plaza | 4,032 | 0.175 | 0.221 |
+| 64 moving, city | 4,032 | 8.569 | 9.359 |
+| 12 groups of 16 moving | 2,880 | 8.147 | 9.404 |
+| 2 groups of 25, long distances | 1,200 | 6.726 | 7.080 |
+
+The standard HTTP and Lua pair benchmark ran once with the filter off. Keep-alive requests per second were 15,545 → 15,965, 8,677 → 8,836 and 14,528 → 15,278 with 1, 8 and 32 workers. Fresh TCP measured 324 → 282, 2,633 → 2,069 and 5,639 → 5,066, within the spread of the [identical-binary runs](#http-and-lua-controls) at eight workers. Named Lua native batches took 0.542 → 0.549 ms and hashed batches 0.650 → 0.644 ms.
 
 ## Release measurements
 
@@ -317,6 +365,20 @@ The observer's camera is at (195, −949, 32.2). The car moves along X = 207 at 
 After turning back the driver moves the car along that segment over one second using scripted coordinates. On the runway both cars start 20 m apart and travel 40 m in one second. Each observer checks the remote driver and vehicle every frame for two seconds. Each `FOG|moving` record requires at least ten frames, less than one metre of missed travel and zero missing frames for the ped, ped object, car or driver seat. The server verifies that the two network IDs for each driver and car are unchanged. These are scripted paths on loopback. Physics, traffic and high network latency can produce different results.
 
 When a hidden player comes back into view with the filter enabled, `FOG|appearance` records alpha at the first positive, visible sample outside an active network fade and the time from that sample to 255. The check allows 150 ms for detection and frame timing. This interval excludes network creation, invisible frames, zero alpha and time before the initial sample. Check for `FOG|done` after the last stage. The fixture removes its cars and scripted cameras on completion, failure or resource stop.
+
+### Props
+
+Run `fogprops` in the server console with both players on foot and `fog-of-war-props.bin` installed. The fixture streams a small `.ymap` that puts a game container and a portable toilet on the runway. Two FiveM Legacy 3889 clients completed the command on a loopback Rust release build in big mode with extended IDs. `fogtest` passed in the same session.
+
+| Stage | Ped and object present per client |
+| --- | --- |
+| Opposite sides of a prop placed by the game | 0/10 |
+| Opposite sides of a container placed by the custom map | 0/10 |
+| Same distance beside the container | 10/10 |
+| Opposite sides of the portable toilet | 0/10 |
+| Same positions after one client pushed the toilet away | 10/10 |
+
+The pushed toilet became networked and moved 3.9 m. The server recognized its original position and opened the sight line.
 
 ### Beta 7 live checks
 

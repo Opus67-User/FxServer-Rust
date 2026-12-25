@@ -1,8 +1,9 @@
 use std::time::{Duration, Instant};
 
 use super::{
-    BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, Ordering, PLAYER_TYPE, Recipient,
-    Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope, is_vehicle, player_sync,
+    BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, OBJECT_TYPE, Ordering, PLAYER_TYPE,
+    Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope, is_vehicle,
+    player_sync,
 };
 
 #[derive(Clone, Copy)]
@@ -20,6 +21,12 @@ impl Entity {
     pub(super) fn seated_in(&self, entities: &BTreeMap<u16, Entity>) -> Option<u16> {
         let vehicle = self.tree.player_vehicle()?;
         is_vehicle(entities.get(&vehicle)?.entity_type).then_some(vehicle)
+    }
+
+    pub(super) fn map_prop_position(&self) -> Option<[f32; 3]> {
+        (self.entity_type == OBJECT_TYPE)
+            .then(|| self.tree.map_prop_position())
+            .flatten()
     }
 
     pub(super) fn stream_position(

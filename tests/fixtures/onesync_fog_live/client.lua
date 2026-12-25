@@ -139,6 +139,21 @@ RegisterNetEvent('fogProbe:drive', function(travel, target)
     end
 end)
 
+RegisterNetEvent('fogProbe:push', function(point)
+    if tonumber(source) ~= 65535 then return end
+    local x, y, z = table.unpack(point)
+    local cabin = GetClosestObjectOfType(x, y, z, 2.0, GetHashKey('prop_portaloo_01a'), false, false, false)
+    print(('FOG|push|object=%s|networked=%s'):format(cabin, cabin ~= 0 and NetworkGetEntityIsNetworked(cabin)))
+    if cabin == 0 then return end
+    FreezeEntityPosition(cabin, false)
+    ActivatePhysics(cabin)
+    for i = 1, 60 do
+        ApplyForceToEntityCenterOfMass(cabin, 0, 40.0, 0.0, 5.0, false, false, true, false)
+        Wait(25)
+    end
+    print(('FOG|pushed|position=%s|networked=%s'):format(GetEntityCoords(cabin), NetworkGetEntityIsNetworked(cabin)))
+end)
+
 local function restore()
     appearance = nil
     if not start then return end

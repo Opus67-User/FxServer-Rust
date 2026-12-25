@@ -248,6 +248,9 @@ impl Replication {
         let Some(entity) = self.entities.remove(&object_id) else {
             return;
         };
+        if let Some(map) = &mut self.collision {
+            map.restore_prop(object_id);
+        }
         if entity.server_slot {
             self.retired_server_ids.insert(object_id);
         }
