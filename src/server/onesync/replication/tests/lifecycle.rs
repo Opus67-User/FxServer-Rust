@@ -46,6 +46,67 @@ fn orphan_policy_tracks_the_first_owner_across_vehicle_transfer() {
     assert!(world.entity_for_handle(kept).is_none());
 }
 
+#[test]
+fn distant_script_vehicle_returns_to_its_connected_first_owner() {
+    let world = ScriptWorld::default();
+    let mut sync = Replication::default();
+    sync.set_script_world(world.clone());
+    near_player(&mut sync, &world, 10, 1);
+    near_player(&mut sync, &world, 20, 2);
+    sync.handle(
+        10,
+        ClientPacket::Clones(vec![land_entity(25, 0, 2), land_entity(26, 0, 2)]),
+        |_| true,
+    )
+    .unwrap();
+    let mut script = BitOutput::default();
+    script.write(1, 1);
+    script.write(32, 0x1234);
+    for object in [25, 26] {
+        let handle = world.entity_for_object(object).unwrap().handle;
+        assert!(world.resolve_creation(handle, true));
+        set_position(
+            &mut sync.entities.get_mut(&object).unwrap().tree,
+            16,
+            17,
+            512,
+            false,
+        );
+    }
+    let tree = &mut sync.entities.get_mut(&25).unwrap().tree;
+    tree.nodes[9] = Some(NodeData {
+        bits: script.bytes,
+        len: script.offset,
+    });
+    let data = tree.entity_data(0);
+    assert_eq!(data.flags.script_hash, Some(0x1234));
+    world.update_entity(25, data);
+    sync.frame(20, 25).unwrap();
+    for object in [25, 26] {
+        assert_eq!(sync.transfer_entity(10, 20, object), [(object, 20)]);
+    }
+    for player in [1, 2] {
+        set_position(
+            &mut sync.entities.get_mut(&player).unwrap().tree,
+            28,
+            29,
+            if player == 1 { 10 } else { 512 },
+            true,
+        );
+    }
+    sync.players.get_mut(&10).unwrap().visible.clear();
+    let mut observed = sync.remove_peer(20);
+    observed.sort_unstable();
+    assert_eq!(observed, [(25, 10)]);
+    assert!(sync.players[&10].owned.contains(&25));
+    assert_eq!(world.entity_for_object(25).unwrap().owner, 10);
+    assert!(world.entity_for_object(26).is_none());
+    assert!(!sync.frame(10, 50).unwrap().is_empty());
+    assert!(sync.players[&10].visible.contains_key(&25));
+    assert!(sync.remove_peer(10).is_empty());
+    assert!(world.entity_for_object(25).is_none());
+}
+
 #[tokio::test]
 async fn replicated_positions_drive_colshape_lua_events_and_owner_cleanup() -> anyhow::Result<()> {
     use crate::{

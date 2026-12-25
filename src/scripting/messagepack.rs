@@ -109,7 +109,14 @@ impl Writer<'_> {
                 &value.as_bytes(),
                 self.resource.map_or(Strings::Standard, |o| o.strings),
             ),
-            Value::Table(value) => self.table(value, depth + 1),
+            Value::Table(value) => {
+                if self.resource.is_none()
+                    && let Some((tag, bytes)) = extensions::encode_proxy(&value)?
+                {
+                    return self.extension(tag, &bytes.as_bytes());
+                }
+                self.table(value, depth + 1)
+            }
             Value::UserData(data) if data.is::<Vector>() => {
                 let vector = *data.borrow::<Vector>()?;
                 self.extension(vector.tag(), &vector.bytes())
@@ -461,7 +468,9 @@ impl<'a> Reader<'a> {
                 })?;
                 vector.into_lua(lua)
             }
-            _ if self.mode.resource() => extensions::decode(lua, tag, payload),
+            _ if self.mode.resource() || extensions::PROXY_TAGS.contains(&tag) => {
+                extensions::decode(lua, tag, payload)
+            }
             _ => Err(invalid_payload()),
         }
     }

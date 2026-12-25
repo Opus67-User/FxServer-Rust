@@ -10,6 +10,17 @@ If an older launcher reports `tar.exe: LZMA codec is unsupported`, replace the t
 
 The Rust launcher verifies txAdmin 8.1.3 and runs its original entry point on the Node 22 runtime from build 38790. The private panel stays on loopback. A temporary Node module loader hook replaces the single startup public IP lookup in the verified core with its unavailable result. This avoids five staggered probes while preserving the database, HTTP and administrator readiness checks. Later diagnostics, public dashboards and HTTPS requests use normal routing. The game and [Asset Escrow](asset-escrow.md) still run in a separate Rust process.
 
+### Edit the bundled txAdmin
+
+You can change txAdmin's files. Startup continues and prints a warning that begins `WARNING: Monitor resource was edited!`.
+
+| Change | Edit in `txRuntime` |
+| --- | --- |
+| Web panel and dashboard core | `citizen/system_resources/monitor` |
+| In-game menu and server scripts loaded by the Rust game server | `rust-resources/monitor` |
+
+Edits survive restarts. Deleting `rust-resources` reinstalls it from the `citizen` copy. Upgrading to another runtime version keeps your old files only in the backup folder. If you change one of the lines used by the startup optimizations below, txAdmin runs your code without that optimization. On Windows a disposable 38790 profile started with an edited panel stylesheet, `resource/sv_main.lua` and `core/index.js`, and served the edited stylesheet.
+
 For private startup the same hook also batches gzip compression of the panel's static files. The original scan selects and reads the files in order with the existing limits. Up to four gzip operations then run at once with the monitor's own compressor. The cache becomes available only after all operations succeed within the time budget. The hook checks each replacement site for exactly one match, leaves the verified files untouched and unregisters after loading. The [Windows restart comparison](benchmarks.md#private-panel-cache-on-windows) checks all 69 responses with and without gzip.
 
 | Launch | Purpose |

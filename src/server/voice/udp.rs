@@ -14,6 +14,8 @@ use super::{
 
 const MAX_DATAGRAM: usize = 1024;
 const UDP_TIMEOUT: Duration = Duration::from_secs(5);
+const BYTES_PER_SECOND: u64 = MAX_BANDWIDTH as u64 / 8;
+const PACKET_OVERHEAD: u64 = 32;
 
 struct Route {
     sockets: Weak<[UdpSocket]>,
@@ -28,8 +30,8 @@ pub(super) struct Media {
     route: Option<Route>,
     received: u32,
     last_resync: Option<Instant>,
-    window: Instant,
-    audio_bytes: usize,
+    refilled: Instant,
+    available: u64,
 }
 
 impl Media {
@@ -40,18 +42,26 @@ impl Media {
             route: None,
             received: 0,
             last_resync: None,
-            window: Instant::now(),
-            audio_bytes: 0,
+            refilled: Instant::now(),
+            available: BYTES_PER_SECOND,
         }
     }
 
     pub(super) fn allow_audio(&mut self, len: usize) -> bool {
-        if self.window.elapsed() >= Duration::from_secs(1) {
-            self.audio_bytes = 0;
-            self.window = Instant::now();
+        let refills = self.refilled.elapsed().as_secs();
+        if refills > 0 {
+            self.refilled += Duration::from_secs(refills);
+            self.available = refills
+                .saturating_mul(BYTES_PER_SECOND)
+                .saturating_add(self.available)
+                .min(BYTES_PER_SECOND + BYTES_PER_SECOND / 4);
         }
-        self.audio_bytes = self.audio_bytes.saturating_add(len);
-        self.audio_bytes <= (MAX_BANDWIDTH / 8) as usize
+        let cost = PACKET_OVERHEAD + len as u64;
+        let allowed = cost <= self.available;
+        if allowed {
+            self.available -= cost;
+        }
+        allowed
     }
 
     pub(super) fn take_route(&mut self) -> Option<SocketAddr> {
@@ -196,4 +206,18 @@ impl Lease {
             None
         })?
     }
+}
+
+#[test]
+fn audio_budget_charges_overhead_and_carries_a_quarter_second() {
+    let mut media = Media::new(IpAddr::from([127, 0, 0, 1]), [[0; 16]; 3]);
+    let accepted = |media: &mut Media| (0..1000).take_while(|_| media.allow_audio(168)).count();
+    assert_eq!(accepted(&mut media), 90);
+    media.refilled -= Duration::from_secs(1);
+    assert_eq!(accepted(&mut media), 90);
+    media.refilled -= Duration::from_secs(10);
+    assert_eq!(accepted(&mut media), 112);
+    assert!(!media.allow_audio(69));
+    assert!(media.allow_audio(68));
+    assert!(!media.allow_audio(0));
 }

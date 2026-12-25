@@ -64,7 +64,6 @@ impl GameHost {
         match rpc.operation {
             BlipOperation::Sprite(_) => {
                 if self.blip_replays.len() < MAX_BLIP_ENTRIES
-                    || (1..=MAX_BLIP_ENTRIES as u32).contains(&token)
                     || self.blip_replays.contains_key(&token)
                 {
                     self.blip_replays.entry(token).or_default().sprite = Some(packets.clone());

@@ -79,18 +79,19 @@ impl Bridge {
         let (mut artifact, component_time) = Artifact::verify_timed(root)?;
         let mut names = Vec::new();
         runtime_files(&artifact.root, &artifact.root.join("citizen"), &mut names)?;
+        names.retain(|name| !name.starts_with("citizen/system_resources/"));
         names.sort_unstable();
         let started = std::time::Instant::now();
         let fingerprint = Artifact::fingerprint(&artifact.root, names, &mut artifact.files)?;
         let hash_time = component_time + started.elapsed();
         let expected = match artifact.build {
-            38781 => "2831c6a63c46630ba8996f7dafdcc14eb56ca1875b98a3b2a7d375e10a16d8dc",
-            38790 => "6c3980e81e142b212af01d92ee198d2d68004ae9ea4a8e3f36e9215e7cb72189",
+            38781 => "ba2cd070222a50f62594198e0871a45d67d59ece80034deb05cb9cfd69c79d30",
+            38790 => "a2679702b82b300e018e2f6d700519f84f4cc694b70e06990137bb8143197bf6",
             _ => anyhow::bail!("unsupported resource host build"),
         };
         ensure!(
             fingerprint == expected,
-            "citizen files differ from the original build {} artifact (expected {expected}, found {fingerprint}). Restore the original citizen directory",
+            "citizen files differ from the original build {} artifact (expected {expected}, found {fingerprint}). Restore every citizen folder except system_resources",
             artifact.build
         );
         let components = artifact.catalog()?;

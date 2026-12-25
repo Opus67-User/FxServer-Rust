@@ -159,8 +159,12 @@ pub(super) fn register(
         crate::scripting::builtin::STATE_BAGS.load(lua)?.call((
             ensure,
             globals.raw_get::<Function>("NetworkGetNetworkIdFromEntity")?,
+            globals.raw_get::<Function>("NetworkGetEntityFromNetworkId")?,
             get_value,
             set_value,
+            globals
+                .raw_get::<Table>("msgpack")?
+                .raw_get::<Function>("extend")?,
         ))?;
     globals.raw_set("Entity", entity)?;
     globals.raw_set("Player", player)?;

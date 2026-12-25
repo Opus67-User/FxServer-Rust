@@ -69,10 +69,38 @@ AddEventHandler('entityRemoved', function(handle)
     removed = removed + 1
 end)
 
+local received
+AddEventHandler('spawn_test:proxies', function(entity, player)
+    received = {entity, player}
+end)
+
+local function check_proxies(id)
+    local entity, player = Entity(bike), Player('007')
+    assert(type(entity) == 'table' and entity.__data == bike and entity.missing == nil)
+    assert(player.__data == 7)
+    assert(Entity(nil) == nil and Entity('text') == 'text')
+    assert(Player(false) == false and Player(nil) == nil)
+    for proxy, name in pairs({[entity] = 'Entity', [player] = 'Player'}) do
+        local ok, message = pcall(function() proxy.field = 1 end)
+        assert(not ok and message:find('Setting values on ' .. name .. ' is not supported at this time.', 1, true))
+    end
+    local decoded = msgpack.unpack(string.char(0xd4, 42, 55))
+    assert(decoded.__data == 7 and getmetatable(decoded) == getmetatable(player))
+    assert(msgpack.pack(player) == string.char(0xd4, 42, 55))
+    assert(msgpack.unpack(msgpack.pack(entity)).__data == bike)
+    TriggerEvent('spawn_test:proxies', entity, player)
+    assert(received[1].__data == bike and received[2].__data == 7)
+    assert(received[1].state.last == 'seen')
+    GlobalState.proxy = entity
+    assert(GlobalState.proxy.__data == bike)
+    assert(id == NetworkGetNetworkIdFromEntity(GlobalState.proxy.__data))
+end
+
 function finish_spawn_test()
     assert(observed == 9)
     local id = NetworkGetNetworkIdFromEntity(bike)
     Entity(bike).state:set('last', 'seen', true)
+    check_proxies(id)
     assert(DeleteEntity(bike) == nil)
     assert(DoesEntityExist(bike) == 1)
     assert(HasEntityBeenMarkedAsNoLongerNeeded(bike) == false)
@@ -191,5 +219,69 @@ assert(get(handle) == false)
     globals
         .get::<mlua::Function>("verify_vehicle_removed")?
         .call::<()>(id)?;
+    Ok(())
+}
+
+#[test]
+fn ped_health_updates_reach_lua_in_reference_order() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("health_test");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+    )?;
+    std::fs::write(
+        resource.join("server.lua"),
+        r#"
+seen = {}
+for _, name in ipairs({'onPedHealthChanged', 'onPedDeath'}) do
+    AddEventHandler(name, function(...)
+        seen[#seen + 1] = name .. ':' .. table.concat({...}, ',')
+    end)
+end
+"#,
+    )?;
+    let catalog = ResourceCatalog::discover(directory.path())?;
+    let mut config = ServerConfig::default();
+    config.server_root = directory.path().to_path_buf();
+    config.start_resources.push("health_test".to_owned());
+    let world = crate::server::ScriptWorld::default();
+    let runtime = ScriptRuntime::start_with_state(
+        &catalog,
+        &config,
+        crate::config::StartupState::new(&config),
+        None,
+        None,
+        Some(world.clone()),
+    )?;
+    let [ped, attacker] = world.test_peds();
+    runtime.dispatch_world_events();
+    for (health, armour, source) in [
+        (200, 0, 0),
+        (200, 0, 0),
+        (150, 0, 4),
+        (150, 25, 4),
+        (0, 25, 4),
+        (0, 25, 4),
+        (120, 0, 99),
+    ] {
+        world.test_health(3, health, armour, source);
+    }
+    runtime.dispatch_world_events();
+    let seen: Vec<String> = runtime.lifecycle.resources.borrow()[0]
+        .test_lua()
+        .globals()
+        .get("seen")?;
+    assert_eq!(
+        seen,
+        [
+            format!("onPedHealthChanged:{ped},200,150,0,0,{attacker},2725352035"),
+            format!("onPedHealthChanged:{ped},150,150,0,25,{attacker},2725352035"),
+            format!("onPedHealthChanged:{ped},150,0,25,25,{attacker},2725352035"),
+            format!("onPedDeath:{ped},{attacker},2725352035"),
+            format!("onPedHealthChanged:{ped},0,120,25,0,0,2725352035"),
+        ]
+    );
     Ok(())
 }

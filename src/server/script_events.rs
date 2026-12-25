@@ -228,6 +228,7 @@ impl EntityCreationRpc {
 
 pub(crate) const BLIP_HANDLE_BASE: u32 = 0x100_0000;
 pub(crate) const MAX_BLIP_ENTRIES: usize = 8192;
+pub(crate) const MAX_BLIP_TOKEN: u32 = 0xff_ffff;
 
 pub(crate) struct BlipRpc {
     pub(crate) resource: u32,

@@ -973,3 +973,68 @@ fn node_resource_lifecycle() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_callbacks_stay_callable_until_their_holder_releases_them() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    for (resource, script) in [("holder", "holder.lua"), ("probe", "probe.js")] {
+        let dir = root.join(resource);
+        std::fs::create_dir(&dir)?;
+        std::fs::write(
+            dir.join("fxmanifest.lua"),
+            format!("fx_version 'cerulean'\ngame 'gta5'\nserver_script '{script}'"),
+        )?;
+    }
+    std::fs::write(
+        root.join("holder/holder.lua"),
+        r#"
+local kept
+exports('hold', function(callback) kept = callback end)
+exports('drop', function(callbacks) return #callbacks end)
+exports('invoke', function() return kept() end)
+function send(first)
+    local peer = exports.probe
+    if first then peer:hold(function() return 'lua' end) end
+    for _ = 1, 10 do
+        local batch = {}
+        for i = 1, 500 do batch[i] = function() return i end end
+        assert(peer:drop(batch) == 500)
+    end
+    assert(peer:invoke() == 'lua')
+    assert(peer:send(first) == 'js')
+end
+"#,
+    )?;
+    std::fs::write(
+        root.join("probe/probe.js"),
+        r#"
+let kept;
+exports('hold', callback => { kept = callback; });
+exports('drop', callbacks => callbacks.length);
+exports('invoke', () => kept());
+exports('send', first => {
+    const peer = exports.holder;
+    if (first) peer.hold(() => 'js');
+    for (let i = 0; i < 10; i++) {
+        const count = peer.drop(Array.from({length: 500}, (_, n) => () => n));
+        if (count !== 500) throw Error('Missing callbacks');
+    }
+    return peer.invoke();
+});
+"#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["holder".into(), "probe".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    let holder = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+    let send: mlua::Function = holder.test_lua().globals().get("send")?;
+    let metrics = crate::metrics::Metrics::default();
+    for round in 0..20 {
+        send.call::<()>(round == 0)?;
+        runtime.tick(&metrics);
+    }
+    Ok(())
+}

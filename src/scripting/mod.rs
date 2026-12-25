@@ -461,6 +461,7 @@ fn start_resource(
     let _span = crate::profiler::resource(&state, name, "start");
     let registration = Stage::Natives.start(name);
     lua.gc_stop();
+    msgpack::register(&lua)?;
     natives::register(&lua, name, Rc::clone(&resources), state.clone(), kvp_store)?;
     scheduler::register(&lua)?;
     runtime_helpers::register(&lua)?;
@@ -468,7 +469,6 @@ fn start_resource(
         lua.set_app_data(json::DecodeLimit(limit));
     }
     json::register(&lua)?;
-    msgpack::register(&lua)?;
     lua.gc_restart();
     drop(registration);
     if name == "monitor"

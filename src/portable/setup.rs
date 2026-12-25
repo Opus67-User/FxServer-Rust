@@ -414,11 +414,43 @@ fn install_node(
     Ok(())
 }
 
-fn panel_assets(runtime: &Path, destination: &Path, installing: bool) -> Result<()> {
+fn monitor_file(root: &Path, file: &str, limit: u64, installed: bool) -> Result<Option<Vec<u8>>> {
+    let path = root.join(file);
+    if installed && !path.try_exists()? {
+        return Ok(None);
+    }
+    let path = path.canonicalize()?;
+    ensure!(
+        path.starts_with(root) && path.metadata()?.len() <= limit,
+        "Invalid monitor file {file}"
+    );
+    Ok(Some(fs::read(path)?))
+}
+
+fn report_edits(edited: &[&str]) {
+    if !edited.is_empty() {
+        setup_status(&format!(
+            "WARNING: Monitor resource was edited! Using the changed files in txRuntime: {}",
+            edited.join(", ")
+        ));
+    }
+}
+
+fn panel_assets(
+    runtime: &Path,
+    destination: &Path,
+    installing: bool,
+    edited: &mut Vec<&'static str>,
+) -> Result<()> {
     let source = if installing {
         runtime.join("citizen/system_resources/monitor")
     } else {
-        destination.join("nui/dashboard")
+        let source = destination.join("nui/dashboard");
+        if !source.try_exists()? {
+            edited.push("panel files");
+            return Ok(());
+        }
+        source
     }
     .canonicalize()?;
     ensure!(
@@ -428,12 +460,9 @@ fn panel_assets(runtime: &Path, destination: &Path, installing: bool) -> Result<
     let mut sha = Sha256::new();
     let mut client = String::from("local assets = {\n");
     for file in include_str!("../../tools/portable/panel-files.txt").lines() {
-        let path = source.join(file).canonicalize()?;
-        ensure!(
-            path.starts_with(&source) && path.metadata()?.len() <= 2 * 1024 * 1024,
-            "Invalid panel asset {file}"
-        );
-        let bytes = fs::read(path)?;
+        let Some(bytes) = monitor_file(&source, file, 16 * 1024 * 1024, !installing)? else {
+            continue;
+        };
         sha.update(file.as_bytes());
         sha.update([0]);
         sha.update(&bytes);
@@ -447,21 +476,25 @@ fn panel_assets(runtime: &Path, destination: &Path, installing: bool) -> Result<
             .unwrap();
         client.push_str(&format!("    ['/{url}'] = 'nui/dashboard/{file}',\n"));
     }
-    ensure!(
-        hex(&sha.finalize()) == "1935caf47996b47a66e822fe29a17e09c49271b2e2eef2c1305bcaf2db5e480f",
-        "Unexpected txAdmin panel assets"
-    );
+    if hex(&sha.finalize()) != "1935caf47996b47a66e822fe29a17e09c49271b2e2eef2c1305bcaf2db5e480f" {
+        edited.push("panel files");
+    }
     client.push_str("}\n");
-    let original = destination
-        .join("resource/menu/client/cl_webpipe.lua")
-        .canonicalize()?;
-    ensure!(
-        original.starts_with(destination.canonicalize()?),
-        "Invalid WebPipe source"
-    );
-    let original = fs::read_to_string(original)?;
+    let destination = destination.canonicalize()?;
+    let original = monitor_file(
+        &destination,
+        "resource/menu/client/cl_webpipe.lua",
+        4 * 1024 * 1024,
+        !installing,
+    )?
+    .unwrap_or_default();
+    let original = String::from_utf8_lossy(&original);
     let marker = "    local id = pipeCallbackCounter";
-    ensure!(original.contains(marker), "Unexpected WebPipe client");
+    if !original.contains(marker) {
+        ensure!(!installing, "Unexpected WebPipe client");
+        edited.push("cl_webpipe.lua");
+        return Ok(());
+    }
     client.push_str(&original.replacen(
         marker,
         &format!(
@@ -470,17 +503,12 @@ fn panel_assets(runtime: &Path, destination: &Path, installing: bool) -> Result<
         ),
         1,
     ));
-    let path = destination.join("webpipe.lua");
     if installing {
-        install(&path, client.as_bytes())?;
-    } else {
-        ensure!(
-            path.canonicalize()?
-                .starts_with(destination.canonicalize()?)
-                && path.metadata()?.len() == client.len() as u64
-                && fs::read(path)? == client.as_bytes(),
-            "Unexpected WebPipe client"
-        );
+        install(&destination.join("webpipe.lua"), client.as_bytes())?;
+    } else if monitor_file(&destination, "webpipe.lua", 4 * 1024 * 1024, true)?.as_deref()
+        != Some(client.as_bytes())
+    {
+        edited.push("webpipe.lua");
     }
     Ok(())
 }
@@ -584,53 +612,41 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
     );
     let monitor = source.join("monitor");
     let script_hash = |name: &str| -> Result<String> {
-        let path = monitor.join(name).canonicalize()?;
-        ensure!(
-            path.starts_with(&monitor) && path.metadata()?.len() <= 256 * 1024,
-            "Invalid monitor script {name}"
-        );
+        let bytes = monitor_file(&monitor, name, 4 * 1024 * 1024, true)?.unwrap_or_default();
         Ok(hex(&Sha256::digest(
-            fs::read_to_string(path)?.replace("\r\n", "\n"),
+            String::from_utf8_lossy(&bytes).replace("\r\n", "\n"),
         )))
     };
-    let old_menu = existing
-        && script_hash("fxmanifest.lua")?
-            == "7129632eeb6de642ed0a17a431929f59130ad88c301841dc48ceaf930a581429";
-    let upgrade = existing
-        && script_hash("fxmanifest.lua")?
-            == "8f52cad4654a52ef3539d20b3200e6cd9721fb543d1a4d4a55b83a9cfb632c00";
-    if upgrade {
-        ensure!(
-            matches!(
+    let manifest = if existing {
+        script_hash("fxmanifest.lua")?
+    } else {
+        String::new()
+    };
+    let old_menu = manifest == "7129632eeb6de642ed0a17a431929f59130ad88c301841dc48ceaf930a581429";
+    let upgrade = if old_menu {
+        script_hash("menu.lua")?
+            == "c75a168ec1185069e846c31e196dd546fc203a5cd9f898306ed46d0068bc5d50"
+            && matches!(
+                script_hash("server.lua")?.as_str(),
+                "87ca8c12c95346f493d43aa31bccef78a2cf7953f8362e9f9512fa957890d891"
+                    | "ac5a9e5adf321372af59545159bb64934db177f3d2f5967548cfd03557ff0cc6"
+            )
+    } else {
+        manifest == "8f52cad4654a52ef3539d20b3200e6cd9721fb543d1a4d4a55b83a9cfb632c00"
+            && matches!(
                 script_hash("server.lua")?.as_str(),
                 "21caca55450a0d8b73d639defd1bf1bda1e3e1d60f03703a7a25404ccd275d35"
                     | "0666a65ca7129d6d606c1e338763afda7196341ae8e51ec5d6b7262164e51de5"
-            ),
-            "Modified monitor server script"
-        );
-    }
-    if old_menu {
-        ensure!(
-            script_hash("menu.lua")?
-                == "c75a168ec1185069e846c31e196dd546fc203a5cd9f898306ed46d0068bc5d50"
-                && matches!(
-                    script_hash("server.lua")?.as_str(),
-                    "87ca8c12c95346f493d43aa31bccef78a2cf7953f8362e9f9512fa957890d891"
-                        | "ac5a9e5adf321372af59545159bb64934db177f3d2f5967548cfd03557ff0cc6"
-                ),
-            "Modified monitor scripts"
-        );
-    }
-    let upgrade = upgrade || old_menu;
+            )
+    };
+    let installed = existing && !upgrade;
+    let mut edited = Vec::new();
     let stage = tempfile::tempdir_in(runtime)?;
     let mut sha = Sha256::new();
     for file in ASSETS {
-        let path = source.join(file).canonicalize()?;
-        ensure!(
-            path.starts_with(&source) && path.metadata()?.len() <= 4 * 1024 * 1024,
-            "Invalid system resource {file}"
-        );
-        let bytes = fs::read(&path)?;
+        let Some(bytes) = monitor_file(&source, file, 16 * 1024 * 1024, installed)? else {
+            continue;
+        };
         sha.update(file.as_bytes());
         sha.update([0]);
         sha.update(&bytes);
@@ -639,10 +655,9 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
             install(&stage.path().join(file), &bytes)?;
         }
     }
-    ensure!(
-        hex(&sha.finalize()) == SHA256,
-        "Dashboard client or system chat failed SHA-256 validation"
-    );
+    if hex(&sha.finalize()) != SHA256 {
+        edited.push("client files or system chat");
+    }
     let menu_root = if upgrade {
         runtime
             .join("citizen/system_resources/monitor")
@@ -656,12 +671,9 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
     );
     let mut sha = Sha256::new();
     for file in MENU {
-        let path = menu_root.join(file).canonicalize()?;
-        ensure!(
-            path.starts_with(&menu_root) && path.metadata()?.len() <= 256 * 1024,
-            "Invalid menu asset {file}"
-        );
-        let bytes = fs::read(&path)?;
+        let Some(bytes) = monitor_file(&menu_root, file, 4 * 1024 * 1024, installed)? else {
+            continue;
+        };
         sha.update(file.as_bytes());
         sha.update([0]);
         sha.update(&bytes);
@@ -670,16 +682,16 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
             install(&stage.path().join("monitor").join(file), &bytes)?;
         }
     }
-    ensure!(
-        hex(&sha.finalize()) == "a79a6ec00f4ca0df8433450b98851746a2458407c9282a5ef39723c287b9d0e6",
-        "Unexpected txAdmin menu assets"
-    );
-    let installing = !existing || upgrade;
+    if hex(&sha.finalize()) != "a79a6ec00f4ca0df8433450b98851746a2458407c9282a5ef39723c287b9d0e6" {
+        edited.push("menu files");
+    }
+    let installing = !installed;
     let staged = stage.path().join("monitor");
     panel_assets(
         runtime,
         if installing { &staged } else { &monitor },
         installing,
+        &mut edited,
     )?;
     for (name, data) in [
         (
@@ -695,41 +707,39 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
             include_bytes!("../../tools/portable/monitor/server.lua").as_slice(),
         ),
     ] {
-        if existing && !upgrade {
+        if installed {
             let hash = script_hash(name)?;
             if hash
                 != hex(&Sha256::digest(
                     std::str::from_utf8(data)?.replace("\r\n", "\n"),
                 ))
             {
-                let path = monitor.join(name);
-                ensure!(
-                    path.canonicalize()? == path,
-                    "Unexpected dashboard resource {name}"
-                );
+                const PREVIOUS_SERVER: &str =
+                    "1f8a1a0f4d53f2b9509446154f2905c2ea024e9002d0ec6650c17a72e68f6e95";
+                const LATENT_MENU: &str =
+                    "2b0dfccda15f7004a63dad94102eb2eae8aea86bb2943313de6cef0e57012d60";
                 const PREVIOUS_MENU: &str =
                     "fb61f857e71698725f5e2fdb93b84d32f776f06168ea7db9d3d338afb899dd73";
                 const STATIC_MENU: &str =
                     "8c2000d01a56dfae20683e6fece04babe64325c8bbb49dd5d8de17f6f492722f";
                 let (backup, expected) = match name {
-                    "server.lua" => (
-                        "monitor-before-beta4.lua",
-                        "1f8a1a0f4d53f2b9509446154f2905c2ea024e9002d0ec6650c17a72e68f6e95",
-                    ),
+                    "server.lua" if hash == PREVIOUS_SERVER => {
+                        ("monitor-before-beta4.lua", PREVIOUS_SERVER)
+                    }
                     "menu.lua" if hash == PREVIOUS_MENU => {
                         ("menu-before-join-lookup.lua", PREVIOUS_MENU)
                     }
                     "menu.lua" if hash == STATIC_MENU => {
                         ("menu-before-live-status.lua", STATIC_MENU)
                     }
-                    "menu.lua" => (
-                        "menu-before-latent.lua",
-                        "2b0dfccda15f7004a63dad94102eb2eae8aea86bb2943313de6cef0e57012d60",
-                    ),
-                    _ => anyhow::bail!("Unexpected dashboard resource {name}"),
+                    "menu.lua" if hash == LATENT_MENU => ("menu-before-latent.lua", LATENT_MENU),
+                    _ => {
+                        edited.push(name);
+                        continue;
+                    }
                 };
                 upgrade_monitor_script(
-                    &path,
+                    &monitor.join(name),
                     &runtime.canonicalize()?.join(backup),
                     data,
                     expected,
@@ -755,6 +765,7 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
     } else if !existing {
         fs::rename(stage.path(), target)?;
     }
+    report_edits(&edited);
     Ok(())
 }
 
@@ -1584,17 +1595,15 @@ mod tests {
                 |stage| {
                     if tamper {
                         assert_ne!(stage, runtime);
-                        fs::write(
+                        fs::remove_file(
                             stage.join("citizen/system_resources/monitor/nui/index.html"),
-                            b"modified",
                         )?;
                     }
                     prepare_dashboard(stage, b"game".to_vec())
                 },
             )
         };
-        let error = upgrade(true).unwrap_err();
-        assert!(error.to_string().contains("failed SHA-256 validation"));
+        assert!(upgrade(true).is_err());
         assert_eq!(
             digest(&runtime.join("txAdmin.exe"), "old")?,
             PREVIOUS_HOST_HASH

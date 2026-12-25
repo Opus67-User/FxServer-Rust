@@ -335,6 +335,39 @@ impl ScriptRuntime {
                         crate::console::error!("could not dispatch entityRemoved: {error:#}");
                     }
                 }
+                WorldEvent::PedHealth(change) => {
+                    let attacker = (change.damage_source != 0)
+                        .then(|| world.entity_for_object(change.damage_source))
+                        .flatten()
+                        .map_or(0, |entity| i64::from(entity.handle));
+                    let weapon = i64::from(change.weapon as u32);
+                    let mut events = vec![(
+                        b"onPedHealthChanged".as_slice(),
+                        vec![
+                            i64::from(change.ped),
+                            i64::from(change.old_health),
+                            i64::from(change.health),
+                            i64::from(change.old_armour),
+                            i64::from(change.armour),
+                            attacker,
+                            weapon,
+                        ],
+                    )];
+                    if change.old_health > 0 && change.health <= 0 {
+                        events.push((b"onPedDeath", vec![i64::from(change.ped), attacker, weapon]));
+                    }
+                    for (name, values) in events {
+                        if let Err(error) = self
+                            .registry
+                            .events
+                            .trigger_args(name, values.into_iter().map(mlua::Value::Integer))
+                        {
+                            crate::console::error!(
+                                "could not dispatch ped health event: {error:#}"
+                            );
+                        }
+                    }
+                }
                 WorldEvent::StateBagWrite(update) => {
                     if let Err(error) = self.registry.state_bags.write_from_client(&update) {
                         crate::console::error!(

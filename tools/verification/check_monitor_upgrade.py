@@ -65,6 +65,52 @@ def check(package, resources):
                 raise RuntimeError(f"Repeated setup changed files after upgrading {name}")
             print(f"{name} at {revision} interruption, recovery and repeat passed")
 
+        check_edits(monitor, setup)
+        shutil.rmtree(runtime / "rust-resources")
+        source = runtime / "citizen" / "system_resources" / "monitor"
+        client = Path("resource/menu/client/cl_main_page.lua")
+        append(source / client)
+        expect_warning(setup(), "menu files")
+        if (monitor / client).read_bytes() != (source / client).read_bytes():
+            raise RuntimeError("Setup did not install the edited menu file")
+        print("Edited files survive repeated setup and reinstall with a warning")
+
+
+def append(path):
+    path.write_bytes(path.read_bytes() + b"\n-- edited \xff\n")
+
+
+def expect_warning(result, name):
+    output = result.stdout.decode(errors="replace")
+    if result.returncode or "Monitor resource was edited!" not in output or name not in output:
+        raise RuntimeError(f"Expected an edit warning for {name}: {output}{result.stderr!r}")
+
+
+def check_edits(monitor, setup):
+    clean = setup()
+    if clean.returncode or b"was edited" in clean.stdout:
+        raise RuntimeError("Unexpected warning for original files")
+    for name, label in [
+        ("server.lua", "server.lua"),
+        ("menu.lua", "menu.lua"),
+        ("webpipe.lua", "webpipe.lua"),
+        ("resource/cl_main.lua", "client files"),
+        ("resource/menu/server/sv_spectate.lua", "menu files"),
+        ("nui/dashboard/panel/manifest.json", "panel files"),
+        ("fxmanifest.lua", "fxmanifest.lua"),
+    ]:
+        path = monitor / name
+        append(path)
+        before = snapshot(path)
+        expect_warning(setup(), label)
+        if snapshot(path) != before:
+            raise RuntimeError(f"Setup replaced the edited {name}")
+    (monitor / "nui/sounds/message.mp3").unlink()
+    (monitor / "custom.lua").write_text("return")
+    expect_warning(setup(), "client files")
+    if not (monitor / "custom.lua").exists():
+        raise RuntimeError("Setup removed an added file")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

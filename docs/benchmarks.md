@@ -1358,3 +1358,18 @@ Repeat the second command with each of `--dispatch-only`, `--kvp-misses` and `--
 On a Ryzen 5 5500, starting 128 resources without scripts took 245 ms on `dcbf5b6` and 821 ms on `cc8a427`. Peak working set fell from 84.1 to 11.9 MiB. Fresh TCP throughput fell 8.3% in one control.
 
 [Raw data](observations/2026-12-13/resources/) · [Reproduce](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/benchmarks.md#reproduce-the-resource-tests) · [Earlier measurements](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/benchmarks.md#earlier-measurements)
+
+## Callback, proxy and synchronization update
+
+On December 25, 2026 [rust_pair_benchmark.py](../tools/benchmarks/rust_pair_benchmark.py) compared release builds of `ccfef9284` and the update on the same Windows PC. Lua times are in milliseconds.
+
+| Lua workload | Before | After |
+| --- | ---: | ---: |
+| Named natives | 0.621 | 0.555 |
+| Hashed natives | 0.690 | 0.671 |
+| State bags | 1.225 | 1.195 |
+| Registry | 16.145 | 17.008 |
+| KVP writes | 9.152 | 8.624 |
+| Files | 129.553 | 135.063 |
+
+Keep-alive HTTP reached 15,012 → 15,014 requests/s with 32 connections. Fresh TCP connections varied too much for a conclusion (3,092 → 5,249 with eight). The registry and file results were 5% and 4% slower in this single comparison. No speedup is claimed.

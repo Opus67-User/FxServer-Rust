@@ -1,4 +1,4 @@
-local dispatch, readBag, extraNatives, encodeBody, projectCallbacks, addNodeHandler, rawEvent, rawListeners = ...
+local dispatch, readBag, extraNatives, encodeBody, projectCallbacks, addNodeHandler, rawEvent, rawListeners, leaseCallback, releasedCallbacks = ...
 local decode, jsonEncode, unpack, null = json.decode, json.encode, table.unpack, json.null
 local options = {pretty = false, vectorarray = true, empty_table_as_array = true}
 local function encode(value)
@@ -114,11 +114,21 @@ local function rememberPed(entry)
     }
 end
 local request
-local callbacks, nextCallback = {}, 0
+local maxCallbacks = 16384
+local callbacks, nextCallback, oldestCallback, liveCallbacks = {}, 0, 1, 0
+local function forget(id)
+    if callbacks[id] == nil then return end
+    callbacks[id] = nil
+    liveCallbacks = liveCallbacks - 1
+end
 local function remember(fn)
     nextCallback = nextCallback + 1
     callbacks[nextCallback] = fn
-    callbacks[nextCallback - 512] = nil
+    liveCallbacks = liveCallbacks + 1
+    while liveCallbacks > maxCallbacks do
+        forget(oldestCallback)
+        oldestCallback = oldestCallback + 1
+    end
     return nextCallback
 end
 local function callable(value)
@@ -159,20 +169,26 @@ local function waitFor(ticket)
     pending[ticket] = result
     return await(result)
 end
+local function flushReleased()
+    local ids = releasedCallbacks()
+    if ids then dispatch(encode({{release = ids}}), request) end
+end
 local function incoming(packet)
     local values = packet.values
     for _, pair in ipairs(packet.callbacks) do
         local path, id = pair[1], pair[2]
         local parent = values
         for i = 1, #path - 1 do parent = parent[path[i]] end
+        local lease = leaseCallback(id)
         parent[path[#path]] = function(...)
             local data, refs = arguments(nil, ...)
-            local reply = decode(dispatch(encode({{callback = id}, data, refs}), request))
+            local reply = decode(dispatch(encode({{callback = lease()}, data, refs}), request))
             if reply.error then error(reply.error) end
             if reply.ticket then return waitFor(reply.ticket) end
             return reply.value
         end
     end
+    flushReleased()
     return unpack(values, 1, packet.count)
 end
 local function bytes(hex)
@@ -260,6 +276,8 @@ request = function(input)
     elseif op == "callback" then
         local fn = assert(callbacks[key], "Expired Lua callback")
         return encodeResult(nil, fn(incoming(value)))
+    elseif op == "release" then
+        for _, id in ipairs(key) do forget(id) end
     elseif op == "bag" then
         SetStateBagValue(key, value, bytes(args[4]), args[5], args[6])
     elseif op == "watch" then

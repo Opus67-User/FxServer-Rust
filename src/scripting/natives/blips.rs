@@ -70,6 +70,7 @@ pub(super) fn register(
             let Some(operation) = creation.operation(world, arguments) else {
                 return Ok(0);
             };
+            world.flush_blip_removals(send);
             let Ok(permit) = send.try_reserve() else {
                 return Ok(0);
             };
@@ -123,14 +124,20 @@ pub(super) fn register(
         })?,
     )?;
 
+    let world = world.clone();
     let send = send.cloned();
     let remove = lua.create_function(move |_, handle: i64| {
-        if let Some(send) = &send {
-            let _ = send.try_send(ServerEvent::Blip(BlipRpc {
-                resource,
-                token: token(handle as i32),
-                operation: BlipOperation::Remove,
-            }));
+        if let (Some(world), Some(send)) = (&world, &send) {
+            let token = token(handle as i32);
+            if world.queue_blip_removal(resource, token) {
+                world.flush_blip_removals(send);
+            } else {
+                let _ = send.try_send(ServerEvent::Blip(BlipRpc {
+                    resource,
+                    token,
+                    operation: BlipOperation::Remove,
+                }));
+            }
         }
         Ok(handle as i32)
     })?;
@@ -155,45 +162,52 @@ fn token(handle: i32) -> u32 {
 }
 
 #[test]
-fn remove_blip_manual_retry_after_full_queue_targets_original_marker() -> mlua::Result<()> {
+fn queued_removals_free_capacity_without_reviving_stale_handles() -> mlua::Result<()> {
     let lua = Lua::new();
     let globals = lua.globals();
+    let world = ScriptWorld::default();
     let (send, mut events) = mpsc::channel(1);
     register(
         &lua,
         &globals,
-        &Some(ScriptWorld::default()),
+        &Some(world.clone()),
         42,
         Some(&send),
         &mut Vec::new(),
     )?;
     let add: Function = globals.get("AddBlipForCoord")?;
     let remove: Function = globals.get("RemoveBlip")?;
+    let mut next = || {
+        let Ok(ServerEvent::Blip(rpc)) = events.try_recv() else {
+            panic!("missing blip event");
+        };
+        (rpc.token, matches!(rpc.operation, BlipOperation::Remove))
+    };
     let position = (1.0, 2.0, 3.0);
     let original = add.call::<i32>(position)?;
-    let Ok(ServerEvent::Blip(first)) = events.try_recv() else {
-        panic!("missing original blip");
-    };
-    assert_eq!(first.token, token(original));
+    assert_eq!(next(), (token(original), false));
     let replacement = add.call::<i32>(position)?;
     assert_ne!(replacement, original);
-    assert_eq!(send.capacity(), 0);
     assert_eq!(remove.call::<i32>(original)?, original);
+    assert_eq!(next(), (token(replacement), false));
+    world.flush_blip_removals(&send);
+    assert_eq!(next(), (token(original), true));
+    world.flush_blip_removals(&send);
+    assert_eq!(send.capacity(), 1);
 
-    let Ok(ServerEvent::Blip(second)) = events.try_recv() else {
-        panic!("missing replacement blip");
-    };
-    assert!(matches!(second.operation, BlipOperation::Coordinate(_)));
-    assert_eq!(second.token, token(replacement));
-    assert!(events.is_empty());
-
+    for _ in 1..8192 {
+        assert_ne!(add.call::<i32>(position)?, 0);
+        next();
+    }
+    assert_eq!(add.call::<i32>(position)?, 0);
+    assert_eq!(remove.call::<i32>(replacement)?, replacement);
+    assert_eq!(next(), (token(replacement), true));
+    let reused = add.call::<i32>(position)?;
+    assert_eq!(next(), (token(reused), false));
+    assert!(reused > replacement);
+    assert_eq!(add.call::<i32>(position)?, 0);
     assert_eq!(remove.call::<i32>(original)?, original);
-    let Ok(ServerEvent::Blip(retry)) = events.try_recv() else {
-        panic!("missing retried removal");
-    };
-    assert!(matches!(retry.operation, BlipOperation::Remove));
-    assert_eq!(retry.resource, 42);
-    assert_eq!(retry.token, first.token);
-    assert!(events.is_empty());
+    assert_eq!(next(), (token(original), true));
+    assert_eq!(add.call::<i32>(position)?, 0);
     Ok(())
 }

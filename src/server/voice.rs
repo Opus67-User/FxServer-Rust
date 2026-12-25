@@ -17,7 +17,7 @@ use protocol::*;
 pub(super) use listener::{MixedListener, tls};
 
 const MAX_CHANNELS: usize = 256;
-const MAX_BANDWIDTH: u32 = 72_000;
+const MAX_BANDWIDTH: u32 = 144_000;
 const MAX_PENDING_PACKETS: usize = 96;
 
 #[derive(Clone, Default)]

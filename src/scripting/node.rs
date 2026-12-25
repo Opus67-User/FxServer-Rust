@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -50,6 +50,8 @@ struct Pipe {
     resource: String,
 }
 
+const CALLBACK_RELEASE_BATCH: usize = 128;
+const CALLBACK_COLLECT_INTERVAL: u32 = 8192;
 const SOURCE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
 const SOURCE_TOTAL_LIMIT: usize = 8 * 1024 * 1024;
 const SOURCE_COUNT_LIMIT: usize = 256;
@@ -1083,6 +1085,23 @@ impl Host {
     }
 }
 
+struct CallbackLease {
+    id: i64,
+    released: Rc<RefCell<Vec<i64>>>,
+}
+
+impl CallbackLease {
+    fn id(&self) -> i64 {
+        self.id
+    }
+}
+
+impl Drop for CallbackLease {
+    fn drop(&mut self) {
+        self.released.borrow_mut().push(self.id);
+    }
+}
+
 struct CallbackProjection<'a> {
     lua: &'a Lua,
     null: Function,
@@ -1177,6 +1196,24 @@ impl Worker {
                 .as_deref()
                 .and_then(packed_value))
         })?;
+        let released = Rc::new(RefCell::new(Vec::new()));
+        let pending = Rc::clone(&released);
+        let received = Cell::new(0_u32);
+        let lease = lua.create_function(move |lua, id: i64| {
+            received.set(received.get().wrapping_add(1));
+            if received.get().is_multiple_of(CALLBACK_COLLECT_INTERVAL) {
+                lua.gc_collect()?;
+            }
+            let lease = CallbackLease {
+                id,
+                released: Rc::clone(&pending),
+            };
+            lua.create_function(move |_, ()| Ok(lease.id()))
+        })?;
+        let take_released = lua.create_function(move |_, ()| {
+            let mut released = released.borrow_mut();
+            Ok((released.len() >= CALLBACK_RELEASE_BATCH).then(|| std::mem::take(&mut *released)))
+        })?;
         self.callbacks = Some(
             lua.load(include_str!("node.lua"))
                 .set_name("Node bridge")
@@ -1194,6 +1231,8 @@ impl Worker {
                     lua.named_registry_value::<Function>("add_node_event_handler")?,
                     lua.create_function(raw_event)?,
                     lua.named_registry_value::<Table>("raw_node_events")?,
+                    lease,
+                    take_released,
                 ))?,
         );
         Ok(())

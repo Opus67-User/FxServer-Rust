@@ -21,7 +21,8 @@ use crate::{
 use super::GameHost;
 use crate::server::transport::packets::{DATA_CHANNEL, GAME_CHANNEL, client_event, message};
 
-const MAX_DEFERRED_ENTITY_RPCS: usize = 256;
+const MAX_DEFERRED_ENTITIES: usize = 1024;
+const MAX_DEFERRED_RPCS_PER_ENTITY: usize = 256;
 const MAX_DEFERRED_GAME_EVENTS: usize = 4096;
 
 impl GameHost {
@@ -103,8 +104,13 @@ impl GameHost {
             return false;
         };
         let RpcTarget::Peer { owner, context } = target else {
-            if self.deferred_entity_rpcs.len() < MAX_DEFERRED_ENTITY_RPCS {
-                self.deferred_entity_rpcs.push_back(rpc);
+            if self.deferred_entity_rpcs.len() < MAX_DEFERRED_ENTITIES
+                || self.deferred_entity_rpcs.contains_key(&rpc.handle)
+            {
+                let pending = self.deferred_entity_rpcs.entry(rpc.handle).or_default();
+                if pending.len() < MAX_DEFERRED_RPCS_PER_ENTITY {
+                    pending.push(rpc);
+                }
             }
             return false;
         };

@@ -6,43 +6,23 @@ Many defects below were reproduced only on Rust or found in source. Confirm the 
 
 ## Damage and game events
 
-- [ ] **Kill desync in PvP.** The shooter sees the victim die, but the victim stays alive. This happened in Redzone and did not happen on stock FXServer with the same resources. Rust no longer loses hits to short payloads, a full script queue, a bucket change during Lua handlers or an unacknowledged ped create ([current behavior](docs/native-compatibility.md#game-events-between-players)). Repeat the fight with two live clients. The `[sebzes]` lines (convar `dream_sebzesdiag`) show whether the framework cancels the event.
-- [ ] **Game build 3095 is untested.** The Dream PvP profile enforces `sv_enforceGameBuild 3095`, but every `GameEvent::read` test uses 3889. Capture real `WEAPON_DAMAGE_EVENT` and reply packets from 3095 clients (pistol, rifle, headshot, melee, vehicle) and add parser fixtures for that build. Do the same for the ped health and game-state sync nodes used by `GetEntityHealth`.
+- [ ] **Kill desync in PvP.** The shooter sees the victim die, but the victim stays alive. This happened in Redzone and did not happen on stock FXServer with the same resources. Rust no longer loses hits to short payloads, a full script queue, a bucket change during Lua handlers or an unacknowledged ped create ([current behavior](docs/native-compatibility.md#game-events-between-players)). A scripted pistol kill between two live clients on game builds 3889 and 3095 left both clients and the server at zero health ([results](docs/fxserver-38781-audit.md#december-25-follow-up)). Repeat a real Redzone fight with the full profile. The `[sebzes]` lines (convar `dream_sebzesdiag`) show whether the framework cancels the event.
 - [ ] **Unexplained damage sequence failure.** One load test with 1,000 peers in 100 buckets stopped on a [damage sequence mismatch](docs/performance-review.md#separate-cpu-control). It did not recur in four later runs. The driver now reports the peer IDs and sequence numbers. Find where the event was lost or reordered.
-- [ ] **Missing health events.** Rust updates ped health without emitting `onPedHealthChanged` and `onPedDeath`. Add both for players and NPCs using the [reference order and arguments](docs/fxserver-38781-audit.md#scripting-and-network-observations).
-
-## Players and OneSync
-
-- [ ] **Entities lost with their last owner.** Rust removes a client-scripted ped or vehicle when its owner leaves and nobody else is in range. The reference can return it to its first owner.
-- [ ] **State bag overwrite.** Setting a key locally to B after replicating A can leave late joiners on A. A later replicated B can also be sent again to existing clients.
-- [ ] **Delayed state bag deletions.** With 32 keys changing constantly, [Bags::updates](src/server/onesync/state_bags.rs) postpones deletion of a later key until traffic drops. Let every key make progress.
-- [ ] **Blip limit.** Blip creation stops after 8,192 blips even when old ones were removed. Reuse freed capacity without reviving stale handles.
-- [ ] **Lost blip removals.** [RemoveBlip](src/scripting/natives/blips.rs) is dropped when the server event queue is full. Add a bounded retry that cannot remove a replacement blip.
-- [ ] **Shared RPC queue.** All ownerless entities share 256 pending RPCs, so one busy vehicle can block the others.
 
 ## Resources and scripting
 
 - [ ] **XeroShield anticheat does not run on Rust.** Find which natives, events or file paths it depends on.
 - [ ] **C# support.** Only trusted classic assemblies run. Check whether the Dream PvP profile ships any `*.net.dll`. Resolve the [vMenu.Enhanced CLR failure](docs/managed-vmenu.md) and support exports between C# resources.
-- [ ] **Expired callbacks.** Function references between Lua and Node stop working after [512 newer callbacks](docs/native-compatibility.md#node-event-bytes-and-callback-lifetime), even while they are still in use.
-- [ ] **Entity and Player proxies.** [Rust proxies](src/scripting/natives/state_bags.lua) accept writes to arbitrary fields and lose their identity when passed between resources.
+- [ ] **Node listener context.** Event listeners see `this` as undefined and `source` returns to its previous value. Stock passes null and sets `source` to null after dispatch. An immediate callback also runs before a promise continuation there. See the [measured rows](docs/fxserver-38781-audit.md#december-25-follow-up).
+- [ ] **Manifest coroutines and long timeout IDs.** Manifests cannot use `coroutine`, and `ClearTimeout(id + 2^32)` does not clear the timeout. Stock allows both.
 
 ## Fog of War
 
 - [ ] Attach the packed `fog-of-war.bin` to a release. No current release contains it, so the [automatic download](docs/fog-of-war.md#set-up-the-collision-file) has nothing to install.
 - [ ] Check [resource maps](docs/fog-of-war.md#resource-maps-and-interiors) with two live clients: an exterior map, an MLO, a map with static YDR collision and an escrowed map. Record load time and memory with the full profile.
 
-## txAdmin and Escrow
+## Hosting
 
-- [ ] **No customized txAdmin monitor.** `verify_monitor` accepts only the original 8.1.3 fingerprint, and the game server runs the embedded `rust-resources/monitor` (server.lua, menu.lua) instead of `citizen/system_resources/monitor`. Patches to `sv_main.lua` are therefore ignored. This affects the fixed player ID, `TxGetFixId`, `TxGetSourceFromFixId`, display names and the join gate. Either allow an opt-in custom monitor or expose hooks for player IDs and names.
-- [ ] **Escrow fingerprints the whole citizen directory.** The escrow worker hashes all of `txRuntime/citizen`, so an unrelated change to a txAdmin file stops license authentication. The error now names the mismatch. Limit the fingerprint to the files Escrow needs, using the original 38790 artifact to compute it. Check the new message with a modified citizen file on an MSVC build.
-
-## Voice, discovery and hosting
-
-- [ ] **Mumble state updates.** A channel change sent together with `plugin_context` never reaches other players. An invalid channel combined with self-mute stops audio without notifying them. Fix both in [Lease::update](src/server/voice.rs).
-- [ ] **Voice bandwidth.** Rust advertises 72,000 bit/s and the reference 144,000. Compare the [accounting rules](docs/fxserver-38781-audit.md#scripting-and-network-observations) before raising the limit.
-- [ ] **LAN discovery.** An eight-byte challenge followed by LF or CRLF gets no reply from [info_response](src/server/discovery.rs).
-- [ ] **Listing privacy.** Without a license, the `private` flag sent to a custom master depends on whether it is listed before the Cfx master in [Listing::for_masters](src/server/listing.rs).
 - [ ] **nginx.** Verify the [proxy setup](docs/guide.md#nginx-and-other-proxies) with a live client: cached downloads through `fileserver_add`, a proxied connection endpoint and `X-Real-IP` identifiers. Then restore the profile's `fileserver_add` line and its 1 MB/s limit.
 - [ ] **Public hosting.** Verify [licensed registration](docs/txadmin.md#optional-licensed-directory-registration) and internet play with provider-issued credentials.
 - [ ] **RedM.** Verify [signed admission](docs/native-compatibility.md#redm-admission), then add RDR3 replication and mount state.

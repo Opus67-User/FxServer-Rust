@@ -62,6 +62,7 @@ async function main() {
     else run([createDns, createAssert, createEvents, createStreams].map(fn => fn.toString()).join('\n'));
     context.bridge = standard ? (input, logs) => bridge(input, logs, true) : bridge;
     context.pump = () => core || phone || (standard && process.getActiveResourcesInfo().length > 0);
+    context.collect = standard ? () => globalThis.gc() : () => {};
     context.managed = core;
     context.bundledPool = standard && bundledPool;
     run(`
@@ -69,6 +70,8 @@ async function main() {
             delete globalThis.bridge;
             const keepAlive = pump;
             delete globalThis.pump;
+            const collect = globalThis.collect;
+            delete globalThis.collect;
             const commands = [];
             const localOnly = managed;
             delete globalThis.managed;
@@ -271,7 +274,11 @@ async function main() {
                     else globalThis.source = previous;
                 }
             }
+            const maxCallbacks = 16384;
             const callbacks = new Map();
+            const released = [];
+            const leases = new FinalizationRegistry(id => released.push(id));
+            let received = 0;
             let nextCallback = 0;
             function project(value, leaf, path = []) {
                 if (path.length > 64) throw Error('Node value nesting limit exceeded');
@@ -301,18 +308,24 @@ async function main() {
                     if (typeof value !== 'function') return value;
                     if (packet.callbacks.length >= 512) throw Error('Node callback limit exceeded');
                     callbacks.set(++nextCallback, value);
-                    callbacks.delete(nextCallback - 512);
+                    if (callbacks.size > maxCallbacks) callbacks.delete(callbacks.keys().next().value);
                     packet.callbacks.push([path, nextCallback]);
                     return null;
                 });
                 return packet;
             }
             function incoming(values, refs) {
-                const invoke = id => (...args) => resultValue(call('callback', id, outgoing(args)));
+                const invoke = id => {
+                    const callback = (...args) => resultValue(call('callback', id, outgoing(args)));
+                    leases.register(callback, id);
+                    if (++received % 8192 === 0) collect();
+                    return callback;
+                };
                 for (const [index, ref] of refs || []) {
                     if (typeof ref === 'number') restore(values, index, () => invoke(ref));
                     else values[index - 1] = Object.fromEntries(Object.entries(ref).map(([name, id]) => [name, invoke(id)]));
                 }
+                if (released.length >= 128) call('release', released.splice(0, 4096));
                 return values;
             }
             function resultValue(reply) {
@@ -661,6 +674,8 @@ async function main() {
                         const write = res.write;
                         res.write = data => write(typeof data === 'string' ? data : toHex(new Uint8Array(data)), typeof data !== 'string');
                         httpHandler(req, res);
+                    } else if (index?.release) {
+                        for (const id of index.release) callbacks.delete(id);
                     } else if (index?.returned) {
                         const pending = waitingExports.get(index.returned);
                         waitingExports.delete(index.returned);

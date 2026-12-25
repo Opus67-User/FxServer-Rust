@@ -25,7 +25,9 @@ For the [export callback probe](../tests/fixtures/node_callback_lifetime), copy 
 python -B tests/node_callback_lifetime.py rust-js.log rust-lua.log --stock stock-js.log stock-lua.log
 ```
 
-The two Rust logs contained 18 observations. Each direction retained the first callback after 511 additional calls and lost it after 512 at startup and after resource restart. Fresh callbacks worked throughout. The previous owner's handle failed after each restart. The comparator checks success and returned values independently of runtime error wording. The eviction rule remains unchanged pending paired logs.
+On Windows with Node 26.14.0 for Rust, all 18 observations matched stock 38781. The first callback still works after 512 newer ones, and the previous owner's handle fails after each restart. The comparator checks success and returned values independently of runtime error wording.
+
+Each side keeps a callback until the other side garbage collects its last reference. Released IDs are sent back in batches of at least 128. A full collection runs after every 8,192 received callbacks. At most 16,384 callbacks stay registered per direction, after which the oldest is dropped. In a test that issued about 100,000 in each direction while one stayed in use, the peak was 5,405. Run `cargo test --locked node_callbacks -- --ignored` with `NODE_EXECUTABLE` set.
 
 ## Qbox resource startup
 

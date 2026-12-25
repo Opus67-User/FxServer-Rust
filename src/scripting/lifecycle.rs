@@ -330,6 +330,9 @@ impl ScriptRuntime {
     fn tick(&mut self, metrics: &crate::metrics::Metrics) {
         self.registry.events.reap_connections();
         self.lifecycle.reset_budgets();
+        if let (Some(world), Some(send)) = (&self.registry.world, &self.registry.server_events) {
+            world.flush_blip_removals(send);
+        }
         let profiling = crate::config::StartupState::read(&self.state)
             .profiler
             .recording();

@@ -10,7 +10,9 @@ use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 
 use super::{Artifact, EXECUTABLE_LIBRARY, FILE_ATTRIBUTE_REPARSE_POINT, runtime_files};
 
-fn verify_monitor(artifact: &mut Artifact) -> Result<()> {
+const MONITOR_SHA256: &str = "0cef0bd197524f97e97f1f907f9b8fbebc06a2e6471fddeb2173143cfa91e07a";
+
+fn monitor_edited(artifact: &Artifact) -> Result<bool> {
     ensure!(
         artifact.build == 38790,
         "Expected Windows 38790 for txAdmin"
@@ -24,14 +26,12 @@ fn verify_monitor(artifact: &mut Artifact) -> Result<()> {
         );
     }
     let mut names = Vec::new();
-    runtime_files(&artifact.root, &directory.join("monitor"), &mut names)?;
-    names.sort_unstable();
-    ensure!(
-        Artifact::fingerprint(&artifact.root, names, &mut artifact.files)?
-            == "0cef0bd197524f97e97f1f907f9b8fbebc06a2e6471fddeb2173143cfa91e07a",
-        "Expected the original txAdmin 8.1.3 resource"
-    );
-    Ok(())
+    let fingerprint = runtime_files(&artifact.root, &directory.join("monitor"), &mut names)
+        .and_then(|()| {
+            names.sort_unstable();
+            Artifact::fingerprint(&artifact.root, names, &mut Vec::new())
+        });
+    Ok(fingerprint.map_or(true, |found| found != MONITOR_SHA256))
 }
 
 pub(crate) fn monitor() -> Result<()> {
@@ -51,8 +51,12 @@ pub(crate) fn monitor() -> Result<()> {
             && valid_interface,
         "Start txAdmin from the top-level FXServer.exe"
     );
-    let mut artifact = Artifact::verify(&runtime)?;
-    verify_monitor(&mut artifact)?;
+    let artifact = Artifact::verify(&runtime)?;
+    if monitor_edited(&artifact)? {
+        crate::console::error!(
+            "WARNING: Monitor resource was edited! txAdmin uses the changed files in txRuntime/citizen/system_resources/monitor. The game server loads txRuntime/rust-resources/monitor."
+        );
+    }
     let mut args = [
         exe.to_str().context("Invalid txAdmin executable path")?,
         "--no-global-search-paths",
@@ -79,9 +83,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refuses_incomplete_monitor_before_starting_node() -> Result<()> {
+    fn an_edited_monitor_is_reported_and_stays_writable() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let mut artifact = Artifact {
+        let artifact = Artifact {
             root: directory.path().canonicalize()?,
             build: 38790,
             files: Vec::new(),
@@ -89,8 +93,8 @@ mod tests {
         let monitor = artifact.root.join("citizen/system_resources/monitor");
         std::fs::create_dir_all(&monitor)?;
         std::fs::write(monitor.join("entrypoint.js"), "throw new Error()")?;
-        let error = verify_monitor(&mut artifact).unwrap_err();
-        assert!(error.to_string().contains("original txAdmin 8.1.3"));
+        assert!(monitor_edited(&artifact)?);
+        std::fs::write(monitor.join("entrypoint.js"), "changed")?;
         Ok(())
     }
 }

@@ -298,10 +298,11 @@ impl GameHost {
             self.disconnect(peer);
         }
         self.resolve_pending_blips();
-        for _ in 0..self.deferred_entity_rpcs.len() {
-            if let Some(rpc) = self.deferred_entity_rpcs.pop_front() {
-                self.send_entity_rpc(rpc);
-            }
+        for rpc in std::mem::take(&mut self.deferred_entity_rpcs)
+            .into_values()
+            .flatten()
+        {
+            self.send_entity_rpc(rpc);
         }
     }
 }

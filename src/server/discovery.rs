@@ -243,20 +243,13 @@ impl Discovery {
 
     fn info_response(&self, suffix: &[u8]) -> Option<Vec<u8>> {
         let challenge = match suffix {
-            [] => "",
+            [] => &[][..],
             [b' ' | b'\n', challenge @ ..] if challenge.len() <= 8 => {
                 let end = challenge
                     .iter()
                     .position(|&byte| matches!(byte, b' ' | b'\n'))
                     .unwrap_or(challenge.len());
-                let challenge = &challenge[..end];
-                if !challenge
-                    .iter()
-                    .all(|byte| byte.is_ascii_graphic() && *byte != b'\\')
-                {
-                    return None;
-                }
-                std::str::from_utf8(challenge).ok()?
+                &challenge[..end]
             }
             _ => return None,
         };
@@ -272,14 +265,18 @@ impl Discovery {
         );
         write!(
             response,
-            "infoResponse\n\\sv_maxclients\\{}\\clients\\{}\\challenge\\{challenge}\\gamename\\CitizenFX\\protocol\\4\\hostname\\{}\\gametype\\{}\\mapname\\{}\\iv\\{}",
+            "infoResponse\n\\sv_maxclients\\{}\\clients\\{}\\challenge\\",
             status.max_clients,
             self.sessions.as_ref().map_or(0, Sessions::connected_count),
-            status.hostname,
-            status.gametype,
-            status.mapname,
-            status.version,
-        ).ok()?;
+        )
+        .ok()?;
+        response.extend_from_slice(challenge);
+        write!(
+            response,
+            "\\gamename\\CitizenFX\\protocol\\4\\hostname\\{}\\gametype\\{}\\mapname\\{}\\iv\\{}",
+            status.hostname, status.gametype, status.mapname, status.version,
+        )
+        .ok()?;
         Some(response)
     }
 
@@ -380,6 +377,27 @@ mod tests {
             discovery.response(b"\xff\xff\xff\xffgetinfo 12345678", peer).unwrap(),
             b"\xff\xff\xff\xffinfoResponse\n\\sv_maxclients\\32\\clients\\0\\challenge\\12345678\\gamename\\CitizenFX\\protocol\\4\\hostname\\Server\\gametype\\game\\mapname\\map\\iv\\123"
         );
+        for (request, challenge) in [
+            (&b"\xff\xff\xff\xffgetinfo 123456\r\n"[..], &b"123456\r"[..]),
+            (b"\xff\xff\xff\xffgetinfo 1234567\n", b"1234567"),
+            (b"\xff\xff\xff\xffgetinfo a\\\xffb c", b"a\\\xffb"),
+        ] {
+            let response = discovery.response(request, peer).unwrap();
+            let mut expected = b"\\challenge\\".to_vec();
+            expected.extend_from_slice(challenge);
+            expected.extend_from_slice(b"\\gamename\\");
+            assert!(
+                response
+                    .windows(expected.len())
+                    .any(|part| part == expected)
+            );
+        }
+        for request in [
+            &b"\xff\xff\xff\xffgetinfo 12345678\n"[..],
+            b"\xff\xff\xff\xffgetinfo 12345678\r\n",
+        ] {
+            assert!(discovery.response(request, peer).is_none());
+        }
         let header = b"\xff\xff\xff\xffstatusResponse\n\\sv_maxclients\\32\\clients\\0\n";
         let remaining = 65_507 - header.len();
         for size in [remaining, remaining + 1] {

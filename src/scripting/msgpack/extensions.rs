@@ -163,6 +163,22 @@ pub(in crate::scripting) fn decode(lua: &Lua, tag: i8, bytes: &[u8]) -> Result<V
     Ok(Value::String(payload))
 }
 
+pub(in crate::scripting) const PROXY_TAGS: std::ops::RangeInclusive<i8> = 41..=42;
+
+pub(in crate::scripting) fn encode_proxy(value: &Table) -> Result<Option<(i8, mlua::LuaString)>> {
+    let Some(meta) = value.metatable() else {
+        return Ok(None);
+    };
+    let Value::Integer(id) = meta.raw_get("__ext")? else {
+        return Ok(None);
+    };
+    let Some(tag) = i8::try_from(id).ok().filter(|tag| PROXY_TAGS.contains(tag)) else {
+        return Ok(None);
+    };
+    let pack: Function = meta.raw_get("__pack")?;
+    Ok(Some((tag, pack.call((value, tag))?)))
+}
+
 pub(in crate::scripting) struct Encoding {
     pub tag: Option<i8>,
     pub bytes: mlua::LuaString,

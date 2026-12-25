@@ -133,7 +133,7 @@ async function privateLoader() {
     return (result, url = core) => load(url, {}, () => result);
 }
 
-test('private startup keeps all readiness checks and rejects missing or duplicate markers', async () => {
+test('private startup keeps all readiness checks and runs edited core code unchanged', async () => {
     const load = await privateLoader();
     const diagnostic = 'const ip=await getPublicIp()';
     const markers = [startup, readStatic, gzipSize];
@@ -145,8 +145,15 @@ test('private startup keeps all readiness checks and rejects missing or duplicat
     assert.ok(changed.source.endsWith(diagnostic));
     for (const marker of markers) {
         const source = result.source.toString();
-        assert.throws(() => load({ source: source.replace(marker, '') }), /Unexpected txAdmin/);
-        assert.throws(() => load({ source: source + marker }), /Unexpected txAdmin/);
+        for (const edited of [source.replace(marker, ''), source + marker]) {
+            const loaded = load({ source: edited }).source;
+            if (marker === startup) {
+                assert.equal(loaded.includes('getPublicIp(),getOSMessage()'), edited.includes(startup));
+                assert.ok(!loaded.includes(readStatic));
+            } else {
+                assert.equal(loaded, edited.replace('[getPublicIp()', '[false'));
+            }
+        }
     }
     const exposed = await loadMonitor();
     assert.equal(exposed.load, undefined);

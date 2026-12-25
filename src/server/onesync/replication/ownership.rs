@@ -72,6 +72,9 @@ impl Replication {
                     if let Some(world) = &self.script_world {
                         world.transfer_entity(object_id, 0);
                     }
+                } else if let Some(target) = self.returning_owner(object_id) {
+                    self.transfer_visible_entity(net_id, target, object_id);
+                    transferred.push((object_id, target));
                 } else {
                     self.remove_entity(object_id, None);
                 }
@@ -90,6 +93,14 @@ impl Replication {
             world.remove_player(net_id);
         }
         transferred
+    }
+
+    fn returning_owner(&self, object: u16) -> Option<u16> {
+        let target = self.script_world.as_ref()?.returning_owner(object)?;
+        self.players
+            .get(&target)?
+            .can_receive_entities(1)
+            .then_some(target)
     }
 
     pub(super) fn closest_candidate(

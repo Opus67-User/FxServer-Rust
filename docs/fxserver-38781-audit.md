@@ -114,6 +114,41 @@ The original observations below predate the expanded fixture. The Lua `check` ro
 | RPCs and blips | [Ownerless callbacks](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerRPC.cpp#L493-L502) are per entity. [Creation tokens](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerRPC.cpp#L361-L365) use a 24-bit generator. | **Source**. [Deferred RPCs](../src/server/transport/host/events.rs) share a host limit of 256. [Blip tokens](../src/server/onesync/world/rpc.rs) stop after 8,192 allocations in the same world. |
 | Ped health events | [Health changes](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L3744-L3817) emit a change before a death on a positive-to-zero transition. The seven change arguments include previous and current health and armour, attacker and weapon hash. | **Source**. [Rust](../src/server/onesync/replication/entity_data.rs) decodes health but lacks both event emitters. Record initial synchronization, unchanged repeats and an unresolved attacker separately. |
 
+### December 25 follow-up
+
+These results replace the matching rows above. Rust and stock 38781 ran the same resources on one Windows host.
+
+| Area | Result |
+|---|---|
+| Entity and Player proxies | All eight proxy rows of the [startup fixture](#repeat-the-startup-and-http-comparison) matched, including tags 41 and 42, the packed bytes and the write error. |
+| Node callbacks | 18 of 18 [lifetime observations](native-compatibility.md#node-event-bytes-and-callback-lifetime) matched. |
+| LAN discovery | Six `getinfo` challenges matched. Stock also stays silent when eight bytes are followed by LF or CRLF, and returns CR and byte 255 unchanged. |
+| Ped health | `onPedHealthChanged` and `onPedDeath` run in the reference order with the seven and three reference arguments. |
+| State bags | A bag holds one current value. A late joiner receives it even if the last write was local. Writing an equal value sends nothing. Deletions take their turn when every key keeps changing. |
+| Ownership | A client-scripted entity returns to its connected first owner when its last owner leaves and nobody else is in range. |
+| Blips and RPCs | Removed blips free capacity. Removals wait when the event queue is full. Each ownerless entity has its own queue. |
+| Voice | Rust advertises 144,000 bit/s, charges 32 bytes per packet in addition to its length and does not charge rejected packets. |
+
+Source review of the pinned commit found three earlier entries to be stock behavior. Rust keeps them. Stock [does not broadcast](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/messagehandler.cpp) a channel change sent with `plugin_context`. It applies a self-mute and then stops at an invalid channel without telling others. The listing's `private` flag [depends on master order](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp).
+
+The startup fixture matched 8 of 17 rows. The six listener rows, both manifest rows and the `ClearTimeout` row still differ and are in the [roadmap](../TODO.md#resources-and-scripting).
+
+#### Two live clients
+
+Two FiveM Legacy clients on one PC joined [onesync_live_regressions](../tests/fixtures/onesync_live_regressions) over loopback. The run was repeated on Rust with `sv_enforceGameBuild` 3889 and 3095, and on stock 38781 with 3889. Player 2 disconnected at `LIVE|reconnect` and rejoined as the late joiner. The fixture ends with `LIVE|done`.
+
+| Check | Rust 3889 | Rust 3095 | Stock 3889 |
+|---|---|---|---|
+| Local write B after replicated A, then late join | A keeps A, late joiner gets B | Same | Same |
+| Key deleted while 32 others change every tick | Gone on both clients | Same | Same |
+| Vehicle after its last owner disconnects | Kept, owned by its first owner | Same | Same |
+| Player armour and health edits, NPC killed by script | Same rows and order as stock | Same | Reference |
+| Pistol kill of a player | Zero health on the server and both clients, one death event | Same | Same |
+| 8,300 blips created and removed, then one kept | Kept blip visible, none left over | Same | 1,697 removed blips remained |
+
+One row differed. The first NPC shot raised its health from 140 back to 200 before the kill on both servers at 3889. Stock's row named the attacker and weapon while Rust's had zeros. Both parsers take these values from the client's packet, so the cause may be the game. The leftover stock blips are the known [RemoveBlip difference](native-compatibility.md).
+
+With 3095 the client log reads `build 3095 (exe 3889)`. The reference [tells clients](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/shared/CrossBuildRuntime.h#L44-L49) to run the 3889 executable, so damage and health packets use the 3889 layout. Rifles, melee and vehicle damage were not repeated on 3095.
 ## First checks
 
 1. Reproduce admission and permission behavior in isolation (rows 16 and 3). Compare actual outcomes as well as messages.

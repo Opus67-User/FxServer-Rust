@@ -8,8 +8,8 @@ use crate::{config::StartupState, server::onesync::control::SERVER_OBJECT_SLOT};
 
 use super::{
     BagId, CloneState, DisplacedPed, Entity, EntityAdmissionError, EntityData, EntityLockdown,
-    MAX_PENDING_EVENTS, ObjectIdCounts, OrphanMode, RemovedEntity, ScriptWorld, TRAIN_TYPE,
-    WorldEvent, is_vehicle,
+    MAX_PENDING_EVENTS, ObjectIdCounts, OrphanMode, PedHealthChange, RemovedEntity, ScriptWorld,
+    TRAIN_TYPE, WorldEvent, is_vehicle,
 };
 
 impl ScriptWorld {
@@ -227,13 +227,60 @@ impl ScriptWorld {
         entity.angular_velocity = data.angular_velocity;
         entity.rotation = data.rotation;
         entity.desired_heading = data.desired_heading;
-        entity.health = data.health;
+        let old = std::mem::replace(&mut entity.health, data.health);
         entity.flags = data.flags;
         entity.appearance = data.appearance;
         entity.player_sync = data.player_sync;
         entity.train = data.train;
         let handle = entity.handle;
+        let new = data.health;
+        if entity.kind == 1
+            && entity.state != CloneState::Removed
+            && old.maximum != 0
+            && (old.current, old.armour) != (new.current, new.armour)
+            && world.events.len() < MAX_PENDING_EVENTS / 2
+        {
+            world
+                .events
+                .push_back(WorldEvent::PedHealth(PedHealthChange {
+                    ped: handle,
+                    old_health: old.current,
+                    health: new.current,
+                    old_armour: old.armour,
+                    armour: new.armour,
+                    damage_source: new.damage_source,
+                    weapon: new.cause_of_death,
+                }));
+            self.0.changed.notify_one();
+        }
         world.update_seat(handle, previous, current)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_peds(&self) -> [i32; 2] {
+        self.add_player(1);
+        [3, 4].map(|id| {
+            self.add_entity(id, 1, 6, 0, EntityData::default()).unwrap();
+            self.entity_for_object(id).unwrap().handle
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_health(&self, id: u16, current: i32, armour: i32, damage_source: u16) {
+        self.update_entity(
+            id,
+            EntityData {
+                health: super::Health {
+                    current,
+                    maximum: 200,
+                    armour,
+                    cause_of_death: 2_725_352_035_u32 as i32,
+                    damage_source,
+                    ..super::Health::default()
+                },
+                ..EntityData::default()
+            },
+        );
     }
 
     pub(in crate::server::onesync) fn transfer_entity(&self, object_id: u16, owner: u16) {

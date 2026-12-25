@@ -1,4 +1,8 @@
-use crate::server::script_events::MAX_BLIP_ENTRIES;
+use tokio::sync::mpsc;
+
+use crate::server::script_events::{
+    BlipOperation, BlipRpc, MAX_BLIP_ENTRIES, MAX_BLIP_TOKEN, ServerEvent,
+};
 
 use super::{CloneState, RpcTarget, ScriptWorld};
 
@@ -49,17 +53,49 @@ impl ScriptWorld {
 
     pub(crate) fn reserve_blip_token(&self) -> Option<u32> {
         let mut world = self.read();
-        if world.next_blip_token == MAX_BLIP_ENTRIES {
+        if world.live_blips.len() >= MAX_BLIP_ENTRIES {
             return None;
         }
-        world.next_blip_token += 1;
-        Some(world.next_blip_token as u32)
+        loop {
+            world.next_blip_token = world.next_blip_token % MAX_BLIP_TOKEN + 1;
+            let token = world.next_blip_token;
+            if world.live_blips.insert(token) {
+                world.blip_sprites.remove(&token);
+                return Some(token);
+            }
+        }
+    }
+
+    pub(crate) fn queue_blip_removal(&self, resource: u32, token: u32) -> bool {
+        let mut world = self.read();
+        let live = world.live_blips.contains(&token);
+        if live {
+            world.removed_blips.insert(token, resource);
+        }
+        live
+    }
+
+    pub(crate) fn flush_blip_removals(&self, send: &mpsc::Sender<ServerEvent>) {
+        let mut world = self.read();
+        while let Some((&token, &resource)) = world.removed_blips.first_key_value() {
+            let removal = BlipRpc {
+                resource,
+                token,
+                operation: BlipOperation::Remove,
+            };
+            if send.try_send(ServerEvent::Blip(removal)).is_err() {
+                return;
+            }
+            world.removed_blips.remove(&token);
+            world.live_blips.remove(&token);
+            world.blip_sprites.remove(&token);
+        }
     }
 
     pub(crate) fn set_blip_sprite(&self, token: u32, sprite: i32) {
         let mut world = self.read();
         if world.blip_sprites.len() < MAX_BLIP_ENTRIES
-            || (1..=MAX_BLIP_ENTRIES as u32).contains(&token)
+            || world.live_blips.contains(&token)
             || world.blip_sprites.contains_key(&token)
         {
             world.blip_sprites.insert(token, sprite);

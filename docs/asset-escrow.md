@@ -8,6 +8,8 @@
 
 Check for `Cfx license authentication succeeded` and a successful resource start. Authentication alone does not establish entitlement. Verify the account, resource dependencies and network access to Cfx if startup fails.
 
+The runtime check ignores `txRuntime/citizen/system_resources`, so txAdmin edits do not stop license authentication. Changes to other runtime files still do.
+
 ## Trusted Lua resources
 
 List only trusted server and shared Lua resources by exact name at the top of the profile's `server.toml`. The Cfx worker runs under your Windows account without the Rust Lua VM's limits.

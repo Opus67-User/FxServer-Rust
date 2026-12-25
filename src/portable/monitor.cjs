@@ -89,12 +89,10 @@ async function compressStaticFiles(state, limits, compress, LimitError) {
     await Promise.all(Array.from({ length: Math.min(4, state.files.length) }, worker));
 }
 
-function replaceOnce(source, marker, replacement) {
-    const index = source.indexOf(marker);
-    if (index < 0 || index !== source.lastIndexOf(marker)) {
-        throw new Error('Unexpected txAdmin 8.1.3 startup sequence');
-    }
-    return source.replace(marker, () => replacement);
+function replaceTogether(source, replacements) {
+    const markers = Object.keys(replacements);
+    if (markers.some(marker => source.split(marker).length !== 2)) return source;
+    return markers.reduce((text, marker) => text.replace(marker, () => replacements[marker]), source);
 }
 
 function privateStartup() {
@@ -108,10 +106,13 @@ function privateStartup() {
         load(url, context, nextLoad) {
             const result = nextLoad(url, context);
             if (url !== core) return result;
-            let source = replaceOnce(result.source.toString(), startup, startup.replace('getPublicIp()', 'false'));
-            source = replaceOnce(source, read, 'const fileData={raw:await require("node:fs/promises").readFile(entryPathAbs)};');
-            source = replaceOnce(source, size,
-                `await (${compressStaticFiles})(scanState,opts.limits,compressGzip,ScanLimitError);${size}`);
+            const direct = replaceTogether(result.source.toString(), {
+                [startup]: startup.replace('getPublicIp()', 'false'),
+            });
+            const source = replaceTogether(direct, {
+                [read]: 'const fileData={raw:await require("node:fs/promises").readFile(entryPathAbs)};',
+                [size]: `await (${compressStaticFiles})(scanState,opts.limits,compressGzip,ScanLimitError);${size}`,
+            });
             return { ...result, source };
         },
     });

@@ -23,6 +23,16 @@ impl ScriptWorld {
         }
     }
 
+    pub(in crate::server::onesync) fn returning_owner(&self, object: u16) -> Option<u16> {
+        let world = self.read();
+        let entity = world.entities.get(&object)?;
+        (entity.state != CloneState::Removed
+            && !entity.player
+            && !entity.server_created
+            && entity.flags.script_hash.is_some_and(|hash| hash != 0))
+        .then_some(entity.first_owner)?
+    }
+
     pub(crate) fn set_entity_orphan_mode(&self, handle: i32, mode: OrphanMode) {
         let mut world = self.read();
         let Some(id) = world.handles.get(&handle).copied() else {

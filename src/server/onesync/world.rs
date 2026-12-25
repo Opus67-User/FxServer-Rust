@@ -53,7 +53,9 @@ pub(super) struct World {
     pub(super) radius_revision: u64,
     next_handle: i32,
     next_creation: u64,
-    next_blip_token: usize,
+    next_blip_token: u32,
+    live_blips: BTreeSet<u32>,
+    removed_blips: BTreeMap<u32, u32>,
     blip_sprites: BTreeMap<u32, i32>,
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
@@ -82,6 +84,8 @@ impl Default for World {
             next_handle: FIRST_HANDLE,
             next_creation: 0,
             next_blip_token: 0,
+            live_blips: BTreeSet::new(),
+            removed_blips: BTreeMap::new(),
             blip_sprites: BTreeMap::new(),
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
@@ -635,6 +639,7 @@ pub(crate) enum WorldEvent {
     Creating(i32),
     ServerCreated(i32),
     Removed(Box<RemovedEntity>),
+    PedHealth(PedHealthChange),
     Scope {
         observer: u16,
         player: u16,
@@ -642,6 +647,16 @@ pub(crate) enum WorldEvent {
         departing: Option<Arc<Entity>>,
     },
     StateBagWrite(ClientStateBagWrite),
+}
+
+pub(crate) struct PedHealthChange {
+    pub(crate) ped: i32,
+    pub(crate) old_health: i32,
+    pub(crate) health: i32,
+    pub(crate) old_armour: i32,
+    pub(crate) armour: i32,
+    pub(crate) damage_source: u16,
+    pub(crate) weapon: i32,
 }
 
 pub(crate) struct ClientStateBagWrite {
