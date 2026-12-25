@@ -89,7 +89,15 @@ fn menu_route(method: &str, path: &str) -> bool {
     {
         return true;
     }
-    if path == "/history/revokeAction" {
+    if matches!(
+        path,
+        "/history/revokeAction"
+            | "/whitelist/requests/approve"
+            | "/whitelist/requests/deny"
+            | "/whitelist/requests/deny_all"
+            | "/whitelist/approvals/add"
+            | "/whitelist/approvals/remove"
+    ) {
         return method == "POST";
     }
     let Some((route, id)) = path.split_once("?mutex=current&netid=") else {
@@ -261,7 +269,19 @@ mod tests {
         );
         assert!(menu_route("GET", "/player?mutex=current&netid=12"));
         assert!(menu_route("POST", "/player/warn?mutex=current&netid=1"));
-        assert!(menu_route("POST", "/history/revokeAction"));
+        for path in [
+            "/history/revokeAction",
+            "//whitelist/requests/approve",
+            "//whitelist/requests/deny",
+            "//whitelist/requests/deny_all",
+            "//whitelist/approvals/add",
+            "//whitelist/approvals/remove",
+        ] {
+            let path = &panel_path(path);
+            assert!(menu_route("POST", path));
+            assert!(!menu_route("GET", path));
+        }
+        assert!(!menu_route("POST", "/whitelist/approvals/clear"));
         for path in [
             "/admins?name=Example",
             "/legacy/adminManager?name=Example",
