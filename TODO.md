@@ -12,6 +12,8 @@ Many defects below were reproduced only on Rust or found in source. Confirm the 
 ## Resources and scripting
 
 - [ ] **XeroShield anticheat does not run on Rust.** Find which natives, events or file paths it depends on.
+- [ ] **Custom map props after a resource restart.** After another script resource restarted, two live clients lost a prop from a started map resource, while Fog of War still used it as cover ([steps](docs/fog-of-war.md#props)). Compare with stock and keep client and server props in step.
+- [ ] **Shots seen by other players.** A client 4 m from a shooter fired by `TaskShootAtCoord` recorded no `IsPedShooting` frame and no bullet impact. The previous build behaved the same. Compare with stock before changing the server.
 - [ ] **C# support.** Only trusted classic assemblies run. Check whether the Dream PvP profile ships any `*.net.dll`. Resolve the [vMenu.Enhanced CLR failure](docs/managed-vmenu.md) and support exports between C# resources.
 - [ ] **Node listener context.** Event listeners see `this` as undefined and `source` returns to its previous value. Stock passes null and sets `source` to null after dispatch. An immediate callback also runs before a promise continuation there. See the [measured rows](docs/fxserver-38781-audit.md#december-25-follow-up).
 - [ ] **Manifest coroutines and long timeout IDs.** Manifests cannot use `coroutine`, and `ClearTimeout(id + 2^32)` does not clear the timeout. Stock allows both.

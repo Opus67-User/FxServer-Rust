@@ -20,9 +20,15 @@ On first launch, choose [Local or Online](docs/txadmin.md#network-setup) in the 
 
 For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](docs/asset-escrow.md#portable-release), put `sv_licenseKey` in the active private CFG. txAdmin starts the Rust server with Escrow automatically. [Build from source](docs/guide.md)
 
+## npm packages
+
+Server `.js` scripts can use npm packages through `require` and `import`. Run `npm install <package>` in the resource folder and restart the resource. Packages with native add-ons, child processes or workers need an entry in [`node_native_resources`](docs/guide.md#nodejs-verification).
+
 ## OneSync fog of war
 
 The server checks each observer's camera separately. It can withhold updates for players and occupied vehicles behind solid map geometry while keeping players visible through clear glass. With OneSync enabled, add `set sv_enableFogOfWar true` to `server.cfg` and restart. If `fog-of-war.bin` is missing, the server starts **without filtering** and downloads it from the newest [release](https://github.com/Opus67-User/FxServer-Rust/releases) that includes the file. Restart once the download is verified. [Game props](docs/fog-of-war.md#game-props) such as containers and solid fences also hide players when `fog-of-war-props.bin` is installed, including where custom maps place them. Walls from [custom maps](docs/fog-of-war.md#resource-maps-and-interiors) in started resources are added automatically. For filtering from the first connection, install the map before startup. [Custom maps and troubleshooting](docs/fog-of-war.md).
+
+On an i7-13700H, ticks with 64 moving players in one area fell from **16.4 to 7.5 ms**, or 5.9 ms after [sorting an existing map](docs/fog-of-war.md#build-a-custom-collision-file). All outgoing bytes matched. Startup takes about 70 ms longer. [Measurements](docs/fog-of-war.md#faster-sight-lines-and-shared-tick-data)
 
 The following measurements predate camera reporting and occupied vehicle filtering. On Windows 11 with the full exterior map, the median server working set at readiness fell from **3,705 MiB to 35.6 MiB** with the same file and **24.7 MiB** with the packed file. Time to the first status response was 26.17 s, 1.24 s and 0.183 s respectively. The OS file cache was warm. With 64 simulated peers, the packed build used 31 MiB at the end of active movement and Lua reply p95 fell from 8.1 to 6.5 ms. Live payload traffic rose from 0.673 to 1.107 MB/s with more delivered updates. A first pass over 384 scattered sites took 39 → 180 ms. With the filter off, working set rose by 0.13 MiB.
 

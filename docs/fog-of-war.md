@@ -1,6 +1,6 @@
 # OneSync fog of war
 
-The Rust server can hide a remote player and their occupied vehicle from an individual observer behind opaque static geometry. This is an optional extension for GTA V Legacy. It requires OneSync and a server-side collision file. The built-in `rust_fog` resource reports the observer's camera offset over a FiveM network event.
+The Rust server can hide a remote player and their occupied vehicle from an individual observer behind opaque static geometry. This is an optional extension for GTA V Legacy. It requires OneSync and a server-side collision file. The built-in `rust_client` resource reports the observer's camera offset over a FiveM network event.
 
 ## Set up the collision file
 
@@ -59,12 +59,12 @@ powershell.exe -NoProfile -File tools/onesync/build_fog_of_war.ps1 -CodeWalker '
 
 The builder also writes `fog-of-war-props.bin`. Add `-PropsOnly` to build just that file and keep the existing map. It took about 4 minutes on the game snapshot below.
 
-The builder creates or replaces `fog-of-war.bin` after a successful export. During packing, allow disk space for both the temporary raw export and the new file, about 4 GB together on the game snapshot below. Keep the map private, outside resources, HTTP file mirrors and source control. The server only needs this file at runtime. Use the same map version as the clients and rebuild after map changes.
+The builder creates or replaces `fog-of-war.bin` after a successful export. During packing, allow disk space for the temporary raw export, the sorted triangles and the new file, about 7 GB together on the game snapshot below. Keep the map private, outside resources, HTTP file mirrors and source control. The server only needs this file at runtime. Use the same map version as the clients and rebuild after map changes.
 
-Existing raw exports work as they are. Omit `-ServerExe` to generate one for an older server. To compact an existing raw file without another game export, choose a new output path in an existing directory.
+Existing raw and packed files work as they are. Omit `-ServerExe` to generate a raw file for an older server. To compact a raw file, or to sort a packed file from an earlier build for faster sight lines, choose a new output path in an existing directory. This needs no game export. Sorting needs about 3 GB of temporary disk space and took 69 seconds on the game snapshot below.
 
 ```powershell
-.\target\release\fxserver-rust.exe --pack-fog-of-war 'D:\Maps\raw\fog-of-war.bin' 'D:\Maps\compact\fog-of-war.bin'
+.\target\release\fxserver-rust.exe --pack-fog-of-war 'D:\Maps\old\fog-of-war.bin' 'D:\Maps\compact\fog-of-war.bin'
 ```
 
 The command refuses to overwrite an existing file. Keep the raw file if you need to roll back to an older server or change the material rules. Place the compact file in the server root as `fog-of-war.bin` before restarting with the new build.
@@ -86,7 +86,7 @@ try { ..\target\release\fxserver-rust.exe server.toml +exec server.cfg +set sv_e
 finally { Pop-Location }
 ```
 
-Check the startup line for the number of opaque triangles. An enabled startup checks the file format, lengths and block bounds. It also checks each raw record or the checksum of the entire packed file. A disabled startup skips the file and the download and omits the camera resource. Upgrading from a previous build only requires a server restart and client reconnect with the same map. If you mirror all client packages externally, include the new `rust_fog` package.
+Check the startup line for the number of opaque triangles. An enabled startup checks the file format, lengths and block bounds. It also checks each raw record or the checksum of the entire packed file. A disabled startup skips the file and the download, and the client script starts no fog threads. Upgrading from a previous build only requires a server restart and client reconnect with the same map. If you mirror client packages externally, replace `rust_blips` and `rust_fog` with `rust_client`.
 
 After an enabled startup, use `set sv_enableFogOfWar false` and `set sv_enableFogOfWar true` in the server console to switch live. Turning the filter off or dropping below two connected peers releases cached geometry and answers. The server retains the small spatial index and open map file until shutdown. Enabling without a loaded map reports an error and resets the convar to false. Restart with the setting enabled to load a new file.
 
@@ -104,7 +104,7 @@ The server uses the same player and identifier principals as `IsPlayerAceAllowed
 
 ## What the observer receives
 
-The filter runs after routing bucket and distance checks. It waits for the observer and target positions. The [camera script](../src/server/client_resources/camera.lua) samples `GetFinalRenderedCamCoord()` relative to the player's ped or networked vehicle with a 15 ms wait while enabled. A camera displacement of at least 25 cm can trigger a report after 33 ms. Smaller changes of at least 2 cm require 50 ms. The script reports vehicle changes immediately and refreshes an unchanged offset after 250 ms. Frame timing and network latency affect delivery. These events count against the peer's reliable event budget. Clients report only their own camera offset and vehicle ID. The server runs the ray tests and never sends the collision map to clients.
+The filter runs after routing bucket and distance checks. It waits for the observer and target positions. The [client script](../src/server/client_resources/client.lua) samples `GetFinalRenderedCamCoord()` relative to the player's ped or networked vehicle with a 15 ms wait while enabled. A camera displacement of at least 25 cm can trigger a report after 33 ms. Smaller changes of at least 2 cm require 50 ms. The script reports vehicle changes immediately and refreshes an unchanged offset after 250 ms. Frame timing and network latency affect delivery. These events count against the peer's reliable event budget. Clients report only their own camera offset and vehicle ID. The server runs the ray tests and never sends the collision map to clients.
 
 The [server](../src/server/onesync/replication/scope.rs) adds the offset to the current synchronized position. A report expires 600 ms after receipt and must match the observer's current vehicle or on-foot state. The server limits camera displacement to 8 m on foot or 20 m in a vehicle and checks that opaque geometry does not separate the camera from the eye position. If the report is unavailable or invalid, the server tries an explicit OneSync camera position or offset under the same limits, then falls back to 0.65 m above the synchronized focus. Normal rotation-only sync provides no third-person camera distance.
 
@@ -118,7 +118,7 @@ While the filter is enabled, the client checks for newly streamed remote player 
 
 For up to 500 ms after detection the client sets partial alpha to 255 on visible peds unless a network fade is active. It leaves local players, invisible entities, zero alpha and the initial screen fade alone. Resources that deliberately use partial alpha during this short interval can conflict. The display adjustment cannot make a missing clone appear before its network creation arrives.
 
-For a fully covered player the server withholds the player clone and its updates. A client that previously saw the player receives a scope removal. The normal removal acknowledgements and retries still apply. Returning to scope sends a fresh create. Big mode also releases and reassigns the local slot and emits the usual scope events. Player and ped state bag delivery, routed game events and the built-in pistol impact relay follow scope.
+For a fully covered player the server withholds the player clone and its updates. A client that previously saw the player receives a scope removal. The normal removal acknowledgements and retries still apply. Returning to scope sends a fresh create. Big mode also releases and reassigns the local slot and emits the usual scope events. Player and ped state bag delivery and routed game events follow scope.
 
 The server retains the player, their position and ownership. Connected-player lists, voice, global state, other objects, custom blips, resource messages and script RPCs can still reveal information. A client can retain earlier data or misreport a camera within the allowed limits. Avoid broadcasting hidden positions from scripts. This feature alone cannot prevent every form of tracking.
 
@@ -130,12 +130,12 @@ The server retains the player, their position and ownership. Connected-player li
 
 ## Memory and file format
 
-The [collision map](../src/server/onesync/replication/collision.rs) indexes block bounds at startup. A sight line loads only intersected blocks. Each loaded block gets its own search tree. A second-chance cache holds up to 1,572,864 triangles, about 66 MiB for their vertices and tree nodes at capacity. The block index, scratch buffers, up to 16,384 exact position-pair answers, allocator overhead and other server components use additional memory. A change to either position requires a fresh visibility test. The server first tests up to four recently hit triangles against the new segment. If none intersects it, the full index search runs.
+The [collision map](../src/server/onesync/replication/collision.rs) indexes block bounds at startup. A sight line loads only intersected blocks. The [search trees](../src/server/onesync/replication/collision/tree.rs) have eight children per node, and a loaded block keeps its [triangles in packs of eight](../src/server/onesync/replication/collision/mesh.rs). Boxes and triangles are tested eight at a time with ordinary SSE2 instructions. A second-chance cache holds up to 1,572,864 triangles, about 60 MiB for their packs and tree nodes at capacity. The block index, scratch buffers, up to 16,384 exact position-pair answers, allocator overhead and other server components use additional memory. A change to either position requires a fresh visibility test. The server first tests the last eight walls that blocked a sight line and the wall that last covered the same pair of 2 m map cells. If none intersects the new segment, the full index search runs.
 
 Both formats accept 1 to 100 million source triangles. Multibyte numbers are little-endian.
 
 - `FXLOS001` starts with the magic and a 32-bit count. Each 40-byte record contains a material byte, a zero byte, 16-bit flags and nine 32-bit floats for the three vertices. The server groups up to 256 records per block and skips fully transparent blocks.
-- `FXLOS002` stores the magic, 32-bit source and opaque counts and a CRC32 over the blocks followed by the two counts. The [packer](../src/server/onesync/replication/collision/pack.rs) spatially orders batches of up to 262,144 opaque triangles. Each block contains up to 512 triangles, six 32-bit floats for minimum and maximum XYZ, a 16-bit payload length and an LZ4 block. The payload groups the 12 bytes of each distinct vertex and the two bytes of each vertex index into separate byte planes. The three indices per triangle reconstruct the original vertex bits without rounding.
+- `FXLOS002` stores the magic, 32-bit source and opaque counts and a CRC32 over the blocks followed by the two counts. The [packer](../src/server/onesync/replication/collision/pack.rs) sorts the opaque triangles by position. It splits the map into regions of 64 m columns with up to 262,144 triangles each and orders the blocks in a region by the surface area of their bounds. Each block contains up to 512 triangles, six 32-bit floats for minimum and maximum XYZ, a 16-bit payload length and an LZ4 block. The payload groups the 12 bytes of each distinct vertex and the two bytes of each vertex index into separate byte planes. The three indices per triangle reconstruct the original vertex bits without rounding.
 
 `fog-of-war-props.bin` starts with the magic `FXPROPS1`, the 32-bit unpacked and packed sizes of the index and a SHA-256 over the rest of the file. The Deflate-compressed index lists each model with its name hash, a movable flag, the triangle count and the position of its shape. It then lists the placements by game map and interior. Each shape is a separate Deflate block of nine 32-bit floats per triangle. The [reader](../src/server/onesync/replication/collision/props.rs) checks the hash and loads only the shapes that a map uses.
 
@@ -158,7 +158,7 @@ cargo test --release --locked --bin fxserver-rust -- --ignored --nocapture camer
 
 At (420, 5532, 756.4), an observer 0.65 m above the upper position could not see the lower player at (420, 5520, 749.4). Raising the origin to 2.1 m above the upper position cleared the ledge. The lower player's camera at 1.2 m above their position still had no clear sample on the upper player. A separate search using the collision module found the same 158 directional examples in the raw and packed exports. It sampled a 2 m grid over X 420–542 and Y 5530–5600, with targets 8 or 12 m away along either horizontal axis. Positions were 1 m above the highest collision hit in Z 711–830 rounded to 0.1 m. The search kept drops of 2–10 m with a clear path for the camera rise and the visibility pattern above.
 
-With a current executable installed in the Windows starter profile, run `python -B tools/verification/check_server_setup.py server-data --fog-of-war`. The [setup probe](../tools/verification/check_server_setup.py) enables the flag in a temporary copy. It checks HTTP status, UDP discovery, 32 admissions, rejection of a 33rd pending admission and resource archives on loopback. With system chat the starter profile served eight archives by default and nine including `rust_fog` with the flag enabled in the CFG or on the command line. The styled console showed the five-line FX logo and resource count at 80 columns with and without ANSI color, and a compact summary at 44 columns. These are command-line checks. Live GTA camera motion, seat changes and the exact viewpoint in any particular screenshot still need in-game verification.
+With a current executable installed in the Windows starter profile, run `python -B tools/verification/check_server_setup.py server-data --fog-of-war`. The [setup probe](../tools/verification/check_server_setup.py) enables the flag in a temporary copy. It checks HTTP status, UDP discovery, 32 admissions, rejection of a 33rd pending admission and resource archives on loopback. The probe expects every resource in `server.cfg` and `rust_client`, with or without the flag. A new starter profile serves three archives. The styled console showed the five-line FX logo and resource count at 80 columns with and without ANSI color, and a compact summary at 44 columns. These are command-line checks. Live GTA camera motion, seat changes and the exact viewpoint in any particular screenshot still need in-game verification.
 
 The full-map query check reproduced the four recorded visibility hashes across 364,320 directed queries. The [moving peer driver](../tests/server_administration/active_load.rs) ran once with 64 peers for 10 seconds and once with 128 peers for 15 seconds. The two runs delivered 12,800 and 38,400 unique movement acknowledgements, 1,280 and 3,840 Lua replies and 640 and 1,920 damage events. All 96 and 192 selected scope checks passed respectively. Those simulated peers send movement without camera events, so the load runs exercise the fallback. The two-peer ENet test above exercises camera reporting.
 
@@ -203,6 +203,35 @@ The query test ran three times in fresh processes and measures each scene withou
 | 2 groups of 25, long distances | 1,200 | 6.726 | 7.080 |
 
 The standard HTTP and Lua pair benchmark ran once with the filter off. Keep-alive requests per second were 15,545 → 15,965, 8,677 → 8,836 and 14,528 → 15,278 with 1, 8 and 32 workers. Fresh TCP measured 324 → 282, 2,633 → 2,069 and 5,639 → 5,066, within the spread of the [identical-binary runs](#http-and-lua-controls) at eight workers. Named Lua native batches took 0.542 → 0.549 ms and hashed batches 0.650 → 0.644 ms.
+
+### Faster sight lines and shared tick data
+
+These measurements compare `f1d2c8d90` with this change on an Intel Core i7-13700H with the filter enabled. Each query value is the median over nine to twelve fresh processes of the subsequent-frame median in milliseconds. The last column uses the same map after [sorting it](#build-a-custom-collision-file). All visibility hashes matched.
+
+| Scene | Before | After, same map | After, sorted map |
+| --- | ---: | ---: | ---: |
+| 64 stationary, plaza | 0.189 | 0.160 | 0.168 |
+| 64 moving, city | 7.760 | 3.340 | 2.806 |
+| 12 groups of 16 moving | 7.336 | 2.944 | 2.137 |
+| 2 groups of 25, long distances | 6.163 | 1.544 | 1.236 |
+| City with props | 8.480 | 3.884 | 3.205 |
+| 12 groups with props | 8.852 | 3.897 | 2.920 |
+| Long distances with props | 6.627 | 1.685 | 1.463 |
+
+A second test timed whole OneSync ticks, including ownership and frame building, and compared every outgoing byte. All 14 scenes were identical in the three cases. This is one round of repeated ticks per case.
+
+| Players in one crowded area | Before (ms) | After, same map (ms) | After, sorted map (ms) |
+| --- | ---: | ---: | ---: |
+| 64 standing | 1.75 | 1.11 | 1.13 |
+| 64 on foot, moving | 16.37 | 7.49 | 5.89 |
+| 64 driving | 15.18 | 6.98 | 5.89 |
+| 128 on foot, moving | 74.61 | 36.55 | 29.84 |
+| 128 driving | 67.76 | 32.98 | 27.65 |
+| 128 spread out | 0.57 | 0.39 | 0.40 |
+
+Startup does more work to build the better index. Median readiness over five starts rose from 206 to 275 ms and active props from 395 to 608 ms. The idle working set rose from 64.4 to 67.8 MiB, and peak working set fell from 80.6 to 77.1 MiB.
+
+The standard HTTP and Lua pair benchmark ran once with the filter off. Keep-alive requests per second were 19,727 → 18,290, 16,661 → 18,090 and 16,340 → 16,495 with 1, 8 and 32 workers. Fresh TCP measured 93 → 107, 3,339 → 2,877 and 5,998 → 6,763. Named Lua native batches took 0.574 → 0.523 ms and hashed batches 0.891 → 0.624 ms. The differences point both ways, so no HTTP or Lua change is claimed. Lua checksums matched.
 
 ## Release measurements
 
@@ -379,6 +408,10 @@ Run `fogprops` in the server console with both players on foot and `fog-of-war-p
 | Same positions after one client pushed the toilet away | 10/10 |
 
 The pushed toilet became networked and moved 3.9 m. The server recognized its original position and opened the sight line.
+
+Run `fogprops` before restarting any other resource. After a second script resource restarted, both clients no longer had the fixture's portable toilet, while the server still treated it as cover. The previous server build gave the same result, and stock has not been compared.
+
+The new starter scripts were also checked with two clients. Both players spawned through `freeroam`, respawned after death and spawned again after the resource restarted. Coordinate and entity blips from `rust_client` appeared and were removed. A resource using npm packages through `import` answered both joins. `fogtest` passed all stages.
 
 ### Beta 7 live checks
 

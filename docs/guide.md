@@ -8,6 +8,8 @@ For the Windows download, follow [txAdmin](txadmin.md). For a source build, inst
 2. Add `ensure NAME` to the active `server.cfg` after its dependencies. Use `refresh` then `ensure NAME` for newly installed resources.
 3. Check [active resources](http://127.0.0.1:30120/info.json). In FiveM press F8 and enter `connect 127.0.0.1:30120`. Use `restart NAME` to reload or `quit` to stop the server.
 
+New servers start `spawnmanager` and `freeroam`, a small [spawn script](../resources/%5Blocal%5D/freeroam/client.lua). Setup also installs `mapmanager` and `baseevents` once for scripts that depend on them. Deleted base resources are not restored. With OneSync on, the server sends its own `rust_client` resource for server-created blips and the Fog of War camera.
+
 For a custom profile, TOML paths are relative to the TOML file. Ordinary `exec` paths use the working directory. See [resource CFGs](txadmin.md#resource-configuration).
 
 ### Missing client files
@@ -111,11 +113,25 @@ Set `NODE_EXECUTABLE` to an absolute Node path and `SCREENCAPTURE_RESOURCE` to t
 
 ### Node.js verification
 
-Ordinary resource scripts and their nested CommonJS dependencies share [the same built-ins](../src/scripting/node_builtins.js) with bare or `node:` names. Synchronous .mjs dependencies can import default and named exports from these modules. Examples include crypto, buffer, streams, events, assert, url, util, path, string_decoder and zlib. Run `cargo test --locked node_ -- --ignored` with NODE_EXECUTABLE set to verify package loading, binary data, aliases, streams, callbacks and resource restarts.
+Server `.js` scripts can load npm packages with `require`, `import` and `import()`. Install them in the resource folder, for example `npm install discord.js` next to `fxmanifest.lua`, and list only your own script in the manifest. The server never downloads packages itself.
+
+The loader accepts CommonJS, ES modules, JSON and extensionless files. It follows `exports`, `imports`, `main` and `type` in `package.json`, and pnpm links that stay inside the resource. A script containing `import`, `export` or top-level `await` runs as an ES module, so its variables are not global. If top-level `await` takes longer than five seconds, the resource continues starting and the script finishes in the background. Use `import()` instead of `require` for a package that uses top-level `await`. `import.meta.filename`, `import.meta.dirname` and `createRequire` work inside the resource.
+
+Scripts and packages share [the same built-ins](../src/scripting/node_builtins.js) with bare or `node:` names. By default a package can load `child_process`, `worker_threads`, `vm` and similar modules, but using them throws `ERR_ACCESS_DENIED`. Native `.node` add-ons throw `ERR_DLOPEN_DISABLED`. Packages such as `sharp`, `better-sqlite3` or `canvas` need them, so list their resource in `server.toml`:
+
+```toml
+node_native_resources = ["my-resource"]
+```
+
+This lets the resource run native code, processes and workers with the full rights of the server account. The resource folder no longer contains it, so use this only for code you trust. The environment passed to Node stays empty.
+
+One resource can load up to 16,384 module files, 32 MiB per file and 256 MiB in total. Its JavaScript heap is limited to 512 MiB.
+
+Run `cargo test --locked node_ -- --ignored` with `NODE_EXECUTABLE` set to verify package loading, binary data, aliases, streams, callbacks and resource restarts. On Windows with Node 26.14.0, all 140 packages tried from npm 11.21.3 and `playwright-core` loaded through both `require` and `import`. Separate resources used `chalk`, `glob`, `lru-cache`, `prettier`, `undici`, `tar`, `ssri` and `fs-extra`. A minimal Node-API add-on, a child process and a worker ran with `node_native_resources` set.
 
 On Windows, a drive alias or short directory name can differ from the canonical directory granted to Node.js. For an aliased resource, the standard Node worker returns the canonical path from its own `GetResourcePath` so recursive directory entries use the same parent path. The filesystem wrapper resolves either spelling against the verified root before checking each child. The Lua binding keeps its original display path. To exercise this case, set `TEMP` and `TMP` to a directory on a temporary drive alias and run `cargo test --locked -- --ignored node_builtins_are_shared node_resource_files_and_loopback` with `NODE_EXECUTABLE` set. These checks cover file reads and writes, recursive directory listings, traversal and hard links.
 
-Use trusted scripts. The resource VM permits string compilation for bundled dependency wrappers. Its separate Node process uses zero-filled buffers, blocks string compilation in the outer host and runs with Node permissions enabled. The process facade exposes an empty environment. Worker threads, child processes, the host module loader and raw VM access are unavailable through the resource loader. Explicit operator pins and dedicated database and network workers retain their separate checks.
+Use trusted scripts. The resource VM permits string compilation for bundled dependency wrappers. Its separate Node process uses zero-filled buffers, blocks string compilation in the outer host and runs with Node permissions enabled. The process facade starts with an empty environment that belongs to the resource. Worker threads, child processes, native add-ons and raw VM access require `node_native_resources`. Explicit operator pins and dedicated database and network workers retain their separate checks.
 
 ### Node filesystem and network access
 
@@ -160,7 +176,7 @@ On 2026-12-14 one FiveM client completed two signed sessions on the Rust host wi
 | Run workspace tests | `cargo xtask test` or `cargo xtask test --release` |
 | Check formatting, Clippy, tests and inventory | `cargo xtask verify` |
 | Build one Windows EXE | [Prepare the bridge](svadhesive.md), then run `cargo xtask package D:\Builds\Preview` |
-| Run the bundled Lua example | `cargo run --locked` |
+| Start the source checkout without resources | `cargo run --locked` |
 | Start a custom profile | `cargo run --release --locked -- server.toml +exec server.cfg` |
 | Verify starter data | `python -B tools/verification/check_server_setup.py server-data` |
 

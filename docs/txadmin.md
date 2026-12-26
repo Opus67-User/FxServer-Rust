@@ -4,7 +4,7 @@
 2. Use the txAdmin setup wizard to deploy a recipe or select an existing server data folder. Start the server from txAdmin.
 3. Connect in FiveM with `connect 127.0.0.1:30120`. The in-game `/tx` menu requires a signed player linked to a txAdmin administrator.
 
-The default launcher installs runtime dependencies and license notices. txAdmin manages the profile, `server.cfg` and resources. The launcher leaves existing server files alone. Standalone commands and `--setup` still install the starter files. Setup can reuse an exact SHA-256 match for Node 26 from `Program Files\nodejs`. To upgrade, stop the game and dashboard, keep `txRuntime` and `txData`, and replace only the top-level EXE.
+The default launcher installs runtime dependencies and license notices. txAdmin manages the profile, `server.cfg` and resources. The launcher leaves existing server files alone. Standalone commands and `--setup` still install the starter files and skip starter resources you have deleted. Setup can reuse an exact SHA-256 match for Node 26 from `Program Files\nodejs`. To upgrade, stop the game and dashboard, keep `txRuntime` and `txData`, and replace only the top-level EXE.
 
 If an older launcher reports `tar.exe: LZMA codec is unsupported`, replace the top-level EXE with a [current dev build](guide.md#developer-commands) and run it again. The launcher downloads files over HTTPS using its built-in libcurl, verifies the SHA-256 of the official build 38790 `server.7z` and extracts it in Rust for both txAdmin and Escrow. It installs the runtime only after extraction succeeds. The console setup uses Windows PowerShell. The standalone base resources and optional WMIC installer use .NET for ZIP extraction.
 

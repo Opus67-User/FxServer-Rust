@@ -142,7 +142,12 @@ end)
 RegisterNetEvent('fogProbe:push', function(point)
     if tonumber(source) ~= 65535 then return end
     local x, y, z = table.unpack(point)
-    local cabin = GetClosestObjectOfType(x, y, z, 2.0, GetHashKey('prop_portaloo_01a'), false, false, false)
+    local cabin = 0
+    local limit = GetGameTimer() + 1500
+    while cabin == 0 and GetGameTimer() < limit do
+        cabin = GetClosestObjectOfType(x, y, z, 2.0, GetHashKey('prop_portaloo_01a'), false, false, false)
+        Wait(0)
+    end
     print(('FOG|push|object=%s|networked=%s'):format(cabin, cabin ~= 0 and NetworkGetEntityIsNetworked(cabin)))
     if cabin == 0 then return end
     FreezeEntityPosition(cabin, false)
