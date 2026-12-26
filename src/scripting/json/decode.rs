@@ -6,7 +6,7 @@ use serde_json::{Value as Json, value::RawValue};
 
 mod compact;
 
-use super::{DecodeLimit, MAX_BYTES, MAX_DEPTH, set_metatable};
+use super::{MAX_BYTES, MAX_DEPTH, set_metatable};
 
 pub(super) fn decode(
     lua: &Lua,
@@ -30,11 +30,7 @@ pub(super) fn decode(
     };
     let bytes = input.as_ref().map(mlua::LuaString::as_bytes);
     let bytes = bytes.as_deref().unwrap_or_default();
-    if bytes.len()
-        > lua
-            .app_data_ref::<DecodeLimit>()
-            .map_or(MAX_BYTES, |limit| limit.0)
-    {
+    if bytes.len() > MAX_BYTES {
         return Err(Error::runtime("JSON input exceeds the byte limit"));
     }
     let start = position.unwrap_or(1);

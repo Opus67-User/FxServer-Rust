@@ -14,7 +14,7 @@ use super::{
 };
 use crate::scripting::{csharp::Host, messagepack, scheduler};
 
-const MAX_CALL_DEPTH: usize = 32;
+const MAX_CALL_DEPTH: usize = 256;
 const PACKED_NIL: u8 = 0xc0;
 
 struct Runtime {

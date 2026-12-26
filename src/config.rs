@@ -104,7 +104,8 @@ pub(crate) struct ServerConfig {
     pub(crate) watchdog: WatchdogSettings,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
-    pub(crate) json_decode_bytes: BTreeMap<String, usize>,
+    #[serde(rename = "json_decode_bytes")]
+    pub(crate) _json_decode_bytes: serde::de::IgnoredAny,
     #[serde(skip)]
     pub(crate) database_url: DatabaseUrl,
     #[serde(skip)]
@@ -182,7 +183,7 @@ impl Default for ServerConfig {
             trusted_builds: BTreeMap::new(),
             watchdog: Default::default(),
             server_root: PathBuf::from("."),
-            json_decode_bytes: BTreeMap::new(),
+            _json_decode_bytes: serde::de::IgnoredAny,
             database_url: DatabaseUrl::default(),
             portable: false,
             online: false,

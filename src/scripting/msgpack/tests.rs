@@ -149,7 +149,7 @@ fn buffers_chained_and_explicit_packers_with_snapshot_options() -> Result<()> {
         local expected = b(0xc3,0xc2,0xc0,0xa1,120,0xd1,0,1,2,3,90)
         assert(tostring(p) == expected and #p == #expected)
         assert(not pcall(p.array,p,1))
-        assert(not pcall(p.any,p,("x"):rep(1024*1024)))
+        assert(not pcall(p.any,p,("x"):rep(64*1024*1024)))
         assert(tostring(p) == expected)
         local other = m.new()
         other:string("x"):int8(255):signed_int16(128):fix_uint32(0):array({1}):map({1})

@@ -490,22 +490,19 @@ fn node_resource_exports() -> Result<()> {
                 r#"
                 assert(next_result == 12)
                 received = 0
-                for index = 1, 63 do
+                for index = 1, 100 do
                     Citizen.CreateThreadNow(function()
                         if exports.oxmysql:deferred(index) == index then received = received + 1 end
                     end)
                 end
-                Citizen.CreateThreadNow(function()
-                    overflow = pcall(function() return exports.oxmysql:deferred(64) end)
-                end)
-                assert(overflow == false and received == 0)
+                assert(received == 0)
             "#,
             )
             .exec()?;
         runtime.tick(&metrics);
         probe
             .test_lua()
-            .load("assert(received == 63 and ready())")
+            .load("assert(received == 100 and ready())")
             .exec()?;
     }
     probe.test_lua().load("assert(connected == nil)").exec()?;
@@ -957,20 +954,51 @@ fn node_resource_lifecycle() -> Result<()> {
         assert!(old.node.borrow().is_none());
     }
     assert_eq!(runtime.names().collect::<Vec<_>>(), ["provider"]);
-    std::fs::write(&server, "setTick(() => { throw Error('tick failure') })")?;
+    std::fs::write(
+        &server,
+        r#"
+        let ticks = 0;
+        setTick(() => { ticks++; throw Error('tick failure'); });
+        setTimeout(() => { Promise.reject(Error('lost promise')); }, 0);
+        setTimeout(() => {
+            exports('ticks', () => ticks);
+            RegisterCommand('late_command', () => { ticks = 1000; }, false);
+            ExecuteCommand('late_command');
+        }, 0);
+        "#,
+    )?;
     runtime.lifecycle.start_one("demo", 0)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
     let metrics = crate::metrics::Metrics::default();
-    while runtime.names().any(|name| name == "demo") && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(10));
         runtime.tick(&metrics);
     }
+    runtime.lifecycle.resources.borrow()[0]
+        .test_lua()
+        .load("assert(exports.demo:ticks() > 1000)")
+        .exec()?;
+    runtime.lifecycle.stop_one("demo")?;
+    std::fs::write(&server, "throw Error('failed')")?;
+    assert!(runtime.lifecycle.start_one("demo", 0).is_err());
     assert_eq!(runtime.names().collect::<Vec<_>>(), ["provider"]);
-    for source in ["throw Error('failed')", "while (true) {}"] {
-        std::fs::write(&server, source)?;
-        assert!(runtime.lifecycle.start_one("demo", 0).is_err());
-        assert_eq!(runtime.names().collect::<Vec<_>>(), ["provider"]);
-    }
+    std::fs::write(
+        &server,
+        r#"
+        const busy = until => { while (Date.now() < until); };
+        busy(Date.now() + 700);
+        for (let i = 0; i < 400; i++) { on('many' + i, () => {}); GetGameTimer(); }
+        exports('size', value => value.length);
+        exports('text', () => 'x'.repeat(2 * 1024 * 1024));
+        "#,
+    )?;
+    runtime.lifecycle.start_one("demo", 0)?;
+    runtime.lifecycle.resources.borrow()[0]
+        .test_lua()
+        .load(
+            "assert(exports.demo:size(string.rep('x', 2 * 1024 * 1024)) == 2 * 1024 * 1024)
+             assert(#exports.demo:text() == 2 * 1024 * 1024)",
+        )
+        .exec()?;
     Ok(())
 }
 

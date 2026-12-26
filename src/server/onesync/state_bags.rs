@@ -7,8 +7,8 @@ use std::{
 
 const MAX_KEYS: usize = 4096;
 const MAX_KEY: usize = 1024;
-const MAX_VALUE: usize = 16 * 1024;
-const MAX_DATA: usize = 16 * 1024 * 1024;
+const MAX_VALUE: usize = 8 * 1024 * 1024;
+const MAX_DATA: usize = 256 * 1024 * 1024;
 const MAX_UPDATES: usize = 32;
 const MAX_CHANGES: usize = 256;
 

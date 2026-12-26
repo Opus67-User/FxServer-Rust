@@ -113,7 +113,7 @@ local function rememberPed(entry)
         GetPedArmour = GetPedArmour(ped)
     }
 end
-local request
+local request, addCommand, addExport
 local maxCallbacks = 16384
 local callbacks, nextCallback, oldestCallback, liveCallbacks = {}, 0, 1, 0
 local function forget(id)
@@ -252,7 +252,6 @@ request = function(input)
         RemoveEventHandler(listenerHandles[key])
         listenerHandles[key] = nil
     elseif op == "export" then
-        if waitingExports >= 64 then error("Node pending export limit exceeded") end
         local resource = exports[key]
         local invoke = resource[value]
         local ticket, ok, result
@@ -344,6 +343,10 @@ request = function(input)
         local ok, err = pcall(TriggerEventInternal, key, payload, #payload)
         emitting = previous
         if not ok then error(err, 0) end
+    elseif op == "addCommand" then
+        addCommand(key, value, args[4])
+    elseif op == "addExport" then
+        addExport(key)
     elseif op == "emit" then
         TriggerEvent(key, incoming(value))
     else
@@ -368,11 +371,12 @@ if startup.core then
         if not ok then error(err) end
     end)
 end
-for index, command in ipairs(startup.commands) do
-    RegisterCommand(command[1], function(source, args, raw)
+function addCommand(name, index, restricted)
+    RegisterCommand(name, function(source, args, raw)
         dispatch(encode({index, source, args, raw}), request)
-    end, command[2])
+    end, restricted)
 end
+for index, command in ipairs(startup.commands) do addCommand(command[1], index, command[2]) end
 local function reference(value)
     return type(value) == "function" or type(value) == "table" and value.__cfx_functionReference ~= nil
 end
@@ -460,7 +464,7 @@ local function databaseRequest(name, query, parameters, callback, _, returnError
         end
     end
 end
-for _, name in ipairs(startup.exports) do
+function addExport(name)
     exports(name, function(...)
         if stopped then error("Node resource stopped") end
         if startup.database then return databaseRequest(name, ...) end
@@ -473,6 +477,7 @@ for _, name in ipairs(startup.exports) do
         return response.value
     end)
 end
+for _, name in ipairs(startup.exports) do addExport(name) end
 for index, event in ipairs(startup.events) do
     RegisterNetEvent(event, function(...)
         dispatch(encode({-index, source or 0, {...}}), request)

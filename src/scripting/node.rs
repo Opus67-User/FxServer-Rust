@@ -41,10 +41,7 @@ struct Pipe {
     next_timer: Cell<Option<Instant>>,
     deadline_cache: std::cell::OnceCell<Rc<super::tick_queue::HostDeadline>>,
     failed: Cell<bool>,
-    started: Cell<bool>,
     depth: Cell<usize>,
-    deadline: Cell<Instant>,
-    requests: Cell<usize>,
     modules: Option<ModuleTree>,
     resource: String,
 }
@@ -620,6 +617,41 @@ fn node_command(executable: &Path) -> Result<Command> {
     Ok(command)
 }
 
+/// Busy JavaScript never notices a closed pipe, so Windows ends it with the server.
+#[cfg(windows)]
+fn stop_with_server(child: &Child) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+
+    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: the limits outlive the call. The handle stays open until the server exits.
+    let job = *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        );
+        job as usize
+    });
+    // SAFETY: both handles are open for the whole call.
+    let assigned = unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle()) };
+    ensure!(
+        assigned != 0,
+        "could not attach Node to the server: {}",
+        std::io::Error::last_os_error()
+    );
+    Ok(())
+}
+
 enum StartupArgument<'a> {
     Version(&'a str),
     Database(String),
@@ -652,6 +684,8 @@ fn launch(
         .stderr(Stdio::piped())
         .spawn()
         .context("could not launch Node")?;
+    #[cfg(windows)]
+    stop_with_server(&child)?;
     let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(1);
     let (output_tx, output_rx) = mpsc::sync_channel(1);
     let mut host = Worker {
@@ -663,10 +697,7 @@ fn launch(
             next_timer: Cell::new(None),
             deadline_cache: Default::default(),
             failed: Cell::new(false),
-            started: Cell::new(false),
             depth: Cell::new(0),
-            deadline: Cell::new(Instant::now()),
-            requests: Cell::new(0),
             modules: module_tree,
             resource: name.to_owned(),
         }),
@@ -731,7 +762,7 @@ fn read_reply(output: &mut impl BufRead, channel: &str) -> Option<Vec<u8>> {
         let mut line = Vec::new();
         output
             .by_ref()
-            .take(4 * 1024 * 1024)
+            .take(REPLY_LIMIT)
             .read_until(b'\n', &mut line)
             .ok()?;
         if line.is_empty() {
@@ -754,7 +785,8 @@ fn packed_value(bytes: &[u8]) -> Option<String> {
     Some(value.to_string())
 }
 
-const PACKED_LIMIT: usize = 1024 * 1024;
+const PACKED_LIMIT: usize = super::messagepack::MAX_BYTES;
+const REPLY_LIMIT: u64 = 512 * 1024 * 1024;
 
 fn packet_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -901,11 +933,7 @@ impl Pipe {
         let depth = self.depth.get();
         ensure!(!self.failed.get(), "Node host unavailable");
         ensure!(depth < 16, "Node callback nesting limit exceeded");
-        if depth == 0 {
-            self.requests.set(0);
-            self.deadline
-                .set(Instant::now() + Duration::from_secs(if self.started.get() { 1 } else { 30 }));
-        } else {
+        if depth > 0 {
             message.insert(0, b'@');
         }
         self.depth.set(depth + 1);
@@ -947,23 +975,12 @@ impl Pipe {
     }
 
     fn run(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
-        while self.requests.get() < 256 {
+        loop {
             self.input.try_send(message).context("sending Node input")?;
             let response = self
                 .output
-                .recv_timeout(
-                    self.deadline
-                        .get()
-                        .saturating_duration_since(Instant::now()),
-                )
-                .map_err(|error| match error {
-                    mpsc::RecvTimeoutError::Disconnected => {
-                        anyhow::anyhow!("Node host exited before responding")
-                    }
-                    mpsc::RecvTimeoutError::Timeout => {
-                        anyhow::anyhow!("Node host response timed out")
-                    }
-                })?;
+                .recv()
+                .context("Node host exited before responding")?;
             let json: serde_json::Value = serde_json::from_slice(&response)?;
             if json[0] == "failed" {
                 let file = json[1].as_str().unwrap_or("JavaScript");
@@ -971,7 +988,6 @@ impl Pipe {
                 anyhow::bail!("@{}/{file}: {reason}", self.resource);
             }
             if json[0] == "readdir" {
-                self.requests.set(self.requests.get() + 1);
                 message = match self
                     .modules
                     .as_ref()
@@ -984,11 +1000,6 @@ impl Pipe {
                 continue;
             }
             if json[0] == "module" {
-                self.deadline.set(
-                    self.deadline
-                        .get()
-                        .max(Instant::now() + Duration::from_secs(5)),
-                );
                 let tree = self
                     .modules
                     .as_ref()
@@ -1000,9 +1011,7 @@ impl Pipe {
                     };
                 continue;
             }
-            self.requests.set(self.requests.get() + 1);
             if json[0] == "ready" {
-                self.started.set(true);
                 let delay = &json[2];
                 self.poll.set(delay.as_bool().unwrap_or(false));
                 let next = if delay.is_boolean() {
@@ -1036,7 +1045,6 @@ impl Pipe {
                 _ => b"!Resource callback failed".to_vec(),
             };
         }
-        anyhow::bail!("Node callback request limit exceeded")
     }
 }
 
@@ -1161,7 +1169,7 @@ fn project_callbacks(lua: &Lua, (values, null): (Value, Function)) -> mlua::Resu
         null,
         references: lua.create_table()?,
         path: Vec::new(),
-        remaining: 512 * 1024,
+        remaining: PACKED_LIMIT,
     };
     let result = projection.project(&values)?.unwrap_or(values);
     Ok((result, projection.references))

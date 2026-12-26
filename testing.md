@@ -24,7 +24,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Removal and reorder: deleted vehicles stay gone under packet loss.
 - [ ] Orphans: `onesync_orphan_live`, objects after owner disconnect.
 - [ ] Population, trains, seats: `onesync_population_live`.
-- [ ] State bags: `onesync-state-bags`, `onesync_bag_scope`.
+- [ ] State bags: `onesync-state-bags`, `onesync_bag_scope`, and a 2 MB value set on the server.
 - [ ] RPC and blips: `onesync_rpc_focus`, `onesync_rpc_outcomes`, `onesync_blip_cycles`.
 - [ ] Events: `onesync_network_events`, then `network_probe_rate`.
 - [ ] Voice: `onesync_voice_transport`, near, far, whisper, pma-voice.

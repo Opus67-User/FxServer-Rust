@@ -32,12 +32,6 @@ impl ServerConfig {
     }
 
     fn validate_scripts(&self) -> Result<()> {
-        for (resource, bytes) in &self.json_decode_bytes {
-            ensure!(
-                (1..=2_097_152).contains(bytes),
-                "json_decode_bytes must be between 1 and 2097152 for {resource:?}"
-            );
-        }
         if let Some(path) = &self.node_executable {
             anyhow::ensure!(
                 path.is_absolute() && path.is_file(),

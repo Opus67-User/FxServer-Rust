@@ -15,7 +15,7 @@ fn rejects_invalid_resource_msgpack_writes_without_losing_the_vm() -> Result<()>
             .contains("MessagePack pack needs input")
     );
     assert!(
-        lua.load("return msgpack.pack(string.rep('x', 1024 * 1024))")
+        lua.load("return msgpack.pack(string.rep('x', 64 * 1024 * 1024))")
             .exec()
             .is_err()
     );
@@ -28,30 +28,23 @@ fn rejects_invalid_resource_msgpack_writes_without_losing_the_vm() -> Result<()>
 }
 
 #[test]
-fn catalog_decode_limit_is_local_to_the_configured_resource() -> Result<()> {
+fn json_and_msgpack_carry_large_tables() -> Result<()> {
     let root = tempfile::tempdir()?;
-    for name in ["catalog", "default"] {
-        let resource = root.path().join(name);
-        fs::create_dir(&resource)?;
-        write_manifest(resource.join("fxmanifest.lua"), "server_script 'test.lua'")?;
-        fs::write(
-            resource.join("test.lua"),
-            r#"
-local ok, result = pcall(json.decode, '[]' .. string.rep(' ', 1145657))
-assert(ok == (GetCurrentResourceName() == 'catalog'))
-assert(not ok or type(result) == 'table')
-assert(not pcall(json.decode, string.rep(' ', 1200001)))
+    let resource = root.path().join("large");
+    fs::create_dir(&resource)?;
+    write_manifest(resource.join("fxmanifest.lua"), "server_script 'test.lua'")?;
+    fs::write(
+        resource.join("test.lua"),
+        r#"
+local rows = {}
+for i = 1, 20000 do rows[i] = {id = i, name = 'player' .. i, text = string.rep('x', 80)} end
+assert(#json.decode(json.encode(rows)) == 20000)
+assert(#msgpack.unpack(msgpack.pack(rows)) == 20000)
 fixture_verified = true
 "#,
-        )?;
-    }
+    )?;
     let catalog = ResourceCatalog::discover(root.path())?;
-    let mut config = ServerConfig::default();
-    config
-        .start_resources
-        .extend(["catalog".into(), "default".into()]);
-    config.json_decode_bytes.insert("catalog".into(), 1200000);
-    verify_resource_assertions(&ScriptRuntime::start(&catalog, &config)?)
+    verify_resource_assertions(&start_scripts(&catalog, &["large"])?)
 }
 
 #[test]
@@ -84,7 +77,7 @@ fn compares_resource_json_with_stock_records() -> Result<()> {
             "maximum table nesting depth exceeded",
         ),
         (
-            "json.decode('[NaN]' .. string.rep(' ', 1024 * 1024))",
+            "json.decode('[NaN]' .. string.rep(' ', 64 * 1024 * 1024))",
             "JSON input exceeds the byte limit",
         ),
     ] {
@@ -101,7 +94,7 @@ fn compares_resource_json_with_stock_records() -> Result<()> {
             .contains("Lua table finalizers are disabled")
     );
     let error = lua
-        .load("json.encode({string.rep('x', 1024 * 1024)})")
+        .load("json.encode({string.rep('x', 64 * 1024 * 1024)})")
         .exec()
         .unwrap_err();
     assert!(
@@ -210,7 +203,7 @@ assert(not json.getoption('with_hole') and json.encode({[2] = 2}, {pretty = fals
             "maximum table nesting depth exceeded",
         ),
         (
-            "json.decode('/*' .. string.rep(' ', 1024 * 1024) .. '*/ 5')",
+            "json.decode('/*' .. string.rep(' ', 64 * 1024 * 1024) .. '*/ 5')",
             "JSON input exceeds the byte limit",
         ),
     ] {

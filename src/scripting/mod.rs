@@ -46,6 +46,7 @@ pub(crate) const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_SCRIPT_SOURCE_BYTES: u64 = 8 * MAX_SOURCE_BYTES;
 // A failed system allocation aborts the server, so Lua must fail first.
 const MAX_LUA_MEMORY: usize = 4 * 1024 * 1024 * 1024;
+const MAX_LOAD_BYTES: u64 = 64 * MAX_SOURCE_BYTES;
 const MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MANIFEST_MEMORY: usize = 16 * 1024 * 1024;
 const MAX_MANIFEST_INSTRUCTIONS: u32 = 1_000_000;
@@ -81,7 +82,6 @@ struct ScriptResources {
     open_writers: RefCell<HashSet<PathBuf>>,
     write_permissions: RefCell<BTreeMap<String, Vec<String>>>,
     node_permissions: RefCell<BTreeMap<String, node::Permissions>>,
-    json_decode_bytes: BTreeMap<String, usize>,
     lifecycle: RefCell<Weak<lifecycle::ResourceLifecycle>>,
     registry: RefCell<ResourceRegistry>,
     client_packages: RefCell<CustomResources>,
@@ -310,7 +310,6 @@ impl ScriptResources {
             open_writers: RefCell::default(),
             write_permissions: RefCell::new(config.resource_write_permissions.clone()),
             node_permissions: RefCell::default(),
-            json_decode_bytes: config.json_decode_bytes.clone(),
             lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
             client_packages: RefCell::new(packages),
@@ -469,9 +468,6 @@ fn start_resource(
     natives::register(&lua, name, Rc::clone(&resources), state.clone(), kvp_store)?;
     scheduler::register(&lua)?;
     runtime_helpers::register(&lua)?;
-    if let Some(&limit) = resources.json_decode_bytes.get(name) {
-        lua.set_app_data(json::DecodeLimit(limit));
-    }
     json::register(&lua)?;
     lua.gc_restart();
     drop(registration);
@@ -671,7 +667,7 @@ fn build_vm(limited: bool) -> Result<Lua> {
     builtin::RESOURCE_BASE.load(&lua)?.call::<()>((
         charge_source,
         check_budget,
-        MAX_SOURCE_BYTES,
+        MAX_LOAD_BYTES,
         lua.create_function(traceback::format)?,
         lua.create_function(error_value)?,
         wrappers,

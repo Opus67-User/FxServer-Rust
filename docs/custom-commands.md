@@ -52,7 +52,6 @@ Optional. Most servers never need to change these.
 | Setting | What it does |
 | --- | --- |
 | `escrow_lua_resources = ["ox_lib"]` | Lists the trusted Lua resources that [protected resources](asset-escrow.md#trusted-lua-resources) use. |
-| `json_decode_bytes = { es_extended = 1300000 }` | Lets a resource decode larger JSON, up to 2,097,152 bytes. |
 | `[node_versions]` | Picks the [Node.js](guide.md#script-runtimes) executable for a `node_version` in a manifest. |
 | `[watchdog]` | `warn_after_ms` (45000) warns about a frozen server, `shutdown_after_ms` (300000) stops it. Set the second to `0` to never stop it. |
 

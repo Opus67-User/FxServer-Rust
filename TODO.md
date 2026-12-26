@@ -2,15 +2,6 @@
 
 Open bugs and missing features, most important first. Measured results are in [compatibility](docs/native-compatibility.md#measured-match). Test cases for real clients are in [testing.md](testing.md).
 
-## Limits that stop working scripts
-
-FXServer passed the same checks without these limits.
-
-- [ ] **Busy JavaScript.** Code that blocks for more than 0.5 seconds stops the whole resource.
-- [ ] **Large values.** Events, exports, JSON and `load()` stop at 1 MiB, and state bag values at 16 KiB. JSON with 20,000 rows fails.
-- [ ] **Nested exports.** 20 exports calling each other back fail.
-- [ ] **JavaScript console.** Only 100 lines per tick are printed, and a line is cut at 4,096 characters.
-
 ## Missing for scripts
 
 - [ ] **Lua functions.** `Citizen.Trace`, `RconPrint`, `RconLog`, `defer`, `mat2` to `mat4`, `debug.getmetatable`, `os.rename`, `os.remove`, `os.tmpname`, `string.blob` and extra `math` functions such as `math.round` and `math.clamp`.

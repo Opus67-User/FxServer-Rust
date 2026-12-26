@@ -85,6 +85,8 @@ fn main() {
         .include(std::env::var_os("DEP_LUA_INCLUDE").expect("vendored Lua headers"))
         .compile("fxserver_native_dispatch");
     if std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
+        // Scripts that call each other nest on the main thread, which gets 1 MiB by default.
+        println!("cargo:rustc-link-arg-bins=/STACK:67108864");
         if let Some(path) = std::env::var_os("CFX_ESCROW_BRIDGE") {
             let path = std::path::Path::new(&path)
                 .canonicalize()

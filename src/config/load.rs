@@ -76,9 +76,6 @@ impl ServerConfig {
         if (external || dashboard) && !self.start_resources.iter().any(|name| name == "monitor") {
             self.start_resources.insert(0, "monitor".into());
         }
-        self.json_decode_bytes
-            .entry("es_extended".into())
-            .or_insert(1_300_000);
         if external {
             self.local_game = true;
             self.local_onesync = true;

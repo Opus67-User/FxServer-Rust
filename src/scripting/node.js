@@ -20,7 +20,7 @@ function write(line) {
 }
 let nested;
 function bridge(input, logs) {
-    if (typeof input !== 'string' || Buffer.byteLength(input) > 4000000) return null;
+    if (typeof input !== 'string' || Buffer.byteLength(input) > 512 * 1024 * 1024) return null;
     try {
         const [operation, method, ...args] = JSON.parse(input);
         if (operation === 'ip') return JSON.stringify(require('node:net').isIP(method));
@@ -55,7 +55,7 @@ async function main() {
         microtaskMode: core || library || standard ? undefined : 'afterEvaluate'
     });
     function run(source, filename = 'resource-host') {
-        return vm.runInContext(source, context, { filename, timeout: 500 });
+        return vm.runInContext(source, context, { filename });
     }
     if (standard) context.gc = undefined;
     else run([createDns, createAssert, createEvents, createStreams].map(fn => fn.toString()).join('\n'));
@@ -86,10 +86,19 @@ async function main() {
                 try { return String(error); }
                 catch { return 'Node export failed'; }
             }
+            function guard(place, run) {
+                try { return run(); }
+                catch (error) {
+                    let text;
+                    try { text = error?.stack || String(error); }
+                    catch { text = 'unknown error'; }
+                    log('error', ['SCRIPT ERROR in ' + place + ': ' + text]);
+                }
+            }
             function complete(ticket, result) {
                 try {
                     const encoded = stringify({ticket, ...result});
-                    if (encoded.length <= 1048576) {
+                    if (encoded.length <= maxBytes) {
                         completed.push(parse(encoded));
                         return;
                     }
@@ -97,9 +106,11 @@ async function main() {
                 completed.push({ticket, error: 'Invalid or oversized Node promise result'});
             }
             function register(key, handler) {
-                if (active || typeof key !== 'string' || typeof handler !== 'function' || registeredExports.size >= 256)
-                    throw Error('Invalid startup export');
+                if ((active && localOnly) || typeof key !== 'string' || typeof handler !== 'function')
+                    throw Error('Invalid export');
+                const added = !registeredExports.has(key);
                 registeredExports.set(key, handler);
+                if (active && added) call('addExport', key);
             }
             const parse = JSON.parse, stringify = JSON.stringify;
             function call(...args) {
@@ -164,15 +175,12 @@ async function main() {
                 timers.delete(key);
             }
             const messages = [];
-            let messageLength = 0, messageCount = 0;
             let state = 'starting';
             let id = 0;
             const remote = new Set();
             function listen(event, handler, net, raw = false) {
                 if (typeof event !== 'string' || typeof handler !== 'function') throw Error('Invalid event registration');
                 const first = !listeners.has(event);
-                if ((first && listeners.size >= 256) || (net && !remote.has(event) && remote.size >= 256))
-                    throw Error('Node listener limit exceeded');
                 if (!localOnly && (first || raw || (net && !remote.has(event)))) {
                     call('listen', event, net, first, raw);
                 }
@@ -227,7 +235,6 @@ async function main() {
             function registerNetwork(event) {
                 if (typeof event !== 'string') throw Error('Invalid event name');
                 if (remote.has(event)) return;
-                if (remote.size >= 256) throw Error('Node listener limit exceeded');
                 if (!localOnly) call('listen', event, true, false);
                 remote.add(event);
             }
@@ -272,6 +279,7 @@ async function main() {
                 }
             }
             const maxCallbacks = 16384;
+            const maxBytes = 64 * 1024 * 1024;
             const callbacks = new Map();
             const released = [];
             const leases = new FinalizationRegistry(id => released.push(id));
@@ -436,7 +444,7 @@ async function main() {
             const cookies = new Map();
             let nextStateHandler = 0;
             function toHex(bytes) {
-                if (!(bytes instanceof Uint8Array) || bytes.length > 1048576) throw Error('Invalid byte array');
+                if (!(bytes instanceof Uint8Array) || bytes.length > maxBytes) throw Error('Invalid byte array');
                 return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
             }
             function fromHex(hex) {
@@ -445,7 +453,7 @@ async function main() {
                 return bytes;
             }
             function unpack(bytes) {
-                if (bytes instanceof Uint8Array && bytes.length <= 1048576) {
+                if (bytes instanceof Uint8Array && bytes.length <= maxBytes) {
                     const size = bytes[0] === 0xc4 ? 1 : bytes[0] === 0xc5 ? 2 : bytes[0] === 0xc6 ? 4 : 0;
                     if (size && bytes.length > size) {
                         let length = 0;
@@ -463,7 +471,7 @@ async function main() {
                 if (value instanceof ArrayBuffer) {
                     const n = value.byteLength;
                     const header = n < 256 ? [0xc4, n] : n < 65536 ? [0xc5, n >>> 8, n & 255] : [0xc6, n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255];
-                    if (n + header.length > 1048576) throw Error('Invalid or oversized MessagePack value');
+                    if (n + header.length > maxBytes) throw Error('Invalid or oversized MessagePack value');
                     const bytes = new Uint8Array(n + header.length);
                     bytes.set(header);
                     bytes.set(new Uint8Array(value), header.length);
@@ -497,7 +505,7 @@ async function main() {
                 if (typeof fn !== 'function') throw TypeError('Expected a timer callback');
                 const interval = Math.max(0, Number(delay) || 0);
                 const key = ++id;
-                const timer = {fn, interval, repeat, args, due: Date.now() + interval};
+                const timer = {fn, interval, repeat, args, ticker: tick, due: Date.now() + interval};
                 indexTimer(key, timer);
                 if (tick) return key;
                 let referenced = true, closed = false;
@@ -520,11 +528,7 @@ async function main() {
                 return handle;
             }
             function log(level, args) {
-                if (messageCount >= 100 || messageLength >= 32768) return;
-                const message = args.join(' ').slice(0, 4096);
-                messageCount++;
-                messageLength += message.length;
-                messages.push([level, '[' + name + '] ' + message]);
+                messages.push([level, '[' + name + '] ' + args.join(' ')]);
             }
             function cancel(key) {
                 const handle = timers.get(Number(key))?.handle;
@@ -556,9 +560,10 @@ async function main() {
                     throw Error('Unsupported Node module: ' + module);
                 },
                 RegisterCommand(command, handler, restricted = false) {
-                    if (active || typeof command !== 'string' || typeof handler !== 'function' || commands.length >= 256)
-                        throw Error('Invalid startup command registration');
+                    if ((active && localOnly) || typeof command !== 'string' || typeof handler !== 'function')
+                        throw Error('Invalid command registration');
                     commands.push([command, !!restricted, handler]);
+                    if (active) call('addCommand', command, commands.length, !!restricted);
                 },
                 global: globalThis,
                 SetHttpHandler(fn) {
@@ -584,7 +589,7 @@ async function main() {
                     return newStateBag('entity:' + NetworkGetNetworkIdFromEntity(id));
                 } }),
                 AddStateBagChangeHandler(key, bag, handler) {
-                    if (typeof handler !== 'function' || cookies.size >= 256) throw Error('Invalid state bag handler');
+                    if (typeof handler !== 'function') throw Error('Invalid state bag handler');
                     const id = ++nextStateHandler;
                     const cookie = call('watch', key, bag, id);
                     stateHandlers.set(id, handler);
@@ -670,7 +675,7 @@ async function main() {
                         });
                         const write = res.write;
                         res.write = data => write(typeof data === 'string' ? data : toHex(new Uint8Array(data)), typeof data !== 'string');
-                        httpHandler(req, res);
+                        guard('HTTP handler', () => httpHandler(req, res));
                     } else if (index?.release) {
                         for (const id of index.release) callbacks.delete(id);
                     } else if (index?.returned) {
@@ -683,12 +688,11 @@ async function main() {
                         deliver(index.event, source, incoming(args, raw), index.payload && fromHex(index.payload),
                             index.wire === undefined ? undefined : fromHex(index.wire));
                     } else if (typeof index === 'object' && index?.state) {
-                        stateHandlers.get(index.state)(...source);
+                        guard('state bag handler', () => stateHandlers.get(index.state)(...source));
                     } else if (index === 0) {
                         this.dropped(source, args);
                     } else if (typeof index === 'string' || index?.callback) {
                         try {
-                            if (pending >= 64) throw Error('Node pending export limit exceeded');
                             const handler = typeof index === 'string' ? registeredExports.get(index) : callbacks.get(index.callback);
                             if (!handler) throw Error('Expired Node callback');
                             const value = handler(...incoming(source, args));
@@ -706,12 +710,11 @@ async function main() {
                         }
                     } else if (index < 0) {
                         globalThis.source = source;
-                        try { network[-index - 1][1].apply(null, args); }
+                        try { guard('event', () => network[-index - 1][1].apply(null, args)); }
                         finally { globalThis.source = null; }
-                    } else commands[index - 1][2](source, args, raw);
+                    } else guard('command', () => commands[index - 1][2](source, args, raw));
                 },
                 flush() {
-                    messageCount = messageLength = 0;
                     return messages.splice(0);
                 },
                 remainingLogs() { return stringify(this.flush()); },
@@ -746,7 +749,7 @@ async function main() {
                             if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
                         }
                         else removeTimer(key);
-                        timer.fn.apply(timer.handle, timer.args);
+                        guard(timer.ticker ? 'ticker' : 'timer', () => timer.fn.apply(timer.handle, timer.args));
                     }
                 }
             };
@@ -837,7 +840,14 @@ async function main() {
         if (failure) write(JSON.stringify(failure));
     }
 }
-main();
+if (typeof initOx !== 'function') {
+    for (const event of ['unhandledRejection', 'uncaughtException'])
+        process.on(event, error => console.error('SCRIPT ERROR in promise or callback:', error));
+}
+main().catch(error => {
+    console.error(error);
+    process.exit(1);
+});
 
 function createDns(ipVersion) {
     let order = 'verbatim';

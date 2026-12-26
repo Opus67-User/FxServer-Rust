@@ -500,7 +500,10 @@ impl ResourceLifecycle {
             .as_ref()
             .and_then(super::node::Host::tick);
         if let Some(tick) = tick
-            && let Err(error) = tick()
+            && let Err(error) = {
+                let _watch = crate::watchdog::tick(&resource.name);
+                tick()
+            }
         {
             crate::console::error!("Node tick failed for {:?}: {error:#}", resource.name);
         }

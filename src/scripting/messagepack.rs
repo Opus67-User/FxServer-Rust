@@ -11,7 +11,7 @@ use super::msgpack::{
 };
 use super::natives::{references, vectors::Vector};
 
-pub(super) const MAX_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 const INCOMPLETE: &str = "msgpack format data is incomplete";
 const MAX_DEPTH: usize = 32;
 const RESOURCE_TABLE_DEPTH: usize = 16;

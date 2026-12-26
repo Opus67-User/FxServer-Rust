@@ -374,7 +374,6 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
         assert!(config.tcp_endpoints[0].ip().is_loopback());
         assert!(config.udp_endpoints[0].ip().is_loopback());
         assert!(config.local_oxmysql);
-        assert_eq!(config.json_decode_bytes["es_extended"], 1_300_000);
         assert!(!config.node_module_sha256.contains_key("oxmysql"));
         assert!(!format!("{config:?}").contains("private_test"));
         let state = StartupState::new(&config);
@@ -431,9 +430,6 @@ fn portable_toml_keeps_user_defaults_and_honours_explicit_cfg_overrides() -> Res
         ..Default::default()
     };
     config
-        .json_decode_bytes
-        .insert("es_extended".into(), 1_300_000);
-    config
         .node_module_sha256
         .insert("oxmysql".into(), "a".repeat(64));
     config.portable_profile(root, false, false)?;
@@ -446,7 +442,6 @@ fn portable_toml_keeps_user_defaults_and_honours_explicit_cfg_overrides() -> Res
     assert!(config.local_onesync);
     assert!(!config.local_onesync_population);
     assert_eq!(config.node_executable, Some(executable));
-    assert_eq!(config.json_decode_bytes["es_extended"], 1_300_000);
     assert!(config.start_resources.is_empty());
     fs::write(
         root.join("server.cfg"),

@@ -20,7 +20,6 @@ Checked with these versions on loopback, without players or a stock comparison.
 ```toml
 local_oxmysql = true
 node_executable = "C:/Program Files/nodejs/node.exe"
-json_decode_bytes = { es_extended = 1300000 }
 ```
 
 The first start runs database migrations, so it is slower than later starts. Set `FXSERVER_STARTUP_PROFILE=1` to see resource stage timings.

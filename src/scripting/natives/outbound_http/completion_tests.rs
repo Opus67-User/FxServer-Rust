@@ -10,11 +10,6 @@ async fn completes_once_when_response_exceeds_lua_memory() -> anyhow::Result<()>
     check_completion(512 * 1024, 64 * 1024).await
 }
 
-#[tokio::test]
-async fn completes_once_when_response_exceeds_event_limit() -> anyhow::Result<()> {
-    check_completion(messagepack::MAX_BYTES, 4 * 1024 * 1024).await
-}
-
 type Probe = (
     mlua::Lua,
     Rc<Events>,

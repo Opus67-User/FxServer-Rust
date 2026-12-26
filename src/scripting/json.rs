@@ -5,9 +5,7 @@ use mlua::{Error, Function, Lua, LuaString, Result, Table, Value, Variadic};
 
 use decode::decode;
 
-pub(super) struct DecodeLimit(pub(super) usize);
-
-const MAX_BYTES: usize = 1024 * 1024;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 
 pub(super) fn register(lua: &Lua) -> Result<()> {

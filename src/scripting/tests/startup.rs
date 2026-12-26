@@ -299,7 +299,7 @@ fn large_shared_script_and_busy_glob_keep_startup_order() -> Result<()> {
         r#"
         assert(result == 1280000800000)
         local chunk, message = load(translations.hu)
-        assert(not chunk and message == 'Lua source exceeds the byte limit')
+        assert(not chunk and message:find('syntax error', 1, true))
         fixture_verified = true
         "#,
     )?;
