@@ -1,71 +1,45 @@
 # FiveM client testing
 
-These checks still need a FiveM client. Use the same resources, startup order, OneSync settings, accounts and game build on Windows FXServer **38790** and the Rust revision under test. Use **38781** for the earlier comparison fixtures and label each build separately. Start with **GTA V Legacy 3889**. Record any other build separately. The [roadmap](TODO.md) tracks known defects and [earlier measurements](docs/windows-roadmap-checks.md) give the local baselines.
+These checks need a FiveM client. Compare stock **38790** (38781 for older captures) with this server, same resources and settings, GTA V Legacy **3889**.
 
-## Set up a run
-
-1. Use a disposable [Windows profile](docs/guide.md) and fresh logs for each host. Start the server and verify the game port, active resources and spawn script. For a fixture, copy its directory under `resources/[local]`, run `refresh`, then `ensure <directory name>`. Run one fixture at a time. Some start automatically on join and assume the first two players have IDs 1 and 2.
-2. Connect A from F8 with `connect 127.0.0.1:30120` for a local profile. Wait for spawn before connecting B. On another PC use the server's LAN address. Use two independent signed accounts for identity, privacy and permission checks. Two instances on the same account can exercise replication.
-3. With the [live_spawn](tests/fixtures/live_spawn) resource started on loopback, [live_fivem_pair.ps1](tools/live_fivem_pair.ps1) can connect two running clients using DevCon ports 29200 and 29300. Run `pwsh -File tools/live_fivem_pair.ps1 -ExpectedGameBuild 3889` **before** connecting manually. Check distinct IDs and mutual visibility. Run optional probes in separate sessions with their corresponding resources.
-4. Save the server log and each client's F8 or CitizenFX log. Include a short clip for visual or audio differences. Strip keys, tokens and personal identifiers. Record a failure, missing observation or timeout explicitly. A successful connection alone only verifies admission.
-
-## Where to start
-
-For a quick first pass, run **Disconnect position** and **Raw Node events** with one player, then **Ownership and position** and **Network and game events** with two. The remaining cases cover specific compatibility questions. Cases involving precise packet order, queue saturation or malformed voice updates need a controlled test harness alongside the clients. Record those as blocked if the required conditions cannot be reproduced.
+Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), and two signed accounts for permission checks. Join A, wait for spawn, then join B. Remove keys and identifiers from saved logs.
 
 ## Single-client checks
 
-- [ ] **Large resource lists** · Start a disposable txAdmin profile with at least 256 client packages. Include a resource with a full-line comment and a single-line `client_scripts` list. Log both scripts in order. Connect with empty and warm caches, then reverse the script list, run `refresh` and restart that resource. Verify the new order, downloaded hashes and any file-server overrides after rejoining. Record how many names the client actually requests in each filtered `getConfiguration` call. A list of at least 48 names exercises the [indexed filter](docs/performance-update.md). Omit session tokens and request bodies from shared logs.
-
-- [ ] **Disconnect position** · Start [drop_position](tests/fixtures/player-sync-positions/drop_position) with OneSync enabled. Spawn, move well away from the origin, stop and run `drop_position` in F8. Check the server's `DROP-POSITION|live` line. Disconnect without moving. Match the `dropped` line against the live player ID, ped handle, existence flag and XYZ. Repeat while seated in a stationary vehicle, then with timeout, script kick and shutdown. For the script kick use `drop_position_kick <player ID>` in the server console on a disposable test profile. Run once with a live ped and, if the client can reproduce it, once after the player clone disappears. Record whether the handler recovered the last synchronized position. A moving or timed-out client may be ahead of its last synchronized sample. Reconnect and verify that no previous position is returned before the new character spawns. Capture coordinates in the handler before yielding.
-- [ ] **Connection metrics** · Start [drop_position](tests/fixtures/player-sync-positions/drop_position) before joining. Capture `DROP-METRICS` rows for `connecting`, `previous`, `joined` and `dropped`. After disconnect and before reconnecting, run `drop_metrics <joined ID>` in the server console for the `after` row. Compare [named and hash results](docs/fxserver-38781-audit.md#connection-metrics) on both hosts. Match the temporary ID to `previous` and the assigned ID to `dropped` and `after`.
-- [ ] **Ped health and death** · Start [audit_38781_events](tests/fixtures/audit_38781_events) with Node enabled. Save the `AUDIT38781|health` and `AUDIT38781|death` lines for an already synchronized player and NPC. Change armour alone, apply lethal damage and allow another unchanged update. Compare callback counts, order, attacker and weapon hash. Rust emitted both in the [local two-client run](docs/fxserver-38781-audit.md#december-25-follow-up).
-
-- [ ] **Raw Node events** · Start [raw_event_wire](tests/fixtures/raw_event_wire) with Node enabled. Run `raw_wire` once in F8. Capture the server's `wire`, `decoded` and `argc` lines. Rust should report the sender ID twice, then bytes `220,0,2,205,0,7,196,3,0,255,65`. The decoded JS callback should then report 7 and bytes `0,255,65`. Check two arguments in Lua and zero private deliveries. Record stock sender types, callback order and any warnings separately.
-- [ ] **Latent queue** · Start [latent_queue_probe](tests/fixtures/latent_queue_probe). Run `latent_queue_probe <player ID> 17` in the server console. Wait 60 seconds between runs, then repeat with 1024 and 1025. Match submitted and received counts by run ID, save missing indices and duplicates, and check that another small event arrives after drain.
-- [ ] **Command permissions** · Put [command_reregistration.lua](tests/command_reregistration.lua) in a test resource as a server script. Join as an unprivileged user. Run `public_first` and `restricted_first` in F8. Run `next_registration` from the server console and repeat the pair twice, advancing once per round. Compare handler generation, ACE result and actual client access at all three stages. Ignore source 0 control calls when counting client invocations.
-- [ ] **Classic C# permissions** · Compile [Probe.cs](tests/fixtures/fx_audit_12/Probe.cs) against the 38781 classic reference and start the same assembly on both hosts using the [fixture setup](docs/fxserver-38781-audit.md#classic-callbacks). As an unprivileged user, run `open12 before` and `lock12 denied` in F8. Check for one open command and three event logs, with no locked callback. In the server console, grant `add_ace player.<ID> command.lock12 allow`, run `lock12 allowed` in F8, then remove the grant with `remove_ace player.<ID> command.lock12 allow`. Repeat the denied command. Restart the resource and repeat the sequence with a new marker. Check the source ID, duplicate callbacks, and one `tick12` per start. Record stock differences.
-- [ ] **Join interruption** · Cancel during asset transfer, reconnect, then repeat with incompatible builds, pure mode, enhanced host and ScriptHook settings varied one at a time. Record the rejection text, window title, pool allocation, partial downloads and time until the slot can be reused. Confirm a subsequent clean join works.
-- [ ] **Signed vehicle deletion** · Use the [six matched Blista records](docs/native-compatibility.md#signed-vehicle-and-token-comparison) as a control with [signed_vehicle](tests/fixtures/signed_vehicle). Compare owner control, client edits and replicated server reads after 2.5 seconds. After the immediate deletion result, time how long it takes for the entity to disappear on the server and client.
+- [ ] Disconnect position: `drop_position`, `playerDropped` reports the last ped position.
+- [ ] Connection metrics: `drop_position`, temporary and assigned ID values.
+- [ ] Ped health and death: `audit_38781_events`, order, attacker and weapon.
+- [ ] Raw Node events: `raw_event_wire`, run `raw_wire` in F8.
+- [ ] Latent queue: `latent_queue_probe` with 17, 1024 and 1025 events.
+- [ ] Join interruption: cancel a download, rejoin, try an incompatible build.
+- [ ] Signed vehicle: `signed_vehicle`, owner edits and delete time.
+- [ ] Large resource lists: 256+ client packages, cold and warm cache.
 
 ## Two clients and a late join
 
-- [ ] **Busy routing buckets** · Compare the [routing prototype](docs/performance-review.md#onesync) with the unchanged Rust build and the 38781 reference. Enable OneSync and distance culling, then keep at least 128 networked entities active in one area. Run [onesync_culling_live](tests/fixtures/onesync_culling_live) through the 220 m bucket sequence 0 → 2 → 0. Check that the vehicle disappears and returns once. In a separate run put A and B at the same coordinates in different buckets. Update a replicated entity bag in A's bucket and join C in B's. Check what B and C see before and after each moves into A's bucket. Record scope events, the first visible bag value, ownership, stale clones and bytes received per client.
-- [ ] **Leaving scope** · Use the same [drop_position](tests/fixtures/player-sync-positions/drop_position) resource in big mode. Start A and B in mutual scope, separate them, return, then disconnect B while nearby. Compare the `left-scope` and `dropped` records separately. Capture the departing ID from `data.player` and the observer from `data["for"]`. Record missing events explicitly.
-- [ ] **Orphaned client creations** · Have A create a mission ped and vehicle in default orphan mode. Transfer both to B, move A outside scope, then disconnect B with no third observer. Check existence and owner on the server, bring A back and record which objects return. In a separate controlled run compare a takeover before and after B receives the first create.
-- [ ] **Deferred RPCs and blips** · Use a private profile. The limits are 256 pending RPCs per ownerless entity across 1,024 entities, and 8,192 live blips. Attach the first eligible client after queueing the vehicle updates and check both headings. For blips, pace calls to avoid saturating the event queue. Check handle 8,193 and visibility for a late joiner.
-
-- [ ] **Ownership and position** · Run [onesync_handoff_live](tests/fixtures/onesync_handoff_live) and retain every `TRACE` and `CHECK` through `CHECK|done`. Repeat A → B → A while moving. With controlled loss, capture B's first valid position and any late A update within one second. Record both clients' coordinates, server coordinates, owner, object ID and generation. Repeat with concurrent migrations, disconnect, slot reuse and asynchronous callbacks.
-- [ ] **Reordered updates and removal** · Pair the [vehicle replay](tests/server_administration/vehicle_replay.rs) with observations on live clients. Compare a removal before creation, a replacement generation, an old takeover after ownership returns and a lost removal acknowledgment. Check that the old vehicle stays gone and both clients agree on the replacement's final position. For a trace containing frame 100, unnumbered sync, frame 102 on a second entity and late frame 101, save both timestamp orders and ACK indices. Exact frame order requires a controlled replay or trace.
-- [ ] **Scope and retention** · Run [onesync_culling_live](tests/fixtures/onesync_culling_live) for the distance and bucket controls. Separately approach and leave an unoccupied foreign vehicle outside owned sectors at 424, 450 and 480 m. Record appearance and disappearance in both directions. Compare a retained client entity against a server spawn after transfer and owner disconnect using [onesync_orphan_live](tests/fixtures/onesync_orphan_live). Record KeepEntity and protection settings.
-- [ ] **Population, trains and seats** · In big mode run [onesync_population_live](tests/fixtures/onesync_population_live) and [clone type probes](tests/fixtures/onesync_clone_types_live) separately. Check train control and deletion. Have B claim A's seat before A exits. Compare the seat occupant and both peds' vehicle queries. Join a third client after multiple eligible owners are present and record who takes control.
-- [ ] **State bags** · Run [onesync-state-bags](tests/fixtures/onesync-state-bags) and [onesync_bag_scope](tests/fixtures/onesync_bag_scope) separately. Record initial player bag replacement, owner and observer values and strict-mode settings. After the first fixture completes, run `statebag_probe_rate 100` on the server and wait five seconds. Repeat with simultaneous writes from both clients. Keep 32 keys changing while deleting key 33 and record time to deletion on both clients. Replicate A, overwrite locally with B, then join C and compare existing and new observers. Replicate B after C joins and check all recipients again.
-- [ ] **Arrays** · Put different values at the same network array index in two routing buckets. Move an observer A → B → A. Capture the three values in GTA, absence of cross-bucket updates and the restored value on return. Compare with the [array wire records](tests/fixtures/onesync-array-wire).
-- [ ] **RPC and HUD effects** · Run [onesync_rpc_focus](tests/fixtures/onesync_rpc_focus), [onesync_rpc_outcomes](tests/fixtures/onesync_rpc_outcomes) and [onesync_blip_cycles](tests/fixtures/onesync_blip_cycles) separately. Check effects during ownership transfer, tied positions, pending creation, disconnect and ID reuse. Record NPC appearance and moving vehicle outcomes. Under queue pressure, remove a blip, drain the queue, then reconnect. Check the original and a replacement separately. Stock's ordinary blip removal already differs from Rust.
-- [ ] **Network and game events** · Run [onesync_network_events](tests/fixtures/onesync_network_events). Compare all [expected records](tests/fixtures/onesync_network_events/live_expected.log), then run `network_probe_rate` from the server. Repeat with legacy and V2 traffic where supported. Compare latent payload boundaries, pacing, targeted versus broadcast recipients and [cleanup after disconnect](docs/native-compatibility.md#network-event-delivery). For legacy game events compare optional fields and actual effects across installed builds.
-- [ ] **Voice** · With [onesync_voice_transport](tests/fixtures/onesync_voice_transport), wait for `VOICE-LIVE|joined|true` on both clients. Run `voice_sample near` and `voice_sample far` inside and outside 15 m. Check audible speech both ways, whispers, listeners, fallback under loss, external voice and pma-voice. Compare regular and admin roles, an invalid channel plus self-mute, and a valid channel plus plugin context. Record which changes each peer sees and check that private context stays private.
+- [ ] Kill and shot sync: kills, `IsPedShooting`, bullet impacts.
+- [ ] Routing buckets: `onesync_culling_live`, stale clones and state bags.
+- [ ] Leaving scope: `drop_position`, scope and drop events.
+- [ ] Ownership: `onesync_handoff_live`, A to B to A while moving.
+- [ ] Removal and reorder: deleted vehicles stay gone under packet loss.
+- [ ] Orphans: `onesync_orphan_live`, objects after owner disconnect.
+- [ ] Population, trains, seats: `onesync_population_live`.
+- [ ] State bags: `onesync-state-bags`, `onesync_bag_scope`.
+- [ ] RPC and blips: `onesync_rpc_focus`, `onesync_rpc_outcomes`, `onesync_blip_cycles`.
+- [ ] Events: `onesync_network_events`, then `network_probe_rate`.
+- [ ] Voice: `onesync_voice_transport`, near, far, whisper, pma-voice.
+- [ ] Props: map resource cover after a resource restart ([steps](docs/fog-of-war.md#props)).
 
 ## Signed accounts and external services
 
-- [ ] **38790 upgrade and fresh profile** · Compare a clean Windows dev build with a disposable copy of a 38781 installation. Launch through txAdmin 8.1.3, start the Rust server, join with a signed FiveM client and open `/tx`. Check the server log page, a permitted teleport and rejection of an invalid target. Verify that a regular player cannot use the action. Restart from txAdmin, reconnect and check saved settings and a licensed resource. Keep the 38781 runtime backups separate.
-- [ ] **txAdmin isolation** · Use the [signed moderation procedure](docs/txadmin.md#signed-moderation-and-restart) with two accounts, A admin and B regular. Check menu rendering and nested server log, join deferrals and a 196,608-byte WebPipe reply with reassembly on and off. Change admin membership while requests are pending. Count exactly one terminal response per request, check for a hung panel and verify B cannot see A's data. Warn one player and schedule a two-minute restart. Check the recipient, announcements, disconnects and persisted history after restart.
-- [ ] **Signed admission and bans** · Compare linked and unlinked accounts and provider-issued server identity before and after key rotation. With a disposable account, record temporary ban issue time, denial before expiry and the first allowed reconnect. Verify the other account can still join.
-- [ ] **Frameworks** · Use isolated ESX, QBCore, Qbox and ox profiles. Create different characters, join together, change inventory or state, disconnect in reverse order and reconnect. Check ownership, persistence, duplicate-session handling and client voice scripts. For ESX, QBCore and Qbox start [framework_characters](tests/fixtures/framework_characters) after the framework. Run `audit_characters es_extended 1 2 ox_inventory` on the server with the real IDs, substituting `qb-core` or `qbx_core` as needed. Omit the inventory name if unavailable. For ox Core, move immediately before disconnect, compare the saved position with the server’s last synchronized sample and verify the spawn location on reconnect.
-- [ ] **Managed resources** · Once the original [vMenu.Enhanced 1.0.22 package](docs/managed-vmenu.md) starts successfully, compare allowed and denied menu actions, command ACLs, deferral and latent timing, state updates and reconnect after resource restart. Record the first CLR failure if startup blocks the test.
-- [ ] **Escrow and commerce** · Use an [entitled Lua resource](docs/asset-escrow.md) to check live player callbacks and synchronization. Record Adhesive enforcement separately. With an authorized Tebex test store, check join, package change, delivery once and leave notifications.
-- [ ] **LAN and listing** · Follow [LAN discovery](docs/txadmin.md#lan-discovery) from a second Windows PC. Record DNS-SD timing, UDP response, downloads, join, interruption and reconnect. Confirm local-only privacy. With a [licensed test listing](docs/txadmin.md#optional-licensed-directory-registration), verify the provider callback, public visibility, player snapshots and removal after shutdown.
+- [ ] 38790 upgrade: fresh and upgraded profile, `/tx`, restart.
+- [ ] [txAdmin](docs/txadmin.md): admin and regular isolation, warnings, scheduled restart.
+- [ ] Admission and temporary bans across reconnects.
+- [ ] Frameworks: ESX, QBCore, Qbox, ox persistence with `framework_characters`.
+- [ ] [vMenu](docs/managed-vmenu.md): menu actions, once it loads.
+- [ ] [Escrow](docs/asset-escrow.md) and Tebex with entitled resources and a test store.
+- [ ] [LAN and listing](docs/txadmin.md#lan-discovery) from a second PC.
 
-## Result to return
+## Report
 
-Copy this block for each case. Keep unchecked cases open until both runs and the relevant client observations are available.
-
-```text
-Case and date
-Rust commit and stock artifact
-Game build, OneSync mode, resources and settings
-Steps and account roles
-Stock observations from server / A / B / late joiner
-Rust observations from server / A / B / late joiner
-Counts, timings and differences
-Result (matched / differed / blocked) and sanitized evidence paths
-```
+Record commit, build, OneSync mode, steps, stock result, this server's result, and matched, differed or blocked.
