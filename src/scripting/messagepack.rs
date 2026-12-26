@@ -572,6 +572,18 @@ pub(super) fn pack_state(value: Value) -> mlua::Result<Vec<u8>> {
     Ok(writer.bytes)
 }
 
+/// Reads a stored state bag value. Like FXServer, a damaged value reads as `nil`.
+pub(super) fn read_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
+    let mut reader = Reader {
+        remaining: bytes,
+        mode: ReadMode::State,
+    };
+    match reader.value(lua, 0) {
+        Err(error) if !matches!(error, Error::MemoryError(_)) => Ok(Value::Nil),
+        value => value,
+    }
+}
+
 pub(super) fn unpack_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
     if bytes.len() > MAX_BYTES {
         return Err(invalid_payload());
@@ -635,6 +647,16 @@ pub(super) fn pack_results(lua: &Lua, values: MultiValue) -> mlua::Result<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_state_bag_values_read_as_nil() -> mlua::Result<()> {
+        let lua = Lua::new();
+        for bytes in [b"\xc1".as_slice(), b"\x92\x01", b"", b"\xda\x00\x09ab"] {
+            assert!(read_state(&lua, bytes)?.is_nil(), "{bytes:?}");
+        }
+        assert_eq!(read_state(&lua, b"\x01\x02")?, Value::Integer(1));
+        Ok(())
+    }
 
     #[test]
     fn limits_cycles_and_rejects_truncated_values() -> mlua::Result<()> {

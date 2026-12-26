@@ -34,7 +34,7 @@ pub(super) fn register(
         else {
             return Ok(Value::Nil);
         };
-        messagepack::unpack_state(lua, &value)
+        messagepack::read_state(lua, &value)
     })?;
     globals.raw_set("GetStateBagValue", &get_value)?;
 
@@ -62,7 +62,8 @@ pub(super) fn register(
             let key = convert_string(&convert, key, 0x0012_a330, 1)?;
             Ok(read
                 .state_bag_value(c_string(&name.as_bytes()), c_string(&key.as_bytes()))
-                .is_some_and(|data| data != [0xc0]))
+                .filter(|data| data != &[0xc0])
+                .map_or(Value::Boolean(false), |_| Value::Integer(1)))
         })?,
     )?;
 
@@ -72,28 +73,18 @@ pub(super) fn register(
     globals.raw_set(
         "SetStateBagValue",
         lua.create_function(
-            move |lua,
-                  (name, key, data, length, replicate): (
-                Value,
-                Value,
-                Value,
-                Value,
-                Value,
-            )| {
+            move |_, (name, key, data, length, replicate): (Value, Value, Value, Value, Value)| {
                 let name = convert_string(&convert, name, SET, 0)?;
                 let key = convert_string(&convert, key, SET, 1)?;
                 let data = convert_string(&convert, data, SET, 2)?;
                 let length = slot.call::<i32>(length)? as u32 as usize;
                 let data = data.as_bytes();
-                let data = data
-                    .get(..length)
-                    .ok_or_else(|| {
+                let data = data.get(..length).ok_or_else(|| {
                     Error::runtime(format!(
                         "native {SET:016x}: arg[2]: buffer length too large ({length} > {})",
                         data.len()
                     ))
                 })?;
-                messagepack::unpack_state(lua, data)?;
                 write.write(
                     c_string(&name.as_bytes()),
                     c_string(&key.as_bytes()),

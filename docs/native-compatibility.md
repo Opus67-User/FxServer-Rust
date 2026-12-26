@@ -34,10 +34,12 @@ December 26, 2026. The same resources ran on Windows 38781 and on this server wi
 | HTTP answers | 25 of 26 | 96% |
 | Console commands | 29 of 31 | 94% |
 | Settings known to the server | 73 of 77 | 95% |
-| Lua library functions | 363 of 397 | 91% |
+| Lua library functions | 386 of 397 | 97% |
+| JavaScript globals and modules for scripts | 629 of 635 | 99% |
+| Order of commands with `exec`, `vstr` and `wait` | 47 of 47 | 100% |
 | Large data and long loops | 24 of 24 | 100% |
 
-The plain average is 97%. It is a rough guide: the areas are not equally important, and gameplay with players is not part of it. Native calls ignore random handles. Open points are in the [roadmap](../TODO.md).
+The plain average is 98%. It is a rough guide: the areas are not equally important, and gameplay with players is not part of it. Native calls ignore random handles. Open points are in the [roadmap](../TODO.md).
 
 ## Known differences from stock
 
@@ -48,7 +50,7 @@ The plain average is 97%. It is a rough guide: the areas are not equally importa
 | Native add-ons, `vm` | Need a permission. Stock needs none. |
 | Workers and forked scripts | Cannot read outside the resource. Stock can. |
 | Host environment | Not passed to scripts. Stock passes it. |
-| `toggle`, `vstr` | Refuse credentials such as `sv_licenseKey`. A self-running variable stops at 1,024 commands. |
+| `toggle`, `vstr` | Refuse credentials such as `sv_licenseKey`. A self-running variable stops after 1,024 rounds in RCON. |
 | `version` | Read-only and reads `FXServer-master SERVER v1.0.0.38781 win32`. `server.toml` can override it, a CFG line cannot. `info.json` says FxServer-Rust. |
 | `gamename` | Defined by default. |
 | `cmdlist` | Shows secrets such as `sv_licenseKey` as `<hidden>`. Stock prints them. |
@@ -58,7 +60,12 @@ The plain average is 97%. It is a rough guide: the areas are not equally importa
 | `os.remove`, `os.rename`, `os.createdir` | Work in the own resource and in resources with a write grant. Stock also lets `os.createdir` use other resources and the server folder. |
 | `os.microtime`, `os.nanotime` | Count from the server start. Stock counts from the computer start. |
 | `rawequal` of two equal matrices | False. Stock compares the values. |
-| JavaScript `print` | Missing. On stock it ends the server. |
+| JavaScript `print`, `read`, `readbuffer` | Missing. On stock `print` ends the server. |
+| `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | Missing. |
+| `Citizen.Graph` in Lua | Missing. On stock it formats data of a profiler that scripts cannot start. |
+| `Citizen.LoadNative` | Returns working code without the documentation comments and argument names. |
+| `Citizen.Set*Routine` and `Citizen.set*Function` | Do nothing. On stock the script runtime already uses them. |
+| Empty `SetStateBagValue` payload | Ignored. Stock stores a key that reads as `nil`. |
 | Whole numbers as JavaScript coordinates | Exact. Stock adds 0.0000001. |
 | `GetEntityCoords` of a missing entity | Zeros. Stock returns arbitrary numbers. |
 | Export errors after a `Wait` | Give the error text without the list of calls that stock adds. |

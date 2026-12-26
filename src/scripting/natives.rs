@@ -39,7 +39,9 @@ use mlua::{Lua, Table};
 use super::ScriptResources;
 use crate::config::SharedStartupState;
 
-pub(super) use invoke::{bindings as native_signatures, node_bindings, supports_hash};
+pub(super) use invoke::{
+    bindings as native_signatures, node_bindings, supports_hash, wrapper_source,
+};
 
 pub(super) fn register(
     lua: &Lua,

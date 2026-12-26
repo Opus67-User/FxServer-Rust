@@ -6,7 +6,7 @@ use std::{
 use tokio::sync::mpsc;
 
 use crate::{
-    config::{ConsoleInput, ServerConfig, StartupState},
+    config::{ServerConfig, StartupState},
     scripting::{ResourceState, administration::CommandRequest},
     server::{
         IncomingEvent, PlayerDrop, PlayerSnapshot, ScriptWorld, ServerEvent, WorldEvent,
@@ -108,13 +108,13 @@ impl ScriptRuntime {
             {
                 self.dashboard();
             }
+            let revision = self.lifecycle.resource_revision.get();
+            let stream_revision = self.registry.client_packages.borrow().stream_revision();
+            let status_revision = crate::config::StartupState::read(&self.state).status_revision();
             self.run_waiting_commands(config);
             if let Some(reason) = self.quit_reason.take() {
                 return reason;
             }
-            let revision = self.lifecycle.resource_revision.get();
-            let stream_revision = self.registry.client_packages.borrow().stream_revision();
-            let status_revision = crate::config::StartupState::read(&self.state).status_revision();
             let time = Instant::now();
             let deadline = self
                 .lifecycle
@@ -138,7 +138,6 @@ impl ScriptRuntime {
                 )
                 .chain(std::iter::once(idle_tick))
                 .chain(self.registry.admin.next_command())
-                .chain(self.startup_resume)
                 .chain(
                     crate::config::StartupState::read(&self.state)
                         .profiler
@@ -392,33 +391,29 @@ impl ScriptRuntime {
     }
 
     fn run_waiting_commands(&mut self, config: &ServerConfig) {
-        let now = Instant::now();
-        if self.startup_resume.is_some_and(|resume| resume <= now) {
-            self.startup_resume = None;
-            self.run_startup(config);
-        }
-        for _ in 0..1024 {
-            if self.quit_reason.is_some() || !self.registry.admin.run_waiting(now) {
-                return;
-            }
-            self.apply_commands(config);
+        if self.registry.admin.begin_frame(Instant::now()) {
+            self.run_batches(config);
         }
     }
 
-    /// Terminal lines queue behind a `wait`. Remote commands need their answer at once.
+    /// Terminal lines go through the command buffer. Remote commands need their answer at once,
+    /// so they pass a `wait` and run the commands of a `vstr` too.
     fn console_line(&mut self, config: &ServerConfig, line: &str, terminal: bool) {
-        let held = self.registry.admin.holding();
-        for input in ConsoleInput::line(line) {
-            if self.registry.admin.holding() && (terminal || !held) {
-                self.registry.admin.hold(input);
-                continue;
-            }
-            self.registry.admin.terminal(input);
-            self.apply_commands(config);
-            if self.quit_reason.is_some() {
+        let admin = Rc::clone(&self.registry.admin);
+        if terminal {
+            admin.buffer_console(line);
+            self.run_waiting_commands(config);
+            return;
+        }
+        let held = admin.set_aside();
+        admin.buffer_console(line);
+        for _ in 0..1024 {
+            if self.quit_reason.is_some() || !admin.begin_frame(Instant::now()) {
                 break;
             }
+            self.run_batches(config);
         }
+        admin.put_back(held);
     }
 }
 

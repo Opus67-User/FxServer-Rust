@@ -385,7 +385,8 @@ typedef struct GCObject {
 */
 typedef struct TString {
   CommonHeader;
-  lu_byte extra;  /* reserved words for short strings; "has hash" for longs */
+  lu_byte extra;  /* reserved words for short strings; for longs: bit 0 is
+                     "has hash", bit 1 is "is a blob" */
   lu_byte shrlen;  /* length for short strings, 0xFF for long strings */
   unsigned int hash;
   union {

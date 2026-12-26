@@ -268,6 +268,25 @@ static int iter_codes (lua_State *L) {
 }
 
 
+/*
+** utf8.strcmputf8i(a, b): FXServer compares the first character only, then
+** the lengths. An invalid sequence counts as character zero.
+*/
+static int strcmputf8i (lua_State *L) {
+  size_t la, lb;
+  const char *a = luaL_checklstring(L, 1, &la);
+  const char *b = luaL_checklstring(L, 2, &lb);
+  utfint ca = 0, cb = 0;
+  utf8_decode(a, &ca, 0);
+  utf8_decode(b, &cb, 0);
+  if (ca == cb)
+    lua_pushinteger(L, (la > lb) - (la < lb));
+  else
+    lua_pushinteger(L, (ca > cb) ? 1 : -1);
+  return 1;
+}
+
+
 /* pattern to match a single UTF-8 character */
 #define UTF8PATT	"[\0-\x7F\xC2-\xFD][\x80-\xBF]*"
 
@@ -278,6 +297,7 @@ static const luaL_Reg funcs[] = {
   {"char", utfchar},
   {"len", utflen},
   {"codes", iter_codes},
+  {"strcmputf8i", strcmputf8i},
   /* placeholders */
   {"charpattern", NULL},
   {NULL, NULL}

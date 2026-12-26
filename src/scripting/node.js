@@ -99,7 +99,7 @@ async function main() {
                 try {
                     const encoded = stringify({ticket, ...result});
                     if (encoded.length <= maxBytes) {
-                        completed.push(parse(encoded));
+                        completed.push({ ticket, ...result });
                         return;
                     }
                 } catch {}
@@ -285,7 +285,18 @@ async function main() {
             const leases = new FinalizationRegistry(id => released.push(id));
             let received = 0;
             let nextCallback = 0;
+            const isRaw = JSON.isRawJSON ?? (() => false);
+            const isDate = value => Object.prototype.toString.call(value) === '[object Date]';
+            /** FXServer sends integers above 32 bits as floats and dates as empty objects. */
+            function scalar(value) {
+                if (value === undefined) return null;
+                if (Number.isInteger(value) && (value > 0xffffffff || value < -0x80000000)) {
+                    return Math.abs(value) < 1e21 && JSON.rawJSON ? JSON.rawJSON(value + 'e0') : value;
+                }
+                return isDate(value) ? {} : value;
+            }
             function project(value, leaf, path = []) {
+                if (isRaw(value)) return value;
                 if (path.length > 64) throw Error('Node value nesting limit exceeded');
                 if (Array.isArray(value)) {
                     return value.map((child, i) => project(child, leaf, [...path, i + 1]));
@@ -295,7 +306,7 @@ async function main() {
                     return Object.fromEntries(Object.entries(value).map(([key, child]) =>
                         [key, project(child, leaf, [...path, key])]));
                 }
-                return leaf(value, path);
+                return leaf(scalar(value), path);
             }
             function restore(values, path, convert) {
                 let parent = values;
@@ -335,7 +346,7 @@ async function main() {
             }
             function returned(value) {
                 const packet = outgoing([value]);
-                return packet.callbacks.length ? { packet } : { value };
+                return packet.callbacks.length ? { packet } : { value: packet.values[0] };
             }
             function resultValue(reply) {
                 if (reply.error) throw Error(reply.error);
@@ -392,6 +403,11 @@ async function main() {
                     }
                     return call('invoke', hex, packet);
                 },
+                canonicalizeRef: ref => [name, GetInstanceId(), Number(ref) | 0].join(':'),
+                makeRefFunction: fn => call('makeRef', outgoing([fn])),
+                getRefFunction: fn => typeof fn === 'function' ? Citizen.makeRefFunction(fn) : null,
+                makeFunctionReference: ref => args => fromHex(call('callRef', String(ref), toHex(args))),
+                getResourceTempPath: () => GetResourcePath(name).replace('//', '/') + '/.tmp',
                 invokeNativeByHash(high, low, ...args) {
                     const hash = (BigInt(high >>> 0) << 32n) | BigInt(low >>> 0);
                     return Citizen.invokeNative(hash, ...args);
@@ -408,6 +424,10 @@ async function main() {
                     return marker;
                 };
             }
+            for (const claimed of [
+                'setCallRefFunction', 'setDeleteRefFunction', 'setDuplicateRefFunction', 'setEventFunction',
+                'setStackTraceFunction', 'setUnhandledPromiseRejectionFunction', 'submitBoundaryStart', 'submitBoundaryEnd'
+            ]) Citizen[claimed] = () => {};
             globalThis.Citizen = Citizen;
             for (const native of call('names')) {
                 globalThis[native] = (...args) => call('native', native, ...args);
@@ -544,14 +564,31 @@ async function main() {
                 if (handle) handle.close();
                 else removeTimer(Number(key));
             }
-            function emitNet(...args) { call('client', ...args); }
+            const plain = args => project(args, value => value);
+            function emitNet(...args) { call('client', ...plain(args)); }
             function onNet(event, fn) {
                 if (!localOnly) return subscribe(event, fn, true);
                 if (active || typeof event !== 'string' || typeof fn !== 'function' || network.length >= 256)
                     throw Error('Invalid startup network event');
                 network.push([event, fn]);
             }
+            let frames = [];
             Object.assign(globalThis, {
+                _ch: value => typeof value === 'string' ? GetHashKey(value) : value,
+                _fv: value => value === 0 ? value : value + 0.0000001,
+                _mfr: Citizen.getRefFunction,
+                _obj(value) { const bytes = pack(value); return [bytes, bytes.length]; },
+                _ts: value => ArrayBuffer.isView(value) || value instanceof ArrayBuffer ? value : str(value),
+                printError: (where, error) => log('info', ['SCRIPT ERROR in ' + where + ': ' + (error?.stack || error)]),
+                runWithBoundaryStart: (fn, ...args) => fn(...args),
+                requestAnimationFrame(fn) {
+                    if (frames.push(fn) > 1) return;
+                    schedule(() => {
+                        const current = frames.reverse();
+                        frames = [];
+                        for (const frame of current) guard('animation frame', frame);
+                    }, 0, false, []);
+                },
                 module: class Module {
                     constructor(id, parent) { this.id = id; this.parent = parent; this.exports = {}; }
                     require(id) { return require(id); }
@@ -627,7 +664,7 @@ async function main() {
                 RemoveEventHandler: removeEventListener, RegisterNetEvent: registerNetwork,
                 RegisterServerEvent: registerNetwork, addNetEventListener: onNet, onNet,
                 emitNet, TriggerClientEvent: emitNet,
-                TriggerLatentClientEvent(...args) { call('latent', ...args); },
+                TriggerLatentClientEvent(...args) { call('latent', ...plain(args)); },
                 IsPlayerAceAllowed: (...args) => call('ace', ...args),
                 setImmediate: (fn, ...args) => schedule(fn, 0, false, args),
                 clearImmediate: cancel,
@@ -772,6 +809,15 @@ async function main() {
     };
     const builtins = standard ? installBuiltins(context, resourceRoot, permissions) : undefined;
     const names = builtins?.names || [];
+    if (standard) {
+        const lazy = run(`((name, load) => Object.defineProperty(globalThis, name, {
+            configurable: true,
+            get() { delete globalThis[name]; load(); return globalThis[name]; },
+            set(value) { Object.defineProperty(globalThis, name, { configurable: true, enumerable: true, writable: true, value }); }
+        }))`);
+        lazy('EventEmitter2', () => run('(' + loadEventEmitter2 + ')()'));
+        lazy('msgpack', () => run('(' + loadMsgpack + ')()'));
+    }
     let runScript = (source, filename) => { run(source, filename); };
     async function settle(result, filename) {
         if (!standard) return result;

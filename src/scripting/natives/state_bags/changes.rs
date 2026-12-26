@@ -229,7 +229,7 @@ impl StateBags {
             let args = MultiValue::from_vec(vec![
                 Value::String(lua.create_string(bag)?),
                 Value::String(lua.create_string(key)?),
-                messagepack::unpack_state(&lua, data)?,
+                messagepack::read_state(&lua, data)?,
                 Value::Integer(source),
                 Value::Boolean(replicated),
             ]);

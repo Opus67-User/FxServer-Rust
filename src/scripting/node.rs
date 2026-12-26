@@ -590,6 +590,11 @@ pub(super) fn start(
             include_str!("node_builtins.js"),
             include_str!("node_commonjs.js"),
             include_str!("node_modules.js"),
+            "function loadEventEmitter2() {",
+            include_str!("node/eventemitter2.js"),
+            "\n}\nfunction loadMsgpack() {",
+            include_str!("node/msgpack.js"),
+            "\n}\n",
             include_str!("node.js")
         )
     };

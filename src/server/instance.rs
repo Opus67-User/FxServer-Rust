@@ -90,11 +90,18 @@ fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
 }
 
 fn skip_fog_assignments(config: &mut ServerConfig) {
-    config.startup_commands.retain(|command| match command {
-        StartupCommand::Set { name, .. } => !name.eq_ignore_ascii_case("sv_enableFogOfWar"),
-        StartupCommand::Assign(input) => !input.name.eq_ignore_ascii_case("sv_enableFogOfWar"),
-        _ => true,
-    });
+    fn skip(commands: &mut Vec<StartupCommand>) {
+        commands.retain_mut(|command| match command {
+            StartupCommand::Set { name, .. } => !name.eq_ignore_ascii_case("sv_enableFogOfWar"),
+            StartupCommand::Assign(input) => !input.name.eq_ignore_ascii_case("sv_enableFogOfWar"),
+            StartupCommand::Exec(file) => {
+                skip(file);
+                true
+            }
+            _ => true,
+        });
+    }
+    skip(&mut config.startup_commands);
 }
 
 fn mount_resources(server: &mut ServerInstance, directory: Option<&Path>) -> Result<()> {
@@ -179,7 +186,7 @@ mod tests {
         );
         StartupState::write(&state).set_convar(b"sv_enableFogOfWar", b"false");
         skip_fog_assignments(&mut config);
-        for action in &config.startup_commands {
+        for action in StartupCommand::flatten(&config.startup_commands) {
             action.apply(&state);
         }
         let state = StartupState::read(&state);
@@ -229,12 +236,14 @@ mod tests {
         assert!(Rc::ptr_eq(&original, catalog.resource("child").unwrap()));
         assert!(server.config.startup_catalog.is_none());
         assert!(catalog.registry_names().eq(order));
-        assert!(matches!(server.config.startup_commands.as_slice(), [
+        assert!(
+            matches!(StartupCommand::flatten(&server.config.startup_commands).as_slice(), [
             StartupCommand::Console(command),
             StartupCommand::Notice { message: parent, .. },
             StartupCommand::Notice { message: protected, .. }
         ] if command.name == "ensure" && command.args == ["child"]
-            && parent.ends_with("@child/../outside.cfg") && protected.ends_with("@child/.fxap")));
+            && parent.ends_with("@child/../outside.cfg") && protected.ends_with("@child/.fxap"))
+        );
         Ok(())
     }
 
@@ -344,7 +353,7 @@ mod tests {
             winner.canonicalize()?
         );
         assert!(
-            matches!(server.config.startup_commands.as_slice(), [StartupCommand::Console(command)] if command.args == ["winner"])
+            matches!(StartupCommand::flatten(&server.config.startup_commands).as_slice(), [StartupCommand::Console(command)] if command.args == ["winner"])
         );
         Ok(())
     }

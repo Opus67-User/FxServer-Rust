@@ -355,6 +355,12 @@ request = function(input)
     elseif op == "callback" then
         local fn = assert(callbacks[key], "Expired Lua callback")
         return encodeResult(nil, fn(incoming(value)))
+    elseif op == "makeRef" then
+        return encode(Citizen.GetFunctionReference((incoming(key))))
+    elseif op == "callRef" then
+        local ok, response = pcall(Citizen.InvokeFunctionReference, key, bytes(value))
+        if not ok then return "!" .. tostring(response) end
+        return encode((response:gsub(".", function(byte) return ("%02x"):format(byte:byte()) end)))
     elseif op == "release" then
         for _, id in ipairs(key) do forget(id) end
     elseif op == "bag" then

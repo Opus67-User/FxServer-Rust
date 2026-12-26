@@ -30,6 +30,12 @@
 
 
 /*
+** test whether a string is a blob (a long string with mutable contents)
+*/
+#define isblob(s)	((s)->tt == LUA_VLNGSTR && ((s)->extra & 2))
+
+
+/*
 ** test whether a string is a reserved word
 */
 #define isreserved(s)	((s)->tt == LUA_VSHRSTR && (s)->extra > 0)

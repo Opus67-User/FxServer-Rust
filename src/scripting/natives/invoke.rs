@@ -735,6 +735,51 @@ impl DispatchLayout {
     }
 }
 
+/// Lua source of the function that calls a native, for `Citizen.LoadNative`.
+pub(in crate::scripting) fn wrapper_source(name: &[u8]) -> Option<String> {
+    let native = LAYOUT
+        .natives
+        .iter()
+        .find(|native| native.name.as_bytes() == name)?;
+    let (kinds, result) = LAYOUT.signatures[native.signature];
+    let mut names = Vec::new();
+    let mut call = vec![format!("{:#x}", native.hash)];
+    for (index, kind) in kinds.chars().enumerate() {
+        let name = format!("p{index}");
+        call.push(match kind {
+            's' => format!("_ts({name})"),
+            'p' => {
+                call.push("_f".into());
+                continue;
+            }
+            'P' => {
+                call.push("_i".into());
+                continue;
+            }
+            _ => name.clone(),
+        });
+        names.push(name);
+    }
+    let marker = match result {
+        "int32" => "_ri",
+        "int64" => "_rl",
+        "float" | "float_bits" => "_rf",
+        "string" => "_s",
+        "vector" => "_rv",
+        "object" => "_ro",
+        _ => "",
+    };
+    if !marker.is_empty() {
+        call.push(marker.into());
+    }
+    Some(format!(
+        "function Global.{}({})\r\n\treturn _in({})\r\nend\r\n",
+        native.name,
+        names.join(", "),
+        call.join(", ")
+    ))
+}
+
 struct ResultMarker;
 
 impl UserData for ResultMarker {}

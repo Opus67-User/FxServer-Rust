@@ -1,6 +1,6 @@
 local function show(value)
     if math.type(value) == 'float' then return ('%.17g'):format(value) .. 'f' end
-    return tostring(value)
+    return tostring(value):sub(1)
 end
 
 local function check(source, ...)
@@ -38,6 +38,28 @@ check('return utf8.len16("abcd", 9)', "t:1: bad argument #2 to 'len16' (initial 
 check('return string.strconcat("a", 5, 1.5), string.tostringall(nil, 1)', 'a51.5', 'nil', '1')
 check('return os.setlocale("hu"), os.execute(), os.deltatime(5, 1)', 'hu', 'true', '4')
 check('return os.execute("exit 0")', 'nil', 'Permission denied', '13')
+
+check('local b = string.blob(4); return b:blob_pack(1, "<i2", 258), b, #b, type(b)', '\2\1\0\0', '\2\1\0\0', '4', 'string')
+check('local b = string.blob("abcdefgh"); return b:blob_pack(-20, "b", 65), b:blob_pack(3, "!4 i4", 66)', 'AbB\0\0\0gh', 'AbB\0\0\0gh')
+check('local b = string.blob("abcdefgh"); return b:blob_pack(7, "c4", "WXYZ"), b', 'abcdefWXYZ', 'abcdefgh')
+check('local b = string.blob("abcdefgh"); return b:blob_pack(2, "!4 b i4", 65, 66), b', 'aA\0\0\0B\0\0\0', 'abcdefgh')
+check('local b = string.blob("abcdefgh"); return pcall(b.blob_pack, b, "bb", 65, "x"), b', 'false', 'abcdefgh')
+check('return string.isblob(string.blob(8)), string.isblob("abc"), string.isblob()', 'true', 'false', 'false')
+check('local b = string.blob("ab"); return string.isblob(b .. ""), string.isblob(b .. "c"), string.blob(b) == b', 'true', 'false', 'true')
+check('return string.blob("ab") == string.blob("ab"), string.blob("ab") == "ab"', 'true', 'false')
+check('local b = string.blob(4); local t = {[b] = 1}; b:blob_pack("b", 65); return t[b], t["A\\0\\0\\0"]', '1', 'nil')
+check('return string.blob_unpack("\\1\\0\\0\\0\\2", "<i4 b")', '1', '2', '6')
+check('return string.blob_unpack("\\1\\0\\0\\0\\2", -1, "b")', '2', '6')
+check('return string.blob()', "t:1: bad argument #1 to 'blob' (number or string expected, got no value)")
+check('return string.blob(0)', 't:1: blob length is negative')
+check('return string.blob(1 << 40)', 't:1: resulting string too large')
+check('return string.blob_pack("abc", 1, "b", 1)', "t:1: bad argument #1 to 'blob_pack' (blob expected, got string)")
+check('return string.blob_pack(string.blob(8), 10, "b", 1)', "t:1: bad argument #1 to 'blob_pack' (initial position out of string)")
+check('return string.blob_pack(string.blob(8), 1, "<i4")', "t:1: bad argument #4 to 'blob_pack' (number expected, got nil)")
+check('return string.blob_unpack("abc", 5, "")', "t:1: bad argument #2 to 'blob_unpack' (initial position out of string)")
+check('return string.blob_unpack("abc")', "t:1: bad argument #2 to 'blob_unpack' (string expected, got no value)")
+check("return Citizen.LoadNative(\"Wait\")", "nil")
+check('return Citizen.LoadNative("GetPlayerName")', 'function Global.GetPlayerName(p0)\r\n\treturn _in(0x406b4b20, _ts(p0), _s)\r\nend\r\n')
 
 M = mat2(vec2(1, 2), vec2(3, 4))
 N = mat2x3(vec3(1, 2, 3), vec3(4, 5, 6))

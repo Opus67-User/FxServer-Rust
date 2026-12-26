@@ -18,7 +18,7 @@ fn fog_of_war_defaults_off_and_accepts_cfg_and_runtime_booleans() -> Result<()> 
         StartupState::read(&state).text_convar("sv_enablefogofwar"),
         "true"
     );
-    for action in &config.startup_commands {
+    for action in StartupCommand::flatten(&config.startup_commands) {
         action.apply(&state);
     }
     let mut state = StartupState::write(&state);
@@ -48,7 +48,7 @@ fn set_value_can_also_start_an_exec_command() -> Result<()> {
     let mut config = ServerConfig::default();
     configure(&mut config, &arguments, root.path())?;
     let state = StartupState::new(&config);
-    for command in &config.startup_commands {
+    for command in StartupCommand::flatten(&config.startup_commands) {
         assert!(command.apply(&state).is_none());
     }
     let state = StartupState::read(&state);
@@ -82,9 +82,9 @@ fn nested_cfg_keeps_multiline_json_as_one_convar_argument() -> Result<()> {
     assert_eq!(config.convars["inventory:loot"], items);
     assert_eq!(config.convars["options"], options);
     assert_eq!(config.convars["after"], "true");
-    assert_eq!(config.startup_commands.len(), 4);
+    assert_eq!(StartupCommand::flatten(&config.startup_commands).len(), 4);
     let state = StartupState::new(&config);
-    for action in &config.startup_commands {
+    for action in StartupCommand::flatten(&config.startup_commands) {
         action.apply(&state);
     }
     let state = StartupState::read(&state);
@@ -110,7 +110,7 @@ fn malformed_cfg_lines_do_not_consume_following_commands() -> Result<()> {
     assert_eq!(config.convars["second"], "unfinished");
     assert_eq!(config.convars["last"], "ok");
     assert!(!config.convars.contains_key("skipped"));
-    assert_eq!(config.startup_commands.len(), 4);
+    assert_eq!(StartupCommand::flatten(&config.startup_commands).len(), 4);
     Ok(())
 }
 
@@ -144,9 +144,8 @@ fn exec_aliases_share_the_read_budget_and_replay_each_command_in_order() -> Resu
     }
     let mut config = ServerConfig::default();
     configure(&mut config, &arguments, root.path())?;
-    let actual: Vec<_> = config
-        .startup_commands
-        .iter()
+    let actual: Vec<_> = StartupCommand::flatten(&config.startup_commands)
+        .into_iter()
         .map(|command| match command {
             StartupCommand::Console(input) if input.name == "ensure" => input.args[0].as_str(),
             _ => panic!("unexpected command"),
@@ -207,11 +206,13 @@ fn exec_resource_cfg_replays_nested_commands_before_start() -> Result<()> {
     let args = ["+exec", "server.cfg"].map(OsString::from);
     configure(&mut config, &args, root.path())?;
     assert_eq!(config.convars["menu_enabled"], "true");
-    assert!(matches!(config.startup_commands.as_slice(), [
+    assert!(
+        matches!(StartupCommand::flatten(&config.startup_commands).as_slice(), [
         StartupCommand::Set {mode: ConvarMode::Replicated, ..},
         StartupCommand::Console(ace),
         StartupCommand::Console(start)
-    ] if ace.name == "add_ace" && start.name == "ensure"));
+    ] if ace.name == "add_ace" && start.name == "ensure")
+    );
     fs::write(
         menu.join("config/permissions.cfg"),
         "exec @vMenu.Enhanced/config/./configuration.cfg",
@@ -243,7 +244,7 @@ fn missing_and_nonlocal_resource_configs_are_not_executed() -> Result<()> {
         root.path(),
     )?;
     assert!(matches!(
-        config.startup_commands.as_slice(),
+        StartupCommand::flatten(&config.startup_commands).as_slice(),
         [StartupCommand::Set { .. }, StartupCommand::Notice { message, .. }]
             if message == "No such config file: @menu/../outside.cfg"
     ));
@@ -261,7 +262,7 @@ fn missing_and_nonlocal_resource_configs_are_not_executed() -> Result<()> {
             root.path(),
         )?;
         assert!(
-            matches!(config.startup_commands.as_slice(), [StartupCommand::Notice { message, .. }] if message == &format!("No such config file: {path}"))
+            matches!(StartupCommand::flatten(&config.startup_commands).as_slice(), [StartupCommand::Notice { message, .. }] if message == &format!("No such config file: {path}"))
         );
     }
     Ok(())
@@ -296,7 +297,7 @@ fn multicast_dns_is_a_plain_boolean_before_and_after_cfg_replay() -> Result<()> 
             StartupState::read(&state).text_convar("sv_registerMulticastDns"),
             expected
         );
-        for command in &config.startup_commands {
+        for command in StartupCommand::flatten(&config.startup_commands) {
             assert!(command.apply(&state).is_none());
         }
         let state = StartupState::read(&state);
@@ -377,7 +378,7 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
         assert!(!config.node_module_sha256.contains_key("oxmysql"));
         assert!(!format!("{config:?}").contains("private_test"));
         let state = StartupState::new(&config);
-        for command in &config.startup_commands {
+        for command in StartupCommand::flatten(&config.startup_commands) {
             assert!(command.apply(&state).is_none());
         }
         let state = StartupState::read(&state);
@@ -516,7 +517,7 @@ fn license_settings_warn_without_replaying_secrets() -> Result<()> {
         configure(&mut config, &args, root.path())?;
         assert!(!format!("{config:?}").contains("private_fixture"));
         assert!(matches!(
-            config.startup_commands.as_slice(),
+            StartupCommand::flatten(&config.startup_commands).as_slice(),
             [StartupCommand::Notice { message, early: false }] if message.contains("svadhesive")
         ));
     }
@@ -546,7 +547,7 @@ fn resolves_cli_sets_before_cfg_and_ignores_private_convars() -> Result<()> {
     assert!(!format!("{config:?}").contains("should_not_be_exposed"));
     let state = StartupState::new(&config);
     assert_eq!(StartupState::read(&state).text_convar("value"), "cfg");
-    for command in &config.startup_commands {
+    for command in StartupCommand::flatten(&config.startup_commands) {
         assert!(command.apply(&state).is_none());
     }
     let state = StartupState::read(&state);
@@ -620,7 +621,7 @@ fn txadmin_child_hides_monitor_credentials() -> Result<()> {
     assert_eq!(vars["txadminservermode"], "true");
     assert_eq!(vars["sv_allowlistinstructions"], "");
     assert!(matches!(
-        config.startup_commands.as_slice(),
+        StartupCommand::flatten(&config.startup_commands).as_slice(),
         [StartupCommand::Set { name, value, .. }]
             if name.eq_ignore_ascii_case("txadmin-version") && value == "8.1.2"
     ));

@@ -340,8 +340,33 @@ fn register_text(lua: &Lua, globals: &Table) -> Result<()> {
     })
 }
 
+/// The original scheduler already claimed these slots, so later calls do nothing there either.
+const CLAIMED_ROUTINES: [&str; 9] = [
+    "SetBoundaryRoutine",
+    "SetCallRefRoutine",
+    "SetDeleteRefRoutine",
+    "SetDuplicateRefRoutine",
+    "SetEventRoutine",
+    "SetStackTraceRoutine",
+    "SetTickRoutine",
+    "SubmitBoundaryEnd",
+    "SubmitBoundaryStart",
+];
+
+fn register_citizen(lua: &Lua, citizen: &Table) -> Result<()> {
+    let ignore = lua.create_function(|_, _: MultiValue| Ok(()))?;
+    for name in CLAIMED_ROUTINES {
+        citizen.raw_set(name, &ignore)?;
+    }
+    add(lua, citizen, "LoadNative", |lua, name, args| {
+        let native = string(lua, name, 1, &args)?;
+        Ok(super::natives::wrapper_source(&native.as_bytes()))
+    })
+}
+
 pub(super) fn register(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
+    register_citizen(lua, &globals.raw_get("Citizen")?)?;
     register_math(lua, &globals)?;
     register_debug(lua, &globals)?;
     register_os(lua, &globals.raw_get("os")?)?;

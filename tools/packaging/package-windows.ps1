@@ -59,6 +59,11 @@ try {
             [IO.File]::ReadAllText($file.FullName)
         }
     }
+    $notices = @($notices) + @(foreach ($script in 'eventemitter2.js', 'msgpack.js') {
+        $source = [IO.File]::ReadAllText((Join-Path $root "src/scripting/node/$script"))
+        $script
+        $source.Substring(0, $source.IndexOf('*/') + 2)
+    })
     [IO.File]::WriteAllLines("$stage/THIRD-PARTY.txt", [string[]]$notices)
     if ($SingleFile) {
         $oldBundle = $env:FXSERVER_BUNDLE

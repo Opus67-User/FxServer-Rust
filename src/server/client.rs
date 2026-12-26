@@ -15,7 +15,7 @@ use axum::{
     extract::{ConnectInfo, Path, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{any, get},
+    routing::any,
 };
 use futures_util::{StreamExt, stream};
 use serde_json::{Map, Value, json};
@@ -103,7 +103,9 @@ pub(super) fn router(
 ) -> Router {
     Router::new()
         .route("/client", any(handle))
-        .route("/files/{resource}/{file}", get(download))
+        .route("/files", any(files))
+        .route("/files/", any(files))
+        .route("/files/{*path}", any(files))
         .with_state(Arc::new(ClientState {
             verifier: ticket::Verifier::configured().map(Arc::new),
             sessions,
@@ -669,12 +671,63 @@ fn invalid_client() -> Response {
         .into_response()
 }
 
+async fn files(
+    state: State<Arc<ClientState>>,
+    peer: ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    if request.method() != Method::GET {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            Body::from("/files is GET only"),
+        )
+            .into_response();
+    }
+    let path = request.uri().path().strip_prefix("/files/");
+    let Some((resource, file)) = path.and_then(|path| path.split_once('/')) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let resource = resource.to_owned();
+    let file = file.rsplit('/').next().unwrap_or_default();
+    let file = percent_encoding::percent_decode_str(file)
+        .decode_utf8_lossy()
+        .into_owned();
+    download(state, peer, Path((resource, file)), request).await
+}
+
+fn missing_file(state: &ClientState, resource: &str, file: &str) -> Option<Response> {
+    let startup = StartupState::read(&state.startup);
+    if startup
+        .escrow
+        .as_ref()
+        .is_some_and(|s| s.contains(resource))
+    {
+        return None;
+    }
+    let resources = state.custom_resources.borrow();
+    let onesync = state.onesync.is_some();
+    let found = |file| client_resources::download_with_hash(resource, file, onesync, &resources);
+    if found(file).is_some() {
+        return None;
+    }
+    let missing = if found("resource.rpf").is_some() {
+        format!("file: {resource}/{file}")
+    } else {
+        format!("resource: {resource}")
+    };
+    let message = format!("Not found. (missing requested {missing})");
+    Some((StatusCode::NOT_FOUND, Body::from(message)).into_response())
+}
+
 async fn download(
     State(state): State<Arc<ClientState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path((resource, file)): Path<(String, String)>,
     request: Request,
 ) -> Response {
+    if let Some(response) = missing_file(&state, &resource, &file) {
+        return response;
+    }
     let Some(token) = request
         .headers()
         .get(TOKEN_HEADER)

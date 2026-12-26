@@ -83,6 +83,11 @@ pub(super) fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Opt
                 return None;
             }
             return Some(Command::Action(match args {
+                [caller, operation, target] if lower == "add_filesystem_permission" => {
+                    StartupCommand::FilePermission(
+                        [caller, operation, target].map(|value| (*value).to_owned()),
+                    )
+                }
                 [_] => StartupCommand::Assign(ConsoleInput::from_args(name, args, raw)),
                 _ => StartupCommand::Console(ConsoleInput::from_args(name, args, raw)),
             }));

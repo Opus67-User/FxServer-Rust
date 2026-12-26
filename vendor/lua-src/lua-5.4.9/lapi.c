@@ -535,6 +535,38 @@ LUA_API const char *lua_pushlstring (lua_State *L, const char *s, size_t len) {
 }
 
 
+/*
+** Pushes a zeroed string with contents that the caller may change.
+*/
+LUA_API char *lua_newblob (lua_State *L, size_t len) {
+  TString *ts;
+  lua_lock(L);
+  if (l_unlikely(len > (MAX_SIZE - sizeof(TString)) / sizeof(char)))
+    luaM_toobig(L);
+  ts = luaS_createlngstrobj(L, len);
+  ts->extra = 2;
+  memset(getlngstr(ts), 0, len * sizeof(char));
+  setsvalue2s(L, L->top.p, ts);
+  api_incr_top(L);
+  luaC_checkGC(L);
+  lua_unlock(L);
+  return getlngstr(ts);
+}
+
+
+/*
+** Returns the contents of a blob, or NULL for any other value.
+*/
+LUA_API char *lua_toblob (lua_State *L, int idx, size_t *len) {
+  const TValue *o = index2value(L, idx);
+  if (!ttislngstring(o) || !isblob(tsvalue(o)))
+    return NULL;
+  if (len != NULL)
+    *len = tsvalue(o)->u.lnglen;
+  return getlngstr(tsvalue(o));
+}
+
+
 LUA_API const char *lua_pushstring (lua_State *L, const char *s) {
   lua_lock(L);
   if (s == NULL)

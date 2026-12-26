@@ -14,8 +14,8 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use crate::{
     config::{
-        ConsoleInput, ConvarMode, PlayersToken, ResourceCommand, SharedStartupState, StartupState,
-        private_convar,
+        ConsoleInput, ConvarMode, PlayersToken, ResourceCommand, SharedStartupState,
+        StartupCommand, StartupState, private_convar,
     },
     server::{ObjectIdCounts, PlayerSnapshot, ScriptWorld, Sessions},
 };
@@ -98,14 +98,20 @@ pub(crate) enum CommandRequest {
 pub(super) enum Effect {
     Resource(ResourceCommand),
     Quit(String),
-    Console(BufferedCommand),
+    FilePermission([String; 3]),
 }
 
-pub(super) struct BufferedCommand {
-    input: ConsoleInput,
+#[derive(Clone)]
+struct BufferedCommand {
+    action: StartupCommand,
     principals: Vec<String>,
     source: u16,
     caller: Option<String>,
+}
+
+pub(super) struct HeldCommands {
+    resume: Option<Instant>,
+    buffer: VecDeque<BufferedCommand>,
 }
 
 struct Registered {
@@ -128,8 +134,7 @@ pub(super) struct Administration {
     startup_aces: RefCell<Option<Vec<(String, ConsoleInput)>>>,
     effects: RefCell<VecDeque<Effect>>,
     resume: Cell<Option<Instant>>,
-    waiting: RefCell<VecDeque<BufferedCommand>>,
-    paused: RefCell<Vec<exec::PausedConfig>>,
+    buffer: RefCell<VecDeque<BufferedCommand>>,
     player_output: RefCell<Option<String>>,
     pub(super) console: super::natives::console_output::ConsoleOutput,
 }
@@ -164,8 +169,7 @@ impl Administration {
             startup_aces: RefCell::default(),
             effects: RefCell::default(),
             resume: Cell::default(),
-            waiting: RefCell::default(),
-            paused: RefCell::default(),
+            buffer: RefCell::default(),
             player_output: RefCell::default(),
             console: super::natives::console_output::ConsoleOutput::default(),
         }
@@ -305,72 +309,66 @@ impl Administration {
             .any(|principal| acl.allowed(principal, object))
     }
 
+    #[cfg(test)]
     pub(super) fn terminal(&self, input: ConsoleInput) {
-        self.dispatch(input, vec![CONSOLE.to_owned()], 0, None);
+        self.run(input, vec![CONSOLE.to_owned()], 0, None);
     }
 
-    pub(super) fn holding(&self) -> bool {
-        self.resume.get().is_some()
+    /// Runs a command together with the files it executes.
+    fn run(&self, input: ConsoleInput, principals: Vec<String>, source: u16, caller: Option<&str>) {
+        let depth = self.exec.borrow().batches.len();
+        self.dispatch(input, principals, source, caller);
+        self.run_down_to(depth);
     }
 
-    /// Keeps a console command until the current `wait` ends.
-    pub(super) fn hold(&self, input: ConsoleInput) {
-        self.hold_buffered(BufferedCommand {
-            input,
-            principals: vec![CONSOLE.to_owned()],
-            source: 0,
-            caller: None,
-        });
-    }
-
-    /// Runs a `vstr` command, or keeps it while a `wait` is active.
-    pub(super) fn run_effect(&self, command: BufferedCommand) {
-        if self.holding() {
-            self.hold_buffered(command);
-        } else {
-            self.run_buffered(command);
+    fn append(
+        &self,
+        actions: impl IntoIterator<Item = StartupCommand>,
+        principals: &[String],
+        source: u16,
+        caller: Option<&str>,
+    ) {
+        let mut buffer = self.buffer.borrow_mut();
+        for action in actions {
+            if buffer.len() >= exec::COMMANDS {
+                drop(buffer);
+                self.diagnostic("Pending console command limit exceeded.\n");
+                return;
+            }
+            buffer.push_back(BufferedCommand {
+                action,
+                principals: principals.to_vec(),
+                source,
+                caller: caller.map(str::to_owned),
+            });
         }
     }
 
-    /// Runs a `wait` that holds back only its own file, not the console.
-    pub(super) fn own_wait(&self, run: impl FnOnce()) -> Option<Instant> {
-        let console = self.resume.take();
-        run();
-        self.resume.replace(console)
+    pub(super) fn buffer_console(&self, line: &str) {
+        let inputs = ConsoleInput::line(line).map(StartupCommand::Console);
+        self.append(inputs, &[CONSOLE.to_owned()], 0, None);
     }
 
-    fn hold_buffered(&self, command: BufferedCommand) {
-        let mut waiting = self.waiting.borrow_mut();
-        if waiting.len() == MAX_PENDING {
-            crate::console::error!("Pending console command limit exceeded.");
-        } else {
-            waiting.push_back(command);
+    /// Takes the buffered commands and the running `wait` away for a while.
+    pub(super) fn set_aside(&self) -> HeldCommands {
+        HeldCommands {
+            resume: self.resume.take(),
+            buffer: self.buffer.take(),
         }
     }
 
+    pub(super) fn put_back(&self, held: HeldCommands) {
+        self.resume.set(held.resume.or(self.resume.get()));
+        let added = self.buffer.replace(held.buffer);
+        self.buffer.borrow_mut().extend(added);
+    }
+
+    /// When the next buffered commands can run.
     pub(super) fn next_command(&self) -> Option<Instant> {
-        self.paused
-            .borrow()
-            .iter()
-            .map(|config| config.until)
-            .chain(self.resume.get())
-            .min()
-    }
-
-    /// Runs one command whose `wait` is over.
-    pub(super) fn run_waiting(&self, now: Instant) -> bool {
-        if self.resume_config(now) {
-            return true;
-        }
-        if self.resume.get().is_none_or(|resume| resume > now) {
-            return false;
-        }
-        let Some(command) = self.waiting.borrow_mut().pop_front() else {
-            self.resume.set(None);
-            return false;
-        };
-        self.run_buffered(command);
-        true
+        self.resume.get().or_else(|| {
+            let waiting = !self.buffer.borrow().is_empty();
+            waiting.then(|| Instant::now() + Duration::from_millis(1))
+        })
     }
 
     fn wait_time(&self, value: &str) -> Option<Duration> {
@@ -423,9 +421,8 @@ impl Administration {
             .and_then(|sessions| sessions.command_principals(player))
             && let Some(input) = ConsoleInput::single(line)
         {
-            let output = self.capture_console(|| {
-                self.dispatch(input, player_principals(id, &identifiers), id, None)
-            });
+            let output = self
+                .capture_console(|| self.run(input, player_principals(id, &identifiers), id, None));
             return (!output.is_empty()).then_some(output);
         }
         None
@@ -507,7 +504,7 @@ impl Administration {
             false
         });
         for (owner, input) in pending {
-            self.dispatch(input, vec![format!("resource.{owner}")], 0, Some(&owner));
+            self.run(input, vec![format!("resource.{owner}")], 0, Some(&owner));
         }
     }
 
@@ -531,7 +528,7 @@ impl Administration {
                 return;
             }
             principals.push(owner);
-            self.dispatch(input, principals, 0, Some(resource));
+            self.run(input, principals, 0, Some(resource));
         }
     }
 
@@ -555,15 +552,6 @@ impl Administration {
         if let Some(name) = name {
             self.listeners.notify(&self.references, caller, &name);
         }
-    }
-
-    pub(super) fn run_buffered(&self, command: BufferedCommand) {
-        self.dispatch(
-            command.input,
-            command.principals,
-            command.source,
-            command.caller.as_deref(),
-        );
     }
 
     fn readable_convar(&self, caller: Option<&str>, name: &str) -> Option<String> {
@@ -845,14 +833,8 @@ impl Administration {
             }
             ("vstr" | "+vstr", [variable, ..]) | ("-vstr", [_, variable]) => {
                 if let Some(commands) = self.readable_convar(caller, variable) {
-                    for input in ConsoleInput::line(&commands) {
-                        self.queue(Effect::Console(BufferedCommand {
-                            input,
-                            principals: principals.clone(),
-                            source,
-                            caller: caller.map(str::to_owned),
-                        }));
-                    }
+                    let inputs = ConsoleInput::line(&commands).map(StartupCommand::Console);
+                    self.append(inputs, &principals, source, caller);
                 }
             }
             (_, [_]) if convar && StartupState::read(&self.state).read_only(name.as_bytes()) => {
@@ -965,29 +947,59 @@ mod tests {
     }
 
     #[test]
-    fn wait_holds_back_the_console_until_its_time_is_over() {
-        let admin = Administration::new(
-            StartupState::new(&ServerConfig::default()),
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-        );
-        let run =
-            |line| admin.capture_console(|| admin.terminal(ConsoleInput::single(line).unwrap()));
-        assert_eq!(run("wait x"), "Could not convert argument 0 (x) to int\n");
-        assert!(!admin.holding());
-        run("wait 60000");
-        admin.hold(ConsoleInput::single("set held yes").unwrap());
-        assert!(!admin.run_waiting(Instant::now()));
-        let later = Instant::now() + Duration::from_secs(61);
-        assert!(admin.run_waiting(later));
+    fn commands_share_one_buffer_that_stops_at_each_wait() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        for (name, text) in [
+            ("w1", "log w1a\nwait 60000\nlog w1b"),
+            ("w2", "log w2a\nexec w1.cfg\nlog w2b"),
+            ("v3", "log v3a\nvstr vs\nlog v3b"),
+        ] {
+            std::fs::write(temp.path().join(format!("{name}.cfg")), text)?;
+        }
+        let state = StartupState::new(&ServerConfig::default());
+        StartupState::write(&state).server_root = temp.path().to_owned();
+        let admin = Administration::new(state, None, None, Rc::default(), Rc::default());
+        let lua = mlua::Lua::new();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&log);
+        let record = lua.create_function(move |_, (_, args): (Value, Vec<String>)| {
+            seen.borrow_mut().push(args.concat());
+            Ok(())
+        })?;
+        admin.register("probe", "log", true, record);
+        admin.terminal(ConsoleInput::single("set vs \"log v1;log v2\"").unwrap());
+        let run = |line: &str| {
+            let mut now = Instant::now();
+            admin.buffer_console(line);
+            while admin.next_command().is_some() {
+                if admin.begin_frame(now) {
+                    while admin.step() {}
+                } else {
+                    log.borrow_mut().push("|".into());
+                    now += Duration::from_secs(120);
+                }
+            }
+            log.take().join(" ")
+        };
+        for (line, expected) in [
+            ("log a;wait 60000;log b;log c", "a | b c"),
+            ("vstr vs;log b", "b v1 v2"),
+            ("exec v3.cfg;log b", "v3a v3b b v1 v2"),
+            ("exec w1.cfg;log b", "w1a b | w1b"),
+            ("exec w2.cfg;log b", "w2a w1a w2b b | w1b"),
+            (
+                "log a;exec v3.cfg;log b;wait 60000;log c",
+                "a c v3a v3b b | v1 v2",
+            ),
+        ] {
+            assert_eq!(run(line), expected, "{line}");
+        }
         assert_eq!(
-            StartupState::read(&admin.state).convar(b"held"),
-            Some(b"yes".as_slice())
+            admin.capture_console(|| admin.terminal(ConsoleInput::single("wait x").unwrap())),
+            "Could not convert argument 0 (x) to int\n"
         );
-        assert!(!admin.run_waiting(later));
-        assert!(!admin.holding() && admin.next_command().is_none());
+        assert!(admin.next_command().is_none());
+        Ok(())
     }
 
     #[test]
@@ -1037,11 +1049,10 @@ mod tests {
             admin.terminal(ConsoleInput::single(command).unwrap());
             let mut limit = 0;
             while limit < 64 {
-                match admin.take_effect() {
-                    Some(Effect::Console(command)) => admin.run_buffered(command),
-                    Some(_) => panic!("unexpected effect"),
-                    None => break,
+                if !admin.begin_frame(Instant::now()) {
+                    break;
                 }
+                while admin.step() {}
                 limit += 1;
             }
             (admin.player_output.take().unwrap(), limit)
@@ -1085,7 +1096,7 @@ mod tests {
         assert_eq!(value("third"), "3");
         run("set loop \"vstr loop\"");
         assert_eq!(run("vstr loop").1, 64);
-        while admin.take_effect().is_some() {}
+        admin.set_aside();
 
         state
             .write()

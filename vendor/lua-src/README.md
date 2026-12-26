@@ -17,6 +17,9 @@ In `lua-5.4.9/lgc.c`, `__gc` of a table runs only when script code or
 it allocates, so its collections put the table back for the next cycle.
 Table finalizers do not run when the VM closes.
 
+The string library has the `blob` functions of CfxLua. A blob is a long
+string with contents that can change. It never equals a normal string.
+
 The math library reads an already-numeric first argument from its stack
 slot. All other inputs use Lua's original conversion and argument errors.
 

@@ -6,28 +6,31 @@ use std::{
     time::Instant,
 };
 
-use super::{Administration, ConsoleInput, StartupState, private_convar};
+use super::{
+    Administration, BufferedCommand, CONSOLE, ConsoleInput, Effect, StartupState, private_convar,
+};
+use crate::{
+    config::StartupCommand,
+    scripting::{CHILD_PROCESS_PERMISSION, CSHARP_PERMISSION, WORKER_PERMISSION},
+};
 
 const FILE_BYTES: u64 = 1024 * 1024;
 const TOTAL_BYTES: u64 = 8 * FILE_BYTES;
 const FILES: usize = 128;
-const COMMANDS: usize = 16_384;
+pub(super) const COMMANDS: usize = 16_384;
 const DEPTH: usize = 32;
 
-pub(super) struct PausedConfig {
-    pub(super) until: Instant,
-    commands: VecDeque<ConsoleInput>,
-    principals: Vec<String>,
-    source: u16,
-    caller: Option<String>,
+pub(super) struct Batch {
+    file: Option<PathBuf>,
+    commands: VecDeque<BufferedCommand>,
 }
 
 #[derive(Default)]
 pub(super) struct Execution {
-    stack: Vec<PathBuf>,
+    /// Running batches. An `exec` runs its batch before the rest of the one it is in.
+    pub(super) batches: Vec<Batch>,
     files: usize,
     bytes: u64,
-    commands: usize,
 }
 
 fn resolve(root: &Path, name: &str) -> Option<PathBuf> {
@@ -42,11 +45,16 @@ fn resolve(root: &Path, name: &str) -> Option<PathBuf> {
 }
 
 impl Execution {
-    fn enter(&mut self, root: &Path, name: &str) -> Result<String, String> {
-        if self.stack.is_empty() {
-            *self = Self::default();
+    fn read(&mut self, root: &Path, name: &str) -> Result<(PathBuf, String), String> {
+        let depth = self
+            .batches
+            .iter()
+            .filter(|batch| batch.file.is_some())
+            .count();
+        if depth == 0 {
+            (self.files, self.bytes) = (0, 0);
         }
-        if self.stack.len() >= DEPTH {
+        if depth >= DEPTH {
             return Err(format!("nested exec depth limit exceeded: {name}\n"));
         }
         if self.files >= FILES {
@@ -55,7 +63,11 @@ impl Execution {
         self.files += 1;
         let missing = || format!("No such config file: {name}\n");
         let path = resolve(root, name).ok_or_else(missing)?;
-        if self.stack.contains(&path) {
+        if self
+            .batches
+            .iter()
+            .any(|batch| batch.file.as_ref() == Some(&path))
+        {
             return Err(format!("cyclic exec: {name}\n"));
         }
         let limit = FILE_BYTES.min(TOTAL_BYTES - self.bytes);
@@ -71,12 +83,12 @@ impl Execution {
         self.bytes += bytes.len() as u64;
         let text =
             String::from_utf8(bytes).map_err(|_| format!("invalid UTF-8 in config {name}\n"))?;
-        self.stack.push(path);
-        Ok(text)
+        Ok((path, text))
     }
 }
 
 impl Administration {
+    /// Adds a file to the command buffer and runs the buffer, like FXServer.
     pub(super) fn execute_config(
         &self,
         name: &str,
@@ -85,74 +97,134 @@ impl Administration {
         caller: Option<&str>,
     ) {
         let root = StartupState::read(&self.state).server_root.clone();
-        let result = self.exec.borrow_mut().enter(&root, name);
+        let result = self.exec.borrow_mut().read(&root, name);
         match result {
             Err(message) => self.diagnostic(&message),
-            Ok(text) => {
-                let commands = ConsoleInput::line(text.trim_start_matches('\u{feff}')).collect();
-                self.run_config(commands, principals, source, caller);
-                self.exec.borrow_mut().stack.pop();
+            Ok((path, text)) => {
+                let commands = ConsoleInput::line(text.trim_start_matches('\u{feff}'))
+                    .filter(|input| {
+                        !matches!(input.name.as_str(), "set" | "seta" | "sets" | "setr")
+                            || input.args.first().is_none_or(|key| !private_convar(key))
+                    })
+                    .map(StartupCommand::Console);
+                self.append(commands, principals, source, caller);
+                self.begin_batch(Some(path));
             }
         }
     }
 
-    /// A `wait` in a file holds back the rest of that file only.
-    fn run_config(
-        &self,
-        mut commands: VecDeque<ConsoleInput>,
-        principals: &[String],
-        source: u16,
-        caller: Option<&str>,
-    ) {
-        while let Some(input) = commands.pop_front() {
-            if self.exec.borrow().commands >= COMMANDS {
-                self.diagnostic("runtime command limit exceeded\n");
-                break;
-            }
-            self.exec.borrow_mut().commands += 1;
-            if matches!(input.name.as_str(), "set" | "seta" | "sets" | "setr")
-                && input.args.first().is_some_and(|key| private_convar(key))
-            {
-                continue;
-            }
-            if input.name != "wait" {
-                self.dispatch(input, principals.to_vec(), source, caller);
-                continue;
-            }
-            let wait = || self.dispatch(input, principals.to_vec(), source, caller);
-            if let Some(until) = self.own_wait(wait) {
-                let mut paused = self.paused.borrow_mut();
-                if paused.len() >= FILES {
-                    self.diagnostic("too many waiting configuration files\n");
-                } else {
-                    paused.push(PausedConfig {
-                        until,
-                        commands,
-                        principals: principals.to_vec(),
-                        source,
-                        caller: caller.map(str::to_owned),
-                    });
+    /// Takes the buffered commands up to the next `wait`. Nothing runs during a `wait`.
+    fn begin_batch(&self, file: Option<PathBuf>) -> bool {
+        let mut buffer = self.buffer.borrow_mut();
+        if self.resume.get().is_some() || buffer.is_empty() {
+            return false;
+        }
+        let end = buffer
+            .iter()
+            .position(|command| {
+                matches!(
+                    &command.action,
+                    StartupCommand::Console(input) | StartupCommand::Assign(input)
+                        if input.name == "wait"
+                )
+            })
+            .map_or(buffer.len(), |wait| wait + 1);
+        let commands = buffer.drain(..end).collect();
+        let mut exec = self.exec.borrow_mut();
+        exec.batches.push(Batch { file, commands });
+        true
+    }
+
+    pub(in crate::scripting) fn begin_startup(&self, commands: &[StartupCommand]) {
+        let commands = commands
+            .iter()
+            .map(|action| BufferedCommand {
+                action: action.clone(),
+                principals: vec![CONSOLE.to_owned()],
+                source: 0,
+                caller: None,
+            })
+            .collect();
+        let batch = Batch {
+            file: None,
+            commands,
+        };
+        self.exec.borrow_mut().batches.push(batch);
+    }
+
+    /// Starts the next batch unless a `wait` is still running.
+    pub(in crate::scripting) fn begin_frame(&self, now: Instant) -> bool {
+        if self.resume.get().is_some_and(|resume| resume <= now) {
+            self.resume.set(None);
+        }
+        self.begin_batch(None)
+    }
+
+    /// Runs one command of the innermost batch.
+    pub(in crate::scripting) fn step(&self) -> bool {
+        self.step_above(0)
+    }
+
+    pub(super) fn run_down_to(&self, depth: usize) {
+        while self.step_above(depth) {}
+    }
+
+    fn step_above(&self, depth: usize) -> bool {
+        let command = {
+            let mut exec = self.exec.borrow_mut();
+            loop {
+                if exec.batches.len() <= depth {
+                    return false;
                 }
+                let batch = exec.batches.last_mut().expect("a running batch");
+                if let Some(command) = batch.commands.pop_front() {
+                    break command;
+                }
+                exec.batches.pop();
+            }
+        };
+        self.run_command(command);
+        true
+    }
+
+    fn run_command(&self, command: BufferedCommand) {
+        let BufferedCommand {
+            action,
+            principals,
+            source,
+            caller,
+        } = command;
+        let input = match action {
+            StartupCommand::Exec(commands) => {
+                self.append(commands, &principals, source, caller.as_deref());
+                self.begin_batch(None);
                 return;
             }
-        }
-    }
-
-    pub(in crate::scripting) fn resume_config(&self, now: Instant) -> bool {
-        let mut paused = self.paused.borrow_mut();
-        let Some(index) = paused.iter().position(|config| config.until <= now) else {
-            return false;
+            StartupCommand::Set { name, value, mode } => {
+                self.update_convar(None, &name, &value, mode);
+                return;
+            }
+            StartupCommand::FilePermission(grant) => {
+                self.queue(Effect::FilePermission(grant));
+                return;
+            }
+            // The unsafe permissions are granted before the first command runs.
+            StartupCommand::Assign(input)
+                if matches!(
+                    input.name.as_str(),
+                    CSHARP_PERMISSION | WORKER_PERMISSION | CHILD_PROCESS_PERMISSION
+                ) =>
+            {
+                return;
+            }
+            StartupCommand::Assign(input) if self.handles(&input.name) => input,
+            StartupCommand::Console(input) => input,
+            action => {
+                action.apply(&self.state);
+                return;
+            }
         };
-        let config = paused.remove(index);
-        drop(paused);
-        self.exec.replace(Execution::default());
-        self.run_config(
-            config.commands,
-            &config.principals,
-            config.source,
-            config.caller.as_deref(),
-        );
-        true
+        self.dispatch(input, principals, source, caller.as_deref());
     }
 }
 
@@ -201,8 +273,9 @@ mod tests {
         )?;
         run("exec pause.cfg");
         assert_eq!(value(b"phase"), b"before");
-        assert!(!admin.holding() && !admin.run_waiting(Instant::now()));
-        assert!(admin.run_waiting(Instant::now() + std::time::Duration::from_secs(61)));
+        assert!(!admin.begin_frame(Instant::now()));
+        assert!(admin.begin_frame(Instant::now() + std::time::Duration::from_secs(61)));
+        admin.run_down_to(0);
         assert_eq!(value(b"phase"), b"after");
         assert_eq!(run("exec child.cfg"), "");
         assert_eq!(run("exec absent.cfg"), "No such config file: absent.cfg\n");

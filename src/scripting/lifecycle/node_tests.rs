@@ -1288,3 +1288,81 @@ CreateThread(function() done = exports.tools:later(1).next() end)
     runtime.lifecycle.start_one("user", 0)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_helpers_return_the_measured_original_values() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    for (resource, script, source) in [
+        (
+            "holder",
+            "holder.lua",
+            r#"
+exports('describe', function(value) return math.type(value) .. ' ' .. tostring(value) end)
+function check()
+    assert(tostring(exports.probe:number()) == '1766700000000.0')
+    assert(exports.probe:frames() == '3,2,1')
+end
+"#,
+        ),
+        (
+            "probe",
+            "probe.js",
+            r#"
+const assert = require('assert');
+const hex = value => Buffer.from(value).toString('hex');
+const packed = [
+    [new Date(1000), '80'], [{ a: undefined }, '81a161c0'], [4294967296, 'cb41f0000000000000'],
+    [Number.MAX_SAFE_INTEGER, 'cb433fffffffffffff'], [200, 'ccc8'], [-1, 'ff'],
+];
+for (const [value, expected] of packed) assert.equal(hex(msgpack_pack(value)), expected);
+assert.equal(exports.holder.describe(5000000000), 'float 5000000000.0');
+assert.equal(_ch('adder'), -1216765807);
+assert.equal(_ts(0), null);
+assert.equal(_fv(1.5), 1.5000001);
+assert.equal(_mfr(5), null);
+const ref = Citizen.makeRefFunction((a, b) => a + b);
+assert.match(ref, /^probe:\d+:\d+$/);
+assert.equal(hex(Citizen.makeFunctionReference(ref)(msgpack_pack([2, 3]))), '9105');
+assert.throws(() => Citizen.makeFunctionReference('missing:1:2')(msgpack_pack([])));
+assert.equal(Object.keys(msgpack).sort().join(), 'Decoder,Encoder,codec,createCodec,decode,encode');
+assert.deepEqual(msgpack.decode(msgpack.encode({ a: [1, 'b'] })), { a: [1, 'b'] });
+const events = new EventEmitter2({ wildcard: true });
+let seen;
+events.on('a.*', value => { seen = value; });
+events.emit('a.b', 7);
+assert.equal(seen, 7);
+assert.equal(runWithBoundaryStart((a, b) => a * b, 6, 7), 42);
+const order = [];
+for (const n of [1, 2, 3]) requestAnimationFrame(() => order.push(n));
+exports('frames', () => order.join());
+exports('number', () => 1766700000000);
+"#,
+        ),
+    ] {
+        let dir = root.join(resource);
+        std::fs::create_dir(&dir)?;
+        std::fs::write(
+            dir.join("fxmanifest.lua"),
+            format!("fx_version 'cerulean'\ngame 'gta5'\nserver_script '{script}'"),
+        )?;
+        std::fs::write(dir.join(script), source)?;
+    }
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["holder".into(), "probe".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    assert_eq!(runtime.names().collect::<Vec<_>>(), ["holder", "probe"]);
+    let metrics = crate::metrics::Metrics::default();
+    for _ in 0..3 {
+        runtime.tick(&metrics);
+    }
+    let holder = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+    holder
+        .test_lua()
+        .globals()
+        .get::<mlua::Function>("check")?
+        .call::<()>(())?;
+    Ok(())
+}

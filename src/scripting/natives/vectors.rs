@@ -6,8 +6,8 @@ mod math;
 mod matrix;
 
 use mlua::{
-    AnyUserData, Function, IntoLua, Lua, MetaMethod, Table, UserDataMethods, UserDataRegistry,
-    Value,
+    AnyUserData, Function, IntoLua, Lua, MetaMethod, Table, UserDataFields, UserDataMethods,
+    UserDataRegistry, Value,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -138,6 +138,7 @@ impl IntoLua for Vector {
 
 impl Vector {
     fn register(methods: &mut UserDataRegistry<Self>) {
+        methods.add_meta_field(MetaMethod::Type, "vector");
         arithmetic::binary(methods);
         methods.add_meta_method(MetaMethod::Index, |lua, value, key| value.index(lua, key));
         methods.add_meta_method(MetaMethod::NewIndex, |_, _, _: (Value, Value)| {

@@ -1365,6 +1365,19 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         "",
     )?;
     ensure!(missing == 404);
+    for (method, path, expected) in [
+        ("GET", "/files", 400),
+        ("GET", "/files/", 400),
+        ("GET", "/files/local_clothing", 400),
+        ("GET", "/files/local_clothing/", 404),
+        ("GET", "/files/unknown/resource.rpf", 404),
+        ("GET", "/files/local_clothing/..%2fserver.cfg", 404),
+        ("GET", "/files/local_clothing/resource.rpf", 403),
+        ("POST", "/files/local_clothing/resource.rpf", 405),
+    ] {
+        let (status, _) = request_http(address, method, path, "", "")?;
+        ensure!(status == expected, "{method} {path}: {status}");
+    }
     let input = server.0.stdin.as_mut().context("missing console input")?;
     let stream_path = "/files/local_clothing/local_top.ytd";
     let archive_path = "/files/local_clothing/resource.rpf";

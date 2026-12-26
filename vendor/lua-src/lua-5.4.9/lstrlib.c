@@ -1613,11 +1613,12 @@ static void copywithendian (char *dest, const char *src,
 }
 
 
-static int str_pack (lua_State *L) {
+/*
+** Packs the arguments after 'arg' and pushes the resulting string.
+*/
+static void packvalues (lua_State *L, const char *fmt, int arg) {
   luaL_Buffer b;
   Header h;
-  const char *fmt = luaL_checkstring(L, 1);  /* format string */
-  int arg = 1;  /* current argument to pack */
   size_t totalsize = 0;  /* accumulate total size of result */
   initheader(L, &h);
   lua_pushnil(L);  /* mark to separate arguments from string buffer */
@@ -1708,6 +1709,11 @@ static int str_pack (lua_State *L) {
     }
   }
   luaL_pushresult(&b);
+}
+
+
+static int str_pack (lua_State *L) {
+  packvalues(L, luaL_checkstring(L, 1), 1);
   return 1;
 }
 
@@ -1766,14 +1772,10 @@ static lua_Integer unpackint (lua_State *L, const char *str,
 }
 
 
-static int str_unpack (lua_State *L) {
+static int unpackvalues (lua_State *L, const char *fmt, const char *data,
+                         size_t ld, size_t pos) {
   Header h;
-  const char *fmt = luaL_checkstring(L, 1);
-  size_t ld;
-  const char *data = luaL_checklstring(L, 2, &ld);
-  size_t pos = posrelatI(luaL_optinteger(L, 3, 1), ld) - 1;
   int n = 0;  /* number of results */
-  luaL_argcheck(L, pos <= ld, 3, "initial position out of string");
   initheader(L, &h);
   while (*fmt != '\0') {
     int size, ntoalign;
@@ -1839,10 +1841,106 @@ static int str_unpack (lua_State *L) {
   return n + 1;
 }
 
+
+static int str_unpack (lua_State *L) {
+  const char *fmt = luaL_checkstring(L, 1);
+  size_t ld;
+  const char *data = luaL_checklstring(L, 2, &ld);
+  size_t pos = posrelatI(luaL_optinteger(L, 3, 1), ld) - 1;
+  luaL_argcheck(L, pos <= ld, 3, "initial position out of string");
+  return unpackvalues(L, fmt, data, ld, pos);
+}
+
+
+/*
+** string.blob(size) or string.blob(string)
+*/
+static int str_blob (lua_State *L) {
+  size_t len;
+  if (lua_toblob(L, 1, NULL) != NULL)
+    lua_pushvalue(L, 1);
+  else if (lua_type(L, 1) == LUA_TSTRING) {
+    const char *s = lua_tolstring(L, 1, &len);
+    memcpy(lua_newblob(L, len), s, len);
+  }
+  else if (lua_type(L, 1) == LUA_TNUMBER) {
+    lua_Integer n = luaL_checkinteger(L, 1);
+    if (n <= 0)
+      return luaL_error(L, "blob length is negative");
+    if ((lua_Unsigned)n >= MAXSIZE)
+      return luaL_error(L, "resulting string too large");
+    lua_newblob(L, (size_t)n);
+  }
+  else
+    return luaL_typeerror(L, 1, "number or string");
+  return 1;
+}
+
+
+static int str_isblob (lua_State *L) {
+  lua_pushboolean(L, lua_toblob(L, 1, NULL) != NULL);
+  return 1;
+}
+
+
+/*
+** The position before the format is optional. Returns the format's index.
+*/
+static int blobposition (lua_State *L, size_t len, const char *name,
+                         size_t *pos) {
+  *pos = 0;
+  if (lua_type(L, 2) == LUA_TSTRING)
+    return 2;
+  if (lua_isnone(L, 2))
+    return luaL_typeerror(L, 2, "string");
+  *pos = posrelatI(luaL_checkinteger(L, 2), len) - 1;
+  if (*pos > len)
+    return luaL_error(L, "bad argument #%s (initial position out of string)",
+                         name);
+  return 3;
+}
+
+
+/*
+** Packs into the blob, or returns a longer copy when the values do not fit.
+*/
+static int str_blobpack (lua_State *L) {
+  size_t len, pos, size;
+  int arg;
+  const char *data;
+  char *blob = lua_toblob(L, 1, &len);
+  if (blob == NULL)
+    return luaL_typeerror(L, 1, "blob");
+  arg = blobposition(L, len, "1 to 'blob_pack'", &pos);
+  packvalues(L, luaL_checkstring(L, arg), arg);
+  data = lua_tolstring(L, -1, &size);
+  if (size <= len - pos)
+    lua_pushvalue(L, 1);
+  else {
+    if (size >= MAXSIZE - pos)
+      return luaL_error(L, "resulting string too large");
+    memcpy(lua_newblob(L, pos + size), blob, pos);
+    blob = lua_toblob(L, -1, NULL);
+  }
+  memcpy(blob + pos, data, size);
+  return 1;
+}
+
+
+static int str_blobunpack (lua_State *L) {
+  size_t len, pos;
+  const char *data = luaL_checklstring(L, 1, &len);
+  int arg = blobposition(L, len, "2 to 'blob_unpack'", &pos);
+  return unpackvalues(L, luaL_checkstring(L, arg), data, len, pos);
+}
+
 /* }====================================================== */
 
 
 static const luaL_Reg strlib[] = {
+  {"blob", str_blob},
+  {"blob_pack", str_blobpack},
+  {"blob_unpack", str_blobunpack},
   {"byte", str_byte},
   {"char", str_char},
   {"dump", str_dump},
@@ -1850,6 +1948,7 @@ static const luaL_Reg strlib[] = {
   {"format", str_format},
   {"gmatch", gmatch},
   {"gsub", str_gsub},
+  {"isblob", str_isblob},
   {"len", str_len},
   {"lower", str_lower},
   {"match", str_match},

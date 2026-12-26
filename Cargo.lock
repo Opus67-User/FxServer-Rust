@@ -488,6 +488,7 @@ dependencies = [
  "miniz_oxide",
  "mlua",
  "mlua-sys",
+ "percent-encoding",
  "rcgen",
  "regress",
  "ring",

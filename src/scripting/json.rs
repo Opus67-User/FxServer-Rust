@@ -3,6 +3,7 @@ mod encode;
 
 use mlua::{Error, Function, Lua, LuaString, Result, Table, Value, Variadic};
 
+use super::natives::vectors::location;
 use decode::decode;
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -123,6 +124,29 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         )?,
     )?;
     encode::register(lua, &json, settings, return_null)?;
+    for (name, value) in [
+        ("_NAME", "lua-rapidjson"),
+        ("_VERSION", "lua-rapidjson 1.2.0"),
+        ("version", "lua-rapidjson 1.2.0"),
+        (
+            "_COPYRIGHT",
+            "Copyright (C) 2015 Xpol Wan; 2020, Gottfried Leibniz",
+        ),
+        ("_DESCRIPTION", "rapidjson bindings for Lua"),
+    ] {
+        json.raw_set(name, value)?;
+    }
+    json.raw_set("_COMPAT", false)?;
+    json.raw_set("using_lpeg", false)?;
+    json.raw_set(
+        "use_lpeg",
+        lua.create_function(|lua, _: Variadic<Value>| -> Result<()> {
+            Err(Error::runtime(format!(
+                "{}use_lpeg has been deprecated!",
+                location(lua, 1)
+            )))
+        })?,
+    )?;
     lua.globals().raw_set("json", json)
 }
 

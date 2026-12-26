@@ -55,6 +55,8 @@ pub(crate) enum StartupCommand {
     PerfCredentials(crate::metrics::CredentialUpdate),
     ProfileToken(PlayersToken),
     Console(ConsoleInput),
+    Exec(Vec<StartupCommand>),
+    FilePermission([String; 3]),
     Endpoint {
         tcp: bool,
         address: String,
@@ -66,6 +68,18 @@ pub(crate) enum StartupCommand {
 }
 
 impl StartupCommand {
+    /// All commands in file order, without the `exec` levels around them.
+    pub(crate) fn flatten(commands: &[Self]) -> Vec<&Self> {
+        let mut flat = Vec::new();
+        for command in commands {
+            match command {
+                Self::Exec(file) => flat.extend(Self::flatten(file)),
+                command => flat.push(command),
+            }
+        }
+        flat
+    }
+
     pub(crate) fn apply(&self, state: &SharedStartupState) -> Option<&ConsoleInput> {
         match self {
             Self::Console(command) => return Some(command),
@@ -75,7 +89,7 @@ impl StartupCommand {
                 StartupState::write(state).perf_credentials.update(update)
             }
             Self::ProfileToken(token) => StartupState::write(state).set_profile_token(*token),
-            Self::Endpoint { .. } => {}
+            Self::Endpoint { .. } | Self::Exec(_) | Self::FilePermission(_) => {}
             Self::Set { name, value, mode } => {
                 StartupState::write(state).update_convar(name.as_bytes(), value.as_bytes(), *mode);
             }
@@ -293,7 +307,7 @@ pub(super) fn configure_with_license(
         &mut license,
     )?;
     early_pass(config, &commands, &files, &mut known);
-    for action in &replay {
+    for action in StartupCommand::flatten(&replay) {
         if let StartupCommand::Endpoint { tcp, address } = action {
             let protocol = if *tcp { "TCP" } else { "UDP" };
             let parsed = address
@@ -610,16 +624,18 @@ fn expand<'a>(
                 );
                 ensure!(!stack.contains(&file.path.as_path()), "cyclic exec: {name}");
                 stack.push(&file.path);
+                let mut nested = Vec::new();
                 expand(
                     &file.commands,
                     files,
                     stack,
                     remaining,
-                    replay,
+                    &mut nested,
                     config,
                     license,
                 )?;
                 stack.pop();
+                replay.push(StartupCommand::Exec(nested));
             }
         }
     }

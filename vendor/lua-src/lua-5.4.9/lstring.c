@@ -36,6 +36,7 @@ int luaS_eqlngstr (TString *a, TString *b) {
   lua_assert(a->tt == LUA_VLNGSTR && b->tt == LUA_VLNGSTR);
   return (a == b) ||  /* same instance or... */
     ((len == b->u.lnglen) &&  /* equal length and ... */
+     (isblob(a) == isblob(b)) &&  /* a blob never equals a string */
      (memcmp(getlngstr(a), getlngstr(b), len) == 0));  /* equal contents */
 }
 
@@ -50,10 +51,10 @@ unsigned int luaS_hash (const char *str, size_t l, unsigned int seed) {
 
 unsigned int luaS_hashlongstr (TString *ts) {
   lua_assert(ts->tt == LUA_VLNGSTR);
-  if (ts->extra == 0) {  /* no hash? */
+  if (!(ts->extra & 1)) {  /* no hash? */
     size_t len = ts->u.lnglen;
     ts->hash = luaS_hash(getlngstr(ts), len, ts->hash);
-    ts->extra = 1;  /* now it has its hash */
+    ts->extra |= 1;  /* now it has its hash */
   }
   return ts->hash;
 }
