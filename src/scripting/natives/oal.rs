@@ -5,6 +5,7 @@ use mlua::{Function, Lua, Result, ffi};
 unsafe extern "C-unwind" {
     fn fxserver_oal_boolean(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_oal_void(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_oal_checked(state: *mut ffi::lua_State) -> c_int;
 }
 
 pub(in crate::scripting) const MANIFEST_KEY: &[u8] = b"use_experimental_fxv2_oal";
@@ -70,6 +71,20 @@ const WITHOUT_RESULT: &str = "
 
 pub(in crate::scripting) fn install(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
+    for (_, name, arguments, _) in super::native_signatures() {
+        if !arguments.contains('s')
+            || matches!(name, "RegisterCommand" | "PerformHttpRequestInternalEx")
+        {
+            continue;
+        }
+        let native: Function = globals.raw_get(name)?;
+        let checked: Function = unsafe {
+            lua.exec_raw((native, arguments), |state| {
+                ffi::lua_pushcclosure(state, fxserver_oal_checked, 2);
+            })?
+        };
+        globals.raw_set(name, checked)?;
+    }
     let kinds: [(&str, unsafe extern "C-unwind" fn(_) -> _); 2] = [
         (BOOLEANS, fxserver_oal_boolean),
         (WITHOUT_RESULT, fxserver_oal_void),

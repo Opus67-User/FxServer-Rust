@@ -179,10 +179,14 @@ function commonJS(readFile, compile, evaluate, names, host) {
         return value;
     }
     function locate(id, parent, condition) {
-        if (typeof id !== 'string') throw TypeError('Expected a module name');
+        if (typeof id !== 'string') {
+            const received = id == null ? id : 'type ' + typeof id;
+            throw Object.assign(TypeError('The "id" argument must be of type string. Received ' + received), { code: 'ERR_INVALID_ARG_TYPE' });
+        }
         if (builtins.has(id) || id.startsWith('node:')) return id;
         const key = resolve(id, parent, condition);
-        if (!key) throw failure('MODULE_NOT_FOUND', 'Unsupported Node module: ' + id);
+        if (!key) throw failure('MODULE_NOT_FOUND', host
+            ? `Cannot find module '${id}'\nRequire stack:\n- ${host.filename(parent || 'dummy.js')}` : 'Unsupported Node module: ' + id);
         return host?.real(key) || key;
     }
     function load(key, parent) {

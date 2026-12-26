@@ -3,6 +3,7 @@ local node_handlers = {}
 local handlers, event_key = {}, 10
 local kind, iterate, metatable, unpack_args = type, pairs, getmetatable, table.unpack
 local fail = error
+local scheduler = "citizen:/scripting/lua/scheduler.lua:"
 
 local function entry(name)
     local found = handlers[name]
@@ -14,6 +15,7 @@ local function entry(name)
 end
 
 local function add(name, handler)
+    if name == nil then fail(scheduler .. "261: table index is nil", 0) end
     local found = entry(name)
     if not found.handlers then found.handlers = {} end
     event_key = event_key + 1
@@ -38,6 +40,7 @@ local function remove(handle)
 end
 
 local function net(name, handler)
+    if name == nil then fail(scheduler .. "299: table index is nil", 0) end
     if kind(name) ~= "string" then
         fail("event name must be a string", 2)
     end

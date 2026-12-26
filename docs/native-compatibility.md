@@ -73,9 +73,10 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | An empty `POST /client` | Answers with `missing method`. Stock never answers. |
 | Error text | Some bitwise and arithmetic errors omit the constant or variable name. |
 | Node listener order | Runs the promise continuation before the immediate callback, as Node.js does. Stock does the reverse. |
-| Natives in `_G` | Present from the start. Stock adds each one on first use, so `rawget(_G, name)` and `pairs(_G)` differ. |
-| Missing text argument with `use_experimental_fxv2_oal` | Names the native and the argument. Stock says `Native invocation failed.` |
-| JavaScript `process` | `pid` and `ppid` are 0, `title` is `node`, and internal members such as `binding` are missing. Error stacks show the script name without its folder and end with server frames. |
+| Entity arguments with `use_experimental_fxv2_oal` | An invalid entity or a wrong type gives 0 or names the argument. Stock says `Native invocation failed.` |
+| JavaScript `process` | Reports its own identity: `pid` and `ppid` are 0, `title` is `node`, `argv` is empty, and the version is that of the bundled Node.js. `binding`, `getBuiltinModule` and `exit` are not available, `kill` and `dlopen` throw `ERR_ACCESS_DENIED`. |
+| JavaScript error stacks | Leave out the server's own frames. Stock lists its `main.js` and `timer.js`. |
+| `debug.getinfo` levels above the script | End at the script. Stock goes on with its scheduler functions. |
 | `add_ace` during startup | Needs the resource's own permission. Stock allows it with console authority before the first yield. |
 
 ## Matched with stock
@@ -89,6 +90,7 @@ Each row ran the same resources on Windows 38781 and on this server.
 | Exports and commands | 3 export counts, 5 replacements, 15 command records |
 | Node callback lifetime | 18 of 18 |
 | Node permissions | 15 of 15 rows |
+| Natives in `_G` (stock 38435) | Added on first use through the metatable of `_G`. `GetCurrentResourceName` and four others are there from the start. |
 | Native results with `use_experimental_fxv2_oal` (stock 38435) | `true` in place of `1`, and no value from natives without a result. The line counts with any value. `use_fxv2_oal` and `lua54` change nothing. |
 | Coordinates and output pointers | 53 of 53 records (stock heading 59.9795, here 60) |
 | Lua HTTP header spelling (HTTP/1) | 4 of 4 |

@@ -76,7 +76,18 @@ function createProcess(context, root, permissions) {
     });
     const stdin = Object.assign(new PassThrough(), { fd: 0, isTTY: false });
     stdin.end();
-    return Object.assign(new EventEmitter(), {
+    const prototype = Object.create(EventEmitter.prototype, {
+        constructor: { value: function process() {}, writable: true, configurable: true }
+    });
+    const system = Object.create(prototype, { [Symbol.toStringTag]: { value: 'process', configurable: true } });
+    EventEmitter.call(system);
+    const inWorker = name => () => {
+        throw Object.assign(TypeError(`process.${name}() is not supported in workers`), { code: 'ERR_WORKER_UNSUPPORTED_OPERATION' });
+    };
+    const restricted = () => {
+        throw Object.assign(Error('Access to this API has been restricted.'), { code: 'ERR_ACCESS_DENIED' });
+    };
+    return Object.assign(system, {
         title: 'node', platform: process.platform, arch: process.arch, version: process.version,
         versions: { ...process.versions }, release: { name: 'node' }, features: { ...process.features },
         config: { variables: {}, target_defaults: {} },
@@ -86,10 +97,65 @@ function createProcess(context, root, permissions) {
         cwd: () => root, umask: () => 0,
         emitWarning: warning => context.console.warn(String(warning)),
         exit() { throw Error('process.exit is not available to resources'); },
+        abort: inWorker('abort'), chdir: inWorker('chdir'),
+        dlopen: restricted, kill: restricted, loadEnvFile: restricted,
+        getActiveResourcesInfo: process.getActiveResourcesInfo, availableMemory: process.availableMemory,
+        constrainedMemory: process.constrainedMemory, threadCpuUsage: process.threadCpuUsage,
+        hasUncaughtExceptionCaptureCallback: () => false,
+        ref() {}, unref() {}, setSourceMapsEnabled() {},
+        sourceMapsEnabled: false, domain: null, allowedNodeEnvironmentFlags: new Set(process.allowedNodeEnvironmentFlags),
         stdin,
         stdout: output(1, message => context.console.log(message)),
         stderr: output(2, message => context.console.error(message))
     });
+}
+
+function hideServerFrames(error, frames) {
+    const internal = /^(?:fxserver-node|resource-host|\[eval\].*|node:vm|node:internal\/(?:vm|process\/execution).*)$/;
+    let text;
+    try { text = Error.prototype.toString.call(error); } catch { text = '<error>'; }
+    for (const frame of frames) {
+        if (!internal.test(frame.getFileName() ?? '')) text += '\n    at ' + frame;
+    }
+    return text;
+}
+
+function matchNodeGlobals(context, run) {
+    const ordinary = Function.prototype[Symbol.hasInstance];
+    for (const name of ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError', 'AggregateError',
+        'Array', 'Promise']) {
+        const own = run(name);
+        const host = globalThis[name];
+        Object.defineProperty(own, Symbol.hasInstance, {
+            configurable: true,
+            value(value) { return ordinary.call(this, value) || (this === own && ordinary.call(host, value)); }
+        });
+    }
+    Error.prepareStackTrace = hideServerFrames;
+    run('Error').prepareStackTrace = hideServerFrames;
+    Object.defineProperty(run('globalThis'), Symbol.toStringTag, { value: 'global', configurable: true });
+    delete context.resourceName;
+
+    const { log, error, warn } = context.console;
+    const stream = write => Object.assign(new (require('node:events'))(), {
+        write(text) { write(String(text).replace(/\n$/, '')); return true; }
+    });
+    const { Console } = require('node:console');
+    const full = new Console({ stdout: stream(log), stderr: stream(error), colorMode: false });
+    for (const name of ['time', 'timeLog', 'timeEnd', 'count', 'countReset', 'group', 'groupCollapsed', 'groupEnd',
+        'table', 'dir', 'dirxml', 'assert', 'trace']) context.console[name] = full[name];
+    context.console.debug = log;
+    context.console.clear = () => {};
+    context.console.assert = (value, ...args) => {
+        if (value) return;
+        if (typeof args[0] === 'string') args[0] = 'Assertion failed: ' + args[0];
+        else args.unshift('Assertion failed');
+        warn(...args);
+    };
+    for (const key of ['console', 'module', 'process', 'Buffer', 'URL', 'URLSearchParams', 'AbortController', 'AbortSignal',
+        'TextEncoder', 'TextDecoder']) {
+        Object.defineProperty(context, key, { enumerable: false });
+    }
 }
 
 function createOs(root) {
@@ -137,6 +203,15 @@ function installBuiltins(context, resourceRoot, permissions) {
     }
     if (native.delete('child_process')) local.set('child_process', createChildProcess());
     if (native.delete('cluster')) local.set('cluster', createCluster());
+    if (native.delete('vm')) {
+        local.set('vm', {
+            ...vm,
+            runInThisContext: (code, options) => vm.runInContext(code, context, options),
+            Script: class Script extends vm.Script {
+                runInThisContext(options) { return this.runInContext(context, options); }
+            }
+        });
+    }
     const globals = ['fetch', 'Headers', 'Request', 'Response', 'FormData', 'Blob', 'File', 'WebSocket', 'MessageEvent', 'CloseEvent',
         'ReadableStream', 'WritableStream', 'TransformStream', 'ReadableStreamDefaultReader', 'ByteLengthQueuingStrategy',
         'CountQueuingStrategy', 'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream',
@@ -146,13 +221,15 @@ function installBuiltins(context, resourceRoot, permissions) {
         'PerformanceMeasure', 'PerformanceObserver', 'PerformanceObserverEntryList', 'PerformanceResourceTiming',
         'ReadableByteStreamController', 'ReadableStreamBYOBReader', 'ReadableStreamBYOBRequest', 'ReadableStreamDefaultController',
         'TransformStreamDefaultController', 'WritableStreamDefaultController', 'WritableStreamDefaultWriter'];
+    const visible = new Set(['fetch', 'structuredClone', 'queueMicrotask', 'performance', 'crypto', 'navigator', 'atob', 'btoa']);
     function provide(key, load) {
         if (key in context) return;
+        const enumerable = visible.has(key);
         Object.defineProperty(context, key, {
-            configurable: true, enumerable: true,
+            configurable: true, enumerable,
             get: load,
             set(value) {
-                Object.defineProperty(context, key, { value, writable: true, configurable: true, enumerable: true });
+                Object.defineProperty(context, key, { value, writable: true, configurable: true, enumerable });
             }
         });
     }
@@ -245,7 +322,7 @@ function resourceFilesystem(resourceRoot, context) {
         return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
     }
     function denied() {
-        throw Object.assign(Error('Access outside resource permissions'), { code: 'ERR_ACCESS_DENIED' });
+        throw Object.assign(Error('Access to this API has been restricted. Use --allow-fs-read to manage permissions.'), { code: 'ERR_ACCESS_DENIED' });
     }
     function childPath(parent, name) {
         if (/[. ]$/.test(name) || name.includes(':')) denied();

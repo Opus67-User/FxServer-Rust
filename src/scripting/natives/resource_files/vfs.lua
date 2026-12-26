@@ -99,7 +99,9 @@ end
 
 function io.popen(command, mode)
     if mode ~= nil and mode ~= 'r' then return nil end
-    return directory(list(command, false))
+    local entries = directory(list(command, false))
+    if entries then return entries end
+    return nil, command .. ': (no extra info)', 0
 end
 
 function io.readdir(...)

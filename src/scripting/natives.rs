@@ -14,6 +14,7 @@ pub(super) mod events;
 pub(super) mod http;
 mod invoke;
 pub(super) mod kvp;
+pub(super) mod lazy;
 pub(super) mod oal;
 pub(super) mod outbound_http;
 pub(super) mod passwords;
@@ -233,7 +234,7 @@ owner = GetCurrentResourceName()
             let globals = resource.test_lua().globals();
             assert_eq!(globals.raw_get::<String>("owner")?, resource.name.as_ref());
             for name in ["GetPlayerPing", "GetPlayerGuid", "GetPlayerEndpoint"] {
-                let info = globals.raw_get::<Function>(name)?.info();
+                let info = globals.get::<Function>(name)?.info();
                 assert_eq!(info.source.as_deref(), Some(name));
                 assert_eq!(info.line_defined, Some(4));
             }
@@ -306,10 +307,10 @@ owner = GetCurrentResourceName()
         );
         for (alias, name) in aliases {
             let canonical: Function = globals
-                .raw_get(name)
+                .get(name)
                 .with_context(|| format!("canonical binding {name} is missing"))?;
             let exported: Function = globals
-                .raw_get(alias)
+                .get(alias)
                 .with_context(|| format!("native alias {alias} is missing"))?;
             ensure!(
                 exported.to_pointer() == canonical.to_pointer(),

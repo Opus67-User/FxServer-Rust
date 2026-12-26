@@ -493,6 +493,7 @@ fn start_resource(
     if let Some(host) = node {
         host.bind(&lua, &resources.state_bags.world)?;
     }
+    natives::lazy::install(&lua)?;
     if native_lua {
         return Ok(lua);
     }
