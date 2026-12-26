@@ -150,6 +150,7 @@ Rust previously ignored another resource's handler, replaced a handler regardles
 ## Node module paths, database parameters and C# cancellation
 
 - `require('./a/')`, `./a/.` and a path ending in `..` load the folder even when `a.js` exists. Only a folder named exactly `node_modules` ends a package scope, so `app_node_modules` can hold its own `package.json` and dependencies. The same files gave the same results under plain Node 26.14.0. Set `NODE_EXECUTABLE` and run `cargo test --locked module_folders_and_package_boundaries -- --ignored`.
+- `import()` works in server scripts and packages here. Stock 38781 rejects it with `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING`. A server `.js` file containing `import` or `export` also runs as an ES module here. The [node_graph fixture](../tests/fixtures/node_graph) records this intended difference in its `dynamic` line, and its other lines match stock.
 - A Lua table used more than once in an oxmysql request has its invalid UTF-8 bytes converted at every use. The caller's table is unchanged. Run `cargo test --locked shared_binary_parameters -- --ignored` with `NODE_EXECUTABLE` set.
 - The C# host accepts up to 65,536 bytes per batch. A request cancellation that does not fit is sent in the next batch. Run `python -B tests/managed_cancel_queue.py target/release/fxserver-rust.exe` on Windows with the .NET Framework 4 compiler.
 
