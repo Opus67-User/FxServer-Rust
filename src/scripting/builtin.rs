@@ -1,6 +1,5 @@
 use std::{
     collections::HashSet,
-    ffi::CStr,
     sync::{Mutex, OnceLock},
 };
 
@@ -48,11 +47,9 @@ pub(super) static PLAYERS: Builtin =
 static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
 /// Scripts see built-in Lua code as native code.
-pub(super) fn is_builtin(source: &CStr) -> bool {
+pub(super) fn is_builtin(source: &str) -> bool {
     let names = NAMES.lock().unwrap_or_else(|error| error.into_inner());
-    source
-        .to_str()
-        .is_ok_and(|source| names.as_ref().is_some_and(|names| names.contains(source)))
+    names.as_ref().is_some_and(|names| names.contains(source))
 }
 
 macro_rules! load {

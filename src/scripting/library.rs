@@ -70,7 +70,7 @@ fn number(lua: &Lua, name: &str, position: usize, args: &MultiValue) -> Result<f
     Err(argument_error(lua, name, position, "number", args))
 }
 
-fn integer(lua: &Lua, name: &str, position: usize, args: &MultiValue) -> Result<i64> {
+pub(super) fn integer(lua: &Lua, name: &str, position: usize, args: &MultiValue) -> Result<i64> {
     let value = args.get(position - 1).cloned().unwrap_or(Value::Nil);
     if let Some(value) = lua.coerce_integer(value)? {
         return Ok(value);
@@ -84,7 +84,12 @@ fn integer(lua: &Lua, name: &str, position: usize, args: &MultiValue) -> Result<
     ))
 }
 
-fn string(lua: &Lua, name: &str, position: usize, args: &MultiValue) -> Result<LuaString> {
+pub(super) fn string(
+    lua: &Lua,
+    name: &str,
+    position: usize,
+    args: &MultiValue,
+) -> Result<LuaString> {
     let value = args.get(position - 1);
     if let Some(value @ (Value::String(_) | Value::Integer(_) | Value::Number(_))) = value
         && let Some(text) = lua.coerce_string(value.clone())?
@@ -94,7 +99,7 @@ fn string(lua: &Lua, name: &str, position: usize, args: &MultiValue) -> Result<L
     Err(argument_error(lua, name, position, "string", args))
 }
 
-fn add<R: IntoLuaMulti>(
+pub(super) fn add<R: IntoLuaMulti>(
     lua: &Lua,
     library: &Table,
     name: &'static str,
@@ -175,7 +180,9 @@ unsafe extern "C-unwind" fn get_upvalue(state: *mut ffi::lua_State) -> c_int {
             let mut info: ffi::lua_Debug = std::mem::zeroed();
             ffi::lua_pushvalue(state, 1);
             script = ffi::lua_getinfo(state, c">S".as_ptr(), &mut info) != 0
-                && !super::builtin::is_builtin(CStr::from_ptr(info.source));
+                && !CStr::from_ptr(info.source)
+                    .to_str()
+                    .is_ok_and(super::builtin::is_builtin);
         }
         if !script {
             ffi::luaL_argerror(state, 1, c"Lua function expected".as_ptr());

@@ -1,4 +1,4 @@
-use mlua::{Error, Lua, MultiValue, Result, Table, Value};
+use mlua::{Error, Function, Lua, MultiValue, Result, Table, Value};
 
 use super::scheduler::Awaited;
 
@@ -24,48 +24,91 @@ fn joaat(_: &Lua, args: MultiValue) -> Result<i64> {
     }
 }
 
-fn get_info(lua: &Lua, (level, options): (i64, Option<String>)) -> Result<Option<Table>> {
-    if !(0..=i32::MAX as i64).contains(&level) {
-        return Ok(None);
+/// Adds the fields that belong to the function itself and returns whether it looks native.
+fn describe(info: &Table, function: &Function, options: &str) -> Result<bool> {
+    let details = function.info();
+    let builtin = details
+        .source
+        .as_deref()
+        .is_some_and(super::builtin::is_builtin);
+    let native = builtin || details.what == "C";
+    if options.contains('S') {
+        let line = |line: Option<usize>| line.filter(|_| !native).map_or(-1, |n| n as i64);
+        info.raw_set("linedefined", line(details.line_defined))?;
+        info.raw_set("lastlinedefined", line(details.last_line_defined))?;
+        if native {
+            info.raw_set("source", "=[C]")?;
+            info.raw_set("short_src", "[C]")?;
+            info.raw_set("what", "C")?;
+        } else {
+            info.raw_set("source", details.source)?;
+            info.raw_set("short_src", details.short_src)?;
+            info.raw_set("what", details.what)?;
+        }
     }
-    let options = options.as_deref().unwrap_or("Slnut");
-    if !options.bytes().all(|byte| b"Slnut".contains(&byte)) {
+    if options.contains('u') {
+        info.raw_set("nparams", if native { 0 } else { details.num_params })?;
+        info.raw_set("nups", if builtin { 0 } else { details.num_upvalues })?;
+        info.raw_set("isvararg", native || details.is_vararg)?;
+    }
+    Ok(native)
+}
+
+fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>> {
+    if matches!(args.front(), Some(Value::Thread(_)))
+        && matches!(args.get(1), Some(Value::Function(_)))
+    {
+        args.pop_front();
+    }
+    let options = match args.get(1) {
+        None | Some(Value::Nil) => "Slnutf".to_owned(),
+        Some(_) => super::library::string(lua, name, 2, &args)?.to_string_lossy(),
+    };
+    if !options.bytes().all(|byte| b"Slnutf".contains(&byte)) {
         return Err(Error::runtime(
             "bad argument #2 to 'getinfo' (invalid option)",
         ));
     }
+    if let Some(Value::Function(function)) = args.front() {
+        let info = lua.create_table()?;
+        describe(&info, function, &options)?;
+        if options.contains('l') {
+            info.raw_set("currentline", -1)?;
+        }
+        if options.contains('n') {
+            info.raw_set("namewhat", "")?;
+        }
+        if options.contains('t') {
+            info.raw_set("istailcall", false)?;
+        }
+        if options.contains('f') {
+            info.raw_set("func", function)?;
+        }
+        return Ok(Some(info));
+    }
+    let level = super::library::integer(lua, name, 1, &args)?;
+    if !(0..=i32::MAX as i64).contains(&level) {
+        return Ok(None);
+    }
     let info = lua.create_table()?;
     lua.inspect_stack(level as usize, |frame| -> Result<_> {
-        if options.contains('S') {
-            let source = frame.source();
-            info.raw_set("source", source.source.as_deref())?;
-            info.raw_set("short_src", source.short_src.as_deref())?;
-            info.raw_set("what", source.what)?;
-            info.raw_set("linedefined", source.line_defined.map_or(-1, |n| n as i64))?;
-            info.raw_set(
-                "lastlinedefined",
-                source.last_line_defined.map_or(-1, |n| n as i64),
-            )?;
-        }
+        let function = frame.function();
+        let native = describe(&info, &function, &options)?;
         if options.contains('l') {
-            info.raw_set(
-                "currentline",
-                frame.current_line().map_or(-1, |line| line as i64),
-            )?;
+            let line = frame.current_line().filter(|_| !native);
+            info.raw_set("currentline", line.map_or(-1, |line| line as i64))?;
         }
         if options.contains('n') {
             let names = frame.names();
             info.raw_set("name", names.name.as_deref())?;
             info.raw_set("namewhat", names.name_what.unwrap_or(""))?;
         }
-        if options.contains('u') {
-            let stack = frame.stack();
-            info.raw_set("nparams", stack.num_params)?;
-            info.raw_set("nups", stack.num_upvalues)?;
-            info.raw_set("isvararg", stack.is_vararg)?;
-        }
         if options.contains('t') {
             info.raw_set("istailcall", frame.is_tail_call())?;
+        }
+        // Callers can be private server helpers, which scripts must not get hold of.
+        if options.contains('f') && !native {
+            info.raw_set("func", function)?;
         }
         Ok(info)
     })
@@ -94,9 +137,8 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
     register_resource_tools(lua)?;
     let globals = lua.globals();
     globals.raw_set("joaat", lua.create_function(joaat)?)?;
-    globals
-        .raw_get::<Table>("debug")?
-        .raw_set("getinfo", lua.create_function(get_info)?)?;
+    let debug: Table = globals.raw_get("debug")?;
+    super::library::add(lua, &debug, "getinfo", get_info)?;
     let create = lua.create_function(|lua, (array, hash): (usize, usize)| {
         if array > super::MAX_LUA_MEMORY / 8 || hash > super::MAX_LUA_MEMORY / 8 {
             return Err(Error::runtime("table capacity exceeds Lua memory limit"));

@@ -152,8 +152,24 @@ local function inspect()
     assert(frame.short_src == '@helper/server.lua' and frame.source == '@@helper/server.lua', frame.source)
     assert(frame.what == 'Lua' and frame.currentline > 0 and frame.func == nil)
     assert(debug.getinfo(999, 'S') == nil and debug.getlocal == nil and debug.getregistry == nil)
+    assert(debug.getinfo(1, 'f').func == inspect)
 end
 inspect()
+local function described(a, b, ...) return inspect end
+for _, info in ipairs({debug.getinfo(described), debug.getinfo(coroutine.create(print), described, 'Slnutf')}) do
+    assert(info.what == 'Lua' and info.source == '@@helper/server.lua' and info.func == described)
+    assert(info.linedefined > 0 and info.linedefined == info.lastlinedefined and info.currentline == -1)
+    assert(info.nparams == 2 and info.nups == 1 and info.isvararg and info.istailcall == false)
+    assert(info.name == nil and info.namewhat == '')
+end
+for _, native in ipairs({string.char, debug.getinfo, coroutine.wrap, Citizen.Wait, pcall, load}) do
+    local info = debug.getinfo(native)
+    assert(info.what == 'C' and info.short_src == '[C]' and info.source == '=[C]' and info.func == native)
+    assert(info.linedefined == -1 and info.lastlinedefined == -1 and info.nparams == 0 and info.isvararg)
+end
+assert(debug.getinfo(print, 'S').func == nil and not pcall(debug.getinfo, print, 'x'))
+local _, problem = pcall(debug.getinfo, {})
+assert(problem:find("bad argument #1 to 'getinfo' (number expected, got table)", 1, true), problem)
 local p, first, second = promise.new()
 assert(p.state == 0)
 assert(Citizen.CreateThreadNow(function() first = Citizen.Await(p) end))

@@ -59,6 +59,7 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `__gc` of a table | Runs when a script or `collectgarbage` triggers the collector, not when the resource stops. |
 | `os.remove`, `os.rename`, `os.createdir` | Work in the own resource and in resources with a write grant. Stock also lets `os.createdir` use other resources and the server folder. |
 | `os.microtime`, `os.nanotime` | Count from the server start. Stock counts from the computer start. |
+| `debug.getinfo` | Built-in functions written in Lua look like C functions. Callers inside the server have no `func`. The options `r` and `L` and the level of another coroutine are missing. |
 | `rawequal` of two equal matrices | False. Stock compares the values. |
 | JavaScript `print`, `read`, `readbuffer` | Missing. On stock `print` ends the server. |
 | `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | Missing. |

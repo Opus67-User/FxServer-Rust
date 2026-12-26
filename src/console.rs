@@ -14,6 +14,8 @@ struct Output {
 pub(crate) fn init(dashboard: bool) {
     OUTPUT.get_or_init(|| {
         let terminal = io::stdout().is_terminal();
+        #[cfg(windows)]
+        disable_quick_edit();
         Output {
             styled: dashboard || terminal,
             colors: std::env::var_os("NO_COLOR").is_none()
@@ -33,6 +35,25 @@ fn enable_colors() -> bool {
     unsafe {
         GetConsoleMode(handle, &mut mode) != 0
             && SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+    }
+}
+
+/// Selecting text in a Windows console stops every program that writes to it, txAdmin included.
+#[cfg(windows)]
+fn disable_quick_edit() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Console::{
+        ENABLE_EXTENDED_FLAGS, ENABLE_QUICK_EDIT_MODE, GetConsoleMode, SetConsoleMode,
+    };
+    let handle = io::stdin().as_raw_handle();
+    let mut mode = 0;
+    unsafe {
+        if GetConsoleMode(handle, &mut mode) != 0 {
+            SetConsoleMode(
+                handle,
+                (mode & !ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS,
+            );
+        }
     }
 }
 
