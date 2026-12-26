@@ -20,26 +20,6 @@ fn populate(world: &ScriptWorld, id: u16) {
 }
 
 #[test]
-#[ignore]
-fn reserve_near_measurement() {
-    let world = ScriptWorld::default();
-    for id in 1..=256 {
-        world.add_player(id);
-        populate(&world, id);
-    }
-    let start = Instant::now();
-    let mut checksum = 0u64;
-    for i in 0..256000 {
-        let x = (i % 256 + 1) as f32;
-        let (token, _, owner) = world.reserve_vehicle([x, 0.0, 0.0]).unwrap();
-        world.release_creation(token);
-        checksum += u64::from(owner);
-    }
-    println!("{:?} {checksum}", start.elapsed());
-    assert_eq!(checksum, 32896000);
-}
-
-#[test]
 fn reserve_near_evaluates_each_player_once() {
     let mut calls = [0; 256];
     let selected = nearest_player(1..=256, |id| {

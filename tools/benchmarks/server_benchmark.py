@@ -269,7 +269,7 @@ def launch(stack, binary, root, names, key, stock):
     if stock:
         config = root / "benchmark.cfg"
         config.write_text(
-            f'set sv_licenseKey "{key}"\nsv_lan true\n'
+            f'set sv_licenseKey "{key}"\nsv_lan true\nsv_master1 ""\n'
             f'endpoint_add_tcp "127.0.0.1:{port}"\n'
             f'endpoint_add_udp "127.0.0.1:{port}"\n'
             'sv_hostname "Parity benchmark"\nset gametype "Freeroam"\nset mapname "San Andreas"\n'

@@ -10,7 +10,7 @@ import tempfile
 import urllib.request
 
 
-REPO = "Pandatean/FxServer-Rust"
+REPO = "Opus67-User/FxServer-Rust"
 NAME = "FXServer.exe"
 
 

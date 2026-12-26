@@ -340,38 +340,8 @@ pub(crate) fn serve(state: &SharedStartupState, peer: IpAddr, headers: &HeaderMa
 }
 
 #[cfg(test)]
-#[path = "peer_eviction_probe.rs"]
-pub(crate) mod peer_eviction_probe;
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use peer_eviction_probe::{Probe, address};
-
-    #[test]
-    #[ignore = "release performance probe"]
-    fn profile_peer_eviction_metrics() {
-        let state = StartupState::new(&crate::config::ServerConfig::default());
-        let metrics = StartupState::read(&state).metrics.clone();
-        let mut probe = Probe::new();
-        for (ip, now) in probe.requests() {
-            let mut samples = metrics.lock();
-            let start = Instant::now();
-            probe.prepare(&mut samples.peers, ip, |rate| rate.updated);
-            let decision = samples.check_peer(ip, now, PUBLIC);
-            probe.record(ip, now);
-            let elapsed = start.elapsed();
-            drop(samples);
-            assert_eq!(decision, Decision::Allow);
-            probe.measure(elapsed);
-        }
-        probe.verify("metrics", &metrics.lock().peers);
-        StartupState::write(&state).set_convar(b"rateLimiter_http_perf_rate", b"0.02");
-        let headers = HeaderMap::new();
-        for expected in [200, 200, 200, 429] {
-            assert_eq!(serve(&state, address(0), &headers).status(), expected);
-        }
-    }
 
     #[test]
     fn publishes_the_first_resource_sample_with_the_completed_main_tick() {
@@ -393,41 +363,6 @@ mod tests {
                 .format()
                 .contains("resourceTickTime")
         );
-    }
-
-    #[test]
-    #[ignore = "release performance probe"]
-    fn p2_profile_metrics() {
-        let state = StartupState::new(&crate::config::ServerConfig::default());
-        let metrics = StartupState::read(&state).metrics.clone();
-        for i in 0..384 {
-            metrics.observe_resource(&format!("resource_{i}"), Duration::from_micros(450));
-        }
-        let addr = IpAddr::from([127, 0, 0, 1]);
-        let mut waits = Vec::new();
-        std::thread::scope(|scope| {
-            let (request, work) = std::sync::mpsc::sync_channel(0);
-            let (ack, started) = std::sync::mpsc::sync_channel(0);
-            scope.spawn(move || {
-                for () in work {
-                    ack.send(()).unwrap();
-                    let response = serve(&state, addr, &HeaderMap::new());
-                    assert_eq!(response.status(), StatusCode::OK);
-                }
-            });
-            for _ in 0..65 {
-                request.send(()).unwrap();
-                started.recv().unwrap();
-                let ready = Instant::now() + Duration::from_micros(100);
-                while Instant::now() < ready {
-                    std::hint::spin_loop();
-                }
-                let start = Instant::now();
-                metrics.observe_loop(Loop::Sync, Duration::from_millis(1));
-                waits.push(start.elapsed().as_nanos() as u64);
-            }
-        });
-        crate::performance::report("scrape_tick", waits, 65);
     }
 
     #[test]

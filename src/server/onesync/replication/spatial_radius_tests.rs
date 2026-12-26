@@ -136,9 +136,3 @@ fn compare(rounds: usize, indexed: bool) {
 fn small_radius_visibility() {
     compare(0, true);
 }
-
-#[test]
-#[ignore = "release performance probe"]
-fn small_radius_profile() {
-    compare(30, std::env::var_os("FULL_SCAN").is_none());
-}

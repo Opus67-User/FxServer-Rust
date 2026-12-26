@@ -177,21 +177,4 @@ mod tests {
         assert_eq!(console.records.borrow().len(), RECORD_LIMIT);
         Ok(())
     }
-
-    #[test]
-    #[ignore]
-    fn measure_console_front_trimming() {
-        let references = Rc::new(References::default());
-        let initial = vec![b'a'; BYTE_LIMIT];
-        let start = std::time::Instant::now();
-        for _ in 0..50 {
-            let console = ConsoleOutput::default();
-            console.record(&references, "test", &initial);
-            for _ in 1..RECORD_LIMIT {
-                console.record(&references, "test", b"x");
-            }
-            std::hint::black_box(&console);
-        }
-        println!("50 batches {:?}", start.elapsed());
-    }
 }

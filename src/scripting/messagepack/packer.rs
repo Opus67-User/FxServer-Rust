@@ -291,40 +291,4 @@ mod tests {
         )
         .exec()
     }
-
-    #[test]
-    #[ignore = "release measurement"]
-    fn sequential_appends() -> Result<()> {
-        let lua = packer_vm()?;
-        let run = lua
-            .load(
-                r#"
-            local n = ...
-            local p = msgpack.new()
-            for i = 1, n do p(1) end
-            assert(#p == n)
-            return tostring(p)
-        "#,
-            )
-            .into_function()?;
-        for n in [1000, 10000] {
-            let expected = vec![1u8; n];
-            for _ in 0..5 {
-                lua.gc_collect()?;
-                COPIED_BYTES.set(0);
-                let start = std::time::Instant::now();
-                for _ in 0..10 {
-                    let result = run.call::<mlua::LuaString>(n)?;
-                    assert_eq!(&*result.as_bytes(), expected);
-                }
-                eprintln!(
-                    "{n} {:?} lua={} copied={}",
-                    start.elapsed() / 10,
-                    lua.used_memory(),
-                    COPIED_BYTES.get() / 10
-                );
-            }
-        }
-        Ok(())
-    }
 }

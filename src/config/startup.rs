@@ -633,26 +633,5 @@ fn license_notice() -> StartupCommand {
     }
 }
 
-#[test]
-#[ignore = "release timing for large UTF-8 startup configs"]
-fn measure_large_cfg_startup() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let data = format!(
-        "{}set marker loaded\n",
-        format!("# {}\r\n", "東京".repeat(165)).repeat(1050)
-    );
-    std::fs::write(root.path().join("large.cfg"), &data)?;
-    let args = ["+exec", "large.cfg"].map(OsString::from);
-    let start = std::time::Instant::now();
-    for _ in 0..200 {
-        let mut config = ServerConfig::default();
-        configure(&mut config, &args, root.path())?;
-        assert_eq!(config.convars["marker"], "loaded");
-        assert_eq!(config.startup_commands.len(), 1);
-    }
-    println!("{} bytes, {} us", data.len(), start.elapsed().as_micros());
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests;

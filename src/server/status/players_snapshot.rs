@@ -1,5 +1,4 @@
 use super::*;
-use tower::ServiceExt;
 
 fn join(sessions: &Sessions, n: u16) -> (SocketAddr, u16) {
     let peer = SocketAddr::from(([127, 0, 0, 1], 2000 + n));
@@ -60,49 +59,4 @@ fn refreshes_both_views_after_join_and_leave() {
     assert_eq!(private(stale), full);
     assert_eq!(public(left), before);
     assert_eq!(private(left), original);
-}
-
-#[tokio::test]
-#[ignore = "release performance probe"]
-async fn cached_anonymous_players_128() {
-    let sessions = populated_sessions();
-    join(&sessions, 128);
-    let state = StartupState::new(&Default::default());
-    StartupState::write(&state).set_convar(b"sv_proxyIPRanges", b"127.0.0.1/32");
-    let (app, _, _publisher) = router(state, &[], Some(sessions), PeerBlocks::default());
-    let request = || async {
-        let req = Request::builder()
-            .uri("/players.json")
-            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0))))
-            .body(Body::empty())
-            .unwrap();
-        let response = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-    };
-    let expected = request().await;
-    assert_eq!(expected, public_body(128));
-    for _ in 0..5 {
-        let mut samples = Vec::with_capacity(20_000);
-        let start = Instant::now();
-        for _ in 0..20_000 {
-            let sent = Instant::now();
-            let body = request().await;
-            samples.push(sent.elapsed().as_nanos());
-            assert_eq!(body, expected);
-        }
-        let elapsed = start.elapsed();
-        samples.sort_unstable();
-        println!(
-            "players.json requests={} bytes={} elapsed={elapsed:?} req/s={:.0} p50={}ns p95={}ns p99={}ns",
-            samples.len(),
-            expected.len(),
-            samples.len() as f64 / elapsed.as_secs_f64(),
-            samples[9999],
-            samples[18999],
-            samples[19799]
-        );
-    }
 }

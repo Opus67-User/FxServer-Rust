@@ -334,9 +334,8 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, fs, io::Read, time::Instant};
-
     use anyhow::Result;
+    use std::{cell::Cell, fs, io::Read};
 
     use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
 
@@ -395,40 +394,6 @@ mod tests {
             fs::write(path, "abc\n123\n")?;
             lua.load("assert(line() == '123' and line() == nil and f:close() and line() == nil)")
                 .exec()?;
-            Ok(())
-        })
-    }
-
-    #[test]
-    #[ignore = "release VFS I/O measurement"]
-    fn measure_short_lines() -> Result<()> {
-        let input: String = (0..10000).map(|i| format!("{i:04}\n")).collect();
-        probe(&input, |lua, _| {
-            let scan = lua
-                .load(
-                    r#"
-                local f = assert(io.open('@probe/lines.txt'))
-                local n = 0
-                for line in f:lines() do
-                    assert(#line == 4 and tonumber(line) == n)
-                    n = n + 1
-                end
-                assert(n == 10000 and f:seek() == 50000 and f:close())
-            "#,
-                )
-                .into_function()?;
-            OPENS.set(0);
-            READS.set(0);
-            BYTES.set(0);
-            let start = Instant::now();
-            scan.call::<()>(())?;
-            eprintln!(
-                "elapsed={:?} opens={} reads={} bytes={}",
-                start.elapsed(),
-                OPENS.get(),
-                READS.get(),
-                BYTES.get()
-            );
             Ok(())
         })
     }

@@ -1,3 +1,0 @@
-bind = "127.0.0.1:0"
-resources_dir = "resources"
-start_resources = ["replacement_provider", "replacement_warm", "replacement_cold"]

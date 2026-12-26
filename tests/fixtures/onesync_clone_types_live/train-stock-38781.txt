@@ -1,7 +1,0 @@
-CHECK|linked|1|1
-CHECK|carriage|1|1
-CHECK|engine|1|1
-CHECK|survivor|2|2
-CHECK|visible|true
-CHECK|deleted|0|0
-CHECK|done

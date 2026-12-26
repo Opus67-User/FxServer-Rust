@@ -1,7 +1,0 @@
-CHECK|initial|1|3|-1036807324|-1|-1|202|true|true|false|true|seen|true
-CHECK|created|1|3|-1036807324|-1|-1|202|true|true|false|true|seen|true
-CHECK|before|1|3|-1036807324|-1|-1|202|true|true|false|true|seen|true
-CHECK|called|1|3|-1036807324|-1|-1|202|true|true|false|true|seen|true
-CHECK|removed|false|3|-1036807324|-1|-1|202|true|false|1|false|seen|true
-CHECK|after|false|error|error|error|error|0|error|false|error|false|error|false
-CHECK|done

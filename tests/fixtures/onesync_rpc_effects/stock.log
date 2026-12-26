@@ -1,5 +1,0 @@
-CHECK|player|1|67|1|27|38|RPC3889|2|true
-CHECK|player|2|0|false|27|38|RPC3889|2|true
-CHECK|particle|true
-CHECK|marker-after-removal|1|1
-CHECK|done

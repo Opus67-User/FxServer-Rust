@@ -1,6 +1,5 @@
 use super::*;
 use anyhow::{Context, ensure};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub(super) type Fields = Vec<(usize, u64)>;
 
@@ -122,38 +121,6 @@ pub(super) async fn create_player(
     send_clones(client, peer, &create)?;
     next_kind(client, packet_type("msgPackedAcks")).await;
     Ok(())
-}
-
-pub(super) async fn connect_stock(address: &str) -> Result<(Host<StdUdpSocket>, PeerID, usize)> {
-    let server: SocketAddr = std::env::var(address)?.parse()?;
-    ensure!(server.ip().is_loopback(), "fixture is loopback-only");
-    let guid = 600_000 + u64::from(std::process::id());
-    let form = format!(
-        "method=initConnect&name=Ped+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
-    );
-    let request = format!(
-        "POST /client HTTP/1.0\r\nHost: rockstargames.com\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
-        form.len()
-    );
-    let mut http = tokio::net::TcpStream::connect(server).await?;
-    http.write_all(request.as_bytes()).await?;
-    let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(10), http.read_to_end(&mut response)).await??;
-    let body = response
-        .windows(4)
-        .position(|field| field == b"\r\n\r\n")
-        .context("invalid initConnect response")?;
-    let session: serde_json::Value = serde_json::from_slice(&response[body + 4..])?;
-    let token = session["token"]
-        .as_str()
-        .with_context(|| format!("missing local session token: {}", session["error"]))?;
-    let width = if session["onesync_lh"].as_bool() == Some(true) {
-        16
-    } else {
-        13
-    };
-    let (client, peer) = connect_client(server, token, guid).await;
-    Ok((client, peer, width))
 }
 
 pub(super) async fn run_rust_probe(

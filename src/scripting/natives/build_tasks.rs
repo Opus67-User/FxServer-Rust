@@ -237,7 +237,6 @@ pub(super) fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn resumed_build_can_cancel_another_waiting_target() -> Result<()> {
@@ -294,32 +293,5 @@ mod tests {
         assert!(matches!(tasks.poll("target")?, BuildState::Ready));
         assert!(tasks.jobs.borrow().is_empty());
         Ok(())
-    }
-
-    #[test]
-    #[ignore = "release polling benchmark"]
-    fn measure_delayed_build_tasks() {
-        let tasks = BuildTasks::default();
-        let names: Vec<_> = (0..4096).map(|id| format!("resource_{id:04}")).collect();
-        for name in &names {
-            tasks.jobs.borrow_mut().insert(
-                name.clone(),
-                Job {
-                    pending: Some(PendingStep {
-                        owner: Rc::from("provider"),
-                        done: Rc::default(),
-                    }),
-                    ..Job::default()
-                },
-            );
-        }
-        let start = Instant::now();
-        for _ in 0..1024 {
-            for name in &names {
-                assert!(matches!(tasks.poll(name), Ok(BuildState::Pending)));
-            }
-        }
-        println!("time per sweep {:?}", start.elapsed() / 1024);
-        assert_eq!(tasks.jobs.borrow().len(), names.len());
     }
 }

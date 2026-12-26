@@ -1,7 +1,6 @@
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
-    hint::black_box,
 };
 
 mod config {
@@ -40,54 +39,4 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[allow(dead_code)]
 mod watchdog {
     include!("../src/watchdog.rs");
-
-    use super::{COUNTS, black_box};
-
-    #[test]
-    #[ignore = "release allocation and timing probe"]
-    fn profile_ticks() -> Result<()> {
-        let monitor = Monitor::start(WatchdogSettings {
-            warn_after_ms: 60_000,
-            shutdown_after_ms: 0,
-        })?;
-        let names: Vec<Arc<str>> = (0..256)
-            .map(|i| format!("resource_{i:03}").into())
-            .collect();
-        let shared = std::env::var("WATCHDOG_LABEL_MODE").as_deref() == Ok("shared");
-        let run = |rounds| {
-            for _ in 0..rounds {
-                for name in &names {
-                    let scope = if shared {
-                        tick(name)
-                    } else {
-                        resource(name, || "tick".into())
-                    };
-                    drop(black_box(scope.unwrap()));
-                }
-            }
-        };
-        monitor.run(Lane::Main, || {
-            run(32);
-            COUNTS.set(Some((0, 0)));
-            run(4096);
-            let counts = COUNTS.replace(None).unwrap();
-            assert_eq!(
-                counts,
-                if shared {
-                    (0, 0)
-                } else {
-                    (2_097_152, 16_777_216)
-                }
-            );
-            let start = Instant::now();
-            run(32768);
-            println!(
-                "shared={shared} allocations={} bytes={} elapsed_ms={:.3}",
-                counts.0,
-                counts.1,
-                start.elapsed().as_secs_f64() * 1000.
-            );
-        });
-        Ok(())
-    }
 }

@@ -1,27 +1,4 @@
 use super::super::*;
-use super::outgoing_payload;
-
-impl GameHost {
-    fn scan_latent_event(&mut self, target: Option<u16>, name: &[u8], payload: &[u8], bps: i32) {
-        if !self.latent_events_enabled() {
-            return;
-        }
-        let id = self.next_latent_event;
-        self.next_latent_event = id.wrapping_add(1);
-        let bytes = outgoing_payload(name, payload);
-        let now = Instant::now();
-        for state in self.peers.values_mut() {
-            if state
-                .player
-                .as_ref()
-                .is_some_and(|player| target.is_none_or(|target| target == player.id))
-            {
-                state.latent.enqueue(id, Arc::clone(&bytes), bps, now);
-            }
-        }
-    }
-}
-
 use crate::config::ServerConfig;
 
 async fn fixture(count: u16) -> GameHost {
@@ -125,37 +102,4 @@ async fn targets_paces_and_reuses_disconnected_id() {
     assert_eq!(due(&mut game, 0, now), 1);
     assert_eq!(due(&mut game, 2, now), 0);
     assert_eq!(due(&mut game, 3, now), 2);
-}
-
-#[tokio::test]
-#[ignore = "release profiling"]
-async fn profile_latent_routing() {
-    let count: u16 = std::env::var("LATENT_PEERS").unwrap().parse().unwrap();
-    assert!([100, 500, 1000].contains(&count));
-    let mut game = fixture(count).await;
-    let queue = if std::env::var_os("LATENT_SCAN").is_some() {
-        GameHost::scan_latent_event
-    } else {
-        GameHost::queue_latent_event
-    };
-    let mut elapsed = Duration::ZERO;
-    for _ in 0..10 {
-        let start = Instant::now();
-        for index in 0..50000 {
-            queue(&mut game, Some(index % count + 1), b"test", &[1; 64], 25000);
-        }
-        elapsed += start.elapsed();
-        let now = Instant::now();
-        for peer in 0..count {
-            assert_eq!(
-                due(&mut game, usize::from(peer), now),
-                usize::from(50000 / count)
-            );
-            game.peers
-                .get_mut(&PeerID(usize::from(peer)))
-                .unwrap()
-                .latent = LatentPeer::default();
-        }
-    }
-    eprintln!("{count} peers, 500000 targeted events: {elapsed:?}");
 }

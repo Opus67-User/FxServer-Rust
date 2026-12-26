@@ -255,16 +255,4 @@ mod tests {
         );
         Ok(())
     }
-
-    #[test]
-    #[ignore = "creates 40,001 files"]
-    fn recursive_glob_finds_one_script_among_40000_unrelated_files() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        for index in 1..=40_000 {
-            fs::write(root.path().join(format!("{index}.txt")), "")?;
-        }
-        fs::write(root.path().join("one.lua"), "")?;
-        assert_eq!(expand(root.path(), "**/*.lua")?, [PathBuf::from("one.lua")]);
-        Ok(())
-    }
 }

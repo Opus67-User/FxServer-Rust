@@ -380,28 +380,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires a NUL-delimited list of trusted manifests in FX_MANIFEST_LIST"]
-    fn compare_literal_manifest_corpus() -> Result<()> {
-        let paths = std::fs::read_to_string(std::env::var("FX_MANIFEST_LIST")?)?;
-        let mut scanned = 0;
-        let mut matched = 0;
-        let mut values = 0;
-        for name in paths.split_terminator('\0') {
-            let source = std::fs::read(name)?;
-            scanned += 1;
-            if let Some(manifest) = literal_manifest(&source) {
-                let expected = evaluate_lua(Path::new(name), source)?;
-                assert_eq!(manifest.entries, expected.entries, "{name}");
-                matched += 1;
-                values += manifest.entries.values().map(Vec::len).sum::<usize>();
-            }
-        }
-        assert!(matched > 0);
-        println!("MANIFEST_CORPUS scanned={scanned} matched={matched} values={values}");
-        Ok(())
-    }
-
-    #[test]
     fn manifest_coroutines_run_within_the_instruction_limit() -> Result<()> {
         let path = Path::new("fxmanifest.lua");
         let source = b"local next = coroutine.wrap(function() for i = 1, 2 do coroutine.yield(i) end end)\nserver_script(next()..'.lua')\nserver_script(next()..'.lua')";

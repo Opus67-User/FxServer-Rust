@@ -379,7 +379,3 @@ mod game_event_queue;
 #[cfg(test)]
 #[path = "latent_routing.rs"]
 mod latent_routing;
-
-#[cfg(test)]
-#[path = "entity_rpc_flush.rs"]
-mod entity_rpc_flush;

@@ -810,64 +810,6 @@ mod tests {
     use crate::resources::ResourceCatalog;
 
     #[test]
-    #[ignore = "release archive lookup timing"]
-    fn measure_archive_lookup() {
-        use std::{hint::black_box, time::Instant};
-        let mut custom = CustomResources::default();
-        for index in 0..512 {
-            let name = format!("asset{index:03}");
-            let (archive, hash) = super::super::package(BTreeMap::from([("data", &name)]));
-            let resource = Resource {
-                file_bytes: archive.len(),
-                archive,
-                configuration: super::super::Package::new(
-                    &name,
-                    hash,
-                    serde_json::from_str("{}").unwrap(),
-                ),
-            };
-            custom.packages.push((name, Arc::new(resource)));
-        }
-        let headers = axum::http::HeaderMap::new();
-        let baseline = std::env::var_os("ARCHIVE_BASELINE").is_some();
-        for name in ["asset000", "asset511"] {
-            let mut timings = Vec::with_capacity(250000);
-            for _ in 0..250000 {
-                let start = Instant::now();
-                let name = black_box(name);
-                let (content, hash) = if baseline {
-                    let (_, resource) = custom
-                        .packages
-                        .iter()
-                        .find(|(active, _)| active == name)
-                        .unwrap();
-                    let content = Content::Memory(resource.archive.clone());
-                    let (_, resource) = custom
-                        .packages
-                        .iter()
-                        .find(|(active, _)| active == name)
-                        .unwrap();
-                    (
-                        content,
-                        resource
-                            .configuration
-                            .files
-                            .get(ARCHIVE_NAME)
-                            .map(String::as_str),
-                    )
-                } else {
-                    super::super::download_with_hash(black_box(name), ARCHIVE_NAME, false, &custom)
-                        .unwrap()
-                };
-                drop(black_box(content.serve(&headers, hash)));
-                timings.push(start.elapsed().as_nanos() as u64);
-            }
-            timings.sort_unstable();
-            eprintln!("{name} p95={}ns", timings[237499]);
-        }
-    }
-
-    #[test]
     fn refuses_outside_paths_and_oversized_registrations() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().join("assets");

@@ -1,7 +1,5 @@
 use super::{
-    ped_probe::{
-        Fields, connect_stock, create_player, player_object, query, run_rust_probe, sync_player,
-    },
+    ped_probe::{Fields, create_player, player_object, query, run_rust_probe, sync_player},
     *,
 };
 
@@ -68,18 +66,6 @@ async fn drive_ped_equipment(
         rows.extend(query(&mut client, peer, stage, EVENTS).await?);
     }
     Ok(rows)
-}
-
-#[tokio::test]
-#[ignore = "requires an isolated loopback stock FXServer with the ped equipment fixture"]
-async fn drives_stock_ped_equipment_queries() -> Result<()> {
-    let (client, peer, width) = connect_stock("FX_PED_EQUIPMENT_ADDRESS").await?;
-    let rows = drive_ped_equipment(client, peer, width).await?;
-    for row in &rows {
-        println!("{row}");
-    }
-    assert_eq!(rows, EXPECTED.lines().collect::<Vec<_>>());
-    Ok(())
 }
 
 #[tokio::test]

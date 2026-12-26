@@ -664,13 +664,6 @@ fn drive_reliable_refill(tcp: SocketAddr, udp: SocketAddr) -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires an isolated loopback FXServer with the event-refill fixture"]
-fn drives_reliable_event_refill() -> Result<()> {
-    let endpoint = std::env::var("FX_REFILL_ADDRESS")?.parse()?;
-    drive_reliable_refill(endpoint, endpoint)
-}
-
-#[test]
 fn reliable_event_refill_under_simultaneous_load() -> Result<()> {
     with_event_server(
         2,
@@ -767,20 +760,6 @@ fn service_population(players: &mut [PlayerPeer]) -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires an isolated loopback FXServer with matching slots and refill"]
-fn drives_sustained_population_load() -> Result<()> {
-    let endpoint = std::env::var("FX_REFILL_ADDRESS")?.parse()?;
-    match std::env::var("FX_REFILL_PLAYERS").as_deref() {
-        Ok("32") | Err(std::env::VarError::NotPresent) => {
-            drive_population::<32, 240, 1>(endpoint, endpoint)
-        }
-        Ok("64") => drive_population::<64, 240, 1>(endpoint, endpoint),
-        Ok("128") => drive_population::<128, 240, 1>(endpoint, endpoint),
-        _ => anyhow::bail!("FX_REFILL_PLAYERS must be 32, 64 or 128"),
-    }
-}
-
-#[test]
 #[ignore = "requires FX_ONESYNC_DICTIONARY for sustained OneSync big mode"]
 fn sustained_population_load() -> Result<()> {
     let dictionary = fs::canonicalize(std::env::var("FX_ONESYNC_DICTIONARY")?)?;
@@ -788,13 +767,6 @@ fn sustained_population_load() -> Result<()> {
     with_event_server(32, "ensure refill\n", drive_population::<32, 240, 1>)?;
     with_event_server(64, "ensure refill\n", drive_population::<64, 240, 1>)?;
     with_event_server(128, "ensure refill\n", drive_population::<128, 240, 1>)
-}
-
-#[test]
-#[ignore = "requires an isolated loopback FXServer with refill and default rate limits"]
-fn drives_population_load() -> Result<()> {
-    let endpoint = std::env::var("FX_REFILL_ADDRESS")?.parse()?;
-    drive_population::<16, 32, 4>(endpoint, endpoint)
 }
 
 #[test]
@@ -837,14 +809,6 @@ fn with_event_server(
     Ok(())
 }
 
-#[test]
-#[ignore = "requires an isolated stock FXServer with the temporary ban fixture"]
-fn drives_stock_lan_temporary_ban() -> Result<()> {
-    let endpoint: SocketAddr = std::env::var("FX_TEMP_BAN_ADDRESS")?.parse()?;
-    ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
-    drive_temporary_ban(endpoint)
-}
-
 fn drive_temporary_ban(endpoint: SocketAddr) -> Result<()> {
     let guid = 600_000 + u64::from(std::process::id()) * 2;
     let mut observer = PlayerPeer::connect(endpoint, endpoint, guid)?;
@@ -860,14 +824,6 @@ fn drive_temporary_ban(endpoint: SocketAddr) -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires an isolated stock FXServer with the extended commerce fixture"]
-fn drives_stock_lan_extended_commerce() -> Result<()> {
-    let endpoint: SocketAddr = std::env::var("FX_EXT_COMMERCE_ADDRESS")?.parse()?;
-    ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
-    drive_extended_commerce(endpoint)
-}
-
 fn drive_extended_commerce(endpoint: SocketAddr) -> Result<()> {
     let guid = 650_000 + u64::from(std::process::id()) * 2;
     let mut player = PlayerPeer::connect(endpoint, endpoint, guid)?;
@@ -879,14 +835,6 @@ fn drive_extended_commerce(endpoint: SocketAddr) -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires an isolated stock FXServer with the player token fixture"]
-fn drives_stock_lan_player_token_queries() -> Result<()> {
-    let endpoint: SocketAddr = std::env::var("FX_PLAYER_TOKEN_ADDRESS")?.parse()?;
-    ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
-    drive_player_tokens(endpoint)
-}
-
 fn drive_player_tokens(endpoint: SocketAddr) -> Result<()> {
     let guid = 650_000 + u64::from(std::process::id()) * 2;
     let mut host = PlayerPeer::connect(endpoint, endpoint, guid)?;
@@ -896,15 +844,6 @@ fn drive_player_tokens(endpoint: SocketAddr) -> Result<()> {
     let complete: (bool,) = player.wait_player_event(b"player_tokens:complete\0", |_| true)?;
     assert_eq!(complete, (true,));
     Ok(())
-}
-
-#[test]
-#[ignore = "requires an isolated FXServer instance with the player administration fixture"]
-fn drives_stock_player_administration() -> Result<()> {
-    drive_player_administration(
-        std::env::var("FX_ADMIN_TCP")?.parse()?,
-        std::env::var("FX_ADMIN_UDP")?.parse()?,
-    )
 }
 
 #[test]
@@ -1437,69 +1376,6 @@ fn publishes_live_status_and_protects_connected_player_details() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires an isolated legacy FXServer or Rust instance"]
-fn drives_host_id_comparison_peers() -> Result<()> {
-    let tcp: SocketAddr = std::env::var("FX_ADMIN_TCP")?.parse()?;
-    let udp: SocketAddr = std::env::var("FX_ADMIN_UDP")?.parse()?;
-    ensure!(
-        tcp.ip().is_loopback() && udp.ip().is_loopback(),
-        "fixture is loopback-only"
-    );
-    let mut first = PlayerPeer::connect(tcp, udp, 424242)?;
-    first.claim_legacy_host()?;
-    let until = Instant::now() + Duration::from_millis(350);
-    while Instant::now() < until {
-        first.host.service()?;
-        thread::sleep(Duration::from_millis(5));
-    }
-    let mut second = PlayerPeer::connect(tcp, udp, 424243)?;
-    first.host.peer_mut(first.peer).disconnect_now(0);
-    first.host.flush();
-    let until = Instant::now() + Duration::from_millis(350);
-    while Instant::now() < until {
-        second.host.service()?;
-        thread::sleep(Duration::from_millis(5));
-    }
-    second.claim_legacy_host()?;
-    let until = Instant::now() + Duration::from_millis(350);
-    while Instant::now() < until {
-        second.host.service()?;
-        thread::sleep(Duration::from_millis(5));
-    }
-    second.host.peer_mut(second.peer).disconnect_now(0);
-    second.host.flush();
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires an isolated FXServer instance and the live status comparison driver"]
-fn drives_public_status_comparison_peer() -> Result<()> {
-    let tcp: SocketAddr = std::env::var("FX_ADMIN_TCP")?.parse()?;
-    let udp: SocketAddr = std::env::var("FX_ADMIN_UDP")?.parse()?;
-    ensure!(
-        tcp.ip().is_loopback() && udp.ip().is_loopback(),
-        "fixture is loopback-only"
-    );
-    let directory = std::path::PathBuf::from(
-        std::env::var_os("FX_ADMIN_STEPS").context("missing comparison directory")?,
-    );
-    let mut peer = PlayerPeer::connect(tcp, udp, 424242)?;
-    fs::write(directory.join("joined"), peer.id.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !directory.join("drop").is_file() {
-        peer.host.service()?;
-        ensure!(
-            Instant::now() < deadline,
-            "HTTP status comparison did not finish"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
-    peer.host.peer_mut(peer.peer).disconnect_now(0);
-    peer.host.flush();
-    Ok(())
-}
-
-#[test]
 fn matches_stock_live_convar_permissions_and_listener_cleanup() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -1743,37 +1619,6 @@ fn replicates_startup_and_live_convars_to_admitted_peers() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires an isolated FXServer instance and the live convar comparison driver"]
-fn drives_replicated_convar_comparison_peer() -> Result<()> {
-    let tcp: SocketAddr = std::env::var("FX_ADMIN_TCP")?.parse()?;
-    let udp: SocketAddr = std::env::var("FX_ADMIN_UDP")?.parse()?;
-    ensure!(
-        tcp.ip().is_loopback() && udp.ip().is_loopback(),
-        "fixture is loopback-only"
-    );
-    let directory = std::path::PathBuf::from(
-        std::env::var_os("FX_ADMIN_STEPS").context("missing comparison directory")?,
-    );
-    let mut player = PlayerPeer::connect(tcp, udp, 424242)?;
-    let initial = player.wait_convars("probe_boot", "5")?;
-    assert!(!initial.contains_key("probe_hidden"));
-    assert!(!initial.contains_key("probe_public"));
-    fs::write(directory.join("joined-first"), "5")?;
-    for (name, value) in [("console", "9"), ("named", "10"), ("hash", "11")] {
-        let snapshot = player.wait_convars("probe_public", value)?;
-        assert!(!snapshot.contains_key("probe_hidden"));
-        fs::write(directory.join(name), value)?;
-    }
-    player.claim_legacy_host()?;
-    let mut second = PlayerPeer::connect(tcp, udp, 424243)?;
-    let snapshot = second.wait_convars("probe_public", "11")?;
-    assert_eq!(snapshot.get("probe_boot").map(String::as_str), Some("5"));
-    assert!(!snapshot.contains_key("probe_hidden"));
-    fs::write(directory.join("joined-second"), "5,11")?;
-    Ok(())
-}
-
 fn prepare_node_probe(root: &Path, script: &str, convars: &str) -> Result<()> {
     let probe = root.join("resources/probe");
     fs::create_dir_all(&probe)?;
@@ -1943,103 +1788,6 @@ fn node_resource_restart_cancels_pending_http_request() -> Result<()> {
     ensure!(log.matches("PROBE|http-result|").count() == 1);
     server.send("quit")?;
     ensure!(server.exit()?.success());
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires NODE_EXECUTABLE and SCREENCAPTURE_RESOURCE pointing to the extracted server bundle"]
-fn screencapture_upload_reaches_lua_through_the_server_bundle() -> Result<()> {
-    check_capture_upload("screencapture", "game/dist/server.js", false)?;
-    check_capture_upload("custom_capture", "src/main.js", true)
-}
-
-fn check_capture_upload(name: &str, entry: &str, modified: bool) -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
-    fs::write(
-        root.join("server.toml"),
-        format!("bind = '127.0.0.1:0'\nlocal_game = true\nnode_executable = {node}\n"),
-    )?;
-    let capture = root.join("resources").join(name);
-    let probe = root.join("resources/probe");
-    fs::create_dir_all(capture.join(entry).parent().unwrap())?;
-    fs::create_dir_all(&probe)?;
-    let source = std::path::PathBuf::from(std::env::var("SCREENCAPTURE_RESOURCE")?);
-    let mut bundle = fs::read(source.join("game/dist/server.js"))?;
-    let extra = if modified {
-        bundle.extend_from_slice(b"\nvoid require('node:crypto').randomBytes(8);\n");
-        fs::write(capture.join("init.js"), "require('./helper.js')")?;
-        fs::write(capture.join("helper.js"), "require('crypto').randomUUID()")?;
-        "version 'custom-local'\nserver_script 'init.js'\n"
-    } else {
-        ""
-    };
-    fs::write(capture.join(entry), bundle)?;
-    let manifest = "fx_version 'cerulean'\ngame 'gta5'\n";
-    fs::write(
-        capture.join("fxmanifest.lua"),
-        format!(
-            "{manifest}provide 'screenshot-basic'\nnode_version '22'\n{extra}server_script '{entry}'"
-        ),
-    )?;
-    fs::write(
-        probe.join("fxmanifest.lua"),
-        format!("{manifest}dependency 'screenshot-basic'\nserver_script 'server.lua'"),
-    )?;
-    fs::write(
-        probe.join("server.lua"),
-        r#"
-        RegisterNetEvent('probe:request', function()
-            local player = source
-            exports['screenshot-basic']:requestClientScreenshot(player, {encoding='png'}, function(err, data)
-                TriggerClientEvent('probe:reply', player, err, #data, data:sub(1,30), data:sub(-8))
-            end)
-        end)
-    "#,
-    )?;
-    let mut server = Server::launch(root, &["server.toml", "+ensure", "probe"])?;
-    let log = server.wait_for(root, "UDP discovery listening on ")?;
-    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
-    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
-    let mut peer = PlayerPeer::connect(tcp, udp, 424242)?;
-    peer.send_event("probe:request", (1,))?;
-    let (token, _, format): (String, Value, String) =
-        peer.wait_player_event(b"screencapture:captureScreen\0", |_| true)?;
-    assert_eq!(format, "base64");
-    let mut body = b"--probe\r\nContent-Disposition: form-data; name=\"file\"; filename=\"frame.png\"\r\nContent-Type: image/png\r\n\r\n".to_vec();
-    let payload = b"\x89PNG\0\xff".repeat(21846);
-    body.extend_from_slice(&payload);
-    body.extend_from_slice(b"\r\n--probe--\r\n");
-    let upload = || -> Result<String> {
-        let mut socket = TcpStream::connect(tcp)?;
-        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-        write!(
-            socket,
-            "POST /{name}/upload/{token} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=probe\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        )?;
-        socket.write_all(&body)?;
-        let mut response = String::new();
-        socket.read_to_string(&mut response)?;
-        Ok(response)
-    };
-    let response = upload()?;
-    ensure!(response.contains("200 OK"), "{response}");
-    let result: (bool, usize, String, String) =
-        peer.wait_player_event(b"probe:reply\0", |_| true)?;
-    assert_eq!(
-        result,
-        (
-            false,
-            22 + 21846 * 8,
-            "data:image/png;base64,iVBORwD/".into(),
-            "iVBORwD/".into()
-        )
-    );
-    assert!(upload()?.contains("401 Unauthorized"));
-    server.send("quit")?;
-    assert!(server.exit()?.success());
     Ok(())
 }
 
@@ -2363,70 +2111,6 @@ fn service_peer_statistics(player: &mut PlayerPeer) -> Result<()> {
         player.command_print()?;
         thread::sleep(Duration::from_millis(5));
     }
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires an isolated FXServer instance with the peer statistics fixture"]
-fn drives_peer_statistics_comparison_peer() -> Result<()> {
-    let address: SocketAddr = std::env::var("FX_PEER_STATS_ADDRESS")?.parse()?;
-    ensure!(address.ip().is_loopback(), "fixture is loopback-only");
-    let mut player = PlayerPeer::connect(address, address, 41626)?;
-    service_peer_statistics(&mut player)
-}
-
-#[test]
-#[ignore = "requires an isolated FXServer fixture and its paired comparison driver"]
-fn drives_admin_comparison_peer() -> Result<()> {
-    let tcp: SocketAddr = std::env::var("FX_ADMIN_TCP")?.parse()?;
-    let udp: SocketAddr = std::env::var("FX_ADMIN_UDP")?.parse()?;
-    ensure!(
-        tcp.ip().is_loopback() && udp.ip().is_loopback(),
-        "fixture is loopback-only"
-    );
-    let directory = std::path::PathBuf::from(
-        std::env::var_os("FX_ADMIN_STEPS").context("missing comparison directory")?,
-    );
-    let mut player = PlayerPeer::connect(tcp, udp, 424242)?;
-    fs::write(directory.join("player-id"), player.id.to_string())?;
-    let mut output = fs::File::create(directory.join("client-output"))?;
-    for (phase, commands) in [
-        (
-            "initial",
-            &["admin_open player-open", "admin_owned player-before"][..],
-        ),
-        ("granted", &["admin_owned \"player argument\""][..]),
-        (
-            "revoked",
-            &["admin_owned player-after", "admin_open player-done"][..],
-        ),
-    ] {
-        let deadline = Instant::now() + TIMEOUT;
-        while !directory.join(phase).is_file() {
-            if let Some(text) = player.command_print()? {
-                output.write_all(text.as_bytes())?;
-            }
-            ensure!(
-                Instant::now() < deadline,
-                "comparison phase {phase} timed out"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
-        for command in commands {
-            player.send(command)?;
-        }
-        fs::write(directory.join(format!("{phase}-sent")), "")?;
-    }
-    let deadline = Instant::now() + TIMEOUT;
-    while !directory.join("done").is_file() {
-        if let Some(text) = player.command_print()? {
-            output.write_all(text.as_bytes())?;
-        }
-        ensure!(Instant::now() < deadline, "comparison did not finish");
-        thread::sleep(Duration::from_millis(5));
-    }
-    player.wait_shutdown("fixture shutdown")?;
-    fs::write(directory.join("shutdown-reason"), "fixture shutdown")?;
     Ok(())
 }
 

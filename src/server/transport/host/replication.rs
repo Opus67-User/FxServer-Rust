@@ -329,7 +329,6 @@ fn replica_schedule(
 #[cfg(test)]
 mod replica_order_tests {
     use super::*;
-    use std::{collections::HashMap, hint::black_box};
 
     fn baseline(order: &mut Vec<PeerID>, members: impl Iterator<Item = PeerID>, next: PeerID) {
         order.clear();
@@ -366,52 +365,6 @@ mod replica_order_tests {
             let peers = members[..size].iter().copied();
             baseline(&mut expected, peers.clone(), next);
             assert!(replica_schedule(&mut cache, peers, next).eq(&expected));
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn benchmark_sort() {
-        benchmark_stable_peers(false);
-    }
-
-    #[test]
-    #[ignore]
-    fn benchmark_cache() {
-        benchmark_stable_peers(true);
-    }
-
-    fn benchmark_stable_peers(cached: bool) {
-        let peers: HashMap<_, _> = (0..1000).map(|id| (PeerID(id), Some(id))).collect();
-        let mut order = Vec::new();
-        let mut cache = Vec::new();
-        for _ in 0..6 {
-            let started = Instant::now();
-            let mut checksum = 0u64;
-            for tick in 0..20000 {
-                let members = black_box(&peers)
-                    .iter()
-                    .filter_map(|(&peer, player)| player.map(|_| peer));
-                let next = PeerID(tick * 8 % 1000);
-                let mut visit = |peer: &PeerID| {
-                    checksum = checksum.rotate_left(3).wrapping_add(peer.0 as u64);
-                };
-                if cached {
-                    replica_schedule(&mut cache, members, next).for_each(visit);
-                } else {
-                    baseline(&mut order, members, next);
-                    order.iter().for_each(&mut visit);
-                }
-            }
-            let bytes = if cached {
-                cache.capacity()
-            } else {
-                order.capacity()
-            } * size_of::<PeerID>();
-            println!(
-                "cached={cached} elapsed={:?} bytes={bytes} checksum={checksum}",
-                started.elapsed()
-            );
         }
     }
 }

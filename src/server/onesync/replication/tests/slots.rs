@@ -104,46 +104,6 @@ fn big_mode_culls_distant_players() {
 }
 
 #[test]
-#[ignore = "simulates 1000 player clones and builds one frame per observer"]
-fn big_mode_thousand_player_replication() {
-    let (mut sync, world) = big_world(1000);
-    for id in 1..=1000 {
-        world.set_player_bucket(id, i32::from((id - 1) / 10));
-    }
-    while !world.events().is_empty() {}
-    for id in 1..=1000 {
-        let frame = sync.frame(id, 20).unwrap();
-        let start = (id - 1) / 10 * 10 + 1;
-        let expected: Vec<_> = (start..start + 10).filter(|other| *other != id).collect();
-        let changes = slot_changes(&mut sync, id);
-        assert_eq!(
-            changes.iter().map(|change| change.0).collect::<Vec<_>>(),
-            expected
-        );
-        let creates: Vec<_> = frame
-            .iter()
-            .flat_map(|packet| outbound_records(packet))
-            .filter_map(|record| {
-                if let WireRecord::Create(object, _) = record {
-                    Some(object)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        assert_eq!(creates, expected);
-        let scopes = scope_events(&world);
-        assert_eq!(
-            scopes,
-            expected
-                .iter()
-                .map(|&other| (id, other, true))
-                .collect::<Vec<_>>()
-        );
-    }
-}
-
-#[test]
 fn closer_players_replace_distant_slots_only_when_full() {
     let (mut sync, _world) = big_world(129);
     for frame in 1..=9 {

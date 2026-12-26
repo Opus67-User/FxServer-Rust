@@ -46,7 +46,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $old = "$env:RUNNER_TEMP/previous"
-          gh release download v0.1.0-beta.3 -p FXServer.exe -D $old -R Pandatean/FxServer-Rust
-          if ($LASTEXITCODE -or (Get-FileHash "$old/FXServer.exe").Hash -ne '9fba85b1fdf474c202cd949b64dc92d0951cd21ff26efe95d708db27c56826e2') { throw 'Beta 3 verification failed.' }
+          gh release download v0.1.0-beta.13 -p FXServer.exe -D $old -R Opus67-User/FxServer-Rust
+          if ($LASTEXITCODE -or (Get-FileHash "$old/FXServer.exe").Hash -ne '0599b6914f4eb789784fb5b7bc6d94f6f95822f0826a9c6080bc056e723d4798') { throw 'Beta 13 verification failed.' }
           Remove-Item Env:GH_TOKEN
           ./tools/benchmarks/portable_startup.ps1 -Executable "$env:RUNNER_TEMP/dist/FXServer.exe" -Previous "$old/FXServer.exe"

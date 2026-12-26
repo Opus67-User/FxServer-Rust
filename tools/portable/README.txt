@@ -28,7 +28,7 @@ ESCROW.CMD
   installs the DLLs and data in escrowRuntime. The game and worker run on
   Rust. Use a signed FiveM client on loopback. Trusted Lua resources require
   escrow_lua_resources in TOML. This launcher runs separately from txAdmin.
-  https://github.com/Pandatean/FxServer-Rust/blob/main/docs/asset-escrow.md
+  https://github.com/Opus67-User/FxServer-Rust/blob/main/docs/asset-escrow.md
 
 TXADMIN.CMD
   Stop the standalone server first. Double-click txAdmin.cmd or FXServer.exe.
@@ -76,4 +76,4 @@ SETTINGS
   If port 40120 or 30120 is busy, stop the other server before starting.
   If upgrading, extract this version into a new folder. Keep your
   old server data and back up your settings before migrating changes.
-  See https://github.com/Pandatean/FxServer-Rust for source and setup guides.
+  See https://github.com/Opus67-User/FxServer-Rust for source and setup guides.

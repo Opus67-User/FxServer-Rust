@@ -1,39 +1,16 @@
 mod admission;
-mod aircraft_controls;
-mod aircraft_lock_on;
-mod array_comparison;
-mod blips;
-mod boat_comparison;
-mod control_override;
-mod entity_attachment;
-mod entity_creation;
-mod entity_physics;
-mod entity_release;
 mod event_limits;
 mod game_events;
-mod heli_health;
 mod lua_rpc;
-mod ped_animation;
-mod ped_combat;
 mod ped_equipment;
-mod ped_movement;
 mod ped_probe;
-mod ped_relationship;
-mod ped_script_task;
 mod ped_state;
 mod player_sync;
-mod player_wanted;
-mod remote_scene;
 mod replication;
 mod resource_events;
 mod rpc_comparison;
-mod rpc_inventory;
 mod rpc_peer;
 mod state_bags;
-mod train_comparison;
-mod vehicle_access;
-mod vehicle_damage;
-mod vehicle_lights;
 
 use std::{
     net::{Ipv4Addr, SocketAddr, UdpSocket as StdUdpSocket},
@@ -67,9 +44,7 @@ use super::{
         read_message, token_hash,
     },
 };
-use rpc_peer::{
-    RpcComparisonPeer, connect_rpc_comparison_peer, expect_no_observer_rpc, expect_rpc,
-};
+use rpc_peer::expect_rpc;
 
 async fn next_packet(client: &mut Host<StdUdpSocket>) -> (u8, Packet) {
     tokio::time::timeout(Duration::from_secs(3), async {

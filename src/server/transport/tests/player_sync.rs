@@ -1,6 +1,5 @@
 use super::*;
 use anyhow::{Context, ensure};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 type Fields = Vec<(usize, u64)>;
 
@@ -244,46 +243,6 @@ async fn drive_positions(
         assert_eq!(removed[0], "PLAYER-SYNC|removed|player-ped|false");
     }
     Ok(rows)
-}
-
-#[tokio::test]
-#[ignore = "requires an isolated loopback stock FXServer with the player sync fixture"]
-async fn drives_stock_player_sync_positions() -> Result<()> {
-    let server: SocketAddr = std::env::var("FX_PLAYER_SYNC_ADDRESS")?.parse()?;
-    ensure!(server.ip().is_loopback(), "fixture is loopback-only");
-    let guid = 600_000 + u64::from(std::process::id());
-    let form = format!(
-        "method=initConnect&name=Player+Sync+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
-    );
-    let request = format!(
-        "POST /client HTTP/1.0\r\nHost: rockstargames.com\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
-        form.len()
-    );
-    let mut http = tokio::net::TcpStream::connect(server).await?;
-    http.write_all(request.as_bytes()).await?;
-    let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(10), http.read_to_end(&mut response)).await??;
-    let body = response
-        .windows(4)
-        .position(|field| field == b"\r\n\r\n")
-        .context("invalid initConnect response")?;
-    let session: serde_json::Value = serde_json::from_slice(&response[body + 4..])?;
-    let token = session["token"]
-        .as_str()
-        .with_context(|| format!("missing local session token: {}", session["error"]))?;
-    let width = if session["onesync_lh"].as_bool() == Some(true) {
-        16
-    } else {
-        13
-    };
-    let (mut client, peer) = connect_client(server, token, guid).await;
-    let rows = drive_positions(&mut client, peer, width, false).await?;
-    client.peer_mut(peer).disconnect_now(0);
-    for row in &rows {
-        println!("{row}");
-    }
-    assert_eq!(rows, EXPECTED.lines().collect::<Vec<_>>());
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug)]

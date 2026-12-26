@@ -2,7 +2,6 @@ use super::super::{
     BitOutput, ClientClone, MAX_OWNED_ENTITIES, NodeData, PLAYER_TYPE, Population, Replication,
     STALE_OWNER_MILLIS, ScriptWorld, SpawnKind,
 };
-use std::time::Instant;
 
 fn create(object_id: u16, entity_type: u8) -> ClientClone {
     let mut bits = BitOutput::default();
@@ -123,30 +122,6 @@ fn distant_vehicles_still_reach_peers_with_a_wider_radius_or_the_sector() {
     world.set_entity_culling_radius(handle, 4000.0);
     sync.process_world_with_population(4, Some(&population));
     assert_eq!(owners(&sync), [1, 3, 1]);
-}
-
-#[test]
-#[ignore = "release performance probe"]
-fn mass_migration_tick() {
-    let count = MAX_OWNED_ENTITIES - 1;
-    let mut samples = Vec::new();
-    let mut total = 0;
-    for step in 0..104 {
-        let (mut sync, _) = leaving_bucket(count);
-        let start = Instant::now();
-        let transfers = sync.process_world_with_population(1, None);
-        if step >= 3 {
-            samples.push(start.elapsed().as_nanos() as u64);
-            total += transfers.len() as u64;
-        }
-        assert!(
-            sync.players
-                .values()
-                .all(|player| player.owned.len() <= MAX_OWNED_ENTITIES)
-        );
-    }
-    crate::performance::report("mass_migration_tick", samples, total);
-    assert_eq!(total, 101 * count as u64);
 }
 
 #[test]

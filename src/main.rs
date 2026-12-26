@@ -10,8 +10,6 @@ mod escrow;
 mod hash;
 mod metrics;
 mod network;
-#[cfg(test)]
-mod performance;
 #[cfg(all(
     fxserver_escrow_host,
     any(target_feature = "crt-static", fxserver_bundle, not(cfx_escrow_bridge))

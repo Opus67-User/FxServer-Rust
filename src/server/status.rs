@@ -375,33 +375,6 @@ impl StatusResponses {
     }
 }
 
-#[test]
-#[ignore = "release performance probe"]
-fn p2_profile_sessions_and_status() {
-    let sessions = Sessions::new(1024);
-    let mut ids = Vec::new();
-    for n in 1..=192 {
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], n));
-        let token = sessions
-            .admit(addr.ip(), n.into(), format!("Player \"{n}\""))
-            .unwrap();
-        ids.push(sessions.connect(addr, &n.to_string(), &token).unwrap().0);
-    }
-    crate::performance::measure("session_lookup", 51, |_| {
-        ids.iter()
-            .map(|&id| u64::from(sessions.has_player(id)))
-            .sum()
-    });
-    let state = StartupState::new(&crate::config::ServerConfig::default());
-    let status = StatusResponses::new(state, &[], Some(sessions)).0;
-    let uri = Uri::from_static("/players.json");
-    let headers = HeaderMap::new();
-    crate::performance::measure("players_json", 91, |_| {
-        let bytes = status.players(&headers, &uri);
-        crc32fast::hash(&bytes).into()
-    });
-}
-
 pub(super) fn router(
     state: SharedStartupState,
     started_resources: &[&str],

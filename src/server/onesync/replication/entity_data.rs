@@ -626,20 +626,4 @@ mod player_position_tests {
         assert_eq!(data.coordinates.position, [0.013186814, 54.0, -1700.0]);
         assert_eq!(data.player_sync.position, [-27647.986, -27594.0, -1700.0]);
     }
-
-    #[test]
-    #[ignore]
-    fn player_position_measure() {
-        let mut tree = player();
-        for len in [37, 25] {
-            tree.nodes[29].as_mut().unwrap().len = len;
-            let start = std::time::Instant::now();
-            let mut sum = 0u64;
-            for _ in 0..2000000 {
-                let data = std::hint::black_box(tree.entity_data(PLAYER_TYPE));
-                sum += u64::from(data.coordinates.position[0].to_bits());
-            }
-            println!("{len} {:?} {sum}", start.elapsed());
-        }
-    }
 }
