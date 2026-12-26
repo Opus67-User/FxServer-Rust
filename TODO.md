@@ -5,7 +5,6 @@ Open bugs and missing features. Test cases for real clients are in [testing.md](
 ## Bugs
 
 - [ ] **Shots seen by other players.** A client 4 m from a scripted shooter saw no `IsPedShooting` and no bullet impact.
-- [ ] **Custom map props after a resource restart.** Clients can lose a prop from a map resource while Fog of War still uses it as cover ([steps](docs/fog-of-war.md#props)).
 
 ## Missing features
 
