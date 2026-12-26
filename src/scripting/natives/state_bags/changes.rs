@@ -7,7 +7,7 @@ use std::{
 use mlua::{Error, Function, Lua, LuaOptions, MultiValue, StdLib, Value};
 
 use crate::{
-    scripting::{MAX_LUA_MEMORY, messagepack},
+    scripting::{MAX_BUFFER_BYTES, messagepack},
     server::{ClientStateBagWrite, ScriptWorld},
 };
 
@@ -118,7 +118,7 @@ impl StateBags {
             && let Some(startup) = self.startup.borrow_mut().as_mut()
         {
             let bytes = bag.len() + key.len() + data.len();
-            if startup.writes.len() >= 4096 || startup.bytes + bytes > MAX_LUA_MEMORY {
+            if startup.writes.len() >= 4096 || startup.bytes + bytes > MAX_BUFFER_BYTES {
                 return Err(Error::runtime("startup state bag queue limit exceeded"));
             }
             startup.bytes += bytes;
@@ -153,7 +153,7 @@ impl StateBags {
         }
         if self.client_decoder.get().is_none() {
             let lua = Lua::new_with(StdLib::NONE, LuaOptions::default())?;
-            lua.set_memory_limit(MAX_LUA_MEMORY)?;
+            lua.set_memory_limit(MAX_BUFFER_BYTES)?;
             let _ = self.client_decoder.set(lua);
         }
         let decoder = self.client_decoder.get().expect("state bag decoder");

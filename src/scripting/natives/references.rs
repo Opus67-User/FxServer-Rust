@@ -12,7 +12,7 @@ use super::{
     arguments::{c_string, string_argument},
     build_tasks::BuildTasks,
 };
-use crate::scripting::{InstructionBudget, csharp::Host, messagepack, scheduler};
+use crate::scripting::{csharp::Host, messagepack, scheduler};
 
 const MAX_CALL_DEPTH: usize = 32;
 const PACKED_NIL: u8 = 0xc0;
@@ -411,12 +411,6 @@ impl References {
         args: MultiValue,
         on_done: impl FnOnce(mlua::Result<MultiValue>) + 'static,
     ) -> mlua::Result<Option<mlua::Result<MultiValue>>> {
-        if lua
-            .app_data_ref::<InstructionBudget>()
-            .is_some_and(|budget| budget.get() == 0)
-        {
-            return Err(Error::runtime("Lua instruction budget exceeded"));
-        }
         let thread = scheduler::new_thread(lua, callback)?;
         let owner = lua
             .app_data_ref::<TransferContext>()

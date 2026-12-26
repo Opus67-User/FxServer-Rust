@@ -34,10 +34,10 @@ December 26, 2026. The same resources ran on Windows 38781 and on this server wi
 | HTTP answers | 23 of 26 | 88% |
 | Console commands | 26 of 31 | 84% |
 | Settings known to the server | 65 of 77 | 84% |
-| Lua library functions | 289 of 397 | 73% |
-| Large data and long loops | 7 of 24 | 29% |
+| Lua library functions | 298 of 397 | 75% |
+| Large data and long loops | 15 of 24 | 63% |
 
-The plain average is 81%. It is a rough guide: the areas are not equally important, and gameplay with players is not part of it. Native calls ignore random handles and the missing error prefix. Open points are in the [roadmap](../TODO.md).
+The plain average is 86%. It is a rough guide: the areas are not equally important, and gameplay with players is not part of it. Native calls ignore random handles and the missing error prefix. Open points are in the [roadmap](../TODO.md).
 
 ## Known differences from stock
 

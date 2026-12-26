@@ -12,7 +12,10 @@ use anyhow::Result;
 use mlua::{Error, Function, Lua, LuaString, StdLib, Table, Value};
 use serde_json::Value as JsonValue;
 
-use super::{MAX_SOURCE_BYTES, exec_source, new_vm, read_source};
+use super::{
+    MAX_SOURCE_BYTES, exec_source, instruction_hook, instruction_triggers, new_limited_vm,
+    read_source,
+};
 
 const MAX_SCRIPTS: usize = 128;
 const MAX_METADATA_ENTRIES: usize = 4096;
@@ -167,7 +170,7 @@ fn literal_manifest(source: &[u8]) -> Option<Manifest> {
 }
 
 fn evaluate_lua(path: &Path, source: Vec<u8>) -> Result<Manifest> {
-    let lua = new_vm()?;
+    let lua = new_limited_vm()?;
     register_coroutines(&lua)?;
     lua.globals().raw_set("load", Value::Nil)?;
     let metadata = Rc::new(RefCell::new(Manifest::default()));
@@ -225,7 +228,12 @@ fn evaluate_lua(path: &Path, source: Vec<u8>) -> Result<Manifest> {
 fn register_coroutines(lua: &Lua) -> mlua::Result<()> {
     lua.load_std_libs(StdLib::COROUTINE)?;
     let coroutine: Table = lua.globals().raw_get("coroutine")?;
-    coroutine.raw_set("create", lua.create_function(super::scheduler::new_thread)?)?;
+    let create = lua.create_function(|lua, callback: Function| {
+        let thread = lua.create_thread(callback)?;
+        thread.set_hook(instruction_triggers(), instruction_hook)?;
+        Ok(thread)
+    })?;
+    coroutine.raw_set("create", create)?;
     super::builtin::load!(
         lua,
         "manifest.coroutine",

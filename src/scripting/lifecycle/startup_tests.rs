@@ -80,42 +80,7 @@ fn startup_resource_aces_require_explicit_permission_and_respect_revocation() ->
 }
 
 #[test]
-fn repeated_runaway_scripts_cannot_reset_the_resource_startup_limit() -> Result<()> {
-    use super::super::{MAX_RESOURCE_START_INSTRUCTIONS, MAX_SCRIPT_START_INSTRUCTIONS};
-    use std::fs;
-
-    let root = tempfile::tempdir()?;
-    let resource = root.path().join("probe");
-    fs::create_dir(&resource)?;
-    let repeats = MAX_RESOURCE_START_INSTRUCTIONS.div_ceil(MAX_SCRIPT_START_INSTRUCTIONS);
-    let declarations = "server_script 'loop.lua'\n".repeat(repeats as usize);
-    fs::write(
-        resource.join("fxmanifest.lua"),
-        format!("fx_version 'cerulean'\ngame 'gta5'\n{declarations}"),
-    )?;
-    fs::write(resource.join("loop.lua"), "while true do end")?;
-    let catalog = ResourceCatalog::discover(root.path())?;
-    let runtime = ScriptRuntime::start(&catalog, &ServerConfig::default())?;
-    let failure = runtime
-        .lifecycle
-        .start_one("probe", 0)
-        .err()
-        .context("startup limit was ignored")?;
-    assert!(format!("{failure:#}").contains("instructions per resource"));
-    assert!(runtime.names().next().is_none());
-    fs::write(resource.join("loop.lua"), "fixture_verified = true")?;
-    runtime.lifecycle.start_one("probe", 0)?;
-    assert!(
-        runtime.lifecycle.resources.borrow()[0]
-            .test_lua()
-            .globals()
-            .get::<bool>("fixture_verified")?
-    );
-    Ok(())
-}
-
-#[test]
-fn tick_queue_tracks_nested_timers_budgets_and_restart_order() -> Result<()> {
+fn tick_queue_tracks_nested_timers_and_restart_order() -> Result<()> {
     let temp = tempfile::tempdir()?;
     for name in ["first", "second", "idle"] {
         let dir = temp.path().join(name);
@@ -162,11 +127,9 @@ fn tick_queue_tracks_nested_timers_budgets_and_restart_order() -> Result<()> {
     lua.load("ScheduleResourceTick('first') ScheduleResourceTick('first')")
         .exec()?;
     assert_eq!(lifecycle.ticks.borrow_mut().take_requests().len(), 1);
-    assert!(super::super::charge_instruction_budget(lua, u32::MAX).is_err());
     let metrics = crate::metrics::Metrics::default();
     for expected in [1, 2] {
         runtime.tick(&metrics);
-        super::super::charge_instruction_budget(lua, 0)?;
         assert_eq!(
             lifecycle.resources.borrow()[0]
                 .test_lua()
@@ -491,6 +454,64 @@ fn configured_system_resources_follow_the_lua_lifecycle_and_reject_javascript() 
             .get()
             .as_str(),
         "stopped"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_export_can_answer_after_its_script_resumes_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for (name, script) in [
+        (
+            "answers",
+            r#"
+exports('ask', function(value)
+    local thread = coroutine.running()
+    SetTimeout(0, function() coroutine.resume(thread, value) end)
+    return coroutine.yield() + 1
+end)
+exports('fail', function()
+    local thread = coroutine.running()
+    SetTimeout(0, function() coroutine.resume(thread) end)
+    coroutine.yield()
+    error('late failure')
+end)
+"#,
+        ),
+        (
+            "asks",
+            r#"
+CreateThread(function()
+    assert(exports.answers:ask(41) == 42)
+    assert(not pcall(function() return exports.answers:fail() + 1 end))
+    fixture_verified = true
+end)
+"#,
+        ),
+    ] {
+        let resource = root.path().join(name);
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'main.lua'",
+        )?;
+        std::fs::write(resource.join("main.lua"), script)?;
+    }
+    let mut config = ServerConfig::default();
+    config.resources_dir = root.path().to_owned();
+    config.start_resources = vec!["answers".into(), "asks".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::from_config(&config)?, &config)?;
+    let metrics = crate::metrics::Metrics::default();
+    for _ in 0..6 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        runtime.tick(&metrics);
+    }
+    let resources = runtime.lifecycle.resources.borrow();
+    assert!(
+        resources[1]
+            .test_lua()
+            .globals()
+            .get::<bool>("fixture_verified")?
     );
     Ok(())
 }

@@ -18,7 +18,7 @@ use tokio::{
 };
 
 use super::{arguments::c_string, events::Events};
-use crate::scripting::{messagepack, scheduler};
+use crate::scripting::messagepack;
 
 pub(super) const JSON_HASH: i64 = 0x8e8c_c653;
 pub(super) const OBJECT_HASH: i64 = 0x6b17_1e87;
@@ -266,7 +266,6 @@ impl Requests {
         if let Some(pending) = pending
             && let Some(lua) = pending.lua.try_upgrade()
         {
-            scheduler::reset_budget(&lua);
             let deliver = |response: Response| {
                 let values = response.values(&lua, reply.token)?;
                 events.trigger_owned(EVENT, &pending.owner, values)

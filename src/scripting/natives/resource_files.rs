@@ -10,7 +10,7 @@ use mlua::{Function, Lua, LuaString, Table, Value};
 
 use crate::{
     resources::ResourceDefinition,
-    scripting::{MAX_LUA_MEMORY, ScriptResources},
+    scripting::{MAX_BUFFER_BYTES, ScriptResources},
 };
 
 use super::arguments::{c_string, scalar_argument, string_argument, string_getter};
@@ -299,10 +299,10 @@ pub(in crate::scripting) fn read_file(root: &Path, requested: &str) -> Option<Ve
     }
     let (file, size) = open_regular_file(&path)?;
     let mut bytes = Vec::with_capacity(size as usize + 1);
-    file.take(MAX_LUA_MEMORY as u64 + 1)
+    file.take(MAX_BUFFER_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    (bytes.len() <= MAX_LUA_MEMORY).then_some(bytes)
+    (bytes.len() <= MAX_BUFFER_BYTES).then_some(bytes)
 }
 
 #[cfg_attr(windows, inline(never))]
@@ -313,7 +313,7 @@ fn open_regular_file(path: &Path) -> Option<(File, u64)> {
     }
     let file = File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
-    (metadata.is_file() && metadata.len() <= MAX_LUA_MEMORY as u64)
+    (metadata.is_file() && metadata.len() <= MAX_BUFFER_BYTES as u64)
         .then_some((file, metadata.len()))
 }
 
@@ -367,7 +367,7 @@ mod tests {
         )?;
         fs::write(resources.join("probe/seed.bin"), b"A\0B\xff\n")?;
         fs::create_dir(resources.join("probe/folder"))?;
-        File::create(resources.join("probe/oversize.bin"))?.set_len(MAX_LUA_MEMORY as u64 + 1)?;
+        File::create(resources.join("probe/oversize.bin"))?.set_len(MAX_BUFFER_BYTES as u64 + 1)?;
         fs::write(
             resources.join("peer/fxmanifest.lua"),
             "description 'Peer'\nprovide 'peer_alias'",

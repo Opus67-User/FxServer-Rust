@@ -135,13 +135,12 @@ Startup was checked on Windows with Node 26.14.0, OneSync, OxMySQL and MariaDB 1
 | Limit | Value |
 | --- | --- |
 | Server or shared script file | 8 MiB |
-| Instructions per file at startup | 8 million |
-| Instructions per resource at startup | 32 million |
 | Manifest and `load()` | 1 MiB |
-| Memory per VM | 16 MiB |
-| Instructions per runtime task | 1 million |
+| Memory per resource | 4 GiB |
+| Memory of a manifest | 16 MiB |
+| Instructions of a manifest | 1 million |
 
-These are Rust host limits. If a start exhausts the budget, fix the script and run `ensure NAME`.
+These are Rust host limits. Scripts may run as long as they need. If one never returns, the [watchdog](custom-commands.md) names the resource after 45 seconds and stops the server after 5 minutes.
 
 ### Node.js verification
 

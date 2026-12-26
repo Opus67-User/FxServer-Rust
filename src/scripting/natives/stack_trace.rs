@@ -7,7 +7,7 @@ use serde::{
 };
 
 use super::arguments::c_string;
-use crate::scripting::MAX_LUA_MEMORY;
+use crate::scripting::MAX_BUFFER_BYTES;
 
 #[derive(Default)]
 struct Suppressed(Cell<bool>);
@@ -91,7 +91,7 @@ fn append_frame(
     line: i32,
 ) -> mlua::Result<()> {
     let frame_bound = name.len() + file.len() + sourcefile.len() + 32;
-    if trace.len() + frame_bound > MAX_LUA_MEMORY {
+    if trace.len() + frame_bound > MAX_BUFFER_BYTES {
         return Err(Error::runtime("stack trace exceeds the Lua memory limit"));
     }
     trace.extend_from_slice(b"^3> ");

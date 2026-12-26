@@ -242,26 +242,6 @@ assert(debug.traceback("hello", 1):find("hello\nstack traceback:", 1, true))
 "#,
         )
         .exec()?;
-    let compiled_loop = lua
-        .load("assert(load('while true do end'))()")
-        .exec()
-        .unwrap_err();
-    assert!(
-        compiled_loop
-            .to_string()
-            .contains("Lua instruction budget exceeded")
-    );
-
-    scheduler::reset_budget(lua);
-    let repeated_compiles = lua
-            .load("local source = '--' .. string.rep('x', 1024 * 1024 - 2); while true do assert(load(source)) end")
-            .exec()
-            .unwrap_err();
-    assert!(
-        repeated_compiles
-            .to_string()
-            .contains("Lua instruction budget exceeded")
-    );
     Ok(())
 }
 
@@ -284,7 +264,7 @@ fn allows_table_metatables_without_finalizers() -> Result<()> {
 }
 
 #[test]
-fn protected_calls_cannot_resume_after_budget_exhaustion() -> Result<()> {
+fn manifest_code_cannot_continue_after_budget_exhaustion() -> Result<()> {
     for source in [
         "while true do pcall(function() while true do end end) end",
         "pcall(pcall, function() while true do end end)",
@@ -292,8 +272,10 @@ fn protected_calls_cannot_resume_after_budget_exhaustion() -> Result<()> {
         "xpcall(error, function() while true do end end, 'failure')",
         "load(function() while true do end end)",
         "pcall(function() while true do load(string.rep(' ', 65536)) end end)",
+        "assert(load('while true do end'))()",
+        "while true do end",
     ] {
-        let lua = new_vm()?;
+        let lua = new_limited_vm()?;
         let error = lua.load(source).exec().unwrap_err();
         assert!(
             error
@@ -302,23 +284,7 @@ fn protected_calls_cannot_resume_after_budget_exhaustion() -> Result<()> {
             "{source}: {error}"
         );
         assert!(lua.globals().raw_get::<Value>("handled")?.is_nil());
-        scheduler::reset_budget(&lua);
-        assert!(lua.load("return pcall(function() end)").eval::<bool>()?);
     }
-    Ok(())
-}
-
-#[test]
-fn stops_resource_scripts_that_exhaust_the_instruction_budget() -> Result<()> {
-    let lua = new_vm()?;
-    let error = lua
-        .load("while true do end")
-        .exec()
-        .expect_err("infinite script");
-    assert!(
-        format!("{error:#}").contains("Lua instruction budget exceeded"),
-        "{error:#}"
-    );
     Ok(())
 }
 

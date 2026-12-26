@@ -10,7 +10,8 @@ use mlua::{
     thread::ThreadStatus,
 };
 
-use super::{InstructionBudget, MAX_INSTRUCTIONS, instruction_hook, instruction_triggers};
+const DETACHED: &str = "scheduler.detached";
+pub(super) const COROUTINES: &str = "scheduler.coroutines";
 
 #[derive(Default)]
 struct Pending {
@@ -23,6 +24,7 @@ struct Pending {
     deadlines: BTreeSet<(Instant, i64, i64)>,
     next_tick: VecDeque<(Instant, i64, i64)>,
     canceled: usize,
+    detached: HashMap<usize, Scheduled>,
 }
 
 type Resume = Box<dyn Fn(&Thread) -> mlua::Result<MultiValue>>;
@@ -230,20 +232,20 @@ fn wake_time(now: Instant, delay: i64) -> Option<Instant> {
     now.checked_add(Duration::from_millis(delay.max(0) as u64))
 }
 
-fn resume_deadline(now: Instant, value: Option<&Value>) -> mlua::Result<Instant> {
+fn resume_deadline(now: Instant, value: Option<&Value>) -> mlua::Result<Option<Instant>> {
     let delay = match value {
         Some(Value::Integer(delay)) => *delay,
         Some(Value::Number(delay)) => *delay as i64,
-        Some(Value::Nil) | None => 0,
-        _ => return Err(Error::runtime("invalid Lua thread yield")),
+        Some(Value::Nil) => 0,
+        _ => return Ok(None),
     };
-    wake_time(now, delay).ok_or_else(|| Error::runtime("scheduler deadline is out of range"))
+    wake_time(now, delay)
+        .map(Some)
+        .ok_or_else(|| Error::runtime("scheduler deadline is out of range"))
 }
 
 pub(super) fn new_thread(lua: &Lua, callback: Function) -> mlua::Result<Thread> {
-    let task = lua.create_thread(callback)?;
-    task.set_hook(instruction_triggers(), instruction_hook)?;
-    Ok(task)
+    lua.create_thread(callback)
 }
 
 fn enqueue(lua: &Lua, entry: Scheduled, immediate: bool) -> mlua::Result<i64> {
@@ -282,12 +284,28 @@ fn defer(lua: &Lua, mut entry: Scheduled, value: Option<&Value>, now: Instant) -
         });
     } else {
         match resume_deadline(now, value) {
-            Ok(deadline) => entry.deadline = Some(deadline),
+            Ok(None) => return detach(lua, entry),
+            Ok(deadline) => entry.deadline = deadline,
             Err(error) => return entry.finish(Err(error)),
         }
         let immediate = entry.deadline == Some(now);
         enqueue(lua, entry, immediate)?;
     }
+    Ok(())
+}
+
+// The script resumes this thread itself with coroutine.resume.
+fn detach(lua: &Lua, entry: Scheduled) -> mlua::Result<()> {
+    if entry.complete.is_none() {
+        return Ok(());
+    }
+    lua.named_registry_value::<Table>(DETACHED)?
+        .raw_set(&entry.thread, true)?;
+    lua.app_data_ref::<RefCell<Pending>>()
+        .expect("scheduler")
+        .borrow_mut()
+        .detached
+        .insert(entry.thread.to_pointer() as usize, entry);
     Ok(())
 }
 
@@ -318,15 +336,15 @@ fn start_immediate(lua: &Lua, callback: Function, pass_id: bool) -> mlua::Result
     } else {
         0
     };
-    let value = if pass_id {
-        thread.resume::<Value>(id)?
+    let values: MultiValue = if pass_id {
+        thread.resume(id)?
     } else {
-        thread.resume::<Value>(())?
+        thread.resume(())?
     };
     if thread.status() == ThreadStatus::Resumable {
         let mut entry = Scheduled::new(thread, None);
         entry.id = id;
-        defer(lua, entry, Some(&value), Instant::now())?;
+        defer(lua, entry, values.back(), Instant::now())?;
         return Ok(true);
     }
     Ok(false)
@@ -337,7 +355,41 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
     lua.load_std_libs(StdLib::COROUTINE)?;
     let globals = lua.globals();
     let coroutine: Table = globals.raw_get("coroutine")?;
-    globals.raw_set("coroutine", Value::Nil)?;
+    let detached = lua.create_table()?;
+    lua.set_named_registry_value(DETACHED, &detached)?;
+    let finish = lua.create_function(
+        |lua, (thread, succeeded, values): (Thread, bool, MultiValue)| {
+            let entry = lua
+                .app_data_ref::<RefCell<Pending>>()
+                .expect("scheduler")
+                .borrow_mut()
+                .detached
+                .remove(&(thread.to_pointer() as usize));
+            let Some(entry) = entry else {
+                return Ok(());
+            };
+            entry.finish(if succeeded {
+                Ok(values)
+            } else {
+                let message = match values.front() {
+                    Some(value) => value.to_string()?,
+                    None => "nil".to_owned(),
+                };
+                Err(Error::runtime(message))
+            })
+        },
+    )?;
+    let coroutines = lua.create_table()?;
+    lua.set_named_registry_value(COROUTINES, &coroutines)?;
+    crate::scripting::builtin::COROUTINE
+        .load(lua)?
+        .call::<()>((
+            &coroutine,
+            coroutines,
+            detached,
+            finish,
+            lua.create_function(super::error_value)?,
+        ))?;
     let yield_fn: Function = coroutine.raw_get("yield")?;
     let wait: Function = crate::scripting::builtin::load!(
         lua,
@@ -345,7 +397,7 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
         r#"
 local yield = ...
 return function(milliseconds)
-    yield(milliseconds)
+    return yield(milliseconds)
 end
 "#
     )?
@@ -371,7 +423,6 @@ end
             match start_immediate(lua, function, true) {
                 Ok(yielded) => Ok(yielded),
                 Err(error) => {
-                    super::charge_instruction_budget(lua, 0)?;
                     crate::console::error!("Lua thread failed during startup: {error:#}");
                     Ok(false)
                 }
@@ -410,7 +461,10 @@ pub(super) fn cancel_all(lua: &Lua) {
             pending.next_tick.clear();
             pending.canceled = 0;
             pending.publish();
-            std::mem::take(&mut pending.entries).into_values().collect()
+            let entries = std::mem::take(&mut pending.entries).into_values();
+            entries
+                .chain(std::mem::take(&mut pending.detached).into_values())
+                .collect()
         };
         entries.sort_unstable_by_key(|entry| entry.sequence);
         for entry in entries {
@@ -419,31 +473,16 @@ pub(super) fn cancel_all(lua: &Lua) {
     }
 }
 
-pub(super) fn reset_budget(lua: &Lua) {
-    if let Some(budget) = lua.app_data_ref::<InstructionBudget>() {
-        budget.remaining.set(MAX_INSTRUCTIONS);
-    }
-}
-
 pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
     let Some(pending) = lua.app_data_ref::<RefCell<Pending>>() else {
         return false;
     };
-    let Some(budget) = lua.app_data_ref::<InstructionBudget>() else {
-        return false;
-    };
-    if budget.get() == 0 {
-        return false;
-    }
     let due = pending.borrow().due(now);
     if due.is_empty() {
         return false;
     }
     let nested = std::mem::replace(&mut pending.borrow_mut().batching, true);
     for (_, id) in due {
-        if budget.get() == 0 {
-            break;
-        }
         let entry = pending.borrow_mut().remove(id);
         if let Some(entry) = entry
             && let Err(error) = resume(lua, entry, now)
@@ -461,19 +500,15 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
     true
 }
 
-fn resume(lua: &Lua, mut entry: Scheduled, now: Instant) -> mlua::Result<()> {
-    if lua
-        .app_data_ref::<InstructionBudget>()
-        .is_some_and(|budget| budget.get() == 0)
-    {
-        entry.deadline = Some(now);
-        enqueue(lua, entry, true)?;
+fn resume(lua: &Lua, entry: Scheduled, now: Instant) -> mlua::Result<()> {
+    if entry.thread.status() != ThreadStatus::Resumable {
+        // The script already finished this thread with coroutine.resume.
         return Ok(());
     }
     let Some(resume) = &entry.resume else {
-        let value = entry.thread.resume::<Value>(())?;
+        let values = entry.thread.resume::<MultiValue>(())?;
         return if entry.thread.status() == ThreadStatus::Resumable {
-            defer(lua, entry, Some(&value), Instant::now().max(now))
+            defer(lua, entry, values.back(), Instant::now().max(now))
         } else {
             Ok(())
         };
@@ -493,11 +528,6 @@ mod tests {
 
     use super::*;
 
-    fn run_tick(lua: &Lua, resource: &str, now: Instant) {
-        reset_budget(lua);
-        tick(lua, resource, now);
-    }
-
     #[test]
     fn compacts_canceled_immediate_wakeups_without_reordering_survivors() -> Result<()> {
         let lua = super::super::new_vm()?;
@@ -516,10 +546,10 @@ end
 "#,
         )
         .exec()?;
-        run_tick(&lua, "probe", Instant::now());
+        tick(&lua, "probe", Instant::now());
         lua.load("for i=256,2,-1 do if i%4~=1 then assert(ClearTimeout(ids[i])) end end")
             .exec()?;
-        run_tick(&lua, "probe", Instant::now());
+        tick(&lua, "probe", Instant::now());
         lua.load("assert(#done==65) for i=1,65 do assert(done[i]==4*i-3) end")
             .exec()?;
         assert!(next_deadline(&lua).is_none());
@@ -536,7 +566,6 @@ end
         register(&lua)?;
         lua.load(
             r#"
-assert(coroutine == nil)
 steps = {}
 local id = SetTimeout(0, function() error("canceled timeout ran") end)
 assert(ClearTimeout(id + 0x100000000))
@@ -558,12 +587,12 @@ Citizen.SetTimeout(0, function() steps[#steps + 1] = 'timeout' end)
             .filter_map(|entry| entry.deadline)
             .max()
             .unwrap();
-        run_tick(&lua, "probe", last_deadline);
+        tick(&lua, "probe", last_deadline);
         assert_eq!(
             lua.globals().get::<Vec<String>>("steps")?,
             ["before wait", "timeout"]
         );
-        run_tick(&lua, "probe", next_deadline(&lua).unwrap());
+        tick(&lua, "probe", next_deadline(&lua).unwrap());
         assert_eq!(
             lua.globals().get::<Vec<String>>("steps")?,
             ["before wait", "timeout", "after wait"]
@@ -592,7 +621,7 @@ victim = SetTimeout(0, function() ran = true end)
 "#,
         )
         .exec()?;
-        run_tick(&lua, "probe", Instant::now());
+        tick(&lua, "probe", Instant::now());
         assert!(lua.globals().get::<bool>("done")?);
         assert!(!lua.globals().get::<bool>("ran")?);
         assert!(next_deadline(&lua).is_none());
@@ -639,14 +668,14 @@ end)
             )
             .exec()?;
             let now = Instant::now() + Duration::from_secs(5);
-            run_tick(&lua, "probe", now);
+            tick(&lua, "probe", now);
             assert_eq!(next_deadline(&lua), Some(now));
-            run_tick(&lua, "probe", now + Duration::from_millis(25));
+            tick(&lua, "probe", now + Duration::from_millis(25));
             assert_eq!(
                 lua.globals().get::<Vec<String>>("steps")?,
                 ["first", "delayed", "second"]
             );
-            run_tick(&lua, "probe", now + Duration::from_secs(1));
+            tick(&lua, "probe", now + Duration::from_secs(1));
             assert_eq!(
                 lua.globals().get::<Vec<String>>("steps")?,
                 ["first", "delayed", "second", "last"]
@@ -657,26 +686,32 @@ end)
     }
 
     #[test]
-    fn bounds_lua_instruction_use_in_scheduled_coroutines() -> Result<()> {
+    fn scripts_resume_their_own_threads_and_run_long_loops() -> Result<()> {
         let lua = super::super::new_vm()?;
         lua.globals().set("Citizen", lua.create_table()?)?;
         register(&lua)?;
         lua.load(
             r#"
-SetTimeout(0, function() while true do end end)
-SetTimeout(0, function() continued = true end)
+CreateThread(function()
+    local thread = coroutine.running()
+    SetTimeout(0, function() assert(coroutine.resume(thread, 'answer', 7)) end)
+    local text, number = coroutine.yield()
+    answer = text .. number
+end)
+CreateThread(function() coroutine.yield('not a delay') resumed = true end)
+CreateThread(function() for _ = 1, 2000000 do end finished = true end)
+local ok, message = coroutine.resume(coroutine.create(function() Citizen.Wait(0) error('bad', 0) end))
+assert(ok and message == 0)
 "#,
         )
         .exec()?;
-        let first = next_deadline(&lua).unwrap();
-        run_tick(&lua, "probe", first);
-        assert!(
-            !lua.globals()
-                .get::<Option<bool>>("continued")?
-                .unwrap_or(false)
-        );
-        run_tick(&lua, "probe", next_deadline(&lua).unwrap());
-        assert!(lua.globals().get::<bool>("continued")?);
+        for _ in 0..3 {
+            tick(&lua, "probe", Instant::now() + Duration::from_secs(1));
+        }
+        assert_eq!(lua.globals().get::<String>("answer")?, "answer7");
+        assert!(lua.globals().get::<bool>("finished")?);
+        assert!(lua.globals().get::<Option<bool>>("resumed")?.is_none());
+        assert!(next_deadline(&lua).is_none());
         Ok(())
     }
 
@@ -701,12 +736,12 @@ end)
         )
         .exec()?;
         let now = Instant::now() + Duration::from_secs(1);
-        run_tick(&lua, "probe", now);
+        tick(&lua, "probe", now);
         assert_eq!(
             lua.globals().get::<Vec<String>>("steps")?,
             ["first timeout", "second thread"]
         );
-        run_tick(&lua, "probe", now + Duration::from_secs(1));
+        tick(&lua, "probe", now + Duration::from_secs(1));
         assert_eq!(
             lua.globals().get::<Vec<String>>("steps")?,
             [
@@ -742,7 +777,7 @@ end)
             if cancel {
                 cancel_all(&lua);
             } else {
-                run_tick(&lua, "probe", next_deadline(&lua).unwrap());
+                tick(&lua, "probe", next_deadline(&lua).unwrap());
             }
         }
         let completed = completed.borrow();

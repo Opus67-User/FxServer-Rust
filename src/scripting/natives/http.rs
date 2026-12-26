@@ -14,7 +14,6 @@ use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value, WeakLua};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::references::{References, RetainedReference};
-use crate::scripting::scheduler;
 use crate::server::resource_http::{Request, RequestLimits};
 
 pub(super) const HASH: i64 = 0xf5c6_330c;
@@ -308,7 +307,6 @@ fn schedule(
     args: MultiValue,
     reply: &Rc<RefCell<Output>>,
 ) {
-    scheduler::reset_budget(lua);
     let response = reply.clone();
     let finish = move |result: mlua::Result<MultiValue>| {
         if let Err(error) = result {

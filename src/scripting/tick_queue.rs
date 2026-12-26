@@ -5,7 +5,7 @@ use std::{
     time::Instant,
 };
 
-use super::{InstructionBudget, StartedResource, scheduler};
+use super::{StartedResource, scheduler};
 
 #[derive(Default)]
 pub(super) struct TickQueue {
@@ -72,11 +72,7 @@ impl Registration {
 }
 
 impl TickQueue {
-    pub(super) fn attach(
-        queue: &Rc<RefCell<Self>>,
-        resource: &Rc<StartedResource>,
-        epoch: &Rc<Cell<u64>>,
-    ) {
+    pub(super) fn attach(queue: &Rc<RefCell<Self>>, resource: &Rc<StartedResource>) {
         let id = {
             let mut queue = queue.borrow_mut();
             let id = queue.next_id;
@@ -95,9 +91,6 @@ impl TickQueue {
             deadline: Cell::new(None),
         });
         if let Some(lua) = &resource.lua {
-            if let Some(budget) = lua.app_data_ref::<InstructionBudget>() {
-                budget.attach(epoch);
-            }
             scheduler::attach(lua, Rc::clone(&registration));
         }
         if resource.status.tick_requested.get() {

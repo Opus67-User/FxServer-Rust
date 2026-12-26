@@ -20,6 +20,7 @@ pub(super) static MANIFEST: Builtin = Builtin::new(
     "resource manifest metadata",
     include_str!("manifest/metadata.lua"),
 );
+pub(super) static COROUTINE: Builtin = Builtin::new("coroutine", include_str!("coroutine.lua"));
 pub(super) static COLLECTIONS: Builtin =
     Builtin::new("Resource collections", include_str!("collections.lua"));
 pub(super) static PROMISE: Builtin = Builtin::new("Citizen.Await", include_str!("promise.lua"));

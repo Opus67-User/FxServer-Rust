@@ -21,7 +21,7 @@ use super::{
     arguments::{c_string, convert_string, scalar_argument, string_argument},
     references::References,
 };
-use crate::scripting::{InstructionBudget, builtin, csharp::Host, messagepack, scheduler};
+use crate::scripting::{builtin, csharp::Host, messagepack, scheduler};
 
 const TRIGGER: u32 = 0x9131_0870;
 const TRIGGER_CLIENT: u32 = 0x2f7a_49e6;
@@ -737,11 +737,7 @@ pub(super) fn register(
     )?;
 
     let run_handler = lua.create_function(move |lua, handler: Function| {
-        if lua
-            .app_data_ref::<InstructionBudget>()
-            .is_some_and(|budget| budget.get() != 0)
-            && let Err(error) = scheduler::run_immediate(lua, handler)
-        {
+        if let Err(error) = scheduler::run_immediate(lua, handler) {
             crate::console::line(
                 &format!("script:{resource}"),
                 format_args!("resource {resource:?} local event handler failed: {error:#}"),

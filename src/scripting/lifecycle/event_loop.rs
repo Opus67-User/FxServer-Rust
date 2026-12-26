@@ -61,7 +61,6 @@ impl ScriptRuntime {
     }
 
     pub(crate) fn player_dropped(&self, mut notice: PlayerDrop) {
-        self.lifecycle.reset_budgets();
         if let Some(source) = notice.source() {
             let dispatch = || {
                 self.registry.events.trigger_player_drop(
@@ -162,7 +161,6 @@ impl ScriptRuntime {
                             reply(admin.capture_console(|| self.console_line(config, &line)));
                         }
                         Some(CommandRequest::Player(player, line)) => {
-                            self.lifecycle.reset_budgets();
                             if let Some(output) = self.registry.admin.player(&player, &line) {
                                 let _ = command_output.try_send((player, output));
                             }
@@ -173,7 +171,6 @@ impl ScriptRuntime {
                 }
                 event = client_events.recv(), if network_open => {
                     if let Some(event) = event {
-                        self.lifecycle.reset_budgets();
                         match event {
                             IncomingEvent::PlayerJoining { source, previous } => {
                                 self.registry.admin.refresh_fog_bypass(Some(source));
@@ -287,7 +284,6 @@ impl ScriptRuntime {
         let Some(world) = &self.registry.world else {
             return;
         };
-        self.lifecycle.reset_budgets();
         for event in world.events() {
             match event {
                 WorldEvent::Creating(handle) => {
@@ -390,7 +386,6 @@ impl ScriptRuntime {
     }
 
     fn console_line(&mut self, config: &ServerConfig, line: &str) {
-        self.lifecycle.reset_budgets();
         for input in ConsoleInput::line(line) {
             self.registry.admin.terminal(input);
             self.apply_commands(config);

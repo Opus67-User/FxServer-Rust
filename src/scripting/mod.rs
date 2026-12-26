@@ -44,46 +44,18 @@ use self::natives::{
 
 pub(crate) const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_SCRIPT_SOURCE_BYTES: u64 = 8 * MAX_SOURCE_BYTES;
-const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
-const MAX_INSTRUCTIONS: u32 = 1_000_000;
-const MAX_SCRIPT_START_INSTRUCTIONS: u32 = 8 * MAX_INSTRUCTIONS;
-const MAX_RESOURCE_START_INSTRUCTIONS: u32 = 32 * MAX_INSTRUCTIONS;
+// A failed system allocation aborts the server, so Lua must fail first.
+const MAX_LUA_MEMORY: usize = 4 * 1024 * 1024 * 1024;
+const MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MANIFEST_MEMORY: usize = 16 * 1024 * 1024;
+const MAX_MANIFEST_INSTRUCTIONS: u32 = 1_000_000;
 const HOOK_INTERVAL: u32 = 1_000;
 const SOURCE_BYTES_PER_INSTRUCTION: u32 = 16;
 const WORKER_PERMISSION: &str = "add_unsafe_worker_permission";
 const CSHARP_PERMISSION: &str = "add_unsafe_csharp_permission";
 const CHILD_PROCESS_PERMISSION: &str = "add_unsafe_child_process_permission";
 
-struct InstructionBudget {
-    remaining: Cell<u32>,
-    epoch: std::cell::OnceCell<Rc<Cell<u64>>>,
-    last_reset: Cell<u64>,
-}
-
-impl InstructionBudget {
-    fn new(amount: u32) -> Self {
-        Self {
-            remaining: Cell::new(amount),
-            epoch: Default::default(),
-            last_reset: Cell::new(0),
-        }
-    }
-
-    fn attach(&self, epoch: &Rc<Cell<u64>>) {
-        self.last_reset.set(epoch.get());
-        self.epoch.set(Rc::clone(epoch)).expect("new resource VM");
-    }
-
-    fn get(&self) -> u32 {
-        if let Some(epoch) = self.epoch.get()
-            && self.last_reset.get() != epoch.get()
-        {
-            self.last_reset.set(epoch.get());
-            self.remaining.set(MAX_INSTRUCTIONS);
-        }
-        self.remaining.get()
-    }
-}
+struct InstructionBudget(Cell<u32>);
 
 pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
@@ -518,7 +490,6 @@ fn start_resource(
         return Ok(lua);
     }
     let _scripts = Stage::Scripts.start(name);
-    let mut remaining = MAX_RESOURCE_START_INSTRUCTIONS;
     for script in definition.metadata.scripts() {
         let Ok(script) = std::str::from_utf8(script) else {
             continue;
@@ -558,11 +529,7 @@ fn start_resource(
             };
             scripts.invalidate();
             let result = resolve_file(&root, &root.join(relative))
-                .and_then(|file| exec_file(&lua, &file, &reference, &mut remaining));
-            ensure!(
-                remaining > 0,
-                "Lua instruction budget exceeded while starting {reference} ({MAX_RESOURCE_START_INSTRUCTIONS} instructions per resource)"
-            );
+                .and_then(|file| exec_file(&lua, &file, &reference));
             if let Err(error) = result {
                 crate::console::line(
                     &format!("script:{name}"),
@@ -575,7 +542,6 @@ fn start_resource(
     if lua.gc_is_running() {
         lua.gc_collect()?;
     }
-    scheduler::reset_budget(&lua);
     Ok(lua)
 }
 
@@ -670,6 +636,18 @@ fn resolve_file(root: &Path, path: &Path) -> Result<PathBuf> {
 }
 
 fn new_vm() -> Result<Lua> {
+    build_vm(false)
+}
+
+fn new_limited_vm() -> Result<Lua> {
+    let lua = build_vm(true)?;
+    lua.set_memory_limit(MAX_MANIFEST_MEMORY)?;
+    lua.set_app_data(InstructionBudget(Cell::new(MAX_MANIFEST_INSTRUCTIONS)));
+    lua.set_hook(instruction_triggers(), instruction_hook)?;
+    Ok(lua)
+}
+
+fn build_vm(limited: bool) -> Result<Lua> {
     let libraries = StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8;
     let lua = Lua::new_with(libraries, LuaOptions::default())?;
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
@@ -677,22 +655,16 @@ fn new_vm() -> Result<Lua> {
     for key in ["dofile", "loadfile"] {
         globals.raw_set(key, Value::Nil)?;
     }
-    let charge_source = lua.create_function(|lua, bytes: u32| {
-        charge_instruction_budget(lua, bytes.div_ceil(SOURCE_BYTES_PER_INSTRUCTION).max(1))
-    })?;
-    let check_budget = lua.create_function(|lua, ()| charge_instruction_budget(lua, 0))?;
-    let error_value = lua.create_function(|lua, value: Value| {
-        if let Value::Error(error) = &value {
-            let mut cause = error.as_ref();
-            while let mlua::Error::CallbackError { cause: inner, .. } = cause {
-                cause = inner;
-            }
-            if let mlua::Error::RuntimeError(message) = cause {
-                return Ok(Value::String(lua.create_string(message)?));
-            }
-        }
-        Ok(value)
-    })?;
+    let charge_source = limited
+        .then(|| {
+            lua.create_function(|lua, bytes: u32| {
+                charge_instruction_budget(lua, bytes.div_ceil(SOURCE_BYTES_PER_INSTRUCTION).max(1))
+            })
+        })
+        .transpose()?;
+    let check_budget = limited
+        .then(|| lua.create_function(|lua, ()| charge_instruction_budget(lua, 0)))
+        .transpose()?;
     let wrappers = lua.create_table()?;
     lua.set_named_registry_value("resource.traceback.wrappers", &wrappers)?;
     lua.set_named_registry_value("resource.traceback.main", lua.current_thread())?;
@@ -701,7 +673,7 @@ fn new_vm() -> Result<Lua> {
         check_budget,
         MAX_SOURCE_BYTES,
         lua.create_function(traceback::format)?,
-        error_value,
+        lua.create_function(error_value)?,
         wrappers,
     ))?;
 
@@ -719,9 +691,20 @@ fn new_vm() -> Result<Lua> {
         })?,
     )?;
 
-    lua.set_app_data(InstructionBudget::new(MAX_INSTRUCTIONS));
-    lua.set_hook(instruction_triggers(), instruction_hook)?;
     Ok(lua)
+}
+
+fn error_value(lua: &Lua, value: Value) -> mlua::Result<Value> {
+    if let Value::Error(error) = &value {
+        let mut cause = error.as_ref();
+        while let mlua::Error::CallbackError { cause: inner, .. } = cause {
+            cause = inner;
+        }
+        if let mlua::Error::RuntimeError(message) = cause {
+            return Ok(Value::String(lua.create_string(message)?));
+        }
+    }
+    Ok(value)
 }
 
 fn instruction_triggers() -> HookTriggers {
@@ -734,28 +717,20 @@ fn instruction_hook(lua: &Lua, _: &mlua::debug::Debug) -> mlua::Result<VmState> 
 }
 
 fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
-    let remaining = lua
-        .app_data_ref::<InstructionBudget>()
-        .expect("VM instruction budget");
-    let budget = remaining.get().saturating_sub(instructions);
-    remaining.remaining.set(budget);
+    let Some(remaining) = lua.app_data_ref::<InstructionBudget>() else {
+        return Ok(());
+    };
+    let budget = remaining.0.get().saturating_sub(instructions);
+    remaining.0.set(budget);
     if budget == 0 {
         return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
     }
     Ok(())
 }
 
-fn exec_file(lua: &Lua, path: &Path, reference: &str, remaining: &mut u32) -> Result<()> {
+fn exec_file(lua: &Lua, path: &Path, reference: &str) -> Result<()> {
     let source = read_source(path, "Lua", MAX_SCRIPT_SOURCE_BYTES)?;
-    let allowance = (*remaining).min(MAX_SCRIPT_START_INSTRUCTIONS);
-    let budget = || {
-        lua.app_data_ref::<InstructionBudget>()
-            .expect("VM instruction budget")
-    };
-    budget().remaining.set(allowance);
-    let result = exec_source(lua, path, Some(reference), source);
-    *remaining -= allowance.saturating_sub(budget().get());
-    result
+    exec_source(lua, path, Some(reference), source)
 }
 
 fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>) -> Result<()> {

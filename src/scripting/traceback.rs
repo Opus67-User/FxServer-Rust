@@ -2,7 +2,7 @@ use std::{collections::HashMap, ffi::c_void};
 
 use mlua::{Error, Lua, LuaString, Result, Table, Thread, Value};
 
-use super::{MAX_LUA_MEMORY, charge_instruction_budget};
+use super::{MAX_BUFFER_BYTES, charge_instruction_budget};
 
 const FIRST: usize = 10;
 const LAST: usize = 11;
@@ -37,7 +37,14 @@ fn frames(lua: &Lua) -> Result<Vec<Frame>> {
             }),
         }
     }
-    if lua.current_thread() != lua.named_registry_value::<Thread>("resource.traceback.main")? {
+    let thread = lua.current_thread();
+    let coroutines: Option<Table> = lua.named_registry_value(super::scheduler::COROUTINES)?;
+    let own_coroutine = coroutines
+        .map(|threads| threads.raw_get::<Option<bool>>(&thread))
+        .transpose()?
+        .flatten()
+        .is_some();
+    if !own_coroutine && thread != lua.named_registry_value::<Thread>("resource.traceback.main")? {
         frames.extend([Frame::Wrap, Frame::Boundary]);
     }
     Ok(frames)
@@ -122,7 +129,32 @@ fn describe(lua: &Lua, frame: &Frame, entry: bool, globals: &Names) -> String {
     .expect("active Lua traceback frame")
 }
 
-pub(super) fn format(lua: &Lua, (message, level): (Value, Value)) -> Result<Value> {
+fn other_thread(lua: &Lua, thread: Thread, message: Value, level: Value) -> Result<Value> {
+    if !message.is_nil() && lua.coerce_string(message.clone())?.is_none() {
+        return Ok(message);
+    }
+    let level = lua.coerce_integer(level)?.unwrap_or(0);
+    // SAFETY: Lua keeps the arguments on this stack, and exec_raw catches Lua errors.
+    unsafe {
+        lua.exec_raw((thread, message, level), |state| {
+            let thread = mlua::ffi::lua_tothread(state, 1);
+            let message = mlua::ffi::lua_tostring(state, 2);
+            let level = mlua::ffi::lua_tointeger(state, 3) as _;
+            mlua::ffi::luaL_traceback(state, thread, message, level);
+            mlua::ffi::lua_replace(state, 1);
+            mlua::ffi::lua_settop(state, 1);
+        })
+    }
+}
+
+pub(super) fn format(lua: &Lua, (first, second, third): (Value, Value, Value)) -> Result<Value> {
+    let (message, level) = match first {
+        Value::Thread(thread) if thread != lua.current_thread() => {
+            return other_thread(lua, thread, second, third);
+        }
+        Value::Thread(_) => (second, third),
+        message => (message, second),
+    };
     let mut bytes = Vec::new();
     if !message.is_nil() {
         let Some(text) = lua.coerce_string(message.clone())? else {
@@ -160,7 +192,7 @@ pub(super) fn format(lua: &Lua, (message, level): (Value, Value)) -> Result<Valu
         } else {
             let entry = matches!(stack.get(index + 1), Some(Frame::Wrap));
             let line = describe(lua, &stack[index], entry, &globals);
-            if bytes.len() + line.len() > MAX_LUA_MEMORY {
+            if bytes.len() + line.len() > MAX_BUFFER_BYTES {
                 return Err(Error::runtime("stack trace exceeds the Lua memory limit"));
             }
             bytes.extend_from_slice(line.as_bytes());

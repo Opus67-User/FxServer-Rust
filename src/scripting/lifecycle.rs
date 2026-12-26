@@ -58,7 +58,6 @@ pub(super) struct ResourceLifecycle {
     monitor: Cell<Option<Instant>>,
     pub(super) resources: RefCell<Vec<Rc<StartedResource>>>,
     ticks: Rc<RefCell<TickQueue>>,
-    budget_epoch: Rc<Cell<u64>>,
     registry: Rc<ScriptResources>,
     state: SharedStartupState,
     kvp_store: Rc<KvpStore>,
@@ -138,7 +137,6 @@ impl ScriptRuntime {
             monitor: Cell::new(None),
             resources: RefCell::default(),
             ticks: Rc::default(),
-            budget_epoch: Rc::default(),
             registry: Rc::clone(&registry),
             state: Arc::clone(&state),
             kvp_store: Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state))),
@@ -342,7 +340,6 @@ impl ScriptRuntime {
 
     fn tick(&mut self, metrics: &crate::metrics::Metrics) {
         self.registry.events.reap_connections();
-        self.lifecycle.reset_budgets();
         if let (Some(world), Some(send)) = (&self.registry.world, &self.registry.server_events) {
             world.flush_blip_removals(send);
         }
@@ -554,9 +551,6 @@ impl ResourceLifecycle {
         command: &ResourceCommand,
         configured: bool,
     ) -> Result<()> {
-        if configured {
-            self.reset_budgets();
-        }
         let name = match command {
             ResourceCommand::Refresh => return self.refresh(config),
             ResourceCommand::Start(name)
@@ -889,7 +883,7 @@ impl ResourceLifecycle {
             node: RefCell::new(node),
             status: Rc::clone(&resource.status),
         });
-        TickQueue::attach(&self.ticks, &started, &self.budget_epoch);
+        TickQueue::attach(&self.ticks, &started);
         self.resources.borrow_mut().push(started);
         self.record_client_change(name, resource, true);
         self.resource_revision
@@ -1051,11 +1045,6 @@ impl ResourceLifecycle {
                 true,
             );
         }
-    }
-
-    fn reset_budgets(&self) {
-        self.budget_epoch
-            .set(self.budget_epoch.get().wrapping_add(1));
     }
 }
 

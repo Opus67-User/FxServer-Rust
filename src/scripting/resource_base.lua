@@ -1,4 +1,6 @@
 local charge_source, check_budget, source_limit, traceback, error_value, wrappers = ...
+charge_source = charge_source or function() end
+check_budget = check_budget or function() end
 local base_load, protected, extended = load, pcall, xpcall
 local type, tostring, find, raise = type, tostring, string.find, error
 setmetatable(wrappers, {__mode = "k"})

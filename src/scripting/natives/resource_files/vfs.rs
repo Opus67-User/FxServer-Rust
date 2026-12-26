@@ -12,7 +12,7 @@ use mlua::{
 
 use super::{open_regular_file, writable_file};
 use crate::scripting::{
-    MAX_LUA_MEMORY, MAX_SOURCE_BYTES, ResourceStatus, ScriptResource, ScriptResources, builtin,
+    MAX_BUFFER_BYTES, MAX_SOURCE_BYTES, ResourceStatus, ScriptResource, ScriptResources, builtin,
 };
 
 struct Handle<const DIRECTORY: bool>;
@@ -90,7 +90,7 @@ impl MountedFile {
         let size = file.metadata().ok()?.len();
         let offset = position.map(u64::from).unwrap_or(size);
         let end = offset.checked_add(bytes.len() as u64)?;
-        if size.max(end) > MAX_LUA_MEMORY as u64 {
+        if size.max(end) > MAX_BUFFER_BYTES as u64 {
             return None;
         }
         file.seek(SeekFrom::Start(offset)).ok()?;
@@ -302,7 +302,7 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
             let mut bytes = Vec::new();
             #[cfg(test)]
             let file = tests::CountReads(file);
-            let mut reader = file.take(count.unwrap_or(u64::MAX).min(MAX_LUA_MEMORY as u64));
+            let mut reader = file.take(count.unwrap_or(u64::MAX).min(MAX_BUFFER_BYTES as u64));
             let result = if count.is_some() {
                 reader.read_to_end(&mut bytes)
             } else {
@@ -327,7 +327,7 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
         size,
         read,
         write,
-        MAX_LUA_MEMORY,
+        MAX_BUFFER_BYTES,
         close,
     ))
 }
