@@ -431,7 +431,6 @@ impl StartupState {
         self.convar(CONSOLE_INPUT_DISABLED.as_bytes()) != Some(b"true")
     }
 
-    /// Every setting with its value. Secret settings appear with an empty value.
     pub(crate) fn named_convars(&self) -> impl Iterator<Item = (String, String)> {
         self.convars
             .iter()

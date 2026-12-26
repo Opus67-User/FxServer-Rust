@@ -287,7 +287,6 @@ async function main() {
             let nextCallback = 0;
             const isRaw = JSON.isRawJSON ?? (() => false);
             const isDate = value => Object.prototype.toString.call(value) === '[object Date]';
-            /** FXServer sends integers above 32 bits as floats and dates as empty objects. */
             function scalar(value) {
                 if (value === undefined) return null;
                 if (Number.isInteger(value) && (value > 0xffffffff || value < -0x80000000)) {

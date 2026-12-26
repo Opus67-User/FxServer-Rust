@@ -6,7 +6,6 @@ use mlua::{
 use super::{Vector, index::integer_index, location, math, vector};
 use crate::scripting::library::argument_error;
 
-/// Columns of a CfxLua matrix. Unused components stay zero.
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::scripting) struct Matrix {
     columns: usize,
@@ -150,7 +149,6 @@ impl Matrix {
         })
     }
 
-    /// Lets a 4x4 matrix move a vector3 as a position.
     fn padded(self, vector: Vector, size: usize) -> Option<[f32; 4]> {
         let mut components = vector.components;
         if vector.tag == 23 {
@@ -381,7 +379,6 @@ fn column_index(key: &Value) -> Option<i64> {
     }
 }
 
-/// Reads one column from a vector or a list of numbers.
 fn column(value: &Value) -> Result<Option<(usize, [f32; 4])>> {
     if let Some(vector) = vector(value).filter(|vector| vector.tag != 23) {
         return Ok(Some((vector.dimensions(), vector.components)));
@@ -496,7 +493,6 @@ pub(super) fn quaternion_error(lua: &Lua, args: &MultiValue) -> Error {
     argument_error(lua, "quat", 1, "matrix3x3 or matrix4x4", args)
 }
 
-/// Continues `pairs`, `ipairs` and `next` over the columns.
 pub(super) fn advance(lua: &Lua, value: Matrix, key: Option<i64>) -> Result<MultiValue> {
     let index = key.unwrap_or(0).wrapping_add(1);
     match value.column(index) {

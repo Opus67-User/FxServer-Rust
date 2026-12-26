@@ -27,7 +27,6 @@ pub(super) struct Batch {
 
 #[derive(Default)]
 pub(super) struct Execution {
-    /// Running batches. An `exec` runs its batch before the rest of the one it is in.
     pub(super) batches: Vec<Batch>,
     files: usize,
     bytes: u64,
@@ -88,7 +87,6 @@ impl Execution {
 }
 
 impl Administration {
-    /// Adds a file to the command buffer and runs the buffer, like FXServer.
     pub(super) fn execute_config(
         &self,
         name: &str,
@@ -113,7 +111,6 @@ impl Administration {
         }
     }
 
-    /// Takes the buffered commands up to the next `wait`. Nothing runs during a `wait`.
     fn begin_batch(&self, file: Option<PathBuf>) -> bool {
         let mut buffer = self.buffer.borrow_mut();
         if self.resume.get().is_some() || buffer.is_empty() {
@@ -152,7 +149,6 @@ impl Administration {
         self.exec.borrow_mut().batches.push(batch);
     }
 
-    /// Starts the next batch unless a `wait` is still running.
     pub(in crate::scripting) fn begin_frame(&self, now: Instant) -> bool {
         if self.resume.get().is_some_and(|resume| resume <= now) {
             self.resume.set(None);
@@ -160,7 +156,6 @@ impl Administration {
         self.begin_batch(None)
     }
 
-    /// Runs one command of the innermost batch.
     pub(in crate::scripting) fn step(&self) -> bool {
         self.step_above(0)
     }
@@ -208,7 +203,6 @@ impl Administration {
                 self.queue(Effect::FilePermission(grant));
                 return;
             }
-            // The unsafe permissions are granted before the first command runs.
             StartupCommand::Assign(input)
                 if matches!(
                     input.name.as_str(),

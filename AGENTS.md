@@ -25,7 +25,7 @@ FxServer-Rust is a FiveM server written in Rust. The goal is to behave like the 
 
 ## Code
 
-- Let names, types and small functions explain the code. Add a comment only for a reason the code cannot show.
+- Let names, types and small functions explain the code. Do not write comments in any file. Put a needed reason in the commit message or in `docs/`.
 - Handle real failures with a clear message that tells the user what to do.
 - Add a test when it protects behavior that could break again. Skip tests that only repeat the code.
 

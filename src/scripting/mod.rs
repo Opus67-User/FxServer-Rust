@@ -45,7 +45,6 @@ use self::natives::{
 
 pub(crate) const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_SCRIPT_SOURCE_BYTES: u64 = 8 * MAX_SOURCE_BYTES;
-// A failed system allocation aborts the server, so Lua must fail first.
 const MAX_LUA_MEMORY: usize = 4 * 1024 * 1024 * 1024;
 const MAX_LOAD_BYTES: u64 = 64 * MAX_SOURCE_BYTES;
 const MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
@@ -465,7 +464,6 @@ fn start_resource(
     let _span = crate::profiler::resource(&state, name, "start");
     let registration = Stage::Natives.start(name);
     lua.gc_stop();
-    // With a limit set, mlua protects every binding it creates, which slows startup.
     lua.set_memory_limit(0)?;
     msgpack::register(&lua)?;
     natives::register(&lua, name, Rc::clone(&resources), state.clone(), kvp_store)?;
@@ -678,7 +676,6 @@ fn build_vm(limited: bool) -> Result<Lua> {
     ))?;
 
     if limited {
-        // Lua pauses instruction hooks when running garbage-collection finalizers.
         let set_metatable: Function = globals.raw_get("setmetatable")?;
         globals.raw_set(
             "setmetatable",
@@ -703,7 +700,6 @@ fn error_value(lua: &Lua, value: Value) -> mlua::Result<Value> {
     Ok(value)
 }
 
-/// The message as the script raised it, without the stack traces mlua adds.
 fn error_text(error: &mlua::Error) -> String {
     let mut cause = error;
     while let mlua::Error::CallbackError { cause: inner, .. } = cause {

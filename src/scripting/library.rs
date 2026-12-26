@@ -8,7 +8,6 @@ use mlua::{Error, Function, IntoLuaMulti, Lua, LuaString, MultiValue, Result, Ta
 use super::natives::vectors::{location, type_name};
 use crate::SERVER_START;
 
-/// The C runtime gives the same digits as the original server.
 mod c {
     use super::{c_double, c_int};
 
@@ -172,7 +171,6 @@ fn register_math(lua: &Lua, globals: &Table) -> Result<()> {
 }
 
 unsafe extern "C-unwind" fn get_upvalue(state: *mut ffi::lua_State) -> c_int {
-    // SAFETY: Lua calls this with a valid state. Every index is checked before use.
     unsafe {
         let index = ffi::luaL_checkinteger(state, 2);
         let mut script = ffi::lua_isfunction(state, 1) != 0 && ffi::lua_iscfunction(state, 1) == 0;
@@ -199,7 +197,6 @@ unsafe extern "C-unwind" fn get_upvalue(state: *mut ffi::lua_State) -> c_int {
 
 fn register_debug(lua: &Lua, globals: &Table) -> Result<()> {
     let debug: Table = globals.raw_get("debug")?;
-    // SAFETY: the function follows the Lua C function protocol.
     debug.raw_set("getupvalue", unsafe { lua.create_c_function(get_upvalue)? })?;
     add(lua, &debug, "getmetatable", |lua, name, args| {
         match args.front() {
@@ -245,7 +242,6 @@ fn register_os(lua: &Lua, os: &Table) -> Result<()> {
     for name in ["rdtsc", "rdtscp"] {
         add(lua, os, name, |_, _, _| {
             #[cfg(target_arch = "x86_64")]
-            // SAFETY: every x86-64 processor has this instruction.
             return Ok(unsafe { std::arch::x86_64::_rdtsc() } as i64);
             #[cfg(not(target_arch = "x86_64"))]
             Ok(SERVER_START.elapsed().as_nanos() as i64)
@@ -292,7 +288,6 @@ fn register_os(lua: &Lua, os: &Table) -> Result<()> {
     })
 }
 
-/// Counts UTF-16 units of the characters that start between two byte positions.
 fn utf16_length(text: &[u8], start: usize, end: usize) -> Option<i64> {
     let (mut at, mut units) = (start, 0);
     while at < end {
@@ -347,7 +342,6 @@ fn register_text(lua: &Lua, globals: &Table) -> Result<()> {
     })
 }
 
-/// The original scheduler already claimed these slots, so later calls do nothing there either.
 const CLAIMED_ROUTINES: [&str; 9] = [
     "SetBoundaryRoutine",
     "SetCallRefRoutine",

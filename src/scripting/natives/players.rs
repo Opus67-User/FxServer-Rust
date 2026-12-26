@@ -80,7 +80,6 @@ pub(super) fn player_id(bytes: &[u8]) -> Option<u16> {
     u16::try_from(script_player_id(bytes)?).ok()
 }
 
-/// Reads a player ID the way stock's player setters do.
 pub(super) fn strict_player_id(bytes: &[u8], hash: u32) -> mlua::Result<Option<u16>> {
     let text = String::from_utf8_lossy(c_string(bytes)).into_owned();
     let text = text.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);

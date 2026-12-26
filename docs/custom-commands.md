@@ -5,14 +5,11 @@ Commands and settings that FxServer-Rust adds. The original FXServer does not ha
 ## server.cfg
 
 ```cfg
-# Hide players behind walls and props
 set onesync on
 set sv_enableFogOfWar true
 
-# Let admins see everyone
 add_ace group.admin bypassFOW allow
 
-# Let a C# resource run
 add_unsafe_csharp_permission vMenu.Enhanced
 ensure vMenu.Enhanced
 ```

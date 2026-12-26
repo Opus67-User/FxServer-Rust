@@ -38,7 +38,6 @@ fn enable_colors() -> bool {
     }
 }
 
-/// Selecting text in a Windows console stops every program that writes to it, txAdmin included.
 #[cfg(windows)]
 fn disable_quick_edit() {
     use std::os::windows::io::AsRawHandle;

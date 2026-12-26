@@ -85,7 +85,6 @@ fn main() {
         .include(std::env::var_os("DEP_LUA_INCLUDE").expect("vendored Lua headers"))
         .compile("fxserver_native_dispatch");
     if std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
-        // Scripts that call each other nest on the main thread, which gets 1 MiB by default.
         println!("cargo:rustc-link-arg-bins=/STACK:67108864");
         println!("cargo:rerun-if-changed=fxserver.manifest");
         let manifest = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap())

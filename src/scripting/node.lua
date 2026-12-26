@@ -83,7 +83,6 @@ local function invokeNative(hash, packet)
     results.n = nil
     return encode(results)
 end
--- Position of every float argument. JavaScript sends 5.0 as the integer 5.
 local floatArguments = {
     AddBlipForArea = {1, 2, 3, 4, 5},
     AddBlipForCoord = {1, 2, 3},

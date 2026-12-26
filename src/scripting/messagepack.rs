@@ -572,7 +572,6 @@ pub(super) fn pack_state(value: Value) -> mlua::Result<Vec<u8>> {
     Ok(writer.bytes)
 }
 
-/// Reads a stored state bag value. Like FXServer, a damaged value reads as `nil`.
 pub(super) fn read_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
     let mut reader = Reader {
         remaining: bytes,

@@ -1,7 +1,5 @@
 bind = "127.0.0.1:30120"
 
-# A relative path is resolved from this configuration file.
 resources_dir = "resources"
 
-# List the resources to start, for example ["my_resource"].
 start_resources = []

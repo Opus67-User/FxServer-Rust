@@ -622,7 +622,6 @@ fn node_command(executable: &Path) -> Result<Command> {
     Ok(command)
 }
 
-/// Busy JavaScript never notices a closed pipe, so Windows ends it with the server.
 #[cfg(windows)]
 fn stop_with_server(child: &Child) -> Result<()> {
     use std::os::windows::io::AsRawHandle;
@@ -633,7 +632,6 @@ fn stop_with_server(child: &Child) -> Result<()> {
     };
 
     static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    // SAFETY: the limits outlive the call. The handle stays open until the server exits.
     let job = *JOB.get_or_init(|| unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -647,7 +645,6 @@ fn stop_with_server(child: &Child) -> Result<()> {
         );
         job as usize
     });
-    // SAFETY: both handles are open for the whole call.
     let assigned = unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle()) };
     ensure!(
         assigned != 0,

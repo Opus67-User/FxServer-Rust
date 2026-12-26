@@ -24,7 +24,6 @@ fn joaat(_: &Lua, args: MultiValue) -> Result<i64> {
     }
 }
 
-/// Adds the fields that belong to the function itself and returns whether it looks native.
 fn describe(info: &Table, function: &Function, options: &str) -> Result<bool> {
     let details = function.info();
     let builtin = details
@@ -106,7 +105,6 @@ fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>
         if options.contains('t') {
             info.raw_set("istailcall", frame.is_tail_call())?;
         }
-        // Callers can be private server helpers, which scripts must not get hold of.
         if options.contains('f') && !native {
             info.raw_set("func", function)?;
         }

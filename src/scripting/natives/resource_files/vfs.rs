@@ -226,7 +226,6 @@ fn open_file(
     })
 }
 
-/// Finds a path that the caller may change, and whether it is still free.
 fn changeable(resources: &ScriptResources, input: &str, caller: &str) -> Option<(PathBuf, bool)> {
     let mount = resolve(resources, input, false)?;
     if !resources.write_granted(caller, &mount.name) {

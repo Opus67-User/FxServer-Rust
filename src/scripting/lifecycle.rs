@@ -193,7 +193,6 @@ impl ScriptRuntime {
         Ok(runtime)
     }
 
-    /// Runs the started command batches, applying resource commands between two commands.
     fn run_batches(&mut self, config: &ServerConfig) {
         while self.quit_reason.is_none() && self.registry.admin.step() {
             self.apply_commands(config);

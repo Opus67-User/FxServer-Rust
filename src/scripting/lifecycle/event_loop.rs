@@ -396,8 +396,6 @@ impl ScriptRuntime {
         }
     }
 
-    /// Terminal lines go through the command buffer. Remote commands need their answer at once,
-    /// so they pass a `wait` and run the commands of a `vstr` too.
     fn console_line(&mut self, config: &ServerConfig, line: &str, terminal: bool) {
         let admin = Rc::clone(&self.registry.admin);
         if terminal {

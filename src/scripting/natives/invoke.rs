@@ -735,7 +735,6 @@ impl DispatchLayout {
     }
 }
 
-/// Lua source of the function that calls a native, for `Citizen.LoadNative`.
 pub(in crate::scripting) fn wrapper_source(name: &[u8]) -> Option<String> {
     let native = LAYOUT
         .natives

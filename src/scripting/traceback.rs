@@ -134,7 +134,6 @@ fn other_thread(lua: &Lua, thread: Thread, message: Value, level: Value) -> Resu
         return Ok(message);
     }
     let level = lua.coerce_integer(level)?.unwrap_or(0);
-    // SAFETY: Lua keeps the arguments on this stack, and exec_raw catches Lua errors.
     unsafe {
         lua.exec_raw((thread, message, level), |state| {
             let thread = mlua::ffi::lua_tothread(state, 1);

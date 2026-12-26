@@ -294,7 +294,6 @@ fn defer(lua: &Lua, mut entry: Scheduled, value: Option<&Value>, now: Instant) -
     Ok(())
 }
 
-// The script resumes this thread itself with coroutine.resume.
 fn detach(lua: &Lua, entry: Scheduled) -> mlua::Result<()> {
     if entry.complete.is_none() {
         return Ok(());
@@ -502,7 +501,6 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
 
 fn resume(lua: &Lua, entry: Scheduled, now: Instant) -> mlua::Result<()> {
     if entry.thread.status() != ThreadStatus::Resumable {
-        // The script already finished this thread with coroutine.resume.
         return Ok(());
     }
     let Some(resume) = &entry.resume else {

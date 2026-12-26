@@ -46,7 +46,6 @@ const REMOVED_CONVARS: [(&str, &str); 2] = [
         "Player names and identifiers are only exposed on `/players.json` when the request is authenticated via `sv_playersToken` (using the `X-Players-Token` header or `?token=` query parameter).",
     ),
 ];
-/// These have no effect here. Scripts and configs may still read and set them.
 const VALUE_ONLY_CONVARS: [(&str, bool); 5] = [
     ("sv_endpointprivacy", false),
     ("sv_exposeplayeridentifiersinhttpendpoint", false),
@@ -75,7 +74,6 @@ const READ_ONLY_CONVARS: [&str; 4] = [
     "sv_pure_verify_client_settings",
     PURE_VERIFY_TIMEOUT,
 ];
-/// Names scripts may see although their values stay hidden.
 const SECRET_CONVARS: [&str; 8] = [
     "rcon_password",
     "sv_licenseKey",

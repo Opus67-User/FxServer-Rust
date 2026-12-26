@@ -299,8 +299,6 @@ def launch(stack, binary, root, names, key, stock):
     try:
         config.unlink()
     except PermissionError:
-        # Windows can hold the config open briefly after the server is ready.
-        # The exit stack removes it after the process closes.
         pass
     return server, body_bytes
 

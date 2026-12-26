@@ -73,7 +73,6 @@ const BUILTINS: &[(&str, i32)] = &[
     ("vstr", 1),
     ("wait", 1),
 ];
-/// Stock leaves these out of `GetRegisteredCommands`.
 const UNLISTED: &[&str] = &[
     "add_ace",
     "add_convar_permission",
@@ -314,7 +313,6 @@ impl Administration {
         self.run(input, vec![CONSOLE.to_owned()], 0, None);
     }
 
-    /// Runs a command together with the files it executes.
     fn run(&self, input: ConsoleInput, principals: Vec<String>, source: u16, caller: Option<&str>) {
         let depth = self.exec.borrow().batches.len();
         self.dispatch(input, principals, source, caller);
@@ -349,7 +347,6 @@ impl Administration {
         self.append(inputs, &[CONSOLE.to_owned()], 0, None);
     }
 
-    /// Takes the buffered commands and the running `wait` away for a while.
     pub(super) fn set_aside(&self) -> HeldCommands {
         HeldCommands {
             resume: self.resume.take(),
@@ -363,7 +360,6 @@ impl Administration {
         self.buffer.borrow_mut().extend(added);
     }
 
-    /// When the next buffered commands can run.
     pub(super) fn next_command(&self) -> Option<Instant> {
         self.resume.get().or_else(|| {
             let waiting = !self.buffer.borrow().is_empty();

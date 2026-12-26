@@ -68,7 +68,6 @@ pub(crate) enum StartupCommand {
 }
 
 impl StartupCommand {
-    /// All commands in file order, without the `exec` levels around them.
     pub(crate) fn flatten(commands: &[Self]) -> Vec<&Self> {
         let mut flat = Vec::new();
         for command in commands {

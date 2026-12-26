@@ -43,19 +43,22 @@ Settings go in `server.cfg`, as on FXServer. See all [custom commands](docs/cust
 sv_licenseKey "your key"
 set onesync on
 
-# Hide players behind walls. Restart once after the first download.
 set sv_enableFogOfWar true
 
-# Let a JavaScript resource use workers or child processes.
 add_unsafe_worker_permission my_resource
 add_unsafe_child_process_permission my_resource
 
-# Let a C# resource run.
 add_unsafe_csharp_permission my_resource
 
-# Ask Cfx to show the server in the public list. Needs Online mode.
 set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"
 ```
+
+| Setting | What it does |
+| --- | --- |
+| `sv_enableFogOfWar` | Hides players behind walls. Restart once after the first download. |
+| `add_unsafe_worker_permission`, `add_unsafe_child_process_permission` | Let a JavaScript resource use workers or child processes. |
+| `add_unsafe_csharp_permission` | Lets a C# resource run. |
+| `sv_master1` | Asks Cfx to show the server in the public list. Needs Online mode. |
 
 Started from txAdmin or with `--escrow`, a server with a license key takes its name, logo, description, tags, language and banner [from the Cfx Portal](docs/guide.md#server-name-and-logo).
 
