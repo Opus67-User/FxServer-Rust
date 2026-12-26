@@ -73,10 +73,11 @@ fn get_info(lua: &Lua, (level, options): (i64, Option<String>)) -> Result<Option
 }
 
 fn register_resource_tools(lua: &Lua) -> Result<()> {
-    lua.load_std_libs(mlua::StdLib::OS)?;
     let globals = lua.globals();
+    let resource_files: Option<Table> = globals.raw_get("os")?;
+    lua.load_std_libs(mlua::StdLib::OS)?;
     let library = globals.raw_get::<Table>("os")?;
-    let time = lua.create_table()?;
+    let time = resource_files.map_or_else(|| lua.create_table(), Ok)?;
     for name in ["time", "date", "difftime", "clock"] {
         time.raw_set(name, library.raw_get::<mlua::Function>(name)?)?;
     }
@@ -113,5 +114,5 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         Ok((token, wake))
     })?;
     super::builtin::PROMISE.load(lua)?.call::<()>(waiter)?;
-    Ok(())
+    super::library::register(lua)
 }

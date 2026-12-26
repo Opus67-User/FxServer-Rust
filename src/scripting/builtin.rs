@@ -1,4 +1,8 @@
-use std::sync::OnceLock;
+use std::{
+    collections::HashSet,
+    ffi::CStr,
+    sync::{Mutex, OnceLock},
+};
 
 use mlua::{Function, Lua, LuaOptions, LuaString, Result, StdLib, Table, chunk::ChunkMode};
 
@@ -41,6 +45,16 @@ pub(super) static REQUEST: Builtin =
 pub(super) static PLAYERS: Builtin =
     Builtin::new("Server player helpers", include_str!("natives/players.lua"));
 
+static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+
+/// Scripts see built-in Lua code as native code.
+pub(super) fn is_builtin(source: &CStr) -> bool {
+    let names = NAMES.lock().unwrap_or_else(|error| error.into_inner());
+    source
+        .to_str()
+        .is_ok_and(|source| names.as_ref().is_some_and(|names| names.contains(source)))
+}
+
 macro_rules! load {
     ($lua:expr, $name:literal, $source:expr) => {{
         static CHUNK: $crate::scripting::builtin::Builtin =
@@ -72,6 +86,11 @@ impl Builtin {
         }
         COMPILER.with(|compiler| {
             let compiler = compiler.as_ref().map_err(Clone::clone)?;
+            NAMES
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get_or_insert_default()
+                .insert(self.name);
             let chunk = compiler
                 .load(self.source)
                 .set_mode(ChunkMode::Text)

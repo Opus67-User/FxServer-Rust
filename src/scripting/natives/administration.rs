@@ -31,6 +31,46 @@ pub(super) fn register(
     let tostring: Function = globals.raw_get("tostring")?;
     let channel = format!("script:{resource}");
     let references = Rc::clone(&resources.references);
+    let output = Rc::new(move |parts: Vec<Vec<u8>>| {
+        if admin.capturing_print() {
+            for part in parts {
+                admin.capture_print(&String::from_utf8_lossy(&part));
+            }
+        } else {
+            crate::console::write(&channel, &parts.concat(), false)
+                .map_err(mlua::Error::external)?;
+            for part in parts {
+                admin.console.record(&references, &channel, c_string(&part));
+            }
+        }
+        mlua::Result::Ok(())
+    });
+    let write = Rc::clone(&output);
+    let trace = lua.create_function(move |lua, values: MultiValue| {
+        let Some(text) = values
+            .front()
+            .filter(|value| {
+                matches!(
+                    value,
+                    Value::String(_) | Value::Integer(_) | Value::Number(_)
+                )
+            })
+            .map(|value| lua.coerce_string(value.clone()))
+            .transpose()?
+            .flatten()
+        else {
+            let name = lua
+                .inspect_stack(0, |frame| frame.names().name.map(|name| name.into_owned()))
+                .flatten();
+            let name = name.as_deref().unwrap_or("Trace");
+            return Err(crate::scripting::library::argument_error(
+                lua, name, 1, "string", &values,
+            ));
+        };
+        write(vec![c_string(&text.as_bytes()).to_vec()])
+    })?;
+    globals.raw_set("RconPrint", trace)?;
+    globals.raw_set("RconLog", lua.create_function(|_, _: MultiValue| Ok(()))?)?;
     globals.raw_set(
         "print",
         lua.create_function(move |_, values: MultiValue| {
@@ -43,18 +83,7 @@ pub(super) fn register(
                 parts.push(text.as_bytes().to_vec());
             }
             parts.push(b"\n".to_vec());
-            if admin.capturing_print() {
-                for part in parts {
-                    admin.capture_print(&String::from_utf8_lossy(&part));
-                }
-            } else {
-                crate::console::write(&channel, &parts.concat(), false)
-                    .map_err(mlua::Error::external)?;
-                for part in parts {
-                    admin.console.record(&references, &channel, c_string(&part));
-                }
-            }
-            Ok(())
+            output(parts)
         })?,
     )?;
 

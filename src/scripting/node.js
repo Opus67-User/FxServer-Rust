@@ -333,6 +333,10 @@ async function main() {
                 if (released.length >= 128) call('release', released.splice(0, 4096));
                 return values;
             }
+            function returned(value) {
+                const packet = outgoing([value]);
+                return packet.callbacks.length ? { packet } : { value };
+            }
             function resultValue(reply) {
                 return incoming(reply.values, reply.refs)[0];
             }
@@ -395,7 +399,7 @@ async function main() {
             for (const method of [
                 'ResultAsInteger', 'ResultAsLong', 'ResultAsString', 'ResultAsFloat', 'ResultAsObject2',
                 'ResultAsVector', 'ReturnResultAnyway', 'PointerValueInt', 'PointerValueIntInitialized',
-                'PointerValueFloat', 'PointerValueFloatInitialized'
+                'PointerValueFloat', 'PointerValueFloatInitialized', 'PointerValueVector'
             ]) {
                 Citizen[method[0].toLowerCase() + method.slice(1)] = value => {
                     const marker = Object.freeze({});
@@ -406,6 +410,10 @@ async function main() {
             globalThis.Citizen = Citizen;
             for (const native of call('names')) {
                 globalThis[native] = (...args) => call('native', native, ...args);
+            }
+            for (const native of ['AddConvarChangeListener', 'RegisterConsoleListener', 'RegisterResourceBuildTaskFactory']) {
+                if (typeof globalThis[native] === 'function')
+                    globalThis[native] = (...args) => call('register', native, outgoing(args));
             }
             const str = value => value == null || value === false || value === 0 ? null : String(value);
             function connectLocalPool(url) {
@@ -579,6 +587,7 @@ async function main() {
                 MumbleSetPlayerMuted: (id, value) => call('mute', id, value),
                 msgpack_pack: pack,
                 msgpack_unpack: unpack,
+                msgpack: { encode: pack, decode: unpack },
                 SetStateBagValue: (bag, key, bytes, length, replicate) => call('bag', bag, key, toHex(bytes), length, replicate),
                 NewStateBag: newStateBag,
                 GlobalState: newStateBag('global'),
@@ -612,6 +621,7 @@ async function main() {
                 GetResourceState: localOnly ? target => target === name ? state : 'missing' : resourceState,
                 on, emit, addEventListener: on, removeEventListener, AddEventHandler: on, TriggerEvent: emit,
                 addRawEventListener, addRawEventHandler: addRawEventListener,
+                setMaxEventListeners() {},
                 setMaxRawEventListeners: rawEmitter.setMaxListeners.bind(rawEmitter),
                 RemoveEventHandler: removeEventListener, RegisterNetEvent: registerNetwork,
                 RegisterServerEvent: registerNetwork, addNetEventListener: onNet, onNet,
@@ -701,10 +711,10 @@ async function main() {
                                 pending++;
                                 response = { ticket };
                                 Promise.resolve(value).then(
-                                    value => complete(ticket, { value }),
+                                    value => complete(ticket, returned(value)),
                                     error => complete(ticket, { error: reason(error) })
                                 );
-                            } else response = { value };
+                            } else response = returned(value);
                         } catch (error) {
                             response = { error: reason(error) };
                         }

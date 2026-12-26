@@ -146,11 +146,6 @@ fn option_key(name: &LuaString, function: &str) -> Result<&'static str> {
 }
 
 fn set_metatable(table: &Table, meta: Option<&Table>) -> Result<()> {
-    if let Some(meta) = meta
-        && !matches!(meta.raw_get::<Value>("__gc")?, Value::Nil)
-    {
-        return Err(Error::runtime("Lua table finalizers are disabled"));
-    }
     table.set_metatable(meta.cloned())
 }
 

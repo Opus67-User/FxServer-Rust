@@ -1,4 +1,4 @@
-use super::{Vector, arithmetic, vector};
+use super::{Vector, arithmetic, location, matrix::matrix, type_name, vector};
 use mlua::{Error, IntoLua, Lua, MultiValue, Result, Value};
 
 pub(super) fn scalar(value: Option<&Value>) -> Option<f64> {
@@ -15,12 +15,7 @@ pub(super) fn argument_error(
     expected: &str,
     args: &MultiValue,
 ) -> Error {
-    let kind = match args.get(position - 1) {
-        None => "no value",
-        Some(value) if vector(value).is_some() => "vector",
-        Some(Value::Integer(_) | Value::Number(_)) => "number",
-        Some(value) => value.type_name(),
-    };
+    let kind = args.get(position - 1).map_or("no value", type_name);
     Error::runtime(format!(
         "bad argument #{position} to '{name}' ({expected} expected, got {kind})"
     ))
@@ -85,8 +80,49 @@ fn slerp(mut left: Vector, mut right: Vector, fraction: f32) -> Vector {
     left
 }
 
+fn clamp(value: &Value, low: &Value, high: &Value) -> Option<ClampResult> {
+    Some(match (value, low, high) {
+        (Value::Integer(value), Value::Integer(low), Value::Integer(high)) => {
+            ClampResult::Number(*value.max(low).min(high) as f64)
+        }
+        (Value::Number(value), Value::Number(low), Value::Number(high)) => {
+            ClampResult::Number(value.max(*low).min(*high))
+        }
+        _ => {
+            let (mut value, low, high) = (vector(value)?, vector(low)?, vector(high)?);
+            if value.tag == 23 || value.tag != low.tag || value.tag != high.tag {
+                return None;
+            }
+            for (index, component) in value.components.iter_mut().enumerate() {
+                *component = component
+                    .max(low.components[index])
+                    .min(high.components[index]);
+            }
+            ClampResult::Vector(value)
+        }
+    })
+}
+
+enum ClampResult {
+    Number(f64),
+    Vector(Vector),
+}
+
 pub(super) fn register(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
+    globals.raw_get::<mlua::Table>("math")?.raw_set(
+        "clamp",
+        lua.create_function(|lua, (value, low, high): (Value, Value, Value)| {
+            match clamp(&value, &low, &high) {
+                Some(ClampResult::Number(value)) => Ok(Value::Number(value)),
+                Some(ClampResult::Vector(value)) => value.into_lua(lua),
+                None => Err(Error::runtime(format!(
+                    "{}number or vector expected",
+                    location(lua, 1)
+                ))),
+            }
+        })?,
+    )?;
     globals.raw_set(
         "dot",
         lua.create_function(|_, args: MultiValue| {
@@ -144,11 +180,19 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
     )?;
     globals.raw_set(
         "inv",
-        lua.create_function(|_, args: MultiValue| {
+        lua.create_function(|lua, args: MultiValue| {
+            if let Some(inverse) = args
+                .front()
+                .and_then(matrix)
+                .and_then(|matrix| matrix.inverse())
+            {
+                return inverse.into_lua(lua);
+            }
             args.front()
                 .and_then(vector)
                 .filter(|v| v.tag == 23)
-                .map(arithmetic::inverse)
+                .map(|v| arithmetic::inverse(v).into_lua(lua))
+                .transpose()?
                 .ok_or_else(|| argument_error("inv", 1, "quat or symmetric matrix", &args))
         })?,
     )?;

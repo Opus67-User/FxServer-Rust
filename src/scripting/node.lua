@@ -45,7 +45,8 @@ for _, name in ipairs({
     "IsAceAllowed", "ExecuteCommand", "CancelEvent", "WasEventCanceled",
     "GetResourceKvpString", "GetResourceKvpInt", "GetResourceKvpFloat", "SetResourceKvp",
     "SetResourceKvpInt", "SetResourceKvpFloat", "SetResourceKvpFloatNoSync", "DeleteResourceKvp", "StartFindKvp",
-    "FindKvp", "EndFindKvp", "SetGameType", "SetMapName", "GetRegisteredCommands"
+    "FindKvp", "EndFindKvp", "SetGameType", "SetMapName", "GetRegisteredCommands",
+    "SetPedHairColor", "SetPedDecoration", "ApplyPedOverlay", "N_0xce5d0e5e315db238"
 }) do
     if type(_G[name]) == "function" then natives[name] = _G[name] end
 end
@@ -64,6 +65,7 @@ local markers = {
     PointerValueIntInitialized = Citizen.PointerValueIntInitialized,
     PointerValueFloat = Citizen.PointerValueFloat,
     PointerValueFloatInitialized = Citizen.PointerValueFloatInitialized,
+    PointerValueVector = Citizen.PointerValueVector,
 }
 local invoke = Citizen.InvokeNative
 local function invokeNative(hash, packet)
@@ -81,6 +83,56 @@ local function invokeNative(hash, packet)
     results.n = nil
     return encode(results)
 end
+-- Position of every float argument. JavaScript sends 5.0 as the integer 5.
+local floatArguments = {
+    AddBlipForArea = {1, 2, 3, 4, 5},
+    AddBlipForCoord = {1, 2, 3},
+    AddBlipForRadius = {1, 2, 3, 4},
+    ApplyForceToEntity = {3, 4, 5, 6, 7, 8},
+    CreateColshapeCircle = {1, 2, 3},
+    CreateColshapeCuboid = {1, 2, 3, 4, 5, 6},
+    CreateColshapeCylinder = {1, 2, 3, 4, 5},
+    CreateColshapePolygon = {1, 2},
+    CreateColshapeRectangle = {1, 2, 3, 4, 5, 6},
+    CreateColshapeSphere = {1, 2, 3, 4},
+    CreateObject = {2, 3, 4},
+    CreateObjectNoOffset = {2, 3, 4},
+    CreatePed = {3, 4, 5, 6},
+    CreateVehicle = {2, 3, 4, 5},
+    CreateVehicleServerSetter = {3, 4, 5, 6},
+    GetEntitiesInRadius = {1, 2, 3, 4},
+    IsPointInsideColshape = {2, 3, 4},
+    N_0xce5d0e5e315db238 = {1, 2, 3, 4, 5},
+    SetEntityCoords = {2, 3, 4},
+    SetEntityDistanceCullingRadius = {2},
+    SetEntityHeading = {2},
+    SetEntityRotation = {2, 3, 4},
+    SetEntityVelocity = {2, 3, 4},
+    SetPedFaceFeature = {3},
+    SetPedHeadBlendData = {8, 9, 10},
+    SetPedHeadOverlay = {4},
+    SetPedToRagdollWithFall = {5, 6, 7, 8, 9, 10, 11, 12, 13, 14},
+    SetPlayerCullingRadius = {2},
+    SetVehicleBodyHealth = {2},
+    SetVehicleDirtLevel = {2},
+    TaskDriveBy = {4, 5, 6, 7},
+    TaskEnterVehicle = {5},
+    TaskGoStraightToCoord = {2, 3, 4, 5, 7, 8},
+    TaskGoToCoordAnyMeans = {2, 3, 4, 5, 9},
+    TaskGoToEntity = {4, 5, 6},
+    TaskPlayAnim = {4, 5, 8},
+    TaskPlayAnimAdvanced = {4, 5, 6, 7, 8, 9, 10, 11, 14},
+    TaskShootAtCoord = {2, 3, 4},
+}
+local function nativeResult(...)
+    local results = table.pack(...)
+    if results.n < 2 then return ... end
+    for i = 1, results.n do
+        if results[i] == nil then results[i] = false end
+    end
+    results.n = nil
+    return results
+end
 local function nativeCall(key, ...)
     local result
     if key == "GetStateBagValue" then
@@ -94,7 +146,16 @@ local function nativeCall(key, ...)
         local name, fallback = ...
         result = GetConvarFloat(name, (fallback or 0) + 0.0)
     else
-        result = natives[key](...)
+        local floats = floatArguments[key]
+        if floats then
+            local args = table.pack(...)
+            for _, index in ipairs(floats) do
+                if math.type(args[index]) == "integer" then args[index] = args[index] + 0.0 end
+            end
+            result = nativeResult(natives[key](unpack(args, 1, args.n)))
+        else
+            result = nativeResult(natives[key](...))
+        end
     end
     if result == nil then return "null" end
     if type(result) == "vector3" then return encode({result.x, result.y, result.z}) end
@@ -113,7 +174,7 @@ local function rememberPed(entry)
         GetPedArmour = GetPedArmour(ped)
     }
 end
-local request, addCommand, addExport
+local request, addCommand, addExport, waitFor
 local maxCallbacks = 16384
 local callbacks, nextCallback, oldestCallback, liveCallbacks = {}, 0, 1, 0
 local function forget(id)
@@ -164,7 +225,7 @@ end
 local pending, stopped = {}, false
 local nextExport, waitingExports = 0, 0
 local new, await = promise.new, Citizen.Await
-local function waitFor(ticket)
+function waitFor(ticket)
     local result = new()
     pending[ticket] = result
     return await(result)
@@ -173,7 +234,14 @@ local function flushReleased()
     local ids = releasedCallbacks()
     if ids then dispatch(encode({{release = ids}}), request) end
 end
-local function incoming(packet)
+local incoming
+local function exportResult(reply)
+    if reply.error then error(reply.error) end
+    if reply.ticket then return waitFor(reply.ticket) end
+    if reply.packet then return (incoming(reply.packet)) end
+    return reply.value
+end
+function incoming(packet)
     local values = packet.values
     for _, pair in ipairs(packet.callbacks) do
         local path, id = pair[1], pair[2]
@@ -182,10 +250,7 @@ local function incoming(packet)
         local lease = leaseCallback(id)
         parent[path[#path]] = function(...)
             local data, refs = arguments(nil, ...)
-            local reply = decode(dispatch(encode({{callback = lease()}, data, refs}), request))
-            if reply.error then error(reply.error) end
-            if reply.ticket then return waitFor(reply.ticket) end
-            return reply.value
+            return exportResult(decode(dispatch(encode({{callback = lease()}, data, refs}), request)))
         end
     end
     flushReleased()
@@ -210,6 +275,8 @@ request = function(input)
         local ok, response = pcall(nativeCall, key, unpack(args, 3))
         if not ok then return "!" .. tostring(response) end
         return response
+    elseif op == "register" then
+        return encode(natives[key](incoming(value)))
     elseif op == "http" then
         SetHttpHandler(key and function(req, res)
             local register = req.setDataHandler
@@ -469,12 +536,7 @@ function addExport(name)
         if stopped then error("Node resource stopped") end
         if startup.database then return databaseRequest(name, ...) end
         local data, refs = arguments(nil, ...)
-        local response = decode(dispatch(encode({name, data, refs}), request))
-        if response.error then error(response.error) end
-        if response.ticket then
-            return waitFor(response.ticket)
-        end
-        return response.value
+        return exportResult(decode(dispatch(encode({name, data, refs}), request)))
     end)
 end
 for _, name in ipairs(startup.exports) do addExport(name) end
@@ -507,7 +569,10 @@ local function settle(input)
         if entry.opened then
             runTransaction(entry.ticket)
         else
-            finish(entry.ticket, startup.database and databaseValue(entry) or entry.value, entry.error)
+            local value = entry.value
+            if startup.database then value = databaseValue(entry) or value end
+            if entry.packet then value = incoming(entry.packet) end
+            finish(entry.ticket, value, entry.error)
         end
     end
 end

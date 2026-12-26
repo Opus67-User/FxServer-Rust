@@ -184,6 +184,11 @@ fn quaternion(lua: &Lua, args: MultiValue) -> Result<Value> {
         } else {
             return Err(Error::runtime("{euler}, {from, to}, or {xyz, w} expected"));
         }
+    } else if let Some(matrix) = args.front().and_then(super::matrix::matrix) {
+        return matrix
+            .quaternion()
+            .ok_or_else(|| super::matrix::quaternion_error(lua, &args))?
+            .into_lua(lua);
     } else {
         return Err(math::argument_error(
             "quat",

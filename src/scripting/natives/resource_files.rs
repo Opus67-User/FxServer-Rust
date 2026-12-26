@@ -448,6 +448,28 @@ local denied, _, code = io.open('@probe/overflow.bin', 'w')
 assert(denied == nil and code == 24)
 for _,h in ipairs(handles) do assert(h:close()) end
 assert(io.open('@probe/seed.bin'):close())
+
+local function refused(...)
+    local ok, message, code = ...
+    assert(ok == nil and message:find('Permission denied') and code == 13)
+end
+SaveResourceFile(current, "old.txt", "x", -1)
+refused(os.rename('@probe/old.txt', '@readonly/old.txt'))
+refused(os.rename('@probe/old.txt', '@probe/seed.bin'))
+refused(os.rename('@readonly/seed.txt', '@probe/stolen.txt'))
+refused(os.remove('@readonly/seed.txt'))
+refused(os.remove('@probe/../readonly/seed.txt'))
+refused(os.remove('../server.cfg'))
+refused(os.remove('@probe/folder'))
+local open = assert(io.open('@probe/old.txt', 'w'))
+refused(os.remove('@probe/old.txt'))
+open:close()
+assert(os.rename(GetResourcePath(current) .. '/old.txt', '@peer/new.txt') == true)
+assert(os.remove('@peer/new.txt') == true and LoadResourceFile('peer', 'new.txt') == nil)
+assert(os.createdir('@probe/made') == true)
+assert(select(2, os.createdir('@probe/made')):find('Directory already exists'))
+assert(select(2, os.createdir('@readonly/made')):find('Failed to create directory'))
+assert(os.time() > 0 and os.tmpname() == 'tmp_1')
 file_tests_done = true
 "#,
         )?;
@@ -464,6 +486,8 @@ file_tests_done = true
         assert_eq!(fs::read(resources.join("probe/payload.bin"))?, b"");
         assert_eq!(fs::read(resources.join("peer/granted.bin"))?, b"x\0y");
         assert!(!resources.join("readonly/denied.bin").exists());
+        assert!(resources.join("readonly/seed.txt").exists());
+        assert!(!resources.join("readonly/made").exists());
         assert!(!resources.join("probe/invalid.bin").exists());
         assert!(!resources.join("probe/overflow.bin").exists());
         assert_eq!(fs::read(resources.join("peer/io.bin"))?, b"a\0b");

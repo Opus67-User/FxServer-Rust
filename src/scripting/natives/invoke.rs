@@ -627,21 +627,17 @@ pub(in crate::scripting) fn bindings()
 
 pub(in crate::scripting) fn node_bindings()
 -> impl Iterator<Item = (i64, &'static str, &'static str)> {
-    bindings().filter_map(|(hash, name, args, result)| {
-        (!args.contains(['p', 'P'])
-            && !matches!(
-                name,
-                "AddStateBagChangeHandler"
-                    | "AddConvarChangeListener"
-                    | "GetConvar"
-                    | "GetConvarBool"
-                    | "GetConvarFloat"
-                    | "GetConvarInt"
-                    | "RegisterCommand"
-                    | "RegisterConsoleListener"
-                    | "RegisterResourceBuildTaskFactory"
-                    | "SetHttpHandler"
-            ))
+    bindings().filter_map(|(hash, name, _, result)| {
+        (!matches!(
+            name,
+            "AddStateBagChangeHandler"
+                | "GetConvar"
+                | "GetConvarBool"
+                | "GetConvarFloat"
+                | "GetConvarInt"
+                | "RegisterCommand"
+                | "SetHttpHandler"
+        ))
         .then_some((hash, name, result))
     })
 }

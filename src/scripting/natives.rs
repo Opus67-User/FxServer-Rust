@@ -173,6 +173,7 @@ pub(super) fn register(
         .load(lua)?
         .call::<()>(arguments::string_argument(lua)?)?;
     let citizen: Table = globals.raw_get("Citizen")?;
+    citizen.raw_set("Trace", globals.raw_get::<mlua::Function>("RconPrint")?)?;
     deprecated_commerce::register_wrappers(lua, &globals, &citizen)?;
     entity_rpc::register_plate_wrapper(lua, &globals, &citizen)?;
     entity_rpc::register_animation_wrappers(lua, &globals, &citizen)?;

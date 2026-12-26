@@ -12,6 +12,11 @@ next instruction pointer. The full hook handler still runs when the
 counter expires or the hook mask differs. The build helper marks the
 source directory as an input so Cargo recompiles these files after edits.
 
+In `lua-5.4.9/lgc.c`, `__gc` of a table runs only when script code or
+`collectgarbage` triggers the collector. Rust code can hold borrows while
+it allocates, so its collections put the table back for the next cycle.
+Table finalizers do not run when the VM closes.
+
 The math library reads an already-numeric first argument from its stack
 slot. All other inputs use Lua's original conversion and argument errors.
 

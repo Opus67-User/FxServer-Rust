@@ -908,12 +908,29 @@ static void dothecall (lua_State *L, void *ud) {
 }
 
 
+/*
+** Host code can hold locks while it allocates. A table finalizer runs
+** script code, so it waits until script code itself triggers the GC.
+*/
+int luaB_collectgarbage (lua_State *L);
+
+static int scriptrunsgc (lua_State *L) {
+  const TValue *f = s2v(L->ci->func.p);
+  return isLua(L->ci) || (ttislcf(f) && fvalue(f) == luaB_collectgarbage);
+}
+
+
 static void GCTM (lua_State *L) {
   global_State *g = G(L);
   const TValue *tm;
   TValue v;
   lua_assert(!g->gcemergency);
   setgcovalue(L, &v, udata2finalize(g));
+  if (ttistable(&v) && !scriptrunsgc(L)) {
+    if (hvalue(&v)->metatable != NULL)  /* does nothing while closing */
+      luaC_checkfinalizer(L, gcvalue(&v), hvalue(&v)->metatable);
+    return;
+  }
   tm = luaT_gettmbyobj(L, &v, TM_GC);
   if (!notm(tm)) {  /* is there a finalizer? */
     int status;

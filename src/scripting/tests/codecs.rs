@@ -85,15 +85,6 @@ fn compares_resource_json_with_stock_records() -> Result<()> {
         assert!(error.to_string().contains(message));
     }
     let error = lua
-        .load("json.decode('{}', 1, nil, {__gc = function() end})")
-        .exec()
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Lua table finalizers are disabled")
-    );
-    let error = lua
         .load("json.encode({string.rep('x', 64 * 1024 * 1024)})")
         .exec()
         .unwrap_err();

@@ -3,7 +3,7 @@ use std::{borrow::Cow, collections::HashSet, rc::Rc};
 use mlua::{Error, Function, Lua, Result, Table, Value};
 
 use super::{MAX_BYTES, MAX_DEPTH, has_type};
-use crate::scripting::natives::vectors::Vector;
+use crate::scripting::natives::vectors::{Vector, type_name};
 
 const SPARSE_ARRAY_INDEX_CUTOFF: i64 = 11;
 
@@ -191,7 +191,7 @@ impl Encoder<'_> {
             }
             value => Err(Error::runtime(format!(
                 "type '{}' is not supported by JSON",
-                value.type_name()
+                type_name(&value)
             ))),
         }
     }

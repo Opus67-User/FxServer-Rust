@@ -4,10 +4,8 @@ Open bugs and missing features, most important first. Measured results are in [c
 
 ## Missing for scripts
 
-- [ ] **Lua functions.** `Citizen.Trace`, `RconPrint`, `RconLog`, `defer`, `mat2` to `mat4`, `debug.getmetatable`, `os.rename`, `os.remove`, `os.tmpname`, `string.blob` and extra `math` functions such as `math.round` and `math.clamp`.
-- [ ] **Lua finalizers.** A metatable with `__gc` is refused with `Lua table finalizers are disabled`.
-- [ ] **JavaScript natives.** 19 are missing, including `GetVehicleColours` and the other vehicle colour natives, `GetColshape*Data`, `RemoveBlip`, `AddConvarChangeListener` and `RegisterConsoleListener`.
-- [ ] **JavaScript globals.** `print`, `msgpack`, `EventEmitter2`, several `Citizen` helpers and Node modules without `require`.
+- [ ] **Lua functions.** `string.blob` with its `blob_pack` and `blob_unpack`, `utf8.strcmputf8i`, `Citizen.LoadNative`, `Citizen.Graph` and the `Citizen.Set*Routine` functions.
+- [ ] **JavaScript globals.** `EventEmitter2`, the `msgpack` codec classes, and `Citizen` helpers such as `makeRefFunction` and `getResourceTempPath`.
 
 ## Commands and settings
 

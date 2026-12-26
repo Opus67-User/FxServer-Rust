@@ -2,6 +2,7 @@ mod administration;
 mod builtin;
 mod csharp;
 mod json;
+mod library;
 mod lifecycle;
 pub(crate) mod manifest;
 mod messagepack;
@@ -673,19 +674,21 @@ fn build_vm(limited: bool) -> Result<Lua> {
         wrappers,
     ))?;
 
-    // Lua pauses instruction hooks when running garbage-collection finalizers.
-    let set_metatable: Function = globals.raw_get("setmetatable")?;
-    globals.raw_set(
-        "setmetatable",
-        lua.create_function(move |_, (object, metatable): (Table, Option<Table>)| {
-            if let Some(table) = &metatable
-                && !matches!(table.raw_get::<Value>("__gc")?, Value::Nil)
-            {
-                return Err(mlua::Error::runtime("Lua table finalizers are disabled"));
-            }
-            set_metatable.call::<Table>((object, metatable))
-        })?,
-    )?;
+    if limited {
+        // Lua pauses instruction hooks when running garbage-collection finalizers.
+        let set_metatable: Function = globals.raw_get("setmetatable")?;
+        globals.raw_set(
+            "setmetatable",
+            lua.create_function(move |_, (object, metatable): (Table, Option<Table>)| {
+                if let Some(table) = &metatable
+                    && !matches!(table.raw_get::<Value>("__gc")?, Value::Nil)
+                {
+                    return Err(mlua::Error::runtime("Lua table finalizers are disabled"));
+                }
+                set_metatable.call::<Table>((object, metatable))
+            })?,
+        )?;
+    }
 
     Ok(lua)
 }
@@ -696,9 +699,11 @@ fn error_value(lua: &Lua, value: Value) -> mlua::Result<Value> {
         while let mlua::Error::CallbackError { cause: inner, .. } = cause {
             cause = inner;
         }
-        if let mlua::Error::RuntimeError(message) = cause {
-            return Ok(Value::String(lua.create_string(message)?));
-        }
+        let message = match cause {
+            mlua::Error::RuntimeError(message) => message.clone(),
+            other => other.to_string(),
+        };
+        return Ok(Value::String(lua.create_string(message)?));
     }
     Ok(value)
 }

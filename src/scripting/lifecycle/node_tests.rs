@@ -1222,3 +1222,59 @@ assert.equal(await new Promise((resolve, reject) => worker.once('message', resol
         .start_one("trusted", 0)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE"]
+fn node_resources_use_listeners_pointer_natives_and_returned_functions() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    for (path, source) in [
+        (
+            "tools/fxmanifest.lua",
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'first.js', 'main.js'}",
+        ),
+        (
+            "tools/first.js",
+            "const fs = require('fs'); var util = require('util'); let path = 5; assert(typeof stream.Readable === 'function');",
+        ),
+        (
+            "tools/main.js",
+            r#"
+const changes = [];
+AddConvarChangeListener('tools_*', name => changes.push(name));
+SetConvar('tools_mode', 'fast');
+const shape = CreateColshapeCircle(1, 2, 3);
+assert.deepEqual(GetColshapeCircleData(shape).slice(1), [1, 2, 3]);
+assert.equal(GetVehicleColours(0).length, 2);
+assert.deepEqual(msgpack.decode(msgpack.encode({ a: [1, 'b'] })), { a: [1, 'b'] });
+assert.equal(typeof fs.readFileSync, 'function');
+exports('changes', () => changes.join());
+exports('counter', start => ({ next: () => ++start }));
+exports('later', async start => ({ next: () => ++start }));
+RegisterResourceBuildTaskFactory('tools', () => ({ shouldBuild: () => false, build() {} }));
+"#,
+        ),
+        (
+            "user/fxmanifest.lua",
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'main.lua'",
+        ),
+        (
+            "user/main.lua",
+            r#"
+assert(exports.tools:changes() == 'tools_mode')
+local counter = exports.tools:counter(4)
+assert(counter.next() == 5 and counter.next() == 6)
+CreateThread(function() done = exports.tools:later(1).next() end)
+"#,
+        ),
+    ] {
+        let path = directory.path().join(path);
+        std::fs::create_dir_all(path.parent().context("missing fixture folder")?)?;
+        std::fs::write(path, source)?;
+    }
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    runtime.lifecycle.start_one("tools", 0)?;
+    runtime.lifecycle.start_one("user", 0)?;
+    Ok(())
+}

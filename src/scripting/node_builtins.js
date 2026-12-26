@@ -141,16 +141,22 @@ function installBuiltins(context, resourceRoot, permissions) {
         'ReadableStream', 'WritableStream', 'TransformStream', 'ReadableStreamDefaultReader', 'ByteLengthQueuingStrategy',
         'CountQueuingStrategy', 'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream',
         'Event', 'EventTarget', 'CustomEvent', 'MessageChannel', 'MessagePort', 'DOMException',
-        'structuredClone', 'queueMicrotask', 'performance', 'crypto', 'atob', 'btoa'];
-    for (const key of globals.filter(key => key in globalThis && !(key in context))) {
+        'structuredClone', 'queueMicrotask', 'performance', 'crypto', 'atob', 'btoa', 'navigator', 'Navigator',
+        'BroadcastChannel', 'Crypto', 'CryptoKey', 'SubtleCrypto', 'Performance', 'PerformanceEntry', 'PerformanceMark',
+        'PerformanceMeasure', 'PerformanceObserver', 'PerformanceObserverEntryList', 'PerformanceResourceTiming',
+        'ReadableByteStreamController', 'ReadableStreamBYOBReader', 'ReadableStreamBYOBRequest', 'ReadableStreamDefaultController',
+        'TransformStreamDefaultController', 'WritableStreamDefaultController', 'WritableStreamDefaultWriter'];
+    function provide(key, load) {
+        if (key in context) return;
         Object.defineProperty(context, key, {
             configurable: true, enumerable: true,
-            get() { return globalThis[key]; },
+            get: load,
             set(value) {
                 Object.defineProperty(context, key, { value, writable: true, configurable: true, enumerable: true });
             }
         });
     }
+    for (const key of globals.filter(key => key in globalThis)) provide(key, () => globalThis[key]);
     for (const key of ['ArrayBuffer', 'SharedArrayBuffer', 'DataView', 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array',
         'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array', 'WebAssembly']) {
         Object.defineProperty(context, key, { value: globalThis[key], writable: true, configurable: true });
@@ -168,6 +174,9 @@ function installBuiltins(context, resourceRoot, permissions) {
         }
     });
     const names = [...native, ...local.keys()];
+    for (const name of names) {
+        if (/^[a-z]\w*$/.test(name) && name !== 'module') provide(name, () => context.require(name));
+    }
     const host = {
         filename: key => path.join(root, key).replace(/[\\/]$/, ''),
         exists: key => fs.existsSync(path.join(root, key)),

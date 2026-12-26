@@ -1,5 +1,5 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -226,6 +226,57 @@ fn open_file(
     })
 }
 
+/// Finds a path that the caller may change, and whether it is still free.
+fn changeable(resources: &ScriptResources, input: &str, caller: &str) -> Option<(PathBuf, bool)> {
+    let mount = resolve(resources, input, false)?;
+    if !resources.write_granted(caller, &mount.name) {
+        return None;
+    }
+    writable_file(&mount.entry.definition.root, &mount.relative)
+}
+
+fn removable(resources: &ScriptResources, input: &str, caller: &str) -> Option<PathBuf> {
+    let (path, free) = changeable(resources, input, caller)?;
+    (!free && !resources.open_writers.borrow().contains(&path)).then_some(path)
+}
+
+fn change_file(
+    resources: &ScriptResources,
+    operation: &str,
+    from: &str,
+    to: Option<&str>,
+    caller: &str,
+) -> Option<()> {
+    match (operation, to) {
+        ("remove", None) => fs::remove_file(removable(resources, from, caller)?).ok(),
+        ("rename", Some(to)) => {
+            let from = removable(resources, from, caller)?;
+            let (to, free) = changeable(resources, to, caller)?;
+            if !free {
+                return None;
+            }
+            fs::rename(from, to).ok()
+        }
+        ("createdir", None) => {
+            let (path, free) = changeable(resources, from, caller)?;
+            if !free {
+                return None;
+            }
+            fs::create_dir(path).ok()
+        }
+        _ => None,
+    }
+}
+
+fn directory_exists(resources: &ScriptResources, input: &str) -> bool {
+    resolve(resources, input, false).is_some_and(|mount| {
+        let root = &mount.entry.definition.root;
+        root.join(&mount.relative)
+            .canonicalize()
+            .is_ok_and(|path| path.starts_with(root) && path.is_dir())
+    })
+}
+
 pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) -> Result<()> {
     let handle = lua.create_function(
         |lua, (methods, display, directory): (Table, mlua::Function, bool)| {
@@ -284,6 +335,19 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
         Ok((file, writable))
     })?;
     let registry = Rc::clone(&resources);
+    let owner = caller.to_owned();
+    let change = lua.create_function(
+        move |_, (operation, from, to): (String, LuaString, Option<LuaString>)| {
+            let from = from.to_string_lossy();
+            let to = to.map(|to| to.to_string_lossy());
+            let done = change_file(&registry, &operation, &from, to.as_deref(), &owner).is_some();
+            Ok((
+                done,
+                !done && operation == "createdir" && directory_exists(&registry, &from),
+            ))
+        },
+    )?;
+    let registry = Rc::clone(&resources);
     let size = lua.create_function(move |_, file: UserDataRef<MountedFile>| {
         Ok(file
             .open_read(&registry)
@@ -329,6 +393,7 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
         write,
         MAX_BUFFER_BYTES,
         close,
+        change,
     ))
 }
 

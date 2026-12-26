@@ -111,7 +111,7 @@ fn runtime_helpers_support_framework_startup_and_promise_waiters() -> Result<()>
     fs::write(
         resource.join("server.lua"),
         r#"
-assert(os.getenv('PATH') == nil and os.execute == nil and os.remove == nil and not io.open("C:/Windows/win.ini"))
+assert(os.getenv('PATH') == nil and os.execute('exit 0') == nil and os.remove('C:/Windows/win.ini') == nil and not io.open("C:/Windows/win.ini"))
 assert(type(os.time()) == 'number' and type(os.date('%Y')) == 'string')
 local root = GetResourcePath('helper'):gsub('//', '/'):gsub('\\', '/')
 local dir = assert(io.popen('ls "'..root..'/locales/"'))
@@ -237,7 +237,7 @@ assert(result.n == 4 and result[1] and result[2] == nil and result[3] == 7 and r
 local marker = {}
 local ok, err = pcall(error, marker, 0)
 assert(not ok and err == marker and debug.traceback(marker) == marker)
-assert(debug.sethook == nil and debug.getupvalue == nil and debug.getlocal == nil)
+assert(debug.sethook == nil and debug.getlocal == nil)
 assert(debug.traceback("hello", 1):find("hello\nstack traceback:", 1, true))
 "#,
         )
@@ -246,11 +246,33 @@ assert(debug.traceback("hello", 1):find("hello\nstack traceback:", 1, true))
 }
 
 #[test]
-fn allows_table_metatables_without_finalizers() -> Result<()> {
+fn runs_table_finalizers_only_from_scripts() -> Result<()> {
     let lua = new_vm()?;
     lua.load("assert(setmetatable({}, {__index = { value = 42 }}).value == 42)")
         .exec()?;
 
+    lua.load(
+        r#"
+        local value, runs, status = {}, 0
+        setmetatable(value, {__gc = function(self)
+            runs, status = runs + 1, self == nil
+        end})
+        value = nil
+        collectgarbage()
+        assert(runs == 1 and status == false)
+        setmetatable({}, {__gc = function() error("ignored") end})
+        collectgarbage()
+        collected = 0
+        for _ = 1, 10 do setmetatable({}, {__gc = function() collected = collected + 1 end}) end
+        "#,
+    )
+    .exec()?;
+    lua.gc_collect()?;
+    assert_eq!(lua.globals().get::<i64>("collected")?, 0);
+    lua.load("collectgarbage() assert(collected == 10)")
+        .exec()?;
+
+    let lua = new_limited_vm()?;
     let error = lua
         .load("setmetatable({}, { __gc = function() end })")
         .exec()
@@ -260,6 +282,18 @@ fn allows_table_metatables_without_finalizers() -> Result<()> {
             .to_string()
             .contains("Lua table finalizers are disabled")
     );
+    Ok(())
+}
+
+#[test]
+fn caught_errors_are_text() -> Result<()> {
+    let lua = new_vm()?;
+    lua.globals()
+        .set("typed", lua.create_function(|_, _: i64| Ok(()))?)?;
+    lua.load(
+        "local ok, message = pcall(typed, {}); assert(not ok and type(message) == 'string' and message:find('i64'))",
+    )
+    .exec()?;
     Ok(())
 }
 

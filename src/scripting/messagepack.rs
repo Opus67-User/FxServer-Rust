@@ -9,7 +9,10 @@ use super::msgpack::{
     self, extensions,
     options::{Arrays, Numbers, Options, Strings},
 };
-use super::natives::{references, vectors::Vector};
+use super::natives::{
+    references,
+    vectors::{Vector, type_name},
+};
 
 pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 const INCOMPLETE: &str = "msgpack format data is incomplete";
@@ -129,11 +132,11 @@ impl Writer<'_> {
             }
             other if self.resource.is_some() => Err(Error::runtime(format!(
                 "type <{}> cannot be msgpack'd",
-                other.type_name()
+                type_name(&other)
             ))),
             other => Err(Error::runtime(format!(
                 "unsupported script transfer value type: {}",
-                other.type_name()
+                type_name(&other)
             ))),
         }
     }

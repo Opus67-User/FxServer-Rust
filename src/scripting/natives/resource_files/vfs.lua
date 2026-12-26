@@ -1,4 +1,4 @@
-local handle, list, open, size, read, write, limit, close = ...
+local handle, list, open, size, read, write, limit, close, change = ...
 local type, tostring, tonumber, error = type, tostring, tonumber, error
 local select, pairs, pack, unpack = select, pairs, table.pack, table.unpack
 local concat, tointeger, min, print = table.concat, math.tointeger, math.min, print
@@ -31,6 +31,34 @@ end
 
 local function failure(path)
     return nil, (path and path .. ': ' or '') .. 'No such file or directory', 2
+end
+
+local os = {}
+_ENV.os = os
+
+local function changed(operation, message, code, from, to)
+    local ok, exists = change(operation, from, to)
+    if ok then return true end
+    local path = to and from .. ' -> ' .. to or from
+    if exists then message = 'Directory already exists.' end
+    return nil, path .. ': ' .. message, code
+end
+
+function os.remove(...)
+    local path = text('remove', 1, (...), select('#', ...) == 0)
+    return changed('remove', 'Permission denied', 13, path)
+end
+
+function os.rename(...)
+    local from, to = ...
+    from = text('rename', 1, from, select('#', ...) == 0)
+    to = text('rename', 2, to, select('#', ...) < 2)
+    return changed('rename', 'Permission denied', 13, from, to)
+end
+
+function os.createdir(...)
+    local path = text('createdir', 1, (...), select('#', ...) == 0)
+    return changed('createdir', 'Failed to create directory', 1, path)
 end
 
 local function displayFile(h)

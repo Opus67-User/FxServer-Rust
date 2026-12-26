@@ -118,7 +118,7 @@ AddEventHandler('__cfx_export_second_fromEvent', function(set)
 end)
 local removed = AddEventHandler('__cfx_export_second_removed', function(set) set(function() end) end)
 RemoveEventHandler(removed)
-assert(not io.open('../server.cfg') and os.execute == nil and package == nil and debug.getregistry == nil)
+assert(not io.open('../server.cfg') and os.execute('exit 0') == nil and package == nil and debug.getregistry == nil)
 assert(type(load) == 'function' and dofile == nil and loadfile == nil and coroutine ~= nil)
 fixture_verified = true",
         )?;

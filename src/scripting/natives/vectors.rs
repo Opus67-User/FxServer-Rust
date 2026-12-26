@@ -3,6 +3,7 @@ mod constructors;
 mod glm;
 mod index;
 mod math;
+mod matrix;
 
 use mlua::{
     AnyUserData, Function, IntoLua, Lua, MetaMethod, Table, UserDataMethods, UserDataRegistry,
@@ -70,7 +71,31 @@ impl Vector {
     }
 }
 
-fn location(lua: &Lua, level: usize) -> String {
+pub(in crate::scripting) fn type_name(value: &Value) -> &'static str {
+    if vector(value).is_some() {
+        "vector"
+    } else if matrix::matrix(value).is_some() {
+        "matrix"
+    } else if matches!(value, Value::Integer(_)) {
+        "number"
+    } else {
+        value.type_name()
+    }
+}
+
+fn display(value: f32) -> String {
+    if value.is_nan() {
+        let text = if value.is_sign_negative() {
+            "-nan(ind)"
+        } else {
+            "nan"
+        };
+        return text.into();
+    }
+    format!("{value:.6}")
+}
+
+pub(in crate::scripting) fn location(lua: &Lua, level: usize) -> String {
     lua.inspect_stack(level, |frame| {
         Some(format!(
             "{}:{}: ",
@@ -137,17 +162,7 @@ impl Vector {
             use std::fmt::Write;
 
             let mut output = String::with_capacity(64);
-            let append = |output: &mut String, v: f32| {
-                if v.is_nan() {
-                    output.push_str(if v.is_sign_negative() {
-                        "-nan(ind)"
-                    } else {
-                        "nan"
-                    });
-                } else {
-                    write!(output, "{v:.6}").unwrap();
-                }
-            };
+            let append = |output: &mut String, v: f32| output.push_str(&display(v));
             let quaternion = value.tag == 23;
             let dimensions = if quaternion {
                 output.push_str("quat(");
@@ -189,7 +204,7 @@ fn metafield(value: &Value, name: &str) -> mlua::Result<Value> {
     }
 }
 
-pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
+pub(in crate::scripting) fn register(lua: &Lua) -> mlua::Result<()> {
     lua.register_userdata_type::<Vector>(Vector::register)?;
     let cache = lua.create_table()?;
     let meta = lua.create_table()?;
@@ -206,10 +221,14 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
             if let Some(vector) = vector(&value) {
                 return lua.create_string(vector.name());
             }
+            if matrix::matrix(&value).is_some() {
+                return lua.create_string("matrix");
+            }
             original_type.call(value)
         })?,
     )?;
     constructors::register(lua)?;
+    matrix::register(lua)?;
     glm::register(lua)
 }
 

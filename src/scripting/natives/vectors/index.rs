@@ -92,7 +92,7 @@ impl Vector {
     }
 }
 
-fn integer_index(value: f64) -> i64 {
+pub(super) fn integer_index(value: f64) -> i64 {
     if (i64::MIN as f64..-(i64::MIN as f64)).contains(&value) {
         value.floor() as i64
     } else {
@@ -102,6 +102,13 @@ fn integer_index(value: f64) -> i64 {
 
 pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
     let is_vector = lua.create_function(|_, value: Value| Ok(super::vector(&value).is_some()))?;
+    let is_matrix =
+        lua.create_function(|_, value: Value| Ok(super::matrix::matrix(&value).is_some()))?;
+    let next_column = lua.create_function(|lua, (value, key): (Value, Option<i64>)| {
+        let matrix =
+            super::matrix::matrix(&value).ok_or_else(|| mlua::Error::runtime("matrix expected"))?;
+        super::matrix::advance(lua, matrix, key)
+    })?;
     let next = lua.create_function(|_, (value, key, raw): (Value, Value, bool)| {
         let v = super::vector(&value).ok_or_else(|| mlua::Error::runtime("vector expected"))?;
         let previous = match key {
@@ -128,9 +135,13 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
     let metafield = lua.create_function(|_, (value, name): (Value, mlua::LuaString)| {
         super::metafield(&value, name.to_str()?.as_ref())
     })?;
-    crate::scripting::builtin::ITERATION
-        .load(lua)?
-        .call::<()>((is_vector, next, metafield))
+    crate::scripting::builtin::ITERATION.load(lua)?.call::<()>((
+        is_vector,
+        next,
+        metafield,
+        is_matrix,
+        next_column,
+    ))
 }
 
 fn number(component: f32) -> Value {
