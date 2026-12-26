@@ -19,7 +19,6 @@ Many defects below were reproduced only on Rust or found in source. Confirm the 
 
 ## Fog of War
 
-- [ ] Attach the packed `fog-of-war.bin` and `fog-of-war-props.bin` to a release. No current release contains them, so the [automatic download](docs/fog-of-war.md#set-up-the-collision-file) has nothing to install.
 - [ ] Check [resource maps](docs/fog-of-war.md#resource-maps-and-interiors) with two live clients: an exterior map, an MLO, a map with its own YDR models and an escrowed map. Record load time and memory with the full profile.
 - [ ] **Custom map props after a resource restart.** After another script resource restarted, two live clients lost a prop from a started map resource, while Fog of War still used it as cover ([steps](docs/fog-of-war.md#props)). Compare with stock and keep client and server props in step.
 

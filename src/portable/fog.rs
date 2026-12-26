@@ -10,13 +10,12 @@ use super::transfer::{file_digest, transfer};
 
 const MAP: &str = "fog-of-war.bin";
 const PROPS: &str = "fog-of-war-props.bin";
-const RELEASES: &str =
-    "https://api.github.com/repos/Opus67-User/FxServer-Rust/releases?per_page=100";
+const RELEASE: &str =
+    "https://api.github.com/repos/Opus67-User/FxServer-Rust/releases/tags/fog-of-war";
 const MAX_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Release {
-    draft: bool,
     assets: Vec<Asset>,
 }
 
@@ -34,25 +33,23 @@ struct Map {
     hash: String,
 }
 
-fn latest(root: &Path, name: &str, releases: &str) -> Result<Map> {
+fn latest(root: &Path, name: &str, release: &str) -> Result<Map> {
     let list = tempfile::Builder::new()
-        .prefix("fog-releases.")
+        .prefix("fog-release.")
         .tempfile_in(root)?
         .into_temp_path();
-    transfer(releases, &list, "release list", None, |_| {})
-        .context("cannot read the GitHub release list")?;
+    transfer(release, &list, "Fog of War release", None, |_| {})
+        .context("cannot read the Fog of War release on GitHub")?;
     select(name, &fs::read(&list)?)
 }
 
-fn select(name: &str, releases: &[u8]) -> Result<Map> {
-    let releases: Vec<Release> =
-        serde_json::from_slice(releases).context("invalid GitHub release list")?;
-    let asset = releases
+fn select(name: &str, release: &[u8]) -> Result<Map> {
+    let release: Release = serde_json::from_slice(release).context("invalid GitHub release")?;
+    let asset = release
+        .assets
         .into_iter()
-        .filter(|release| !release.draft)
-        .flat_map(|release| release.assets)
         .find(|asset| asset.name == name)
-        .with_context(|| format!("no GitHub release contains {name}"))?;
+        .with_context(|| format!("the Fog of War release does not contain {name}"))?;
     let hash = asset
         .digest
         .as_deref()
@@ -141,7 +138,7 @@ pub(crate) fn check_for_updates(root: PathBuf) {
                 install_props(&root);
             }
             for name in outdated {
-                match download_update(&root, name, RELEASES) {
+                match download_update(&root, name, RELEASE) {
                     Ok(true) => {
                         crate::console::info!(
                             "Verified a new {name}. Restart the server to use it."
@@ -157,7 +154,7 @@ pub(crate) fn check_for_updates(root: PathBuf) {
 }
 
 fn install_props(root: &Path) {
-    match install(root, PROPS, RELEASES) {
+    match install(root, PROPS, RELEASE) {
         Ok(()) => crate::console::info!(
             "Verified {PROPS}. Restart the server to hide players behind game props."
         ),
@@ -167,8 +164,8 @@ fn install_props(root: &Path) {
     }
 }
 
-fn download_update(root: &Path, name: &str, releases: &str) -> Result<bool> {
-    let map = latest(root, name, releases)?;
+fn download_update(root: &Path, name: &str, release: &str) -> Result<bool> {
+    let map = latest(root, name, release)?;
     if installed(root, name).is_none_or(|(hash, _)| hash == map.hash) {
         return Ok(false);
     }
@@ -193,7 +190,7 @@ pub(crate) fn unavailable(root: PathBuf, error: anyhow::Error) {
             if is_missing(&root.join(PROPS)) {
                 install_props(&root);
             }
-            match install(&root, MAP, RELEASES) {
+            match install(&root, MAP, RELEASE) {
                 Ok(()) => {
                     crate::console::info!(
                         "Verified {MAP}. Restart the server to enable Fog of War."
@@ -209,8 +206,8 @@ pub(crate) fn unavailable(root: PathBuf, error: anyhow::Error) {
     }
 }
 
-fn install(root: &Path, name: &str, releases: &str) -> Result<()> {
-    let map = latest(root, name, releases)?;
+fn install(root: &Path, name: &str, release: &str) -> Result<()> {
+    let map = latest(root, name, release)?;
     let target = root.join(name);
     fetch(root, name, &map)?.persist_noclobber(&target)?;
     fs::write(record_path(&target), installed_record(&map))?;
@@ -248,12 +245,12 @@ mod tests {
     fn serve(data: &'static [u8], size: usize, hash: &'static str) -> Result<String> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let base = format!("http://{}", listener.local_addr()?);
-        let list = serde_json::to_vec(&serde_json::json!([
-            {"draft": false, "assets": [{"name": "FXServer.exe", "size": 1, "digest": null,
-                "browser_download_url": "http://127.0.0.1:1/wrong"}]},
-            {"draft": false, "assets": [{"name": MAP, "size": size,
-                "digest": format!("sha256:{hash}"), "browser_download_url": format!("{base}/map")}]},
-        ]))?;
+        let list = serde_json::to_vec(&serde_json::json!({"assets": [
+            {"name": PROPS, "size": 1, "digest": null,
+                "browser_download_url": "http://127.0.0.1:1/wrong"},
+            {"name": MAP, "size": size, "digest": format!("sha256:{hash}"),
+                "browser_download_url": format!("{base}/map")},
+        ]}))?;
         std::thread::spawn(move || -> io::Result<()> {
             loop {
                 let (mut client, _) = listener.accept()?;
@@ -330,24 +327,17 @@ mod tests {
     }
 
     #[test]
-    fn fog_release_selection_requires_a_published_map_with_a_digest() {
-        let asset = |digest: serde_json::Value, draft: bool| {
-            serde_json::to_vec(&serde_json::json!([{"draft": draft, "assets": [{
+    fn fog_release_selection_requires_the_named_file_with_a_digest() {
+        let asset = |digest: serde_json::Value| {
+            serde_json::to_vec(&serde_json::json!({"assets": [{
                 "name": MAP, "size": 3, "digest": digest, "browser_download_url": "https://x"
-            }]}]))
+            }]}))
             .unwrap()
         };
         let valid = serde_json::json!(format!("sha256:{ABC}"));
-        assert_eq!(select(MAP, &asset(valid.clone(), false)).unwrap().hash, ABC);
-        assert!(select(MAP, &asset(valid, true)).is_err());
-        assert!(select(MAP, &asset(serde_json::Value::Null, false)).is_err());
-        assert!(select(MAP, b"[]").is_err());
-        assert!(
-            select(
-                PROPS,
-                &asset(serde_json::json!(format!("sha256:{ABC}")), false)
-            )
-            .is_err()
-        );
+        assert_eq!(select(MAP, &asset(valid.clone())).unwrap().hash, ABC);
+        assert!(select(PROPS, &asset(valid)).is_err());
+        assert!(select(MAP, &asset(serde_json::Value::Null)).is_err());
+        assert!(select(MAP, b"{\"assets\": []}").is_err());
     }
 }
