@@ -43,6 +43,7 @@ function bridge(input, logs, largeCallbacks = false) {
     }
 }
 async function main() {
+    Object.defineProperty(process, 'stdout', { configurable: true, get: () => process.stderr });
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }

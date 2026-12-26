@@ -1,0 +1,11 @@
+CHECK|fork|marker|0
+CHECK|numbers|marker|0
+CHECK|fork|unfinished|0
+CHECK|numbers|unfinished|0
+CHECK|fork|large|0
+CHECK|numbers|large|0
+CHECK|undefined|marker|0
+CHECK|cluster|marker|0
+CHECK|silent|unfinished|0
+CHECK|piped|no line end
+CHECK|DONE

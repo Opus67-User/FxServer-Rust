@@ -691,6 +691,7 @@ fn launch(
     let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .context("could not launch Node")?;
     let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(1);
@@ -717,6 +718,9 @@ fn launch(
     let mut stdin = host.child.stdin.take().context("missing Node input")?;
     let mut stdout = BufReader::new(host.child.stdout.take().context("missing Node output")?);
     let channel = format!("script:{name}");
+    let stderr = host.child.stderr.take().context("missing Node errors")?;
+    let error_channel = channel.clone();
+    thread::Builder::new().spawn(move || print_output(BufReader::new(stderr), &error_channel))?;
     thread::Builder::new().spawn(move || {
         if stdin.write_all(runner.as_bytes()).is_err() {
             return;
@@ -744,6 +748,24 @@ fn launch(
         }
     })?;
     Ok(host)
+}
+
+fn print_output(mut output: impl BufRead, channel: &str) {
+    let mut line = Vec::new();
+    while output
+        .by_ref()
+        .take(64 * 1024)
+        .read_until(b'\n', &mut line)
+        .is_ok_and(|length| length > 0)
+    {
+        let printed = String::from_utf8_lossy(&line);
+        crate::console::line(
+            channel,
+            format_args!("{}", printed.trim_end_matches(['\r', '\n'])),
+            false,
+        );
+        line.clear();
+    }
 }
 
 fn read_reply(output: &mut impl BufRead, channel: &str) -> Option<Vec<u8>> {

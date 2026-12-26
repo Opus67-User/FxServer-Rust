@@ -301,6 +301,12 @@ fn configured_node_permissions_match_stock() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_child_output_matches_stock() -> Result<()> {
+    check_stock_fixture("node_child_output", true)
+}
+
+#[test]
 fn configured_filesystem_permissions_match_stock() -> Result<()> {
     check_stock_fixture("resource_grants", false)
 }

@@ -28,26 +28,42 @@ function deniedBuiltin(name, context) {
     return values;
 }
 
+const sharedOutput = ['ignore', 2, 2, 'ipc'];
+
+function detachStdio(options) {
+    const stdio = options?.stdio;
+    if (stdio === 'inherit') return { ...options, stdio: sharedOutput.slice(0, 3) };
+    if (!Array.isArray(stdio)) return options;
+    return {
+        ...options, stdio: stdio.map((value, index) => {
+            const fd = value === 'inherit' ? index : value?.fd ?? value;
+            return fd === 0 ? 'ignore' : fd === 1 ? 2 : value;
+        })
+    };
+}
+
+function createCluster() {
+    const cluster = require('node:cluster');
+    const setup = cluster.setupPrimary;
+    Object.assign(cluster.settings, { execArgv: [], stdio: sharedOutput });
+    cluster.setupPrimary = cluster.setupMaster = options => setup.call(cluster,
+        options?.silent && !options.stdio ? { ...options, stdio: undefined } : detachStdio(options));
+    return cluster;
+}
+
 function createChildProcess() {
     const childProcess = require('node:child_process');
-    const detachInput = stdio => {
-        if (stdio === 'inherit') return ['ignore', 'inherit', 'inherit'];
-        if (!Array.isArray(stdio) || !['inherit', 0, process.stdin].includes(stdio[0])) return stdio;
-        return ['ignore', ...stdio.slice(1)];
-    };
-    const adapt = options => options && typeof options === 'object' && !Array.isArray(options) && 'stdio' in options
-        ? { ...options, stdio: detachInput(options.stdio) } : options;
     const values = { ...childProcess };
     for (const name of ['spawn', 'spawnSync', 'execFileSync', 'execSync']) {
-        values[name] = (...args) => childProcess[name](...args.map(adapt));
+        values[name] = (...args) => childProcess[name](...args.map(detachStdio));
     }
     values.fork = (file, args, options) => {
         if (!Array.isArray(args)) {
             options ??= args;
             args = [];
         }
-        const stdio = options?.silent ? undefined : ['ignore', 'inherit', 'inherit', 'ipc'];
-        return childProcess.fork(file, args, adapt({ execArgv: [], stdio, ...options }));
+        const stdio = options?.stdio ?? (options?.silent ? undefined : sharedOutput);
+        return childProcess.fork(file, args, detachStdio({ execArgv: [], ...options, stdio }));
     };
     return values;
 }
@@ -120,6 +136,7 @@ function installBuiltins(context, resourceRoot, permissions) {
         else local.set(name, undefined);
     }
     if (native.delete('child_process')) local.set('child_process', createChildProcess());
+    if (native.delete('cluster')) local.set('cluster', createCluster());
     const globals = ['fetch', 'Headers', 'Request', 'Response', 'FormData', 'Blob', 'File', 'WebSocket', 'MessageEvent', 'CloseEvent',
         'ReadableStream', 'WritableStream', 'TransformStream', 'ReadableStreamDefaultReader', 'ByteLengthQueuingStrategy',
         'CountQueuingStrategy', 'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream',
