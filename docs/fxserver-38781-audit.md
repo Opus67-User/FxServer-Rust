@@ -139,7 +139,7 @@ On December 26 all 17 rows matched stock 38781 on Windows. Node listeners receiv
 
 Stock 38781 does not load the Portal profile. After license authentication `sv_hostname` stayed at its default, and `info.json` had no icon, `sv_projectName` or tags. Stock sent an unlisted heartbeat even with an empty `sv_master1`. Cfx then returned the Portal name, tagline, description, tags, language, banner and icon URL for the server's join code at `https://frontend.cfx-services.net/api/servers/single/CODE`.
 
-The same heartbeat from Rust was accepted, but Cfx replaced the name with `Invalid server (internal validation failed)` and omitted the Portal fields. A new stock heartbeat restored them. Rust therefore sends no heartbeat for the profile. It registers with the license's nucleus token as stock does, takes the join code from `web_baseUrl` and only reads the profile. In a local Windows run the name, texts and icon were in `info.json` and `dynamic.json` 5.6 s after launch.
+The same heartbeat from Rust was accepted, but Cfx replaced the name with `Invalid server (internal validation failed)` and omitted the Portal fields. A new stock heartbeat restored them. The profile was still available four minutes after the last heartbeat and gone after eight. Rust therefore sends no heartbeat for the profile. It registers with the license's nucleus token as stock does, takes the join code from `web_baseUrl` and only reads the profile, which it saves for later starts. In a local Windows run the name, texts and icon were in `info.json` and `dynamic.json` 5.6 s after launch.
 
 #### Two live clients
 

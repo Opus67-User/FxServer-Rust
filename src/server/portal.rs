@@ -1,7 +1,8 @@
-use std::time::Duration;
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
+use anyhow::Context;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::registration::download;
@@ -35,11 +36,12 @@ struct Server {
     vars: Map<String, Value>,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Default, Deserialize, PartialEq, Serialize)]
 struct Profile {
     hostname: Option<String>,
-    vars: Vec<(&'static str, String)>,
+    vars: BTreeMap<String, String>,
     icon_url: Option<String>,
+    icon: Option<String>,
 }
 
 impl Profile {
@@ -60,10 +62,11 @@ impl Profile {
         Some(Self {
             vars: FIELDS
                 .into_iter()
-                .filter_map(|name| Some((name, text(name)?)))
+                .filter_map(|name| Some((name.to_owned(), text(name)?)))
                 .collect(),
             icon_url: text("icon_url").filter(|url| url.starts_with(IMAGE_URL)),
             hostname: Some(server.hostname).filter(|name| configured(name)),
+            icon: None,
         })
     }
 
@@ -73,23 +76,64 @@ impl Profile {
         {
             state.set_convar(b"sv_hostname", hostname.as_bytes());
         }
-        for field in &self.vars {
-            if !previous.vars.contains(field) {
-                state.set_server_info(field.0.as_bytes(), field.1.as_bytes());
+        for (name, value) in &self.vars {
+            if previous.vars.get(name) != Some(value) {
+                state.set_server_info(name.as_bytes(), value.as_bytes());
             }
         }
+        if self.icon != previous.icon
+            && let Some(icon) = &self.icon
+        {
+            state.publish_server_icon(icon.clone());
+        }
+    }
+
+    fn publish(&self, previous: &Self, state: &SharedStartupState) {
+        self.apply(previous, &mut StartupState::write(state));
+        if self.hostname != previous.hostname
+            && let Some(name) = &self.hostname
+        {
+            crate::console::info!("Loaded the server profile from the Cfx Portal: {name}");
+        }
+    }
+
+    fn load(path: &Path) -> Option<Self> {
+        let mut profile: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        profile
+            .vars
+            .retain(|name, _| FIELDS.contains(&name.as_str()));
+        Some(profile)
+    }
+
+    fn save(&self, path: &Path) -> anyhow::Result<()> {
+        let directory = path.parent().context("missing server folder")?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer_pretty(&mut file, self)?;
+        file.persist(path)?;
+        Ok(())
     }
 }
 
 pub(super) async fn run(state: SharedStartupState) {
     let mut current = Profile::default();
+    let mut cache = None;
     let mut delay = FIRST_RETRY;
     loop {
         tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(REFRESH);
         let Some(code) = StartupState::read(&state).join_code() else {
             continue;
         };
+        delay = (delay * 2).min(REFRESH);
+        let path = cache.get_or_insert_with(|| {
+            let path = StartupState::read(&state)
+                .server_root
+                .join(format!("cfx-profile-{code}.json"));
+            if let Some(saved) = Profile::load(&path) {
+                saved.publish(&current, &state);
+                current = saved;
+            }
+            path
+        });
         let Some(mut profile) = fetch(format!("{PROFILE_URL}{code}"))
             .await
             .as_deref()
@@ -98,24 +142,21 @@ pub(super) async fn run(state: SharedStartupState) {
             continue;
         };
         delay = REFRESH;
+        profile.icon.clone_from(&current.icon);
         if profile == current {
             continue;
-        }
-        profile.apply(&current, &mut StartupState::write(&state));
-        if profile.hostname != current.hostname
-            && let Some(name) = &profile.hostname
-        {
-            crate::console::info!("Loaded the server profile from the Cfx Portal: {name}");
         }
         if profile.icon_url != current.icon_url
             && let Some(url) = &profile.icon_url
         {
             match fetch(url.clone()).await {
-                Some(image) => {
-                    StartupState::write(&state).publish_server_icon(STANDARD.encode(image));
-                }
+                Some(image) => profile.icon = Some(STANDARD.encode(image)),
                 None => profile.icon_url.clone_from(&current.icon_url),
             }
+        }
+        profile.publish(&current, &state);
+        if let Err(error) = profile.save(path) {
+            crate::console::error!("Could not save the Cfx Portal profile: {error:#}");
         }
         current = profile;
     }
@@ -158,6 +199,12 @@ mod tests {
         assert_eq!(info["locale"], "hu-HU");
         assert!(!info.contains_key("tags"));
         assert!(!info.contains_key("sv_licenseKeyToken"));
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cfx-profile-code.json");
+        assert!(Profile::load(&path).is_none());
+        first.save(&path).unwrap();
+        assert!(Profile::load(&path).unwrap() == first);
 
         state.set_convar(b"sv_hostname", b"Changed by a script");
         let second = profile("Portal ő", serde_json::json!({"sv_projectName": "New"}));

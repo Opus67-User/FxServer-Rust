@@ -14,9 +14,14 @@ For a custom profile, TOML paths are relative to the TOML file. Ordinary `exec` 
 
 ### Server name and logo
 
-Cfx manages the server name, tagline, description, tags, language, banner and logo in the [Cfx Portal](https://portal.cfx.re/). In builds after Beta 13, a server with `sv_licenseKey` loads them a few seconds after it starts and checks for changes every three minutes. Portal values replace `sv_hostname`, `sv_projectName`, `sv_projectDesc`, `tags`, `locale`, `banner_detail` and the server icon. Empty Portal fields keep the values from `server.cfg`.
+Cfx manages the server name, tagline, description, tags, language, banner and logo in the [Cfx Portal](https://portal.cfx.re/). In builds after Beta 13, a server with `sv_licenseKey` loads them within about half a minute of starting and checks for changes every three minutes. Portal values replace `sv_hostname`, `sv_projectName`, `sv_projectDesc`, `tags`, `locale`, `banner_detail` and the server icon. Empty Portal fields keep the values from `server.cfg`.
 
-Cfx publishes the profile only after an original FXServer has run with the same key, and it [does not accept Rust servers](fxserver-38781-audit.md#server-profile-from-the-cfx-portal) in its list. If the console does not show `Loaded the server profile from the Cfx Portal`, start the original FXServer once with your key, then restart this server. Do the same after changing the profile in the Portal. Without a published profile the server uses `server.cfg`.
+Cfx publishes the profile only while an original FXServer runs with the same key and for a few minutes afterwards. It [does not accept Rust servers](fxserver-38781-audit.md#server-profile-from-the-cfx-portal). For the first setup and after each change in the Portal:
+
+1. Start the original FXServer with your key, wait until it is running and stop it.
+2. Start this server within five minutes. The console shows `Loaded the server profile from the Cfx Portal`.
+
+The server saves the profile as `cfx-profile-CODE.json` in its data folder and uses that copy on later starts. Delete the file to return to the values in `server.cfg`.
 
 ### Missing client files
 
