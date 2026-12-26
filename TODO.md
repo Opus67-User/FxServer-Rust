@@ -9,9 +9,8 @@ Open bugs and missing features, most important first. Measured results are in [c
 
 ## Commands and settings
 
-- [ ] **Commands.** `seta`, `wait` and `cmdlist`.
-- [ ] **Settings without effect.** `sv_exposePlayerIdentifiersInHttpEndpoint`, `sv_endpointPrivacy`, `sv_pure_verify_client_settings` and its timeout, `sv_threadedClientHttp`, `sv_useAccurateSends`, `netPort` and `con_disableNonTTYReads`.
-- [ ] **`GetRegisteredCommands`.** Settings are not listed, and built-in commands have an empty resource name in place of `internal`.
+- [ ] **`sv_pure_verify_client_settings`.** The value and its timeout are kept, but clients are not checked.
+- [ ] **Order.** After `vstr NAME;COMMAND`, stock runs `COMMAND` first. A `wait` in a file that `server.cfg` loads holds back the rest of `server.cfg` too.
 
 ## Small differences
 

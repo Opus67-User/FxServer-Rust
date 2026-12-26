@@ -100,7 +100,11 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         .first()
         .map(TcpListener::local_addr)
         .transpose()?;
-    StartupState::write(&state).primary_tcp_port = primary_tcp.map(|address| address.port());
+    if let Some(address) = primary_tcp {
+        let mut state = StartupState::write(&state);
+        state.primary_tcp_port = Some(address.port());
+        state.set_convar(b"netPort", address.port().to_string().as_bytes());
+    }
     let licensed = config.escrow.is_some();
     let listing = if !licensed
         || (config.online && primary_tcp.is_some_and(|address| !address.ip().is_loopback()))
@@ -274,7 +278,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         }
     }
 
-    let (command_tx, commands) = read_resource_console()?;
+    let (command_tx, commands) = read_resource_console(&state)?;
     let discovery = discovery.with_console(command_tx.clone(), state.clone());
     let (output_tx, output_rx) = mpsc::channel(32);
     let game_shutdown = shutdown.subscribe();
@@ -480,10 +484,14 @@ async fn run_discovery(
     }
 }
 
-fn read_resource_console() -> Result<(mpsc::Sender<CommandRequest>, mpsc::Receiver<CommandRequest>)>
-{
-    static ACTIVE: std::sync::Mutex<Option<mpsc::Sender<CommandRequest>>> =
-        std::sync::Mutex::new(None);
+fn read_resource_console(
+    state: &crate::config::SharedStartupState,
+) -> Result<(mpsc::Sender<CommandRequest>, mpsc::Receiver<CommandRequest>)> {
+    type Console = (
+        mpsc::Sender<CommandRequest>,
+        crate::config::SharedStartupState,
+    );
+    static ACTIVE: std::sync::Mutex<Option<Console>> = std::sync::Mutex::new(None);
 
     let (sender, receiver) = mpsc::channel(32);
     let mut active = ACTIVE.lock().unwrap();
@@ -493,14 +501,19 @@ fn read_resource_console() -> Result<(mpsc::Sender<CommandRequest>, mpsc::Receiv
             .spawn(|| {
                 for line in io::stdin().lock().lines().map_while(Result::ok) {
                     let console = ACTIVE.lock().unwrap().clone();
-                    if let Some(console) = console {
+                    if let Some((console, state)) = console {
+                        if !io::IsTerminal::is_terminal(&io::stdin())
+                            && !StartupState::read(&state).reads_redirected_console()
+                        {
+                            continue;
+                        }
                         let _ = console.blocking_send(CommandRequest::Terminal(line));
                     }
                 }
             })
             .context("could not start resource console")?;
     }
-    *active = Some(sender.clone());
+    *active = Some((sender.clone(), Arc::clone(state)));
     Ok((sender, receiver))
 }
 

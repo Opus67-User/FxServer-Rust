@@ -32,12 +32,12 @@ December 26, 2026. The same resources ran on Windows 38781 and on this server wi
 | Results of native calls with valid, empty and wrong arguments | 1,435 of 1,509 | 95% |
 | Natives available in JavaScript | 385 of 385 | 100% |
 | HTTP answers | 23 of 26 | 88% |
-| Console commands | 26 of 31 | 84% |
-| Settings known to the server | 65 of 77 | 84% |
+| Console commands | 29 of 31 | 94% |
+| Settings known to the server | 73 of 77 | 95% |
 | Lua library functions | 363 of 397 | 91% |
 | Large data and long loops | 24 of 24 | 100% |
 
-The plain average is 93%. It is a rough guide: the areas are not equally important, and gameplay with players is not part of it. Native calls ignore random handles and the missing error prefix. Open points are in the [roadmap](../TODO.md).
+The plain average is 95%. It is a rough guide: the areas are not equally important, and gameplay with players is not part of it. Native calls ignore random handles and the missing error prefix. Open points are in the [roadmap](../TODO.md).
 
 ## Known differences from stock
 
@@ -51,6 +51,9 @@ The plain average is 93%. It is a rough guide: the areas are not equally importa
 | `toggle`, `vstr` | Refuse credentials such as `sv_licenseKey`. A self-running variable stops at 1,024 commands. |
 | `version` | Read-only and reads `FXServer-master SERVER v1.0.0.38781 win32`. `server.toml` can override it, a CFG line cannot. `info.json` says FxServer-Rust. |
 | `gamename` | Defined by default. |
+| `cmdlist` | Shows secrets such as `sv_licenseKey` as `<hidden>`. Stock prints them. |
+| `wait` | Accepts up to 2,147,483,647 ms. Stock stops responding on a larger number. RCON commands do not queue behind a console `wait`. |
+| `sv_threadedClientHttp`, `sv_useAccurateSends` | Keep their value only. HTTP always runs on its own threads. |
 | `__gc` of a table | Runs when a script or `collectgarbage` triggers the collector, not when the resource stops. |
 | `os.remove`, `os.rename`, `os.createdir` | Work in the own resource and in resources with a write grant. Stock also lets `os.createdir` use other resources and the server folder. |
 | `os.microtime`, `os.nanotime` | Count from the server start. Stock counts from the computer start. |

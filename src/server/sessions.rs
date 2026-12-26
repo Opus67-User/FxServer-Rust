@@ -735,7 +735,7 @@ impl Sessions {
             .collect()
     }
 
-    pub(super) fn player_status(&self) -> Vec<(u16, String, String, i32)> {
+    pub(super) fn player_status(&self) -> Vec<(u16, String, Arc<[String]>, i32)> {
         self.live_entries()
             .slots
             .iter()
@@ -745,7 +745,7 @@ impl Sessions {
                     (
                         id,
                         session.name.clone(),
-                        format!("ip:{}", session.ip),
+                        Arc::clone(&session.identity.identifiers),
                         session.peer_statistics.map_or(-1, PeerStatistics::ping),
                     )
                 })

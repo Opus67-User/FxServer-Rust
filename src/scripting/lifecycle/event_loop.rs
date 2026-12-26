@@ -108,6 +108,10 @@ impl ScriptRuntime {
             {
                 self.dashboard();
             }
+            self.run_waiting_commands(config);
+            if let Some(reason) = self.quit_reason.take() {
+                return reason;
+            }
             let revision = self.lifecycle.resource_revision.get();
             let stream_revision = self.registry.client_packages.borrow().stream_revision();
             let status_revision = crate::config::StartupState::read(&self.state).status_revision();
@@ -133,6 +137,8 @@ impl ScriptRuntime {
                         .then_some(time + TICK),
                 )
                 .chain(std::iter::once(idle_tick))
+                .chain(self.registry.admin.next_command())
+                .chain(self.startup_resume)
                 .chain(
                     crate::config::StartupState::read(&self.state)
                         .profiler
@@ -154,11 +160,11 @@ impl ScriptRuntime {
                                 self.dashboard();
                                 self.lifecycle.monitor.set(None);
                             }
-                            _=>self.console_line(config,&line),
+                            _=>self.console_line(config,&line,true),
                         },
                         Some(CommandRequest::Rcon(line, reply)) => {
                             let admin = Rc::clone(&self.registry.admin);
-                            reply(admin.capture_console(|| self.console_line(config, &line)));
+                            reply(admin.capture_console(|| self.console_line(config, &line, false)));
                         }
                         Some(CommandRequest::Player(player, line)) => {
                             if let Some(output) = self.registry.admin.player(&player, &line) {
@@ -385,8 +391,28 @@ impl ScriptRuntime {
         }
     }
 
-    fn console_line(&mut self, config: &ServerConfig, line: &str) {
+    fn run_waiting_commands(&mut self, config: &ServerConfig) {
+        let now = Instant::now();
+        if self.startup_resume.is_some_and(|resume| resume <= now) {
+            self.startup_resume = None;
+            self.run_startup(config);
+        }
+        for _ in 0..1024 {
+            if self.quit_reason.is_some() || !self.registry.admin.run_waiting(now) {
+                return;
+            }
+            self.apply_commands(config);
+        }
+    }
+
+    /// Terminal lines queue behind a `wait`. Remote commands need their answer at once.
+    fn console_line(&mut self, config: &ServerConfig, line: &str, terminal: bool) {
+        let held = self.registry.admin.holding();
         for input in ConsoleInput::line(line) {
+            if self.registry.admin.holding() && (terminal || !held) {
+                self.registry.admin.hold(input);
+                continue;
+            }
             self.registry.admin.terminal(input);
             self.apply_commands(config);
             if self.quit_reason.is_some() {

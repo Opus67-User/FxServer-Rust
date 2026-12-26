@@ -1,7 +1,9 @@
 use std::{
+    collections::VecDeque,
     fs::File,
     io::Read,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use super::{Administration, ConsoleInput, StartupState, private_convar};
@@ -11,6 +13,14 @@ const TOTAL_BYTES: u64 = 8 * FILE_BYTES;
 const FILES: usize = 128;
 const COMMANDS: usize = 16_384;
 const DEPTH: usize = 32;
+
+pub(super) struct PausedConfig {
+    pub(super) until: Instant,
+    commands: VecDeque<ConsoleInput>,
+    principals: Vec<String>,
+    source: u16,
+    caller: Option<String>,
+}
 
 #[derive(Default)]
 pub(super) struct Execution {
@@ -79,22 +89,70 @@ impl Administration {
         match result {
             Err(message) => self.diagnostic(&message),
             Ok(text) => {
-                for input in ConsoleInput::line(text.trim_start_matches('\u{feff}')) {
-                    if self.exec.borrow().commands >= COMMANDS {
-                        self.diagnostic("runtime command limit exceeded\n");
-                        break;
-                    }
-                    self.exec.borrow_mut().commands += 1;
-                    if matches!(input.name.as_str(), "set" | "sets" | "setr")
-                        && input.args.first().is_some_and(|key| private_convar(key))
-                    {
-                        continue;
-                    }
-                    self.dispatch(input, principals.to_vec(), source, caller);
-                }
+                let commands = ConsoleInput::line(text.trim_start_matches('\u{feff}')).collect();
+                self.run_config(commands, principals, source, caller);
                 self.exec.borrow_mut().stack.pop();
             }
         }
+    }
+
+    /// A `wait` in a file holds back the rest of that file only.
+    fn run_config(
+        &self,
+        mut commands: VecDeque<ConsoleInput>,
+        principals: &[String],
+        source: u16,
+        caller: Option<&str>,
+    ) {
+        while let Some(input) = commands.pop_front() {
+            if self.exec.borrow().commands >= COMMANDS {
+                self.diagnostic("runtime command limit exceeded\n");
+                break;
+            }
+            self.exec.borrow_mut().commands += 1;
+            if matches!(input.name.as_str(), "set" | "seta" | "sets" | "setr")
+                && input.args.first().is_some_and(|key| private_convar(key))
+            {
+                continue;
+            }
+            if input.name != "wait" {
+                self.dispatch(input, principals.to_vec(), source, caller);
+                continue;
+            }
+            let wait = || self.dispatch(input, principals.to_vec(), source, caller);
+            if let Some(until) = self.own_wait(wait) {
+                let mut paused = self.paused.borrow_mut();
+                if paused.len() >= FILES {
+                    self.diagnostic("too many waiting configuration files\n");
+                } else {
+                    paused.push(PausedConfig {
+                        until,
+                        commands,
+                        principals: principals.to_vec(),
+                        source,
+                        caller: caller.map(str::to_owned),
+                    });
+                }
+                return;
+            }
+        }
+    }
+
+    pub(in crate::scripting) fn resume_config(&self, now: Instant) -> bool {
+        let mut paused = self.paused.borrow_mut();
+        let Some(index) = paused.iter().position(|config| config.until <= now) else {
+            return false;
+        };
+        let config = paused.remove(index);
+        drop(paused);
+        self.exec.replace(Execution::default());
+        self.run_config(
+            config.commands,
+            &config.principals,
+            config.source,
+            config.caller.as_deref(),
+        );
+        true
     }
 }
 
@@ -136,6 +194,16 @@ mod tests {
         assert_eq!(value(b"phase"), b"last");
         assert_eq!(value(b"nested"), b"yes");
         fs::write(root.join("child.cfg"), "set phase reloaded")?;
+        assert_eq!(run("exec child.cfg"), "");
+        fs::write(
+            root.join("pause.cfg"),
+            "set phase before\nwait 60000\nset phase after",
+        )?;
+        run("exec pause.cfg");
+        assert_eq!(value(b"phase"), b"before");
+        assert!(!admin.holding() && !admin.run_waiting(Instant::now()));
+        assert!(admin.run_waiting(Instant::now() + std::time::Duration::from_secs(61)));
+        assert_eq!(value(b"phase"), b"after");
         assert_eq!(run("exec child.cfg"), "");
         assert_eq!(run("exec absent.cfg"), "No such config file: absent.cfg\n");
         assert_eq!(

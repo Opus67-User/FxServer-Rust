@@ -17,6 +17,7 @@ pub(crate) struct StartupState {
     server_info: HashMap<Vec<u8>, Vec<u8>>,
     status_revision: u64,
     pub(crate) primary_tcp_port: Option<u16>,
+    configured: bool,
     pub(crate) server_icon: Option<String>,
     pub(crate) convar_changes: tokio::sync::broadcast::Sender<Vec<u8>>,
     pub(crate) listing_refresh: tokio::sync::watch::Sender<()>,
@@ -97,6 +98,16 @@ impl StartupState {
             })
             .collect();
         let mut convar_names = server_info.clone();
+        for name in CONVAR_NAMES
+            .iter()
+            .copied()
+            .chain(STOCK_DEFAULTS.map(|(name, _)| name))
+        {
+            convar_names.insert(
+                name.as_bytes().to_ascii_lowercase(),
+                name.as_bytes().to_vec(),
+            );
+        }
         for name in config.convars.keys() {
             convar_names
                 .entry(name.as_bytes().to_ascii_lowercase())
@@ -109,6 +120,7 @@ impl StartupState {
             server_info,
             status_revision: 0,
             primary_tcp_port: None,
+            configured: false,
             server_icon: None,
             convar_changes: tokio::sync::broadcast::channel(1024).0,
             listing_refresh: tokio::sync::watch::channel(()).0,
@@ -265,11 +277,20 @@ impl StartupState {
             | b"onesync_distancecullvehicles"
             | b"onesync_radiusfrequency"
             | b"onesync_automaticresend"
-            | b"onesync_forcemigration" => {
+            | b"onesync_forcemigration"
+            | b"con_disablenonttyreads"
+            | b"sv_endpointprivacy"
+            | b"sv_exposeplayeridentifiersinhttpendpoint"
+            | b"sv_pure_verify_client_settings"
+            | b"sv_threadedclienthttp"
+            | b"sv_useaccuratesends" => {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()
             }
-            b"sv_purelevel" | b"sv_maxclientendpointrequestsize" => {
+            b"sv_purelevel"
+            | b"sv_maxclientendpointrequestsize"
+            | b"netport"
+            | b"sv_pure_verify_client_settings_timeout_sec" => {
                 console_decimal(value)?.to_string().into_bytes()
             }
             b"sv_entitylockdown" => EntityLockdown::from_convar(value)?.as_str().into(),
@@ -388,6 +409,43 @@ impl StartupState {
             || token.is_some_and(|token| self.profile_token.matches(token))
     }
 
+    pub(crate) fn finish_configuration(&mut self) {
+        self.configured = true;
+        for (name, reason) in REMOVED_CONVARS {
+            if self.convar(name.as_bytes()) == Some(b"true") {
+                crate::console::error!(
+                    "Warning: `{name}` has been removed. {reason} Please remove this ConVar from your server configuration."
+                );
+            }
+        }
+    }
+
+    pub(crate) fn read_only(&self, name: &[u8]) -> bool {
+        self.configured
+            && READ_ONLY_CONVARS
+                .iter()
+                .any(|entry| name.eq_ignore_ascii_case(entry.as_bytes()))
+    }
+
+    pub(crate) fn reads_redirected_console(&self) -> bool {
+        self.convar(CONSOLE_INPUT_DISABLED.as_bytes()) != Some(b"true")
+    }
+
+    /// Every setting with its value. Secret settings appear with an empty value.
+    pub(crate) fn named_convars(&self) -> impl Iterator<Item = (String, String)> {
+        self.convars
+            .iter()
+            .filter(|(key, _)| !std::str::from_utf8(key).is_ok_and(private_convar))
+            .map(|(key, value)| {
+                let name = self.convar_names.get(key).unwrap_or(key);
+                (
+                    String::from_utf8_lossy(name).into_owned(),
+                    String::from_utf8_lossy(value).into_owned(),
+                )
+            })
+            .chain(SECRET_CONVARS.map(|name| (name.to_owned(), String::new())))
+    }
+
     pub(crate) fn update_convar(
         &mut self,
         name: &[u8],
@@ -400,6 +458,13 @@ impl StartupState {
         }
         if name.eq_ignore_ascii_case(SERVER_VERSION.as_bytes()) {
             eprintln!("Warning: '{SERVER_VERSION}' is an internal ConVar and cannot be changed.");
+            return None;
+        }
+        if self.read_only(name) {
+            crate::console::error!(
+                "Warning: '{}' is read only. Try using `+set` in the command line.",
+                String::from_utf8_lossy(name)
+            );
             return None;
         }
         if std::str::from_utf8(name).is_ok_and(private_convar) {

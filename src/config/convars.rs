@@ -35,6 +35,89 @@ const REFERENCE_VERSION: &str = if cfg!(windows) {
     "FXServer-master SERVER v1.0.0.38781 linux"
 };
 const AUTH_THRESHOLDS: [(&str, i32); 2] = [(AUTH_MIN_TRUST, 1), (AUTH_MAX_VARIANCE, 5)];
+const CONSOLE_INPUT_DISABLED: &str = "con_disablenonttyreads";
+const REMOVED_CONVARS: [(&str, &str); 2] = [
+    (
+        "sv_endpointPrivacy",
+        "Player endpoint addresses are no longer exposed on any HTTP endpoint.",
+    ),
+    (
+        "sv_exposePlayerIdentifiersInHttpEndpoint",
+        "Player names and identifiers are only exposed on `/players.json` when the request is authenticated via `sv_playersToken` (using the `X-Players-Token` header or `?token=` query parameter).",
+    ),
+];
+/// These have no effect here. Scripts and configs may still read and set them.
+const VALUE_ONLY_CONVARS: [(&str, bool); 5] = [
+    ("sv_endpointprivacy", false),
+    ("sv_exposeplayeridentifiersinhttpendpoint", false),
+    ("sv_pure_verify_client_settings", false),
+    ("sv_threadedclienthttp", true),
+    ("sv_useaccuratesends", true),
+];
+const STOCK_DEFAULTS: [(&str, &str); 11] = [
+    ("net_tcpConnLimit", "16"),
+    ("sv_filterRequestControl", "0"),
+    ("sv_filterRequestControlSettleTimer", "30000"),
+    ("sv_forceIndirectListing", "false"),
+    ("sv_listingHostOverride", ""),
+    ("sv_listingIpOverride", ""),
+    ("sv_master2", ""),
+    ("sv_master3", ""),
+    ("sv_netHttp2", "false"),
+    ("sv_protectServerEntities", "false"),
+    ("sv_tcpConnectionTimeoutSeconds", "5"),
+];
+const PURE_VERIFY_TIMEOUT: &str = "sv_pure_verify_client_settings_timeout_sec";
+const NET_PORT: &str = "netport";
+const READ_ONLY_CONVARS: [&str; 4] = [
+    "sv_enforcegamebuild",
+    "onesync_population",
+    "sv_pure_verify_client_settings",
+    PURE_VERIFY_TIMEOUT,
+];
+/// Names scripts may see although their values stay hidden.
+const SECRET_CONVARS: [&str; 8] = [
+    "rcon_password",
+    "sv_licenseKey",
+    "sv_licenseKeyToken",
+    "sv_playersToken",
+    "sv_profileDataToken",
+    "sv_prometheusBasicAuthPassword",
+    "sv_prometheusBasicAuthUser",
+    "sv_tebexSecret",
+];
+const CONVAR_NAMES: &[&str] = &[
+    "con_disableNonTTYReads",
+    "netPort",
+    "onesync_automaticResend",
+    "onesync_distanceCulling",
+    "onesync_distanceCullVehicles",
+    "onesync_enableInfinity",
+    "onesync_forceMigration",
+    "onesync_radiusFrequency",
+    "resources_useSystemChat",
+    "sv_authMaxVariance",
+    "sv_authMinTrust",
+    "sv_enableFogOfWar",
+    "sv_enableNetEventReassembly",
+    "sv_enableNetworkedPhoneExplosions",
+    "sv_enableNetworkedScriptEntityStates",
+    "sv_enableNetworkedSounds",
+    "sv_endpointPrivacy",
+    "sv_entityLockdown",
+    "sv_exposePlayerIdentifiersInHttpEndpoint",
+    "sv_httpFileServerProxyOnly",
+    "sv_maxClientEndpointRequestSize",
+    "sv_netEventReassemblyMaxPendingEvents",
+    "sv_netEventReassemblyUnlimitedPendingEvents",
+    "sv_proxyIPRanges",
+    "sv_registerMulticastDns",
+    "sv_requestParanoia",
+    "sv_stateBagStrictMode",
+    "sv_threadedClientHttp",
+    "sv_useAccurateSends",
+];
+
 const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
     ("sv_enablenetworkedsounds", true),
     ("sv_enablenetworkedphoneexplosions", false),
@@ -221,8 +304,10 @@ impl ServerConfig {
         for (name, default) in [
             (LATENT_EVENTS_ENABLED, true),
             ("sv_registermulticastdns", true),
+            (CONSOLE_INPUT_DISABLED, false),
         ]
         .into_iter()
+        .chain(VALUE_ONLY_CONVARS)
         .chain(GAME_EVENT_CONVARS)
         .chain(ONESYNC_REPLICATION_CONVARS)
         {
@@ -230,6 +315,18 @@ impl ServerConfig {
                 .entry(name.to_owned())
                 .or_insert_with(|| default.to_string());
             *value = console_bool(value).to_string();
+        }
+        for (name, default) in STOCK_DEFAULTS {
+            variables
+                .entry(name.to_ascii_lowercase())
+                .or_insert_with(|| default.into());
+        }
+        for (name, default) in [(PURE_VERIFY_TIMEOUT, 300), (NET_PORT, 0)] {
+            let value = variables
+                .get(name)
+                .and_then(|value| console_decimal(value.as_bytes()))
+                .unwrap_or(default);
+            variables.insert(name.into(), value.to_string());
         }
         variables.insert(
             "resources_usesystemchat".into(),

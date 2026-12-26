@@ -256,7 +256,7 @@ pub(super) fn configure_with_license(
             continue;
         }
         let lower = command.to_ascii_lowercase();
-        if matches!(lower.as_str(), "set" | "setr" | "sets")
+        if matches!(lower.as_str(), "set" | "seta" | "setr" | "sets")
             && let [name, _, tail @ ..] = remaining
             && private_convar(name)
         {

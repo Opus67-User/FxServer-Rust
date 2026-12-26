@@ -640,7 +640,7 @@ fn tebex_secret_stays_out_of_convars_and_replay() -> Result<()> {
     assert_eq!(config.tebex.0.as_str(), "toml-fixture");
     fs::write(
         root.path().join("server.cfg"),
-        "set sv_tebexSecret cfg-fixture",
+        "seta sv_tebexSecret cfg-fixture",
     )?;
     configure(
         &mut config,

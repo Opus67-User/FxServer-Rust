@@ -51,6 +51,8 @@ pub(crate) struct ScriptRuntime {
     outbound_replies: mpsc::UnboundedReceiver<natives::outbound_http::Completed>,
     quit_reason: Option<String>,
     configured: bool,
+    next_startup: usize,
+    startup_resume: Option<Instant>,
     next_colshape_tick: Instant,
 }
 
@@ -165,6 +167,8 @@ impl ScriptRuntime {
             outbound_replies,
             quit_reason: None,
             configured: false,
+            next_startup: 0,
+            startup_resume: None,
             next_colshape_tick: Instant::now(),
         };
 
@@ -183,27 +187,31 @@ impl ScriptRuntime {
                 runtime.registry.grant_permission(&input.name, resource);
             }
         }
-        for command in &config.startup_commands {
+        runtime.run_startup(config);
+        runtime.registry.admin.finish_startup_aces();
+        runtime.on_initial_configuration();
+        Ok(runtime)
+    }
+
+    /// Runs `server.cfg` up to its next `wait`.
+    fn run_startup(&mut self, config: &ServerConfig) {
+        while let Some(command) = config.startup_commands.get(self.next_startup) {
+            self.next_startup += 1;
             let input = match command {
                 StartupCommand::Set { name, value, mode } => {
-                    runtime
-                        .registry
-                        .admin
-                        .update_convar(None, name, value, *mode);
+                    self.registry.admin.update_convar(None, name, value, *mode);
                     None
                 }
-                StartupCommand::Assign(input) if runtime.registry.admin.handles(&input.name) => {
+                StartupCommand::Assign(input) if self.registry.admin.handles(&input.name) => {
                     Some(input)
                 }
-                command => command.apply(&runtime.state),
+                command => command.apply(&self.state),
             };
             if let Some(input) = input {
                 if input.name == "add_filesystem_permission"
                     && let [source, operation, target] = input.args.as_slice()
                 {
-                    runtime
-                        .registry
-                        .set_file_permission(source, operation, target);
+                    self.registry.set_file_permission(source, operation, target);
                     continue;
                 }
                 if input.args.len() == 1
@@ -216,20 +224,26 @@ impl ScriptRuntime {
                 {
                     continue;
                 }
-                runtime.registry.admin.terminal(input.clone());
-                runtime.apply_commands(config);
-                if runtime.quit_reason.is_some() {
+                let admin = Rc::clone(&self.registry.admin);
+                if input.name == "wait" {
+                    self.startup_resume = admin.own_wait(|| admin.terminal(input.clone()));
+                    if self.startup_resume.is_some() {
+                        break;
+                    }
+                    continue;
+                }
+                admin.terminal(input.clone());
+                self.apply_commands(config);
+                if self.quit_reason.is_some() {
                     break;
                 }
             }
         }
-        runtime.registry.admin.finish_startup_aces();
-        runtime.on_initial_configuration();
-        Ok(runtime)
     }
 
     fn on_initial_configuration(&mut self) {
         self.registry.state_bags.finish_startup();
+        crate::config::StartupState::write(&self.state).finish_configuration();
         self.configured = true;
     }
 
@@ -296,7 +310,7 @@ impl ScriptRuntime {
                     self.quit_reason = Some(reason);
                     return;
                 }
-                Some(Effect::Console(command)) => self.registry.admin.run_buffered(command),
+                Some(Effect::Console(command)) => self.registry.admin.run_effect(command),
                 None => return,
             }
         }

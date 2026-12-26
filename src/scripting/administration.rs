@@ -4,9 +4,10 @@ mod icon;
 mod pools;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
@@ -38,6 +39,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("add_unsafe_csharp_permission", 1),
     ("add_unsafe_worker_permission", 1),
     ("block_net_game_event", 1),
+    ("cmdlist", 0),
     ("ensure", 1),
     ("exec", 1),
     ("fileserver_add", 2),
@@ -59,6 +61,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("remove_principal", 2),
     ("restart", 1),
     ("set", 2),
+    ("seta", 2),
     ("setr", 2),
     ("sets", 2),
     ("start", 1),
@@ -68,6 +71,22 @@ const BUILTINS: &[(&str, i32)] = &[
     ("toggle", 1),
     ("unblock_net_game_event", 1),
     ("vstr", 1),
+    ("wait", 1),
+];
+/// Stock leaves these out of `GetRegisteredCommands`.
+const UNLISTED: &[&str] = &[
+    "add_ace",
+    "add_convar_permission",
+    "add_filesystem_permission",
+    "add_principal",
+    "add_unsafe_child_process_permission",
+    "add_unsafe_worker_permission",
+    "list_aces",
+    "list_principals",
+    "profiler",
+    "remove_ace",
+    "remove_principal",
+    "test_ace",
 ];
 
 pub(crate) enum CommandRequest {
@@ -108,6 +127,9 @@ pub(super) struct Administration {
     contexts: RefCell<Vec<Vec<String>>>,
     startup_aces: RefCell<Option<Vec<(String, ConsoleInput)>>>,
     effects: RefCell<VecDeque<Effect>>,
+    resume: Cell<Option<Instant>>,
+    waiting: RefCell<VecDeque<BufferedCommand>>,
+    paused: RefCell<Vec<exec::PausedConfig>>,
     player_output: RefCell<Option<String>>,
     pub(super) console: super::natives::console_output::ConsoleOutput,
 }
@@ -141,6 +163,9 @@ impl Administration {
             contexts: RefCell::default(),
             startup_aces: RefCell::default(),
             effects: RefCell::default(),
+            resume: Cell::default(),
+            waiting: RefCell::default(),
+            paused: RefCell::default(),
             player_output: RefCell::default(),
             console: super::natives::console_output::ConsoleOutput::default(),
         }
@@ -216,8 +241,12 @@ impl Administration {
             entries.extend(
                 BUILTINS
                     .iter()
-                    .map(|&(name, arity)| (name.to_owned(), String::new(), arity)),
+                    .filter(|(name, _)| !UNLISTED.contains(name))
+                    .map(|&(name, arity)| (name.to_owned(), "internal".to_owned(), arity)),
             );
+            for (name, _) in StartupState::read(&self.state).named_convars() {
+                entries.extend([0, 1].map(|arity| (name.clone(), "internal".to_owned(), arity)));
+            }
         }
         entries.extend(
             self.registered
@@ -278,6 +307,107 @@ impl Administration {
 
     pub(super) fn terminal(&self, input: ConsoleInput) {
         self.dispatch(input, vec![CONSOLE.to_owned()], 0, None);
+    }
+
+    pub(super) fn holding(&self) -> bool {
+        self.resume.get().is_some()
+    }
+
+    /// Keeps a console command until the current `wait` ends.
+    pub(super) fn hold(&self, input: ConsoleInput) {
+        self.hold_buffered(BufferedCommand {
+            input,
+            principals: vec![CONSOLE.to_owned()],
+            source: 0,
+            caller: None,
+        });
+    }
+
+    /// Runs a `vstr` command, or keeps it while a `wait` is active.
+    pub(super) fn run_effect(&self, command: BufferedCommand) {
+        if self.holding() {
+            self.hold_buffered(command);
+        } else {
+            self.run_buffered(command);
+        }
+    }
+
+    /// Runs a `wait` that holds back only its own file, not the console.
+    pub(super) fn own_wait(&self, run: impl FnOnce()) -> Option<Instant> {
+        let console = self.resume.take();
+        run();
+        self.resume.replace(console)
+    }
+
+    fn hold_buffered(&self, command: BufferedCommand) {
+        let mut waiting = self.waiting.borrow_mut();
+        if waiting.len() == MAX_PENDING {
+            crate::console::error!("Pending console command limit exceeded.");
+        } else {
+            waiting.push_back(command);
+        }
+    }
+
+    pub(super) fn next_command(&self) -> Option<Instant> {
+        self.paused
+            .borrow()
+            .iter()
+            .map(|config| config.until)
+            .chain(self.resume.get())
+            .min()
+    }
+
+    /// Runs one command whose `wait` is over.
+    pub(super) fn run_waiting(&self, now: Instant) -> bool {
+        if self.resume_config(now) {
+            return true;
+        }
+        if self.resume.get().is_none_or(|resume| resume > now) {
+            return false;
+        }
+        let Some(command) = self.waiting.borrow_mut().pop_front() else {
+            self.resume.set(None);
+            return false;
+        };
+        self.run_buffered(command);
+        true
+    }
+
+    fn wait_time(&self, value: &str) -> Option<Duration> {
+        let time = crate::config::console_decimal(value.as_bytes());
+        if time.is_none() {
+            self.diagnostic(&format!("Could not convert argument 0 ({value}) to int\n"));
+        }
+        time.map(|time| Duration::from_millis(time.max(0) as u64))
+    }
+
+    fn list_commands(&self) {
+        let mut lines: Vec<_> = BUILTINS
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .chain(
+                self.registered
+                    .borrow()
+                    .values()
+                    .map(|command| command.name.clone()),
+            )
+            .collect();
+        let state = StartupState::read(&self.state);
+        lines.extend(state.named_convars().map(|(name, value)| {
+            if private_convar(&name) || !state.can_read_convar(None, name.as_bytes()) {
+                return format!("{name} = <hidden>");
+            }
+            format!("{name} = {value}")
+        }));
+        drop(state);
+        lines.sort_by_cached_key(|line| line.to_ascii_lowercase());
+        lines.dedup();
+        for line in lines {
+            let line = format!("{line}\n");
+            if !self.capture_print(&line) {
+                let _ = crate::console::write("CmdSystem", line.as_bytes(), false);
+            }
+        }
     }
 
     pub(super) fn capture_console(&self, run: impl FnOnce()) -> String {
@@ -510,7 +640,8 @@ impl Administration {
             self.queue(Effect::Resource(ResourceCommand::from_args(name, &args)));
             return;
         }
-        match (name.as_str(), args.as_slice()) {
+        let verb = if name == "seta" { "set" } else { name.as_str() };
+        match (verb, args.as_slice()) {
             ("exec", [path]) => self.execute_config(path, &principals, source, caller),
             ("block_net_game_event" | "unblock_net_game_event", [event]) => {
                 let blocked = name == "block_net_game_event";
@@ -534,6 +665,12 @@ impl Administration {
                 }
                 if let Some(world) = &self.world {
                     world.clear_area(bounds);
+                }
+            }
+            ("cmdlist", []) => self.list_commands(),
+            ("wait", [time]) => {
+                if let Some(time) = self.wait_time(time) {
+                    self.resume.set(Some(Instant::now() + time));
                 }
             }
             ("onesync_showobjectids", []) => self.object_id_dump(),
@@ -656,7 +793,7 @@ impl Administration {
             }
             ("set" | "setr" | "sets", [variable, value]) => {
                 if let Some(field) = crate::metrics::Credentials::field(variable) {
-                    if name == "set" && source == 0 && caller.is_none() {
+                    if verb == "set" && source == 0 && caller.is_none() {
                         let update = crate::metrics::CredentialUpdate::new(field, value);
                         StartupState::write(&self.state)
                             .perf_credentials
@@ -664,27 +801,27 @@ impl Administration {
                     }
                     return;
                 }
-                if name == "set" && variable.eq_ignore_ascii_case("rcon_password") {
+                if verb == "set" && variable.eq_ignore_ascii_case("rcon_password") {
                     if source == 0 && caller.is_none() {
                         StartupState::write(&self.state).rcon_password = PlayersToken::new(value);
                     }
                     return;
                 }
-                if name == "set" && variable.eq_ignore_ascii_case("sv_playersToken") {
+                if verb == "set" && variable.eq_ignore_ascii_case("sv_playersToken") {
                     if source == 0 && caller.is_none() {
                         StartupState::write(&self.state)
                             .set_players_token(PlayersToken::new(value));
                     }
                     return;
                 }
-                if name == "set" && variable.eq_ignore_ascii_case("sv_profileDataToken") {
+                if verb == "set" && variable.eq_ignore_ascii_case("sv_profileDataToken") {
                     if source == 0 && caller.is_none() {
                         StartupState::write(&self.state)
                             .set_profile_token(PlayersToken::new(value));
                     }
                     return;
                 }
-                let mode = match name.as_str() {
+                let mode = match verb {
                     "setr" => ConvarMode::Replicated,
                     "sets" => ConvarMode::ServerInfo,
                     _ => ConvarMode::Plain,
@@ -717,6 +854,11 @@ impl Administration {
                         }));
                     }
                 }
+            }
+            (_, [_]) if convar && StartupState::read(&self.state).read_only(name.as_bytes()) => {
+                self.diagnostic(&format!(
+                    "Warning: '{name}' is read only. Try using `+set` in the command line, or prefixing the command with `set` in the server startup script.\n"
+                ));
             }
             (_, [value]) if convar => {
                 self.update_convar(caller, name, value, ConvarMode::Plain);
@@ -789,6 +931,64 @@ fn object_id_summary(counts: &ObjectIdCounts) -> String {
 mod tests {
     use super::*;
     use crate::{config::ServerConfig, server::SpawnKind};
+
+    #[test]
+    fn seta_and_cmdlist_keep_secrets_hidden_and_read_only_settings_stay() {
+        let state = StartupState::new(&ServerConfig::default());
+        StartupState::write(&state).finish_configuration();
+        let admin = Administration::new(
+            state.clone(),
+            None,
+            None,
+            Default::default(),
+            Default::default(),
+        );
+        let run =
+            |line| admin.capture_console(|| admin.terminal(ConsoleInput::single(line).unwrap()));
+        run("seta shown 5");
+        run("seta rcon_password secret-value");
+        assert!(
+            StartupState::read(&state)
+                .rcon_password
+                .matches("secret-value")
+        );
+        let list = run("cmdlist");
+        assert!(list.contains("\nshown = 5\n"), "{list}");
+        assert!(list.contains("\nrcon_password = <hidden>\n"), "{list}");
+        assert!(list.contains("\nwait\n") && !list.contains("secret-value"));
+        run("set sv_enforceGameBuild 2699");
+        run("sv_enforceGameBuild 2699");
+        assert_eq!(
+            StartupState::read(&state).text_convar("sv_enforceGameBuild"),
+            "3889"
+        );
+    }
+
+    #[test]
+    fn wait_holds_back_the_console_until_its_time_is_over() {
+        let admin = Administration::new(
+            StartupState::new(&ServerConfig::default()),
+            None,
+            None,
+            Default::default(),
+            Default::default(),
+        );
+        let run =
+            |line| admin.capture_console(|| admin.terminal(ConsoleInput::single(line).unwrap()));
+        assert_eq!(run("wait x"), "Could not convert argument 0 (x) to int\n");
+        assert!(!admin.holding());
+        run("wait 60000");
+        admin.hold(ConsoleInput::single("set held yes").unwrap());
+        assert!(!admin.run_waiting(Instant::now()));
+        let later = Instant::now() + Duration::from_secs(61);
+        assert!(admin.run_waiting(later));
+        assert_eq!(
+            StartupState::read(&admin.state).convar(b"held"),
+            Some(b"yes".as_slice())
+        );
+        assert!(!admin.run_waiting(later));
+        assert!(!admin.holding() && admin.next_command().is_none());
+    }
 
     #[test]
     fn console_dispatches_both_onesync_commands_and_validates_rectangle_arguments() {

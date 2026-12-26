@@ -58,10 +58,10 @@ impl PlayerViews {
             .collect_seq(
                 players
                     .iter()
-                    .map(|(id, name, identifier, ping)| PlayerStatus {
+                    .map(|(id, name, identifiers, ping)| PlayerStatus {
                         endpoint: "127.0.0.1",
                         id: *id,
-                        identifiers: std::slice::from_ref(identifier),
+                        identifiers,
                         name,
                         ping: *ping,
                     }),

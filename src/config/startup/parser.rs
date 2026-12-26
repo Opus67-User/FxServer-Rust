@@ -6,7 +6,7 @@ use super::{
 };
 
 pub(super) fn license_arguments(name: &str, args: &[&str]) -> Option<usize> {
-    let (key, count) = if ["set", "sets", "setr"]
+    let (key, count) = if ["set", "seta", "sets", "setr"]
         .iter()
         .any(|verb| name.eq_ignore_ascii_case(verb))
     {
@@ -21,7 +21,10 @@ pub(super) fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Opt
     if let Some(count) = license_arguments(name, args) {
         return Some(Command::License(args[count - 1].to_owned().into()));
     }
-    let lower = name.to_ascii_lowercase();
+    let mut lower = name.to_ascii_lowercase();
+    if lower == "seta" {
+        lower = "set".into();
+    }
     if let ("set", [key, secret]) = (lower.as_str(), args)
         && key.eq_ignore_ascii_case("sv_tebexSecret")
     {
