@@ -8,7 +8,7 @@
 ![Windows x64](https://img.shields.io/badge/Windows%2010%20%2F%2011-x64-black)
 [![License](https://img.shields.io/badge/license-Apache--2.0-black)](LICENSE)
 
-[**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.15/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
+[**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.15/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Custom commands](docs/custom-commands.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
 
 </div>
 
@@ -37,7 +37,7 @@
 
 ## Settings
 
-Settings go in `server.cfg`, as on FXServer.
+Settings go in `server.cfg`, as on FXServer. See all [custom commands](docs/custom-commands.md).
 
 ```cfg
 sv_licenseKey "your key"
