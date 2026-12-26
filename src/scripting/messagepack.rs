@@ -24,6 +24,7 @@ struct Writer<'a> {
     lua: Option<&'a Lua>,
     resource: Option<Options>,
     state: bool,
+    local: bool,
 }
 
 impl Write for Writer<'_> {
@@ -80,7 +81,12 @@ impl Writer<'_> {
         } else if let Some(lua) = self.lua
             && let Some(reference) = references::encode_callable(lua, &value)?
         {
-            return self.extension(FUNCTION_REF, reference.as_bytes());
+            let tag = if self.local {
+                LOCAL_FUNCTION_REF
+            } else {
+                FUNCTION_REF
+            };
+            return self.extension(tag, reference.as_bytes());
         }
         match value {
             Value::Function(_) if self.state && depth > 0 => {
@@ -231,6 +237,17 @@ pub(super) fn pack_for(lua: &Lua, args: MultiValue) -> mlua::Result<Vec<u8>> {
     pack_in(
         Writer {
             lua: Some(lua),
+            ..Writer::default()
+        },
+        args,
+    )
+}
+
+pub(super) fn pack_local(lua: &Lua, args: MultiValue) -> mlua::Result<Vec<u8>> {
+    pack_in(
+        Writer {
+            lua: Some(lua),
+            local: true,
             ..Writer::default()
         },
         args,

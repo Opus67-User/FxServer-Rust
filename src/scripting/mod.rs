@@ -1,8 +1,8 @@
 mod administration;
 mod builtin;
+mod csharp;
 mod json;
 mod lifecycle;
-mod managed;
 pub(crate) mod manifest;
 mod messagepack;
 mod msgpack;
@@ -51,6 +51,7 @@ const MAX_RESOURCE_START_INSTRUCTIONS: u32 = 32 * MAX_INSTRUCTIONS;
 const HOOK_INTERVAL: u32 = 1_000;
 const SOURCE_BYTES_PER_INSTRUCTION: u32 = 16;
 const WORKER_PERMISSION: &str = "add_unsafe_worker_permission";
+const CSHARP_PERMISSION: &str = "add_unsafe_csharp_permission";
 const CHILD_PROCESS_PERMISSION: &str = "add_unsafe_child_process_permission";
 
 struct InstructionBudget {
@@ -90,7 +91,6 @@ pub(crate) use lifecycle::ScriptRuntime;
 struct StartedResource {
     sample: Cell<lifecycle::dashboard::Sample>,
     protected: RefCell<Option<crate::escrow::Asset>>,
-    managed: RefCell<Option<managed::Host>>,
     active: Cell<bool>,
     name: std::sync::Arc<str>,
     lua: Option<Lua>,
@@ -122,6 +122,7 @@ struct ScriptResources {
     world: Option<crate::server::ScriptWorld>,
     state_bags: Rc<natives::state_bags::StateBags>,
     references: Rc<References>,
+    csharp: Rc<csharp::Host>,
     convar_listeners: Rc<Listeners>,
     http: Rc<natives::http::Handlers>,
     outbound_http: Rc<natives::outbound_http::Requests>,
@@ -324,7 +325,16 @@ impl ScriptResources {
             Rc::clone(&references),
             Rc::clone(&convar_listeners),
         ));
+        let events = Rc::new(Events::new(sessions.clone()));
+        let csharp = csharp::Host::new(
+            &config.server_root,
+            Rc::clone(&events),
+            Rc::clone(&references),
+        );
+        events.host.replace(Rc::downgrade(&csharp));
+        references.host.replace(Rc::downgrade(&csharp));
         Self {
+            csharp,
             open_writers: RefCell::default(),
             write_permissions: RefCell::new(config.resource_write_permissions.clone()),
             node_permissions: RefCell::default(),
@@ -335,7 +345,7 @@ impl ScriptResources {
             snapshot: RefCell::default(),
             snapshot_current: Cell::new(false),
             shapes: Rc::default(),
-            events: Rc::new(Events::new(sessions.clone())),
+            events,
             players: Rc::new(Players::new(sessions)),
             server_events,
             world,
@@ -372,9 +382,10 @@ impl ScriptResources {
         }
     }
 
-    fn grant_node_permission(&self, command: &str, resource: &str) {
+    fn grant_permission(&self, command: &str, resource: &str) {
         let mut grants = self.node_permissions.borrow_mut();
         match command {
+            CSHARP_PERMISSION => grants.entry(resource.into()).or_default().csharp = true,
             WORKER_PERMISSION => grants.entry(resource.into()).or_default().worker = true,
             CHILD_PROCESS_PERMISSION => {
                 grants.entry(resource.into()).or_default().child_process = true;

@@ -1,0 +1,482 @@
+#include <StdInc.h>
+
+#include <CoreConsole.h>
+#include <ResourceManager.h>
+#include <ResourceEventComponent.h>
+#include <ResourceMetaDataComponent.h>
+#include <ResourceScriptingComponent.h>
+#include <ScriptEngine.h>
+#include <fxScriptBuffer.h>
+
+#include <array>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <thread>
+
+extern "C" result_t fxCreateObjectInstance(const guid_t& clsid, const guid_t& iid, void** object) {
+    static const auto create = reinterpret_cast<decltype(&fxCreateObjectInstance)>(
+        GetProcAddress(GetModuleHandleW(L"CoreRT.dll"), "CoreFxCreateObjectInstance"));
+    return create ? create(clsid, iid, object) : FX_E_NOINTERFACE;
+}
+
+namespace {
+constexpr uint32_t MISSING = UINT32_MAX;
+constexpr uint32_t MAX_FRAME = 64 * 1024 * 1024;
+constexpr auto FOREIGN_THREAD_LIMIT = std::chrono::seconds(5);
+
+struct Output {
+    std::string data;
+
+    explicit Output(char kind) : data(sizeof(uint32_t), '\0') {
+        data.push_back(kind);
+    }
+
+    template<typename T>
+    Output& number(T value) {
+        data.append(reinterpret_cast<const char*>(&value), sizeof(value));
+        return *this;
+    }
+
+    Output& bytes(std::string_view value) {
+        number(static_cast<uint32_t>(value.size()));
+        data.append(value);
+        return *this;
+    }
+
+    Output& nullable(const char* value, size_t size) {
+        if (!value) return number(MISSING);
+        return bytes({value, size});
+    }
+};
+
+struct Input {
+    std::string data;
+    size_t position = 0;
+
+    std::string_view take(size_t size) {
+        if (size > data.size() - position) throw std::runtime_error("truncated C# host message");
+        std::string_view value(data.data() + position, size);
+        position += size;
+        return value;
+    }
+
+    template<typename T>
+    T number() {
+        T value;
+        memcpy(&value, take(sizeof(T)).data(), sizeof(T));
+        return value;
+    }
+
+    std::string bytes() {
+        return std::string(take(number<uint32_t>()));
+    }
+
+    std::optional<std::string> nullable() {
+        const auto size = number<uint32_t>();
+        if (size == MISSING) return std::nullopt;
+        return std::string(take(size));
+    }
+};
+
+class Host;
+Host* host = nullptr;
+
+class RemoteRuntime final : public fx::OMClass<RemoteRuntime, IScriptRuntime, IScriptRefRuntime> {
+    std::string name;
+    int32_t instance;
+    void* parent = nullptr;
+
+    std::string reference(int32_t id) const {
+        return name + ":" + std::to_string(instance) + ":" + std::to_string(id);
+    }
+
+public:
+    RemoteRuntime(const std::string& resource, int32_t id) : name(resource), instance(id) {}
+    NS_DECL_ISCRIPTRUNTIME;
+    NS_DECL_ISCRIPTREFRUNTIME;
+};
+
+class Manifest final : public fx::ResourceMetaDataLoader {
+    std::vector<std::pair<std::string, std::string>> entries;
+
+public:
+    explicit Manifest(std::vector<std::pair<std::string, std::string>> values) : entries(std::move(values)) {}
+
+    std::optional<std::string> LoadMetaData(fx::ResourceMetaDataComponent* component, const std::string&) override {
+        for (const auto& [key, value] : entries) component->AddMetaData(key, value);
+        return std::nullopt;
+    }
+};
+
+struct ForeignCall {
+    std::function<void()> run;
+    std::exception_ptr error;
+    bool done = false;
+};
+
+class Host {
+    const HANDLE input;
+    const HANDLE output;
+    const std::thread::id owner = std::this_thread::get_id();
+    std::mutex writing;
+    std::mutex queueing;
+    std::condition_variable finished;
+    std::deque<std::shared_ptr<ForeignCall>> queued;
+    fwRefContainer<fx::ResourceManager> manager;
+    std::map<std::string, int32_t> remotes;
+    std::string starting;
+    std::deque<std::string> results;
+    bool delivering = false;
+
+    void receive(void* target, size_t size) {
+        auto cursor = static_cast<char*>(target);
+        while (size) {
+            DWORD count = 0;
+            if (!ReadFile(input, cursor, static_cast<DWORD>(size), &count, nullptr) || !count) ExitProcess(0);
+            cursor += count;
+            size -= count;
+        }
+    }
+
+    Input receive() {
+        uint32_t size;
+        receive(&size, sizeof(size));
+        if (!size || size > MAX_FRAME) ExitProcess(1);
+        Input message;
+        message.data.resize(size);
+        receive(message.data.data(), size);
+        return message;
+    }
+
+    void attach(const fwRefContainer<fx::Resource>& resource) {
+        const auto found = remotes.find(resource->GetName());
+        if (found == remotes.end()) return;
+        fx::OMPtr<IScriptRuntime> runtime;
+        fx::MakeNew<RemoteRuntime>(found->first, found->second).As(&runtime);
+        runtime->SetParentObject(resource.GetRef());
+        resource->GetComponent<fx::ResourceScriptingComponent>()->AddRuntime(runtime);
+    }
+
+    void remote(Input& message) {
+        const auto name = message.bytes();
+        remotes[name] = message.number<int32_t>();
+        auto resource = manager->GetResource(name, false);
+        if (!resource.GetRef()) resource = manager->CreateResource(name, {});
+        attach(resource);
+    }
+
+    void start(Input& message) {
+        const auto name = message.bytes();
+        const auto root = message.bytes();
+        std::vector<std::pair<std::string, std::string>> entries(message.number<uint32_t>());
+        for (auto& [key, value] : entries) {
+            key = message.bytes();
+            value = message.bytes();
+        }
+        if (auto previous = manager->GetResource(name, false); previous.GetRef()) manager->RemoveResource(previous);
+        auto resource = manager->CreateResource(name, {});
+        resource->GetComponent<fx::ResourceMetaDataComponent>()->SetMetaDataLoader(new Manifest(std::move(entries)));
+        resource->GetComponent<fx::ResourceEventComponent>()->OnTriggerEvent.Connect(
+            [this](const std::string&, const std::string&, const std::string&, bool*) { return delivering; }, INT32_MIN);
+        attach(resource);
+        std::string error;
+        const auto previous = std::exchange(starting, name);
+        const bool nested = std::exchange(delivering, false);
+        const bool started = resource->LoadFrom(root, &error) && resource->Start();
+        delivering = nested;
+        starting = previous;
+        if (!started) manager->RemoveResource(resource);
+        send(Output('r').number<uint8_t>(started).bytes(error));
+    }
+
+    void stop(Input& message) {
+        const auto name = message.bytes();
+        if (auto resource = manager->GetResource(name, false); resource.GetRef()) {
+            const bool nested = std::exchange(delivering, false);
+            manager->RemoveResource(resource);
+            delivering = nested;
+        }
+        remotes.erase(name);
+        send(Output('r'));
+    }
+
+    void event(Input& message) {
+        const auto name = message.bytes();
+        const auto event = message.bytes();
+        const auto payload = message.bytes();
+        const auto source = message.bytes();
+        if (auto resource = manager->GetResource(name, false); resource.GetRef()) {
+            bool canceled = false;
+            const bool previous = std::exchange(delivering, true);
+            resource->GetComponent<fx::ResourceEventComponent>()->HandleTriggerEvent(event, payload, source, &canceled);
+            delivering = previous;
+        }
+        send(Output('r'));
+    }
+
+    fx::OMPtr<IScriptRefRuntime> locate(const std::string& name, int32_t instance) {
+        fx::OMPtr<IScriptRefRuntime> result;
+        if (auto resource = manager->GetResource(name, false); resource.GetRef()) {
+            auto runtime = resource->GetComponent<fx::ResourceScriptingComponent>()->GetRuntimeById(instance);
+            if (runtime.GetRef()) runtime.As(&result);
+        }
+        return result;
+    }
+
+    void reference(char kind, Input& message) {
+        const auto name = message.bytes();
+        const auto instance = message.number<int32_t>();
+        const auto id = message.number<int32_t>();
+        auto runtime = locate(name, instance);
+        if (kind == 'D') {
+            int32_t copy;
+            if (runtime.GetRef()) runtime->DuplicateRef(id, &copy);
+        } else if (kind == 'R') {
+            if (runtime.GetRef()) runtime->RemoveRef(id);
+        } else {
+            auto args = message.bytes();
+            fx::OMPtr<IScriptBuffer> buffer;
+            const bool success = runtime.GetRef() &&
+                FX_SUCCEEDED(runtime->CallRef(id, args.data(), static_cast<uint32_t>(args.size()), buffer.GetAddressOf()));
+            Output reply('r');
+            if (success && buffer.GetRef()) reply.nullable(buffer->GetBytes(), buffer->GetLength());
+            else reply.number(MISSING);
+            send(std::move(reply));
+        }
+    }
+
+    void drain() {
+        for (;;) {
+            std::shared_ptr<ForeignCall> call;
+            {
+                std::lock_guard guard(queueing);
+                if (queued.empty()) return;
+                call = queued.front();
+                queued.pop_front();
+            }
+            try {
+                call->run();
+            } catch (...) {
+                call->error = std::current_exception();
+            }
+            {
+                std::lock_guard guard(queueing);
+                call->done = true;
+            }
+            finished.notify_all();
+        }
+    }
+
+    void dispatch(char kind, Input& message) {
+        switch (kind) {
+        case 'P': return remote(message);
+        case 'S': return start(message);
+        case 'X': return stop(message);
+        case 'E': return event(message);
+        case 'C':
+        case 'D':
+        case 'R': return reference(kind, message);
+        case 'T':
+            results.clear();
+            drain();
+            manager->Tick();
+            drain();
+            send(Output('r'));
+            return;
+        default: ExitProcess(1);
+        }
+    }
+
+    const std::string& keep(std::string value) {
+        if (results.size() >= 256) results.pop_front();
+        return results.emplace_back(std::move(value));
+    }
+
+    void native(uint64_t hash, const std::string& types, char result, const std::string& resource, uintptr_t* args) {
+        Output call('N');
+        call.bytes(resource).number(hash);
+        for (size_t index = 0; index < types.size(); index++) {
+            const auto text = reinterpret_cast<const char*>(args[index]);
+            switch (types[index]) {
+            case 's': call.nullable(text, text ? strlen(text) : 0); break;
+            case 'b': {
+                const auto length = static_cast<int32_t>(args[index + 1]);
+                call.nullable(text, !text ? 0 : length < 0 ? strlen(text) : length);
+                break;
+            }
+            case 'p':
+                call.number<uint8_t>(text != nullptr).number(text ? *reinterpret_cast<const uint32_t*>(text) : 0);
+                break;
+            default: call.number<uint64_t>(args[index]);
+            }
+        }
+        send(std::move(call));
+        auto reply = wait();
+        if (!reply.number<uint8_t>()) throw std::runtime_error(keep(reply.bytes()));
+        std::vector<uint32_t*> pointers;
+        for (size_t index = 0; index < types.size(); index++) {
+            if (types[index] == 'p' && args[index]) pointers.push_back(reinterpret_cast<uint32_t*>(args[index]));
+        }
+        switch (result) {
+        case 'v': break;
+        case '3':
+            for (size_t axis = 0; axis < 3; axis++) args[axis] = reply.number<uint32_t>();
+            break;
+        case 's':
+        case 'o': {
+            auto value = reply.nullable();
+            const auto size = value ? value->size() : 0;
+            args[0] = value ? reinterpret_cast<uintptr_t>(keep(std::move(*value)).data()) : 0;
+            args[1] = size;
+            break;
+        }
+        default: args[0] = reply.number<uint64_t>();
+        }
+        for (auto pointer : pointers) *pointer = reply.number<uint32_t>();
+    }
+
+    void invoke(uint64_t hash, const std::string& types, char result, uintptr_t* args) {
+        if (std::this_thread::get_id() == owner) return native(hash, types, result, caller(), args);
+        auto copy = std::make_shared<std::array<uintptr_t, fx::ScriptContext::MaxArguments>>();
+        std::copy_n(args, copy->size(), copy->begin());
+        const auto resource = caller();
+        synchronize([=, this_ = this]() { this_->native(hash, types, result, resource, copy->data()); });
+        std::copy(copy->begin(), copy->end(), args);
+    }
+
+    void bind(Input& message) {
+        const auto subscribe = HashString("REGISTER_RESOURCE_AS_EVENT_HANDLER");
+        for (auto count = message.number<uint32_t>(); count; count--) {
+            const auto hash = message.number<uint64_t>();
+            const auto types = message.bytes();
+            const auto result = message.number<char>();
+            fx::TNativeHandler original;
+            if (hash == subscribe) original = fx::ScriptEngine::GetNativeHandler(hash);
+            fx::ScriptEngine::RegisterNativeHandler(hash, [=, this_ = this](fx::ScriptContext& context) {
+                if (original) original(context);
+                this_->invoke(hash, types, result, static_cast<uintptr_t*>(context.GetArgumentBuffer()));
+            });
+        }
+    }
+
+public:
+    Host(HANDLE from, HANDLE to) : input(from), output(to) {}
+
+    void adopt() {
+        if (manager.GetRef()) manager->MakeCurrent();
+    }
+
+    std::string caller() const {
+        if (std::this_thread::get_id() != owner) return {};
+        fx::OMPtr<IScriptRuntime> runtime;
+        if (FX_SUCCEEDED(fx::GetCurrentScriptRuntime(&runtime)) && runtime.GetRef()) {
+            if (auto resource = static_cast<fx::Resource*>(runtime->GetParentObject())) return resource->GetName();
+        }
+        return starting;
+    }
+
+    void synchronize(std::function<void()> run) {
+        if (std::this_thread::get_id() == owner) return run();
+        auto call = std::make_shared<ForeignCall>();
+        call->run = std::move(run);
+        std::unique_lock lock(queueing);
+        queued.push_back(call);
+        if (!finished.wait_for(lock, FOREIGN_THREAD_LIMIT, [&]() { return call->done; })) {
+            const auto waiting = std::find(queued.begin(), queued.end(), call);
+            if (waiting != queued.end()) {
+                queued.erase(waiting);
+                throw std::runtime_error("The server thread did not handle a call from another thread in time");
+            }
+            finished.wait(lock, [&]() { return call->done; });
+        }
+        if (call->error) std::rethrow_exception(call->error);
+    }
+
+    void send(Output message) {
+        const auto size = static_cast<uint32_t>(message.data.size() - sizeof(uint32_t));
+        memcpy(message.data.data(), &size, sizeof(size));
+        std::lock_guard guard(writing);
+        const char* cursor = message.data.data();
+        size_t left = message.data.size();
+        while (left) {
+            DWORD count = 0;
+            if (!WriteFile(output, cursor, static_cast<DWORD>(left), &count, nullptr)) ExitProcess(0);
+            cursor += count;
+            left -= count;
+        }
+    }
+
+    Input wait() {
+        for (;;) {
+            auto message = receive();
+            const auto kind = message.number<char>();
+            if (kind == 'r') return message;
+            dispatch(kind, message);
+        }
+    }
+
+    void run() {
+        manager = fx::CreateResourceManager();
+        manager->MakeCurrent();
+        auto natives = receive();
+        bind(natives);
+        send(Output('r'));
+        wait();
+    }
+};
+
+result_t RemoteRuntime::Create(IScriptHost*) { return FX_S_OK; }
+result_t RemoteRuntime::Destroy() { return FX_S_OK; }
+void* RemoteRuntime::GetParentObject() { return parent; }
+void RemoteRuntime::SetParentObject(void* value) { parent = value; }
+int32_t RemoteRuntime::GetInstanceId() { return instance; }
+
+result_t RemoteRuntime::CallRef(int32_t id, char* args, uint32_t size, IScriptBuffer** result) {
+    *result = nullptr;
+    const auto call = Output('c').bytes(host->caller()).bytes(reference(id)).bytes({args, size});
+    auto value = std::make_shared<std::optional<std::string>>();
+    try {
+        host->synchronize([=]() {
+            host->send(call);
+            *value = host->wait().nullable();
+        });
+    } catch (const std::exception&) {
+        return FX_E_INVALIDARG;
+    }
+    if (!*value) return FX_E_INVALIDARG;
+    return fx::MemoryScriptBuffer::Make((*value)->data(), static_cast<uint32_t>((*value)->size())).CopyTo(result);
+}
+
+result_t RemoteRuntime::DuplicateRef(int32_t id, int32_t* copy) {
+    *copy = id;
+    host->send(Output('d').bytes(reference(id)));
+    return FX_S_OK;
+}
+
+result_t RemoteRuntime::RemoveRef(int32_t id) {
+    host->send(Output('x').bytes(reference(id)));
+    return FX_S_OK;
+}
+
+void print(ConsoleChannel channel, const char* text) {
+    if (host && text) host->send(Output('L').bytes(channel).bytes(text));
+}
+}
+
+BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
+    if (reason == DLL_THREAD_ATTACH && host) host->adopt();
+    return TRUE;
+}
+
+extern "C" __declspec(dllexport) bool cfx_csharp_run(HANDLE input, HANDLE output) noexcept {
+    try {
+        host = new Host(input, output);
+        console::CoreAddPrintListener(print);
+        host->run();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}

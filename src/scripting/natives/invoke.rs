@@ -614,7 +614,8 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     binding!(WasEventCanceled, "", "int32"),
 ];
 
-fn bindings() -> impl Iterator<Item = (i64, &'static str, &'static str, &'static str)> {
+pub(in crate::scripting) fn bindings()
+-> impl Iterator<Item = (i64, &'static str, &'static str, &'static str)> {
     let colours = super::entities::VEHICLE_COLOURS
         .iter()
         .map(|&(hash, name, args, _)| (i64::from(hash), name, args, "void"));

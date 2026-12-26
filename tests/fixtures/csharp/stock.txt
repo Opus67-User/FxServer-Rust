@@ -1,0 +1,45 @@
+CHECK|csharp_b|construct|String:csharp_b|String:starting
+CHECK|csharp_a|construct|String:csharp_a|String:starting
+CHECK|csharp_a|start|String:csharp_a
+CHECK|csharp_a|hash|Int32:-1216765807
+CHECK|csharp_a|convar|String:abc12
+CHECK|csharp_a|convar_float|Single:3.75
+CHECK|csharp_a|convar_default|Single:2.25
+CHECK|csharp_a|metadata|String:value1
+CHECK|csharp_a|metadata_missing|null
+CHECK|csharp_a|file|String:hello
+CHECK|csharp_a|file_missing|null
+CHECK|csharp_a|save|Boolean:True
+CHECK|csharp_a|saved|String:árvíz
+CHECK|csharp_a|kvp|String:value-51.25
+CHECK|csharp_a|shape|[Boolean:True,Single:1.5,Single:2.5,Single:3.5,Single:4.5,Boolean:True]
+CHECK|csharp_a|pool|Int32:0
+CHECK|csharp_a|player|null
+CHECK|csharp_a|null_argument|String:error|String:InvalidOperationException|String:Argument at index 0 was null.
+CHECK|csharp_a|num_players|Int32:0
+CHECK|csharp_a|instance|Boolean:True
+CHECK|csharp_a|timer|Boolean:True
+CHECK|csharp_a|cancel|Boolean:True
+CHECK|csharp_a|not_canceled|Boolean:False
+CHECK|csharp_a|state|String:two
+CHECK|csharp_a|state_missing|null
+CHECK|csharp_a|peer_export|Int32:42
+CHECK|csharp_a|peer_missing|String:error|String:RuntimeBinderException|String:'CitizenFX.Core.ExportSet' does not contain a definition for 'Nothing'
+CHECK|csharp_a|lua_export|Int32:5
+CHECK|csharp_a|lua_callback|String:from lua!
+CHECK|csharp_a|lua_missing|String:error|String:RuntimeBinderException|String:'CitizenFX.Core.ExportSet' does not contain a definition for 'Nothing'
+CHECK|csharp_b|peer|String:hello|String:csharp_a|String:reply back
+CHECK|lua|ready|[[1,2.5,"x",null,{"x":1.0,"y":2.0,"z":3.0}],"csharp_a"]
+CHECK|lua|callback|["x4"]
+CHECK|csharp_a|binary|Int32:60
+CHECK|lua|export|[5]
+CHECK|lua|objects|["x",3,3]
+CHECK|lua|throws|[false]
+CHECK|lua|missing|[false,"@lua_peer/server.lua:24: No such export Nothing in resource csharp_a"]
+CHECK|csharp_a|event|Int32:1|Single:2.5|String:text|Boolean:True|Boolean:True|Single:1|Single:2|Single:3|Int32:1|Int32:42
+CHECK|csharp_a|command|Int32:0|Int32:2|String:one|String:two three|String:csharp_command one "two three"
+CHECK|lua|state|[1,"two"]
+CHECK|lua|done|[]
+CHECK|csharp_a|ticked|Boolean:True
+CHECK|csharp_a|lua_state|[Int32:1,Int32:2]
+CHECK|csharp_a|done|

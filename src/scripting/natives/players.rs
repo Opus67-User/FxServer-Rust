@@ -49,10 +49,6 @@ pub(in crate::scripting) struct Players {
 }
 
 impl Players {
-    pub(in crate::scripting) fn sessions(&self) -> Option<Sessions> {
-        self.sessions.clone()
-    }
-
     pub(in crate::scripting) fn new(sessions: Option<Sessions>) -> Self {
         Self {
             sessions,

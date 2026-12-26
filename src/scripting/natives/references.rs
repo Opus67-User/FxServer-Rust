@@ -12,7 +12,7 @@ use super::{
     arguments::{c_string, string_argument},
     build_tasks::BuildTasks,
 };
-use crate::scripting::{InstructionBudget, messagepack, scheduler};
+use crate::scripting::{InstructionBudget, csharp::Host, messagepack, scheduler};
 
 const MAX_CALL_DEPTH: usize = 32;
 const PACKED_NIL: u8 = 0xc0;
@@ -116,9 +116,16 @@ pub(in crate::scripting) struct References {
     reference_ids: RefCell<HashMap<Rc<str>, Rc<Cell<i32>>>>,
     next_generation: Cell<u64>,
     callers: RefCell<Vec<Rc<str>>>,
+    pub(in crate::scripting) host: RefCell<Weak<Host>>,
     build_tasks: BuildTasks,
     ready_callers: RefCell<VecDeque<scheduler::Awaited>>,
     resuming_callers: Cell<bool>,
+}
+
+pub(in crate::scripting) struct ForeignReference {
+    pub(in crate::scripting) resource: Rc<str>,
+    pub(in crate::scripting) instance: i32,
+    pub(in crate::scripting) id: i32,
 }
 
 pub(super) struct RetainedReference {
@@ -190,15 +197,126 @@ impl References {
         Ok(Some(RetainedReference { runtime, id }))
     }
 
-    fn lookup(&self, reference: &[u8]) -> Option<(Rc<Runtime>, i32)> {
+    fn parse(&self, reference: &[u8]) -> Option<(Rc<Runtime>, i32, i32)> {
         let reference = std::str::from_utf8(c_string(reference)).ok()?;
         let mut fields = reference.splitn(3, ':');
         let name = fields.next()?;
         let instance = fields.next()?.parse::<i32>().ok()?;
         let id = fields.next()?.parse::<i32>().ok()?;
         let runtime = self.runtimes.borrow().get(name)?.clone();
-        (runtime.instance == instance && runtime.lua.try_upgrade().is_some())
-            .then_some((runtime, id))
+        Some((runtime, instance, id))
+    }
+
+    fn foreign(&self, reference: &[u8]) -> Option<(Rc<Host>, ForeignReference)> {
+        let host = self.host.borrow().upgrade()?;
+        let (runtime, instance, id) = self.parse(reference)?;
+        if runtime.instance == instance {
+            return None;
+        }
+        host.lua(&runtime.name)?;
+        let reference = ForeignReference {
+            resource: Rc::clone(&runtime.name),
+            instance,
+            id,
+        };
+        Some((host, reference))
+    }
+
+    fn lookup(&self, reference: &[u8]) -> Option<(Rc<Runtime>, i32)> {
+        let (runtime, instance, id) = self.parse(reference)?;
+        let lua = runtime.lua.try_upgrade()?;
+        if runtime.instance == instance {
+            return Some((runtime, id));
+        }
+        let (host, reference) = self.foreign(reference)?;
+        let callback = host.callback(&lua, reference).ok()?;
+        let id = runtime.add_reference(&lua, &callback, 0).ok()?;
+        Some((runtime, id))
+    }
+
+    pub(in crate::scripting) fn generation(&self) -> u64 {
+        self.next_generation.get()
+    }
+
+    pub(in crate::scripting) fn runtimes_since(&self, generation: u64) -> Vec<(Rc<str>, i32)> {
+        self.runtimes
+            .borrow()
+            .values()
+            .filter(|runtime| runtime.generation >= generation)
+            .map(|runtime| (Rc::clone(&runtime.name), runtime.instance))
+            .collect()
+    }
+
+    pub(in crate::scripting) fn retain_raw(&self, reference: &[u8]) -> mlua::Result<()> {
+        match self.lookup(reference) {
+            Some((runtime, id)) => runtime.duplicate(id).map(drop),
+            None => Ok(()),
+        }
+    }
+
+    pub(in crate::scripting) fn release_raw(&self, reference: &[u8]) -> mlua::Result<()> {
+        if let Some((host, reference)) = self.foreign(reference) {
+            host.release(reference);
+            return Ok(());
+        }
+        match self.lookup(reference) {
+            Some((runtime, id)) => runtime.delete(id),
+            None => Ok(()),
+        }
+    }
+
+    pub(in crate::scripting) fn invoke_raw(
+        self: &Rc<Self>,
+        caller: &Rc<str>,
+        reference: &[u8],
+        payload: &[u8],
+    ) -> mlua::Result<Option<Vec<u8>>> {
+        if let Some((host, reference)) = self.foreign(reference) {
+            return host.call(&reference, payload);
+        }
+        let Some((runtime, id)) = self.lookup(reference) else {
+            return Ok(None);
+        };
+        let lua = runtime.lua.try_upgrade().ok_or_else(unknown_reference)?;
+        let result = self.invoke(caller, &runtime, id, payload)?.raw(&lua)?;
+        Ok(Some(result.as_bytes().to_vec()))
+    }
+
+    pub(in crate::scripting) fn answer_export(
+        &self,
+        export: &[u8],
+        payload: &[u8],
+    ) -> mlua::Result<()> {
+        let owner = |runtime: &Rc<Runtime>| {
+            export
+                .strip_prefix(runtime.name.as_bytes())
+                .is_some_and(|rest| rest.starts_with(b"_"))
+        };
+        let runtime = {
+            let runtimes = self.runtimes.borrow();
+            let candidates = runtimes.values().filter(|runtime| owner(runtime));
+            candidates.max_by_key(|runtime| runtime.name.len()).cloned()
+        };
+        let Some(runtime) = runtime else {
+            return Ok(());
+        };
+        let host = self.host.borrow().upgrade();
+        if host.is_some_and(|host| host.lua(&runtime.name).is_some()) {
+            return Ok(());
+        }
+        let Some(lua) = runtime.lua.try_upgrade() else {
+            return Ok(());
+        };
+        let name = &export[runtime.name.len() + 1..];
+        let Some(callback) = runtime.export(&lua, runtime.name.as_bytes(), name)? else {
+            return Ok(());
+        };
+        if let Value::Table(args) = messagepack::unpack(&lua, payload)?
+            && let Some(receiver) = callable(&lua, &args.raw_get(1)?)?
+        {
+            scheduler::run_immediate(&lua, receiver.bind(callback)?)?;
+        }
+        Ok(())
     }
 
     fn invoke(
@@ -328,7 +446,7 @@ impl References {
         }
     }
 
-    fn scope<T>(
+    pub(super) fn scope<T>(
         &self,
         caller: Option<&Rc<str>>,
         operation: impl FnOnce() -> mlua::Result<T>,
@@ -361,7 +479,7 @@ impl References {
     }
 }
 
-fn unknown_reference() -> Error {
+pub(in crate::scripting) fn unknown_reference() -> Error {
     Error::runtime("Execution of function reference in script host failed: ")
 }
 
@@ -596,11 +714,8 @@ pub(super) fn register(
         "DeleteFunctionReference",
         lua.create_function(move |_, reference: Value| {
             let reference = stringify.call::<Option<LuaString>>(reference)?;
-            if let Some((target, id)) = reference
-                .as_ref()
-                .and_then(|reference| registry.lookup(&reference.as_bytes()))
-            {
-                target.delete(id)?;
+            if let Some(reference) = reference {
+                registry.release_raw(&reference.as_bytes())?;
             }
             Ok(false)
         })?,
@@ -615,12 +730,10 @@ pub(super) fn register(
     let invoking = Rc::clone(&owner);
     let invoke_reference =
         lua.create_function(move |lua, (reference, body): (LuaString, LuaString)| {
-            let (target, id) = registry
-                .lookup(&reference.as_bytes())
+            let result = registry
+                .invoke_raw(&invoking, &reference.as_bytes(), &body.as_bytes())?
                 .ok_or_else(unknown_reference)?;
-            registry
-                .invoke(&invoking, &target, id, &body.as_bytes())?
-                .raw(lua)
+            lua.create_string(result)
         })?;
 
     let registry = Rc::clone(references);

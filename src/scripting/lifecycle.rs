@@ -35,8 +35,6 @@ mod admission_tests;
 #[cfg(test)]
 mod build_tests;
 #[cfg(test)]
-mod managed_tests;
-#[cfg(test)]
 mod node_tests;
 #[cfg(test)]
 mod startup_tests;
@@ -69,7 +67,6 @@ pub(super) struct ResourceLifecycle {
     notifications: RefCell<VecDeque<(&'static [u8], String)>>,
     resource_revision: Cell<u64>,
     client_changes: RefCell<Vec<ResourceChange>>,
-    managed: Option<crate::config::ManagedConfig>,
     database_url: crate::config::DatabaseUrl,
     local_oxmysql: bool,
     server_root: std::path::PathBuf,
@@ -150,7 +147,6 @@ impl ScriptRuntime {
             notifications: RefCell::default(),
             resource_revision: Cell::default(),
             client_changes: RefCell::default(),
-            managed: config.managed.clone(),
             database_url: config.database_url.clone(),
             local_oxmysql: config.local_oxmysql,
             server_root: config.server_root.clone(),
@@ -186,9 +182,7 @@ impl ScriptRuntime {
             if let StartupCommand::Assign(input) = command
                 && let [resource] = input.args.as_slice()
             {
-                runtime
-                    .registry
-                    .grant_node_permission(&input.name, resource);
+                runtime.registry.grant_permission(&input.name, resource);
             }
         }
         for command in &config.startup_commands {
@@ -217,7 +211,9 @@ impl ScriptRuntime {
                 if input.args.len() == 1
                     && matches!(
                         input.name.as_str(),
-                        super::WORKER_PERMISSION | super::CHILD_PROCESS_PERMISSION
+                        super::CSHARP_PERMISSION
+                            | super::WORKER_PERMISSION
+                            | super::CHILD_PROCESS_PERMISSION
                     )
                 {
                     continue;
@@ -373,6 +369,11 @@ impl ScriptRuntime {
             let ticks = self.lifecycle.ticks.borrow();
             (ticks.ready(now), ticks.has_hosts())
         };
+        for name in self.registry.csharp.tick(now) {
+            if let Err(error) = self.lifecycle.stop_one(&name) {
+                crate::console::error!("Could not stop {name:?}: {error:#}");
+            }
+        }
         for resource in resources {
             if check_hosts && resource.sleeping_host(now) {
                 continue;
@@ -422,12 +423,6 @@ impl StartedResource {
             .borrow()
             .as_ref()
             .is_none_or(|registration| registration.lua_ready(now))
-        {
-            return false;
-        }
-        let mut managed = self.managed.borrow_mut();
-        if let Some(host) = managed.as_mut()
-            && (!host.sleeping() || host.exited())
         {
             return false;
         }
@@ -512,77 +507,11 @@ impl ResourceLifecycle {
         {
             crate::console::error!("Node tick failed for {:?}: {error:#}", resource.name);
         }
-        let mut events = None;
-        let mut changes = Vec::new();
-        let mut commands = Vec::new();
-        let managed_failed = resource.managed.borrow_mut().as_mut().is_some_and(|host| {
-            match host.tick() {
-                Ok(Some(log)) => {
-                    for line in log.lines() {
-                        crate::console::managed(&resource.name, line);
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    crate::console::error!(
-                        "Managed tick failed for {:?}: {error:#}",
-                        resource.name
-                    );
-                    return true;
-                }
-            }
-            if let Err(error) = host.apply_callbacks(resource, &self.registry, &mut commands) {
-                crate::console::error!("Managed callback failed: {error:#}");
-                return true;
-            }
-            changes = host.take_changes();
-            events = host.take_events(&resource.name);
-            if let Some(node) = resource.node.borrow().as_ref() {
-                match node.menu_events(&mut events) {
-                    Ok(Some(batch)) => {
-                        if !host.enqueue(&batch) {
-                            crate::console::error!("vMenu managed reply queue full");
-                            return true;
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        crate::console::error!("vMenu network bridge failed: {error:#}");
-                        return true;
-                    }
-                }
-            }
-            host.exited()
-        });
-        if !managed_failed {
-            for line in commands {
-                self.registry.admin.execute(&resource.name, &line);
-            }
-        }
-        for key in changes {
-            self.registry.convar_listeners.notify(
-                &self.registry.references,
-                Some(&resource.name),
-                &key,
-            );
-        }
-        if let Some(batch) = events {
-            for other in self.ticks.borrow().managed() {
-                if other.name != resource.name
-                    && other.active.get()
-                    && let Some(host) = other.managed.borrow_mut().as_mut()
-                    && !host.enqueue(&batch)
-                {
-                    crate::console::error!("Managed event queue full for {:?}", other.name);
-                }
-            }
-        }
-        if managed_failed
-            || resource
-                .node
-                .borrow_mut()
-                .as_mut()
-                .is_some_and(super::node::Host::exited)
+        if resource
+            .node
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(super::node::Host::exited)
         {
             crate::console::error!("Resource host exited for {:?}", resource.name);
             if let Err(error) = self.stop_one(&resource.name) {
@@ -716,6 +645,37 @@ impl ResourceLifecycle {
 
     fn start_one(&self, requested: &str, depth: usize) -> Result<StartOutcome> {
         self.start_attempt(requested, depth, StartAttempt::New)
+    }
+
+    fn assemblies(
+        &self,
+        name: &str,
+        scripts: &mut super::StartupScripts<'_>,
+    ) -> Result<Vec<String>> {
+        let definition = scripts.definition;
+        let mut assemblies = Vec::new();
+        for declaration in definition.metadata.scripts() {
+            let Ok(script) = std::str::from_utf8(declaration) else {
+                continue;
+            };
+            if !super::csharp::assembly(script) && !script.ends_with('*') {
+                continue;
+            }
+            let (_, paths) = scripts.paths(&self.registry, script)?;
+            for path in paths.iter() {
+                let path = path.to_string_lossy().replace('\\', "/");
+                if super::csharp::assembly(&path) && !assemblies.contains(&path) {
+                    ensure!(!script.starts_with('@'), "C# assemblies must be local");
+                    assemblies.push(path);
+                }
+            }
+        }
+        ensure!(
+            assemblies.is_empty() || self.registry.node_permissions(name).csharp,
+            "C# has full access to this computer. If you trust this resource, add this line to server.cfg before it starts: {} {name}",
+            super::CSHARP_PERMISSION
+        );
+        Ok(assemblies)
     }
 
     fn start_attempt(
@@ -858,16 +818,7 @@ impl ResourceLifecycle {
             None
         };
         let mut scripts = super::StartupScripts::new(&resource.definition);
-        let managed = super::managed::start(
-            self.managed.as_ref(),
-            name,
-            &mut scripts,
-            &self.registry,
-            &state,
-        )?;
-        if managed.is_some() {
-            scripts.invalidate();
-        }
+        let assemblies = self.assemblies(name, &mut scripts)?;
         ensure!(
             name != "ox_core" || !self.local_oxmysql || self.local_game,
             "Ox Core requires local game mode"
@@ -898,7 +849,7 @@ impl ResourceLifecycle {
             || !metadata.entries(b"server_export").is_empty()
             || name == "monitor"
             || node.is_some()
-            || managed.is_some()
+            || !assemblies.is_empty()
         {
             let lua = start_resource(
                 name,
@@ -917,6 +868,12 @@ impl ResourceLifecycle {
             let _span = crate::profiler::resource(&self.state, name, "start");
             None
         };
+        if let Some(lua) = lua.as_ref().filter(|_| !assemblies.is_empty()) {
+            let metadata = super::csharp::metadata(metadata, assemblies);
+            self.registry
+                .csharp
+                .start(name, &resource.definition.root, &metadata, lua)?;
+        }
         if self.local_game && protected.is_none() {
             self.registry
                 .client_packages
@@ -926,27 +883,12 @@ impl ResourceLifecycle {
         let started = Rc::new(StartedResource {
             sample: Cell::default(),
             protected: RefCell::new(protected),
-            managed: RefCell::new(managed),
             active: Cell::new(true),
             name: name.into(),
             lua,
             node: RefCell::new(node),
             status: Rc::clone(&resource.status),
         });
-        let mut changes = Vec::new();
-        let mut commands = Vec::new();
-        if let Some(host) = started.managed.borrow_mut().as_mut() {
-            host.apply_callbacks(&started, &self.registry, &mut commands)?;
-            changes = host.take_changes();
-        }
-        for line in commands {
-            self.registry.admin.execute(name, &line);
-        }
-        for key in changes {
-            self.registry
-                .convar_listeners
-                .notify(&self.registry.references, Some(name), &key);
-        }
         TickQueue::attach(&self.ticks, &started, &self.budget_epoch);
         self.resources.borrow_mut().push(started);
         self.record_client_change(name, resource, true);
@@ -1020,8 +962,8 @@ impl ResourceLifecycle {
         if let Some(stopped) = stopped {
             stopped.active.set(false);
             self.ticks.borrow_mut().detach(&stopped);
+            self.registry.csharp.stop(name);
             stopped.protected.take();
-            stopped.managed.take();
             stopped.node.take();
             if let Some(lua) = &stopped.lua {
                 scheduler::cancel_all(lua);

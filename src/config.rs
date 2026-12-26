@@ -60,15 +60,6 @@ pub(crate) struct TrustedBuild {
     pub(crate) configs: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ManagedConfig {
-    pub(crate) host: PathBuf,
-    pub(crate) assemblies: BTreeMap<String, String>,
-    #[serde(default)]
-    pub(crate) dependencies: BTreeMap<String, BTreeMap<String, String>>,
-}
-
 #[derive(Clone, Default)]
 pub(crate) struct DatabaseUrl(pub(crate) Option<String>);
 
@@ -108,7 +99,7 @@ pub(crate) struct ServerConfig {
     pub(crate) system_resources_dir: Option<PathBuf>,
     #[serde(skip)]
     pub(crate) startup_catalog: Option<Box<crate::resources::StartupCatalog>>,
-    pub(crate) managed: Option<ManagedConfig>,
+    pub(crate) managed: Option<toml::Table>,
     pub(crate) trusted_builds: BTreeMap<String, TrustedBuild>,
     pub(crate) watchdog: WatchdogSettings,
     #[serde(skip)]

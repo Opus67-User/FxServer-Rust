@@ -330,7 +330,7 @@ fn unavailable_server_runtimes_fail_closed_for_local_resources() -> Result<()> {
     for (name, script) in [
         ("explicit", "a.js"),
         ("glob", "*.*"),
-        ("managed", "server.net.dll"),
+        ("csharp", "server.net.dll"),
     ] {
         let resource = directory.path().join(name);
         std::fs::create_dir(&resource)?;
@@ -339,19 +339,24 @@ fn unavailable_server_runtimes_fail_closed_for_local_resources() -> Result<()> {
             format!("fx_version 'cerulean'\ngame 'gta5'\nserver_script '{script}'"),
         )?;
         std::fs::write(resource.join("a.js"), "throw Error('disabled')")?;
-        if name == "managed" {
+        if name == "csharp" {
             std::fs::write(resource.join(script), b"disabled runtime fixture")?;
         }
     }
     let catalog = ResourceCatalog::discover(directory.path())?;
     let runtime = ScriptRuntime::start(&catalog, &ServerConfig::default())?;
-    for name in ["explicit", "glob", "managed"] {
+    for name in ["explicit", "glob", "csharp"] {
         let error = runtime
             .lifecycle
             .start_one(name, 0)
             .err()
             .context("unexpected start")?;
-        assert!(error.to_string().contains("server runtime"), "{error:#}");
+        let expected = if name == "csharp" {
+            super::super::CSHARP_PERMISSION
+        } else {
+            "server runtime"
+        };
+        assert!(error.to_string().contains(expected), "{error:#}");
         assert!(runtime.names().next().is_none());
     }
     Ok(())

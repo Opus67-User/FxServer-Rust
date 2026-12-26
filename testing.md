@@ -36,7 +36,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] [txAdmin](docs/txadmin.md): admin and regular isolation, warnings, scheduled restart.
 - [ ] Admission and temporary bans across reconnects.
 - [ ] Frameworks: ESX, QBCore, Qbox, ox persistence with `framework_characters`.
-- [ ] [vMenu](docs/managed-vmenu.md): menu actions, once it loads.
+- [ ] [vMenu](docs/csharp.md): menu actions.
 - [ ] [Escrow](docs/asset-escrow.md) and Tebex with entitled resources and a test store.
 - [ ] [LAN and listing](docs/txadmin.md#lan-discovery) from a second PC.
 

@@ -30,9 +30,11 @@ use windows_sys::{
 
 use super::{Component, plan};
 
+mod csharp;
 mod escrow;
 mod hashing;
 mod monitor;
+pub(crate) use csharp::worker as csharp_worker;
 pub(crate) use escrow::worker;
 pub(crate) use monitor::monitor;
 
@@ -319,7 +321,7 @@ fn read_manifest(module: HMODULE, name: &str) -> Result<Component> {
 struct Initialization<'a> {
     pending: BTreeSet<&'a str>,
     current: String,
-    resource_host: bool,
+    allowed: Option<&'a [&'a str]>,
     deferred: Option<NonNull<c_void>>,
 }
 
@@ -359,41 +361,23 @@ unsafe extern "C" fn accept_component(
     if !state.pending.remove(name) || instance.is_null() {
         return Action::Reject;
     }
-    if !state.resource_host {
+    let Some(allowed) = state.allowed else {
         return Action::Initialize;
-    }
-    match name {
-        "citizen:server:impl" => {
-            state.deferred = NonNull::new(instance);
-            Action::Skip
-        }
-        "net:base"
-        | "net:packet"
-        | "net:tcp-server"
-        | "net:http-server"
-        | "citizen:server:instance"
-        | "citizen:server:net"
-        | "citizen:server:state:fivesv"
-        | "citizen:resources:core"
-        | "citizen:resources:metadata:lua"
-        | "scripting:server"
-        | "citizen:scripting:core"
-        | "citizen:scripting:lua"
-        | "citizen:scripting:mono"
-        | "conhost:server"
-        | "vfs:core"
-        | "vfs:impl:server"
-        | "pool-sizes-state"
-        | "http-client"
-        | "svadhesive" => Action::Initialize,
-        _ => Action::Skip,
+    };
+    if name == "citizen:server:impl" {
+        state.deferred = NonNull::new(instance);
+        Action::Skip
+    } else if allowed.contains(&name) {
+        Action::Initialize
+    } else {
+        Action::Skip
     }
 }
 
 fn initialize_graph(
     artifact: &Artifact,
     components: &[Component],
-    resource_host: bool,
+    allowed: Option<&[&str]>,
 ) -> Result<Option<NonNull<c_void>>> {
     ensure!(
         !cfg!(target_feature = "crt-static"),
@@ -410,7 +394,7 @@ fn initialize_graph(
             .map(|c| c.manifest.name.as_str())
             .collect(),
         current: "CoreRT".into(),
-        resource_host,
+        allowed,
         deferred: None,
     };
     let count = state.pending.len();
@@ -447,7 +431,7 @@ fn initialize_graph(
         "missing initializers: {:?}",
         state.pending
     );
-    if resource_host {
+    if allowed.is_some() {
         ensure!(
             state.deferred.is_some(),
             "missing deferred resource services"
@@ -480,7 +464,7 @@ pub(crate) fn load(directory: &Path, initialize: bool) -> Result<ProcessComponen
         components.len()
     );
     if initialize {
-        initialize_graph(&artifact, &components, false)?;
+        initialize_graph(&artifact, &components, None)?;
         return Ok(ProcessComponents {
             _creation: Some(ServerCreateSubscription::connect(&artifact)?),
             _instances: Vec::new(),

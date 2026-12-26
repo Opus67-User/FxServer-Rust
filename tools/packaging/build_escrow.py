@@ -19,11 +19,11 @@ ARTIFACTS = {
 COMPONENTS = """
 citizen-server-impl citizen-server-instance net-base net-tcp-server net-http-server
 net-packet citizen-resources-core vfs-core citizen-server-net citizen-server-main
-citizen-scripting-core pool-sizes-state
+citizen-scripting-core pool-sizes-state scripting-server
 """.split()
 IMPORTS = """
 citizen-server-instance net-tcp-server citizen-resources-core libuv vfs-core
-citizen-server-impl net-base
+citizen-server-impl net-base citizen-scripting-core scripting-server
 """.split()
 BOOST = """
 assert bind config container-hash core describe detail integer io iterator move
@@ -41,6 +41,8 @@ SPARSE = """
 /code/client/citicore/
 /code/shared/
 /code/components/*/include/
+/code/tools/idl/
+/code/tools/build/deps/ply-3.11-py2.py3-none-any.whl
 /code/vendor/tbb.lua
 /code/vendor/prometheus-cpp.lua
 /code/vendor/pplx/include/
@@ -101,8 +103,9 @@ def sources(cache):
             raise ValueError("Use a new empty directory for --cache")
         git("fetch", "--no-tags", "--filter=blob:none", "--depth=1", "origin", PIN)
         git("sparse-checkout", "init", "--no-cone")
-        git("sparse-checkout", "set", "--no-cone", "--stdin", stdin=SPARSE)
         git("checkout", "--quiet", "--detach", PIN)
+    if git("sparse-checkout", "list") != SPARSE.strip():
+        git("sparse-checkout", "set", "--no-cone", "--stdin", stdin=SPARSE)
     if git("rev-parse", "HEAD") != PIN:
         raise ValueError("Cfx source pin mismatch")
     git("submodule", "update", "--init", "--depth", "1", "--jobs", "5", "--",
@@ -190,6 +193,15 @@ def compile_bridge(artifact, root, work, output):
         "/I../../src/vendor/prometheus-cpp/core/include",
     ])
 
+    tools = root / "code/tools"
+    run_python = [sys.executable, "-B", "-c", "from xpidl import header; header.main()"]
+    subprocess.run([
+        *run_python, "-I", root / "code/client/citicore", "-o", work / "fxScripting.h",
+        root / "code/components/citizen-scripting-core/include/fxScripting.idl",
+    ], check=True, cwd=work, env={**environment, "PYTHONPATH": os.pathsep.join(
+        map(str, (tools / "build/deps/ply-3.11-py2.py3-none-any.whl", tools / "idl")))})
+    (work / "fxIBase.h").write_text("#pragma once\n#include <om/IBase.h>\n", encoding="ascii")
+
     includes = [
         "code/client/shared", "code/client/citicore", "code/shared", "code/vendor/pplx/include",
         "code/vendor/prometheus-cpp/include", "vendor/prometheus-cpp/core/include",
@@ -208,12 +220,13 @@ def compile_bridge(artifact, root, work, output):
         EASTL_USER_DEFINED_ALLOCATOR=1 FMT_HEADER_ONLY MSGPACK_NO_BOOST BOOST_ALL_NO_LIB
     """.split()
     units = [
-        PROJECT / "src/components/escrow.cpp", "../src/code/client/shared/EventCore.cpp",
+        PROJECT / "src/components/escrow.cpp", PROJECT / "src/components/csharp.cpp",
+        "../src/code/client/shared/EventCore.cpp",
         *(f"../src/vendor/eastl/source/{name}.cpp" for name in
           ("red_black_tree", "fixed_pool", "allocator_cfx", "hashtable")),
     ]
     run("cl.exe", *common, "/Zc:__cplusplus", "/bigobj", "/Gw", "/utf-8", "/wd4834",
-        *(f"/D{flag}" for flag in defines), *(f"/I../src/{name}" for name in includes), *units)
+        *(f"/D{flag}" for flag in defines), "/I.", *(f"/I../src/{name}" for name in includes), *units)
     run("link.exe", "/nologo", "/dll", "/out:cfx-escrow.dll", "/alternatename:_wwassert=_wassert",
         "/OPT:REF", "/OPT:ICF", *(Path(unit).stem + ".obj" for unit in units),
         "metrics/metrics.lib", "tbb/tbb.lib", *(f"{name}.lib" for name in IMPORTS),

@@ -129,6 +129,7 @@ fn append(lua: &Lua, data: &AnyUserData, name: &str, args: MultiValue) -> Result
         bytes: data.user_value::<mlua::LuaString>()?.as_bytes().to_vec(),
         resource: Some(options),
         state: false,
+        local: false,
         lua: Some(lua),
     };
     #[cfg(test)]

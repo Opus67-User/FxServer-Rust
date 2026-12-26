@@ -272,7 +272,7 @@ impl Drop for Process {
     }
 }
 
-fn isolated(program: &Path) -> Command {
+pub(crate) fn isolated(program: &Path) -> Command {
     let mut command = Command::new(program);
     #[cfg(windows)]
     {

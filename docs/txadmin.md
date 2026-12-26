@@ -109,7 +109,7 @@ exec @vMenu.Enhanced/config/configuration.cfg
 
 - `#` or `//` at a token boundary, outside quotes, starts a comment.
 - A missing file usually means a wrong resource name, path or profile.
-- A managed runtime error is a [C# problem](guide.md#script-runtimes), even if the CFGs load.
+- A C# startup error is a [C# problem](guide.md#script-runtimes), even if the CFGs load.
 - `web_baseUrl` may be empty until registration finishes. Set it only if a reachable host already serves those routes.
 
 ## Console

@@ -340,7 +340,7 @@ pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
     let path = relative_path(manifest_pattern(name))?;
     if !name.contains(['*', '?'])
         && !name.contains(".lua")
-        && !super::managed::assembly(name)
+        && !super::csharp::assembly(name)
         && !super::node::javascript(name)
     {
         return Err(Error::runtime(format!(

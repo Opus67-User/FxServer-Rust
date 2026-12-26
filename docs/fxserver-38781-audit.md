@@ -57,13 +57,6 @@ Rifles, melee and vehicle damage were not repeated on 3095.
 cargo test --locked --bin fxserver-rust -- departing_ped exposes_player_sync_positions
 ```
 
-## Classic C# callbacks
-
-- Private and public attributed handlers run. Asynchronous handlers keep stock order (2 of 2 cases).
-- Unrestricted member access, skipping IL verification and unmanaged code stay denied.
-- Rebuild `Host.exe` and `CitizenFX.Core.Server.dll` together and keep the SHA-256 pins.
-- Full host exception handling and signed client comparisons are open. vMenu.Enhanced still [fails to load](managed-vmenu.md).
-
 ## Still unverified against stock
 
 | Area | Open |

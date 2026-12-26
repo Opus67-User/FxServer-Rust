@@ -118,9 +118,7 @@ stream {
 | --- | --- |
 | Lua | Shared scripts run before server scripts. |
 | Node.js | Included in the portable setup. From source, set `node_executable` to an absolute path in `server.toml`. Optional `[node_versions]` maps a manifest major version to an executable. |
-| C# | Limited classic host, Windows only. Set `[managed].host` and pin one reviewed assembly per resource by SHA-256. See [managed tests](managed-vmenu.md). |
-
-C# can pin up to 32 DLLs per resource under `[managed.dependencies.'resource-name']`. Use relative paths with forward slashes and unique DLL names. Rebuild `Host.exe` and `CitizenFX.Core.Server.dll` together.
+| C# | Windows only. Add `add_unsafe_csharp_permission RESOURCE` to `server.cfg`. See [C# resources](csharp.md). |
 
 Use only trusted scripts.
 

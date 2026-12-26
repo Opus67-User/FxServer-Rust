@@ -58,6 +58,12 @@ fn main() -> Result<()> {
     if matches!(args.as_slice(), [flag] if flag == "--cfx-escrow-worker") {
         return components::windows::worker();
     }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if let [flag, scratch] = args.as_slice()
+        && flag == "--cfx-csharp-worker"
+    {
+        return components::windows::csharp_worker(scratch.as_ref());
+    }
     if matches!(args.as_slice(), [arg] if arg == "-h" || arg == "--help") {
         #[cfg(fxserver_bundle)]
         println!(

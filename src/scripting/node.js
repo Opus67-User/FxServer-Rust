@@ -19,10 +19,8 @@ function write(line) {
     for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
 }
 let nested;
-function bridge(input, logs, largeCallbacks = false) {
-    if (typeof input !== 'string') return null;
-    if (input.length > 65536 &&
-        (!largeCallbacks || !input.startsWith('["callback",') || Buffer.byteLength(input) >= 1024 * 1024)) return null;
+function bridge(input, logs) {
+    if (typeof input !== 'string' || Buffer.byteLength(input) > 4000000) return null;
     try {
         const [operation, method, ...args] = JSON.parse(input);
         if (operation === 'ip') return JSON.stringify(require('node:net').isIP(method));
@@ -61,7 +59,7 @@ async function main() {
     }
     if (standard) context.gc = undefined;
     else run([createDns, createAssert, createEvents, createStreams].map(fn => fn.toString()).join('\n'));
-    context.bridge = standard ? (input, logs) => bridge(input, logs, true) : bridge;
+    context.bridge = bridge;
     context.pump = () => core || phone || (standard && process.getActiveResourcesInfo().length > 0);
     context.collect = standard ? () => globalThis.gc() : () => {};
     context.managed = core;
@@ -91,7 +89,7 @@ async function main() {
             function complete(ticket, result) {
                 try {
                     const encoded = stringify({ticket, ...result});
-                    if (encoded.length <= 4096) {
+                    if (encoded.length <= 1048576) {
                         completed.push(parse(encoded));
                         return;
                     }
@@ -438,7 +436,7 @@ async function main() {
             const cookies = new Map();
             let nextStateHandler = 0;
             function toHex(bytes) {
-                if (!(bytes instanceof Uint8Array) || bytes.length > 32000) throw Error('Invalid byte array');
+                if (!(bytes instanceof Uint8Array) || bytes.length > 1048576) throw Error('Invalid byte array');
                 return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
             }
             function fromHex(hex) {
@@ -447,7 +445,7 @@ async function main() {
                 return bytes;
             }
             function unpack(bytes) {
-                if (bytes instanceof Uint8Array && bytes.length <= 32000) {
+                if (bytes instanceof Uint8Array && bytes.length <= 1048576) {
                     const size = bytes[0] === 0xc4 ? 1 : bytes[0] === 0xc5 ? 2 : bytes[0] === 0xc6 ? 4 : 0;
                     if (size && bytes.length > size) {
                         let length = 0;
@@ -464,8 +462,8 @@ async function main() {
             function pack(value) {
                 if (value instanceof ArrayBuffer) {
                     const n = value.byteLength;
-                    const header = n < 256 ? [0xc4, n] : [0xc5, n >>> 8, n & 255];
-                    if (n + header.length > 32000) throw Error('Invalid or oversized MessagePack value');
+                    const header = n < 256 ? [0xc4, n] : n < 65536 ? [0xc5, n >>> 8, n & 255] : [0xc6, n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255];
+                    if (n + header.length > 1048576) throw Error('Invalid or oversized MessagePack value');
                     const bytes = new Uint8Array(n + header.length);
                     bytes.set(header);
                     bytes.set(new Uint8Array(value), header.length);

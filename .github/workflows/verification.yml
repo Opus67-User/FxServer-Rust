@@ -33,9 +33,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify restricted classic C# callbacks and file denial
-        if: runner.os == 'Windows'
-        run: python -B tests/fixtures/fx_audit_12/test_host.py
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Check formatting
@@ -68,7 +65,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           $env:NODE_EXECUTABLE = (Get-Command node.exe).Source
-          cargo +stable test --workspace --locked -- --ignored --test-threads=1 node_ menu_worker_refreshes local_oxmysql --skip screencapture --skip benchmark
+          cargo +stable test --workspace --locked -- --ignored --test-threads=1 node_ local_oxmysql --skip screencapture --skip benchmark
       - name: Verify txAdmin against the Windows server binary
         if: runner.os == 'Windows'
         run: |
@@ -83,9 +80,6 @@ jobs:
       - name: Verify FiveM build switch handling with simulated client logs
         if: runner.os == 'Windows'
         run: ./tests/live-fivem-pair.ps1
-      - name: Verify managed command permissions and restart
-        if: runner.os == 'Windows'
-        run: python -B tests/fixtures/fx_audit_12/check_server.py target/debug/fxserver-rust.exe
       - name: Verify Windows stream cache with real symbolic links
         if: runner.os == 'Windows'
         run: cargo +stable test --locked --bin fxserver-rust symbolically_linked_sidecars -- --ignored

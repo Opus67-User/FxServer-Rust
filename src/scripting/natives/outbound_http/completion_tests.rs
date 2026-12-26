@@ -33,6 +33,7 @@ fn probe(listener: &TcpListener) -> anyhow::Result<Probe> {
         &globals,
         "probe",
         &events,
+        &Rc::default(),
         None,
         StartupState::new(&ServerConfig::default()),
     )?;

@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
     LoadLibraryExW, SetDefaultDllDirectories,
@@ -25,6 +26,28 @@ mod assets;
 const BRIDGE: &[u8] = include_bytes!(env!("CFX_ESCROW_BRIDGE"));
 #[cfg(not(cfx_escrow_bridge))]
 const BRIDGE: &[u8] = &[];
+
+const COMPONENTS: &[&str] = &[
+    "net:base",
+    "net:packet",
+    "net:tcp-server",
+    "net:http-server",
+    "citizen:server:instance",
+    "citizen:server:net",
+    "citizen:server:state:fivesv",
+    "citizen:resources:core",
+    "citizen:resources:metadata:lua",
+    "scripting:server",
+    "citizen:scripting:core",
+    "citizen:scripting:lua",
+    "citizen:scripting:mono",
+    "conhost:server",
+    "vfs:core",
+    "vfs:impl:server",
+    "pool-sizes-state",
+    "http-client",
+    "svadhesive",
+];
 
 type Activate = unsafe extern "C" fn(*mut c_void) -> bool;
 type Bootstrap =
@@ -44,7 +67,7 @@ unsafe extern "system" {
     fn SetStdHandle(kind: u32, handle: *mut c_void) -> i32;
 }
 
-fn output_pipe() -> Result<File> {
+pub(super) fn output_pipe() -> Result<File> {
     let output = File::from(io::stdout().as_handle().try_clone_to_owned()?);
     unsafe {
         SetErrorMode(3);
@@ -65,6 +88,31 @@ unsafe extern "C" fn reply(state: *mut c_void, data: *const u8, len: usize) {
     }
 }
 
+pub(super) fn load_bridge(artifact: &Artifact, directory: &Path) -> Result<(HMODULE, File)> {
+    ensure!(!BRIDGE.is_empty(), "missing resource bridge");
+    let flags = LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+    ensure!(
+        unsafe { SetDefaultDllDirectories(flags) } != 0,
+        "cannot restrict DLL loading"
+    );
+    artifact.library("CoreRT", EXECUTABLE_LIBRARY)?;
+    artifact.library("citizen:server:instance", EXECUTABLE_LIBRARY)?;
+    let path = directory.join("resource-bridge.dll");
+    File::create_new(&path)?.write_all(BRIDGE)?;
+    let dll = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)?;
+    ensure!(
+        fs::read(&path)? == BRIDGE,
+        "invalid embedded resource bridge"
+    );
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let module = unsafe { LoadLibraryExW(path.as_ptr(), ptr::null_mut(), flags) };
+    ensure!(!module.is_null(), "cannot load the resource bridge");
+    Ok((module, dll))
+}
+
 struct Bridge {
     _artifact: Artifact,
     _dll: File,
@@ -73,7 +121,6 @@ struct Bridge {
 
 impl Bridge {
     fn load(input: &mut impl Read, output: &mut File) -> Result<Self> {
-        ensure!(!BRIDGE.is_empty(), "missing resource bridge");
         let binary = std::env::current_exe()?;
         let root = binary.parent().context("missing Cfx directory")?;
         let (mut artifact, component_time) = Artifact::verify_timed(root)?;
@@ -97,32 +144,13 @@ impl Bridge {
         let components = artifact.catalog()?;
         super::super::require_manual_server(&components)?;
         super::super::plan(&components, "svadhesive")?;
-        let flags = LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
-        ensure!(
-            unsafe { SetDefaultDllDirectories(flags) } != 0,
-            "cannot restrict DLL loading"
-        );
-        artifact.library("CoreRT", EXECUTABLE_LIBRARY)?;
-        artifact.library("citizen:server:instance", EXECUTABLE_LIBRARY)?;
-        let path = std::env::current_dir()?.join("resource-bridge.dll");
-        File::create_new(&path)?.write_all(BRIDGE)?;
-        let dll = File::options()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .open(&path)?;
-        ensure!(
-            fs::read(&path)? == BRIDGE,
-            "invalid embedded resource bridge"
-        );
-        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        let module = unsafe { LoadLibraryExW(path.as_ptr(), ptr::null_mut(), flags) };
-        ensure!(!module.is_null(), "cannot load the resource bridge");
+        let (module, dll) = load_bridge(&artifact, &std::env::current_dir()?)?;
         let bootstrap = unsafe { GetProcAddress(module, c"cfx_escrow_initialize".as_ptr().cast()) }
             .context("missing Cfx initialization bridge")?;
         let call = unsafe { GetProcAddress(module, c"cfx_escrow_invoke".as_ptr().cast()) }
             .context("missing Cfx request bridge")?;
-        let services =
-            initialize_graph(&artifact, &components, true)?.context("missing resource services")?;
+        let services = initialize_graph(&artifact, &components, Some(COMPONENTS))?
+            .context("missing resource services")?;
         write_packet(output, artifact.build.to_string().as_bytes())?;
         if crate::startup_profile::enabled() {
             write_packet(output, &(hash_time.as_micros() as u64).to_le_bytes())?;

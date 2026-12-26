@@ -113,7 +113,7 @@ fn join_banner(started: usize, width: usize) -> String {
     )
 }
 
-pub(crate) fn managed(name: &str, text: &str) {
+pub(crate) fn script(name: &str, text: &str) {
     if styled() {
         line(&format!("script:{name}"), format_args!("{text}"), false);
     } else {

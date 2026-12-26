@@ -14,7 +14,6 @@ pub(super) struct TickQueue {
     requested: BTreeSet<u64>,
     hosts: BTreeSet<u64>,
     host_deadline: Rc<HostDeadline>,
-    managed: BTreeSet<u64>,
     next_id: u64,
 }
 
@@ -83,11 +82,6 @@ impl TickQueue {
             let id = queue.next_id;
             queue.next_id += 1;
             queue.resources.insert(id, Rc::downgrade(resource));
-            if let Some(host) = resource.managed.borrow_mut().as_mut() {
-                host.attach(&queue.host_deadline);
-                queue.managed.insert(id);
-                queue.hosts.insert(id);
-            }
             if let Some(host) = resource.node.borrow().as_ref() {
                 host.attach(&queue.host_deadline);
                 queue.hosts.insert(id);
@@ -118,7 +112,6 @@ impl TickQueue {
             self.resources.remove(&id);
             self.hosts.remove(&id);
             self.host_deadline.invalidate();
-            self.managed.remove(&id);
             self.requested.remove(&id);
             if let Some(deadline) = registration.deadline.get() {
                 self.deadlines.remove(&(deadline, id));
@@ -130,10 +123,6 @@ impl TickQueue {
         self.resources.get(&id)?.upgrade()
     }
 
-    pub(super) fn managed(&self) -> impl Iterator<Item = Rc<StartedResource>> {
-        self.managed.iter().filter_map(|&id| self.get(id))
-    }
-
     pub(super) fn deadline(&self) -> Option<Instant> {
         let lua = self.deadlines.first().map(|&(time, _)| time);
         if self.hosts.is_empty() {
@@ -143,18 +132,9 @@ impl TickQueue {
             self.hosts
                 .iter()
                 .filter_map(|&id| self.get(id))
-                .flat_map(|resource| {
-                    let managed = resource
-                        .managed
-                        .borrow()
-                        .as_ref()
-                        .and_then(super::managed::Host::deadline);
-                    let node = resource
-                        .node
-                        .borrow()
-                        .as_ref()
-                        .and_then(super::node::Host::deadline);
-                    managed.into_iter().chain(node)
+                .filter_map(|resource| {
+                    let node = resource.node.borrow();
+                    node.as_ref().and_then(super::node::Host::deadline)
                 })
                 .min()
         });

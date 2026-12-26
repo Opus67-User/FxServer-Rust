@@ -35,6 +35,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("add_filesystem_permission", 3),
     ("add_principal", 2),
     ("add_unsafe_child_process_permission", 1),
+    ("add_unsafe_csharp_permission", 1),
     ("add_unsafe_worker_permission", 1),
     ("block_net_game_event", 1),
     ("ensure", 1),
@@ -636,6 +637,7 @@ impl Administration {
             (
                 "add_filesystem_permission"
                 | "add_unsafe_child_process_permission"
+                | "add_unsafe_csharp_permission"
                 | "add_unsafe_worker_permission",
                 _,
             ) => {

@@ -125,6 +125,7 @@ impl ScriptRuntime {
                 )
                 .chain((!self.lifecycle.notifications.borrow().is_empty()).then_some(time))
                 .chain((!self.lifecycle.pending_builds.borrow().is_empty()).then_some(time + TICK))
+                .chain(self.registry.csharp.deadline())
                 .chain(self.registry.http.pending().then_some(next_tick))
                 .chain(
                     self.registry

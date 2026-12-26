@@ -29,7 +29,7 @@
 | | |
 | --- | --- |
 | **OneSync** | Entity sync, state bags, routing buckets and server-side entities |
-| **Scripts** | Lua, JavaScript with npm packages, and [some C# resources](docs/managed-vmenu.md) |
+| **Scripts** | Lua, JavaScript with npm packages, and [C#](docs/csharp.md) |
 | **Frameworks** | Tested with [ESX](docs/esx-startup.md) and [Qbox](docs/guide.md#qbox-startup), including [MySQL](docs/local-mysql.md) |
 | **Fog of War** | Hides players behind walls and props from cheaters ([details](docs/fog-of-war.md)) |
 | **Asset Escrow** | Runs protected resources with your own license key ([details](docs/asset-escrow.md)) |
@@ -49,6 +49,9 @@ set sv_enableFogOfWar true
 # Let a JavaScript resource use workers or child processes.
 add_unsafe_worker_permission my_resource
 add_unsafe_child_process_permission my_resource
+
+# Let a C# resource run.
+add_unsafe_csharp_permission my_resource
 
 # Ask Cfx to show the server in the public list. Needs Online mode.
 set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"

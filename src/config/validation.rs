@@ -1,53 +1,9 @@
 use super::{
-    MAX_BIG_CLIENTS, MAX_CLIENTS, MAX_LEGACY_CLIENTS, MAX_LOCAL_ONESYNC_CLIENTS, ManagedConfig,
-    ServerConfig, WatchdogSettings,
+    MAX_BIG_CLIENTS, MAX_CLIENTS, MAX_LEGACY_CLIENTS, MAX_LOCAL_ONESYNC_CLIENTS, ServerConfig,
+    WatchdogSettings,
 };
 use anyhow::{Result, ensure};
 use std::collections::HashSet;
-
-impl ManagedConfig {
-    fn validate(&self) -> Result<()> {
-        ensure!(cfg!(windows), "the classic managed host requires Windows");
-        ensure!(
-            self.host.is_absolute() && self.host.is_file(),
-            "managed.host must be an absolute path to a file"
-        );
-        for (resource, hash) in &self.assemblies {
-            ensure!(
-                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
-                "invalid managed SHA-256 for {resource}"
-            );
-        }
-        for (resource, dependencies) in &self.dependencies {
-            ensure!(
-                self.assemblies.contains_key(resource) && dependencies.len() <= 32,
-                "invalid managed dependency set for {resource}"
-            );
-            let mut names = HashSet::new();
-            for (file, hash) in dependencies {
-                let filename = file.rsplit('/').next().unwrap_or_default();
-                let stem = filename.strip_suffix(".dll").unwrap_or_default();
-                ensure!(
-                    !stem.is_empty()
-                        && !stem.ends_with('.')
-                        && file.split('/').all(|segment| !segment.is_empty()
-                            && !segment.starts_with('.')
-                            && !segment.ends_with('.')
-                            && segment
-                                .bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
-                        && names.insert(filename.to_ascii_lowercase())
-                        && !stem.eq_ignore_ascii_case("CitizenFX.Core.Server")
-                        && !stem.eq_ignore_ascii_case("Host")
-                        && hash.len() == 64
-                        && hash.bytes().all(|c| c.is_ascii_hexdigit()),
-                    "invalid managed dependency {file} for {resource}"
-                );
-            }
-        }
-        Ok(())
-    }
-}
 
 impl WatchdogSettings {
     fn validate(self) -> Result<()> {
@@ -65,9 +21,10 @@ impl WatchdogSettings {
 
 impl ServerConfig {
     pub(super) fn validate(&self) -> Result<()> {
-        if let Some(managed) = &self.managed {
-            managed.validate()?;
-        }
+        ensure!(
+            self.managed.is_none(),
+            "Remove the managed section. C# resources now need this line in server.cfg: add_unsafe_csharp_permission RESOURCE"
+        );
         self.validate_scripts()?;
         self.watchdog.validate()?;
         self.validate_game()?;

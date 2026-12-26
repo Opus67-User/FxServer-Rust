@@ -24,7 +24,6 @@ mod network;
 
 pub(super) struct Host {
     workers: Vec<Worker>,
-    menu: Option<Worker>,
     pub(super) after_lua: bool,
 }
 
@@ -226,6 +225,8 @@ pub(super) struct Runtime<'a> {
 pub(super) struct Permissions {
     pub(super) worker: bool,
     pub(super) child_process: bool,
+    #[serde(skip)]
+    pub(super) csharp: bool,
 }
 
 fn oxmysql_bundle(source: &str) -> bool {
@@ -332,48 +333,6 @@ pub(super) fn start(
         driver = Some(owned_scripts[0]);
     }
     let database = driver.map(|index| scripts.remove(index));
-    if database.is_none()
-        && name == "vMenu.Enhanced"
-        && let [(path, source)] = scripts.as_slice()
-        && path.replace('\\', "/") == "server/net_bridge.js"
-        && script_digest(source.as_bytes())
-            == "6887daeaaf269603e8dc9ee6989458f3642d75bd9f6f49476807d60eaed81840"
-        && definition
-            .metadata
-            .scripts()
-            .any(|entry| entry == b"server/vMenu.Legacy.Core.Server.net.dll")
-    {
-        let runtime = runtime.context("missing node_executable")?;
-        ensure!(
-            definition.metadata.entries(b"mono_rt2").is_empty(),
-            "vMenu requires a classic managed host"
-        );
-        ensure!(
-            digest.is_some(),
-            "pin vMenu.Enhanced server/net_bridge.js in node_module_sha256 before enabling network access"
-        );
-        let mut command = node_command(runtime.default)?;
-        network::allow(&mut command, runtime.server_root)?;
-        command.arg("--disable-warning=ExperimentalWarning");
-        let mut worker = launch(
-            command,
-            name,
-            serde_json::to_vec(source)?,
-            None,
-            None,
-            include_str!("vmenu_bridge.js"),
-        )?;
-        let initial = worker.initial.take().context("missing vMenu bridge")?;
-        worker.pipe.input.send(initial)?;
-        let ready = worker.pipe.output.recv_timeout(Duration::from_secs(5))?;
-        ensure!(ready == b"ready\n", "vMenu bridge did not initialize");
-        worker.pipe.set_timer(Some(Instant::now()));
-        return Ok(Some(Host {
-            workers: Vec::new(),
-            menu: Some(worker),
-            after_lua: false,
-        }));
-    }
     let script_count = scripts.len() + usize::from(database.is_some());
     let library = name == "ox_lib"
         && scripts.len() == 1
@@ -496,7 +455,6 @@ pub(super) fn start(
     let runtime = runtime.context("missing node_executable")?;
     let mut host = Host {
         workers: Vec::new(),
-        menu: None,
         after_lua: core || library,
     };
     if let Some((filename, source)) = database {
@@ -773,7 +731,7 @@ fn read_reply(output: &mut impl BufRead, channel: &str) -> Option<Vec<u8>> {
         let mut line = Vec::new();
         output
             .by_ref()
-            .take(1024 * 1024)
+            .take(4 * 1024 * 1024)
             .read_until(b'\n', &mut line)
             .ok()?;
         if line.is_empty() {
@@ -796,7 +754,7 @@ fn packed_value(bytes: &[u8]) -> Option<String> {
     Some(value.to_string())
 }
 
-const PACKED_LIMIT: usize = 32_000;
+const PACKED_LIMIT: usize = 1024 * 1024;
 
 fn packet_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -1082,20 +1040,6 @@ impl Pipe {
     }
 }
 
-fn is_menu_request(frame: &str) -> bool {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    let Some((_, data)) = frame.split_once(':') else {
-        return false;
-    };
-    let Ok(bytes) = STANDARD.decode(data) else {
-        return false;
-    };
-    let Some(end) = bytes.iter().take(5).position(|byte| byte & 128 == 0) else {
-        return false;
-    };
-    bytes[end + 1..].starts_with(b"vMenu.Enhanced:NetBridge:")
-}
-
 impl Host {
     pub(super) fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
         for worker in &mut self.workers {
@@ -1104,24 +1048,21 @@ impl Host {
         Ok(())
     }
 
-    fn all_workers(&self) -> impl Iterator<Item = &Worker> {
-        self.workers.iter().chain(self.menu.iter())
-    }
-
     pub(super) fn attach(&self, cache: &Rc<super::tick_queue::HostDeadline>) {
-        for worker in self.all_workers() {
+        for worker in &self.workers {
             worker.pipe.deadline_cache.get_or_init(|| Rc::clone(cache));
         }
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
-        self.all_workers()
+        self.workers
+            .iter()
             .filter_map(|worker| worker.pipe.next_timer.get())
             .min()
     }
 
     pub(super) fn sleeping(&self, now: Instant) -> bool {
-        self.all_workers().all(|worker| {
+        self.workers.iter().all(|worker| {
             !worker.pipe.poll.get() && worker.pipe.next_timer.get().is_none_or(|due| due > now)
         })
     }
@@ -1132,40 +1073,7 @@ impl Host {
     }
 
     pub(super) fn exited(&mut self) -> bool {
-        self.workers
-            .iter_mut()
-            .chain(self.menu.iter_mut())
-            .any(Worker::exited)
-    }
-
-    pub(super) fn menu_events(&self, events: &mut Option<String>) -> Result<Option<String>> {
-        let Some(worker) = &self.menu else {
-            return Ok(None);
-        };
-        let pipe = &worker.pipe;
-        let batch = events.take();
-        if let Some(batch) = batch.as_deref() {
-            let public = batch
-                .split(',')
-                .filter(|frame| !is_menu_request(frame))
-                .collect::<Vec<_>>()
-                .join(",");
-            *events = (!public.is_empty()).then_some(public);
-        }
-        if batch.is_none()
-            && pipe
-                .next_timer
-                .get()
-                .is_some_and(|due| due > Instant::now())
-        {
-            return Ok(None);
-        }
-        pipe.input
-            .try_send(batch.map_or_else(|| vec![b'-'], String::into_bytes))?;
-        let reply = pipe.output.recv_timeout(Duration::from_secs(1))?;
-        let frames = std::str::from_utf8(&reply)?.trim_end();
-        pipe.set_timer(Some(Instant::now() + Duration::from_millis(50)));
-        Ok((!frames.is_empty()).then(|| frames.to_owned()))
+        self.workers.iter_mut().any(Worker::exited)
     }
 }
 
@@ -1372,40 +1280,4 @@ impl Drop for Worker {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-#[test]
-#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
-fn menu_worker_refreshes_the_shared_deadline_after_polling() -> Result<()> {
-    let source = "on('vMenu.Enhanced:NetBridge:Hello', () => {}); emit('vMenu.Enhanced:NetBridge:Hello', 'probe');";
-    let mut worker = launch(
-        node_command(Path::new(&std::env::var("NODE_EXECUTABLE")?))?,
-        "vMenu.Enhanced",
-        serde_json::to_vec(source)?,
-        None,
-        None,
-        include_str!("vmenu_bridge.js"),
-    )?;
-    worker.pipe.input.send(worker.initial.take().unwrap())?;
-    assert_eq!(
-        worker.pipe.output.recv_timeout(Duration::from_secs(5))?,
-        b"ready\n"
-    );
-    let due = Instant::now();
-    worker.pipe.set_timer(Some(due));
-    let host = Host {
-        workers: Vec::new(),
-        menu: Some(worker),
-        after_lua: false,
-    };
-    let cache = Rc::new(super::tick_queue::HostDeadline::default());
-    host.attach(&cache);
-    assert_eq!(cache.get_or_compute(|| host.deadline()), Some(due));
-    assert!(!host.sleeping(due));
-    assert!(host.menu_events(&mut None)?.is_some());
-    let next = cache.get_or_compute(|| host.deadline()).unwrap();
-    assert!(next > due);
-    assert!(host.sleeping(due));
-    assert!(!host.sleeping(next));
-    Ok(())
 }
