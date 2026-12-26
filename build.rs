@@ -87,6 +87,14 @@ fn main() {
     if std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
         // Scripts that call each other nest on the main thread, which gets 1 MiB by default.
         println!("cargo:rustc-link-arg-bins=/STACK:67108864");
+        println!("cargo:rerun-if-changed=fxserver.manifest");
+        let manifest = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+            .join("fxserver.manifest");
+        println!("cargo:rustc-link-arg-bin=fxserver-rust=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=fxserver-rust=/MANIFESTINPUT:{}",
+            manifest.display()
+        );
         if let Some(path) = std::env::var_os("CFX_ESCROW_BRIDGE") {
             let path = std::path::Path::new(&path)
                 .canonicalize()

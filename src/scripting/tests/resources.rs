@@ -37,6 +37,25 @@ fn get_all_objects_lists_live_objects_in_creation_order() -> Result<()> {
 }
 
 #[test]
+fn started_resources_keep_the_lua_memory_limit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let resource = root.path().join("probe");
+    fs::create_dir(&resource)?;
+    write_manifest(
+        resource.join("fxmanifest.lua"),
+        "server_script 'server.lua'",
+    )?;
+    fs::write(resource.join("server.lua"), "")?;
+    let runtime = start_scripts(&ResourceCatalog::discover(root.path())?, &["probe"])?;
+    let resource = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+    assert_eq!(
+        resource.test_lua().set_memory_limit(MAX_LUA_MEMORY)?,
+        MAX_LUA_MEMORY
+    );
+    Ok(())
+}
+
+#[test]
 fn updates_lua_resource_state_at_the_memory_ceiling() -> Result<()> {
     let lua = new_vm()?;
     let status = ResourceStatus::new();

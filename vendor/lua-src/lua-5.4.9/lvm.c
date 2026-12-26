@@ -1169,6 +1169,9 @@ enum {
 };
 
 
+#if defined(_MSC_VER)
+#pragma code_seg(push, ".luavm")
+#endif
 static const Instruction *integerforaccumulate (lua_State *L, CallInfo *ci,
                                StkId base, StkId loop, const TValue *k,
                                const Instruction *pc, lua_Unsigned count) {
@@ -2342,5 +2345,8 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
     }
   }
 }
+#if defined(_MSC_VER)
+#pragma code_seg(pop)
+#endif
 
 /* }================================================================== */

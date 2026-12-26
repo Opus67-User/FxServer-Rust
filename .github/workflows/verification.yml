@@ -21,7 +21,7 @@ permissions:
 jobs:
   rust:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       PYTHON: ${{ matrix.os == 'windows-2022' && 'python' || 'python3' }}
     strategy:

@@ -71,6 +71,26 @@ December 26, 2026, the same PC, stock 38781 against the current `dev` build, one
 - 200 `PerformHttpRequest` calls at once took about 110 ms on stock and 90 ms on Rust. Before, calls above 64 failed. At most 100 run at the same time and the rest wait.
 - 100 sequential calls to a server that delays each new connection by 60 ms took 5.5 s on stock and under 0.1 s on Rust, which keeps connections open.
 
+## Windows release build and heap
+
+Compares `1b9342ec` with a build that uses fat LTO, one codegen unit, the Windows Segment Heap ([fxserver.manifest](../fxserver.manifest)) and no Lua memory limit while the server registers its own natives. Windows 11, Ryzen 5 5500, Rust 1.100.1, no players or txAdmin.
+
+| Workload | Before | After | Better pairs |
+| --- | ---: | ---: | ---: |
+| Unique memory, 128 Lua resources | 64.37 MiB | **57.44 MiB** | 16/16 |
+| Private memory, 128 Lua resources | 67.36 MiB | **58.48 MiB** | 16/16 |
+| Ready, 128 Lua resources | 469.2 ms | **419.2 ms** | 16/16 |
+| 100 resource restarts, median of 8 runs | 249.5 ms | **208.2 ms** | |
+| Named natives, 50,000 iterations | 67.38 ms | **63.87 ms** | 108/108 |
+| Native hashes, 50,000 iterations | 80.08 ms | **76.86 ms** | 108/108 |
+| GetConvarInt, 50,000 calls | 11.62 ms | **10.59 ms** | 108/108 |
+
+- An earlier revision used 0.5 to 0.6 MiB more unique memory with 64 open HTTP connections on the Segment Heap. A server with few resources may not save memory.
+- Keep LTO and the `.luavm` section in the [vendored Lua](../vendor/lua-src/README.md) together. LTO without the section slowed one integer loop by 32%, and the section without LTO slowed `GetHashKey` by 11%.
+- LTO makes release builds slower to compile. A smaller V8 semi-space saved memory in busy Node workers but slowed heavy allocation, so it is not used.
+
+Repeat with `resource_startup.py memory.json before.exe update.exe --cases lua128 --rounds 8 --process-memory`, then swap the executables. The Lua batches ran on logical CPUs 6, 8 and 10.
+
 ## Startup
 
 | Change (Rust before → after) | Result | Host |

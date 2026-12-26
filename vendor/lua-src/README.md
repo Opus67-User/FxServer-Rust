@@ -63,3 +63,8 @@ the prototype computes the integer quotient with a reciprocal rounded
 down at scale 2^32. The approximate quotient is at most one below the
 exact quotient, so one conditional subtraction recovers the remainder.
 Other operands use Lua's existing remainder implementation.
+
+MSVC builds place the integer loop helper, the VM loop and the functions
+between them in a `.luavm` section. Their relative alignment then stays
+the same when unrelated code changes. The tight integer loop ran 32%
+slower when the linker placed it 48 bytes past a cache line.

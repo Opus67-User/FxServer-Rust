@@ -465,11 +465,14 @@ fn start_resource(
     let _span = crate::profiler::resource(&state, name, "start");
     let registration = Stage::Natives.start(name);
     lua.gc_stop();
+    // With a limit set, mlua protects every binding it creates, which slows startup.
+    lua.set_memory_limit(0)?;
     msgpack::register(&lua)?;
     natives::register(&lua, name, Rc::clone(&resources), state.clone(), kvp_store)?;
     scheduler::register(&lua)?;
     runtime_helpers::register(&lua)?;
     json::register(&lua)?;
+    lua.set_memory_limit(MAX_LUA_MEMORY)?;
     lua.gc_restart();
     drop(registration);
     if name == "monitor"
