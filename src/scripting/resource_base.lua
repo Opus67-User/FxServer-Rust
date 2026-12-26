@@ -3,6 +3,7 @@ charge_source = charge_source or function() end
 check_budget = check_budget or function() end
 local base_load, protected, extended = load, pcall, xpcall
 local type, tostring, find, raise = type, tostring, string.find, error
+local byte, substring = string.byte, string.sub
 setmetatable(wrappers, {__mode = "k"})
 
 local function checked(ok, ...)
@@ -33,13 +34,25 @@ wrappers[traceback] = "debug.traceback"
 wrappers["pcall"], wrappers["xpcall"], wrappers["debug.traceback"] = pcall, xpcall, traceback
 debug = {traceback = traceback}
 
+local function binary(source)
+    return type(source) == "string" and byte(source) == 27
+end
+
+local function chunk_name(name)
+    if type(name) ~= "string" then return tostring(name) end
+    local first = byte(name)
+    if first == 27 then return "binary string" end
+    if first == 61 or first == 64 then return substring(name, 2) end
+    return name
+end
+
 function load(source, name, mode, ...)
     if mode ~= nil then
         if type(mode) == "number" then mode = tostring(mode) end
         if type(mode) ~= "string" then raise("load mode must be a string", 2) end
         local text_at = find(mode, "t", 1, true)
         local zero_at = find(mode, "\0", 1, true)
-        if not text_at or (zero_at and zero_at < text_at) then
+        if not binary(source) and (not text_at or (zero_at and zero_at < text_at)) then
             return nil, "attempt to load a text chunk (mode is '" .. mode .. "')"
         end
     end
@@ -75,5 +88,8 @@ function load(source, name, mode, ...)
     if type(source) ~= "string" then raise("load expects source text or a reader", 2) end
     if #source > source_limit then return nil, "Lua source exceeds the byte limit" end
     charge_source(#source)
+    if binary(source) and (mode == nil or find(mode, "b", 1, true)) then
+        return nil, chunk_name(name or source) .. ": bad binary format (forbidden)"
+    end
     return base_load(source, name, "t", ...)
 end

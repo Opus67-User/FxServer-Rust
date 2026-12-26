@@ -14,6 +14,7 @@ pub(super) mod events;
 pub(super) mod http;
 mod invoke;
 pub(super) mod kvp;
+pub(super) mod oal;
 pub(super) mod outbound_http;
 pub(super) mod passwords;
 mod player_rpc;

@@ -275,6 +275,10 @@ assert(assert(load("return _ENV", nil, "t", nil))() == nil)
 local chunk, message = load("return )", "=bad source", "t")
 assert(chunk == nil and message:find("bad source:1:", 1, true))
 chunk, message = load(string.char(27) .. "Lua", nil, "bt")
+assert(chunk == nil and message == "binary string: bad binary format (forbidden)")
+chunk, message = load(string.char(27) .. "Lua", "=name")
+assert(chunk == nil and message == "name: bad binary format (forbidden)")
+chunk, message = load(string.char(27) .. "Lua", "=name", "t")
 assert(chunk == nil and message:find("binary chunk", 1, true))
 chunk, message = load("return true", nil, "b")
 assert(chunk == nil and message:find("text chunk", 1, true))
@@ -483,4 +487,45 @@ fixture_verified = true
     )?;
     let catalog = ResourceCatalog::discover(root.path())?;
     verify_resource_assertions(&start_scripts(&catalog, &["syntax"])?)
+}
+
+#[test]
+fn oal_resources_get_stock_native_result_types() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for (name, manifest, truthy, results) in [
+        ("plain", "", "1", 1),
+        ("oal", "use_experimental_fxv2_oal 'no'", "true", 0),
+        ("other", "use_fxv2_oal 'yes'", "1", 1),
+    ] {
+        let resource = root.path().join(name);
+        fs::create_dir(&resource)?;
+        write_manifest(
+            resource.join("fxmanifest.lua"),
+            &format!("server_script 'test.lua'\n{manifest}"),
+        )?;
+        fs::write(
+            resource.join("test.lua"),
+            format!(
+                r#"
+assert(_VERSION == "LuaGLM 5.4")
+assert(IsDuplicityVersion() == {truthy})
+assert(DoesEntityExist(0) == false)
+assert(Citizen.InvokeNative(0xcf24c52e, Citizen.ReturnResultAnyway()) == 1)
+assert(select('#', SetConvar("probe", "value")) == {results})
+assert(GetConvar("probe", "") == "value")
+assert(select('#', RegisterCommand("probe_{name}", function() end, false)) == 1)
+local shape = CreateColshapeSphere(1.0, 2.0, 3.0, 4.0)
+local found, x, y, z, radius = GetColshapeSphereData(shape)
+assert(found == {truthy} and x == 1.0 and y == 2.0 and z == 3.0 and radius == 4.0)
+AddEventHandler("probe_{name}", function() CancelEvent() end)
+TriggerEvent("probe_{name}")
+assert(WasEventCanceled() == {truthy})
+fixture_verified = true
+"#
+            ),
+        )?;
+    }
+    let catalog = ResourceCatalog::discover(root.path())?;
+    let runtime = start_scripts(&catalog, &["plain", "oal", "other"])?;
+    verify_resource_assertions(&runtime)
 }

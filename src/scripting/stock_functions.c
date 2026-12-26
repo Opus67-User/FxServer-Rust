@@ -140,3 +140,34 @@ int fxserver_checked(lua_State *state) {
     lua_callk(state, lua_gettop(state) - 1, LUA_MULTRET, 0, finish_call);
     return finish_call(state, LUA_OK, 0);
 }
+
+static int finish_boolean(lua_State *state, int status, lua_KContext context) {
+    (void)status;
+    (void)context;
+    if (lua_gettop(state) > 0 && lua_type(state, 1) == LUA_TNUMBER) {
+        lua_pushboolean(state, lua_tonumber(state, 1) != 0);
+        lua_replace(state, 1);
+    }
+    return lua_gettop(state);
+}
+
+int fxserver_oal_boolean(lua_State *state) {
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_insert(state, 1);
+    lua_callk(state, lua_gettop(state) - 1, LUA_MULTRET, 0, finish_boolean);
+    return finish_boolean(state, LUA_OK, 0);
+}
+
+static int finish_void(lua_State *state, int status, lua_KContext context) {
+    (void)state;
+    (void)status;
+    (void)context;
+    return 0;
+}
+
+int fxserver_oal_void(lua_State *state) {
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_insert(state, 1);
+    lua_callk(state, lua_gettop(state) - 1, 0, 0, finish_void);
+    return 0;
+}
