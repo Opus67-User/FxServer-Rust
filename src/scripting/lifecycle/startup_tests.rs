@@ -515,3 +515,52 @@ end)
     );
     Ok(())
 }
+
+#[test]
+fn export_failures_after_a_wait_reach_the_caller_with_their_reason() -> Result<()> {
+    use std::fs;
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    for (name, script) in [
+        (
+            "provider",
+            "exports('late', function() Wait(0) error('reason') end)\nexports('early', function() error('hidden') end)",
+        ),
+        (
+            "caller",
+            r#"
+CreateThread(function()
+    local _, late = pcall(function() return exports.provider:late() end)
+    local _, early = pcall(function() return exports.provider:early() end)
+    result = late .. early
+end)
+"#,
+        ),
+    ] {
+        fs::create_dir_all(root.join(name))?;
+        fs::write(
+            root.join(name).join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+        )?;
+        fs::write(root.join(name).join("server.lua"), script)?;
+    }
+    let mut config = ServerConfig::default();
+    config.start_resources = vec!["provider".into(), "caller".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    let caller = Rc::clone(&runtime.lifecycle.resources.borrow()[1]);
+    let metrics = crate::metrics::Metrics::default();
+    for _ in 0..20 {
+        runtime.tick(&metrics);
+        let result: Option<String> = caller.test_lua().globals().get("result")?;
+        if let Some(result) = result {
+            assert!(result.contains("`late` in resource `provider`:\n  SCRIPT ERROR: @provider/server.lua:1: reason\n^5 ---"), "{result}");
+            assert!(
+                result.contains("`early` in resource `provider`:\n  nil\n^5 ---"),
+                "{result}"
+            );
+            return Ok(());
+        }
+    }
+    anyhow::bail!("the export error did not arrive")
+}

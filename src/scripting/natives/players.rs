@@ -3,7 +3,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
 use super::{
-    arguments::{c_string, null_argument_message, scalar_argument, string_argument},
+    arguments::{
+        c_string, convert_string, null_argument_message, scalar_argument, string_argument,
+    },
     vectors::Vector,
 };
 use crate::{
@@ -78,6 +80,22 @@ pub(super) fn player_id(bytes: &[u8]) -> Option<u16> {
     u16::try_from(script_player_id(bytes)?).ok()
 }
 
+/// Reads a player ID the way stock's player setters do.
+pub(super) fn strict_player_id(bytes: &[u8], hash: u32) -> mlua::Result<Option<u16>> {
+    let text = String::from_utf8_lossy(c_string(bytes)).into_owned();
+    let text = text.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    let sign = usize::from(text.starts_with(['+', '-']));
+    let digits = text[sign..].bytes().take_while(u8::is_ascii_digit).count();
+    let error = |reason| mlua::Error::runtime(format!("native {hash:016x}: {reason}"));
+    if digits == 0 {
+        return Err(error("invalid stoi argument"));
+    }
+    let id = text[..sign + digits]
+        .parse::<i32>()
+        .map_err(|_| error("stoi argument out of range"))?;
+    Ok(u16::try_from(id).ok())
+}
+
 fn script_player_id(bytes: &[u8]) -> Option<u32> {
     let bytes = c_string(bytes);
     let first = bytes
@@ -138,16 +156,13 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     globals.raw_set(
         "DoesPlayerExist",
         lua.create_function(move |_, id: Value| {
-            let text = stringify.call::<Option<LuaString>>(id)?;
-            let exists = text
-                .as_ref()
-                .and_then(|text| player_id(&text.as_bytes()))
-                .is_some_and(|id| {
-                    roster
-                        .sessions
-                        .as_ref()
-                        .is_some_and(|sessions| sessions.has_player(id))
-                });
+            let text = convert_string(&stringify, id, 0x1203_8599, 0)?;
+            let exists = player_id(&text.as_bytes()).is_some_and(|id| {
+                roster
+                    .sessions
+                    .as_ref()
+                    .is_some_and(|sessions| sessions.has_player(id))
+            });
             Ok(if exists {
                 Value::Integer(1)
             } else {
@@ -161,10 +176,8 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     globals.raw_set(
         "GetPlayerName",
         lua.create_function(move |_, id: Value| {
-            let text = stringify.call::<Option<LuaString>>(id)?;
-            Ok(text
-                .as_ref()
-                .and_then(|text| script_player_id(&text.as_bytes()))
+            let text = convert_string(&stringify, id, 0x406b_4b20, 0)?;
+            Ok(script_player_id(&text.as_bytes())
                 .and_then(|id| roster.sessions.as_ref()?.player_name(id)))
         })?,
     )?;
@@ -644,7 +657,7 @@ fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> ml
             if let Some(voice) = &channels {
                 voice.create_channel(id);
             }
-            Ok(Value::Integer(0x7fed_cafe))
+            Ok(false)
         })?,
     )?;
     let muted = voice.clone();
@@ -674,7 +687,7 @@ fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> ml
             if let Some(voice) = &voice {
                 voice.set_player_muted(player, mute);
             }
-            Ok(Value::Integer(0x7fed_cafe))
+            Ok(false)
         })?,
     )
 }
@@ -860,4 +873,28 @@ fn register_commerce(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua:
         "DoesPlayerOwnSkuExt",
         wrap_query(lua, owns, "DoesPlayerOwnSkuExt", OWNS_SKU)?,
     )
+}
+
+#[test]
+fn player_setters_reject_the_same_ids_as_stock() {
+    let id = |text: &str| strict_player_id(text.as_bytes(), 0x54ea_5bcc);
+    for (text, expected) in [
+        ("5", Some(5)),
+        (" +5x", Some(5)),
+        ("-1", None),
+        ("99999", None),
+    ] {
+        assert_eq!(id(text).unwrap(), expected, "{text}");
+    }
+    for (text, reason) in [
+        ("", "invalid stoi argument"),
+        ("abc", "invalid stoi argument"),
+        ("99999999999", "stoi argument out of range"),
+    ] {
+        let error = id(text).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("native 0000000054ea5bcc: {reason}")),
+            "{error}"
+        );
+    }
 }

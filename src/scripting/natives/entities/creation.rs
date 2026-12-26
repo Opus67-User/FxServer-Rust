@@ -33,7 +33,7 @@ pub(super) fn register(
                 other => {
                     let name = String::from_utf8_lossy(other);
                     return Err(Error::runtime(format!(
-                        "CREATE_VEHICLE_SERVER_SETTER: Invalid entity type {name}"
+                        "native 000000006ae51d4b: CREATE_VEHICLE_SERVER_SETTER: Invalid entity type {name}"
                     )));
                 }
             };

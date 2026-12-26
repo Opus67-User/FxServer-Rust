@@ -798,14 +798,14 @@ local fail = error
 local function wrap(fn, hash, second, required_second)
     local null_name = "native " .. hash .. ": Argument at index 0 was null."
     return function(a, b)
-        a = native_string(a)
-        if a == nil then fail(null_name, 0) end
         if second then
             b = second(b)
             if required_second and b == nil then
                 fail("native " .. hash .. ": Argument at index 1 was null.", 0)
             end
         end
+        a = native_string(a)
+        if a == nil then fail(null_name, 0) end
         return fn(a, b)
     end
 end

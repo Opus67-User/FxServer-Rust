@@ -59,6 +59,9 @@ pub(super) fn convert_string(
     hash: u32,
     index: usize,
 ) -> mlua::Result<LuaString> {
+    if let Value::String(text) = value {
+        return Ok(text);
+    }
     required_string(convert.call(value)?, i64::from(hash), index)
 }
 
@@ -89,6 +92,13 @@ impl ScalarArgument {
         let convert = Rc::new(scalar_factory(lua)?.call::<Function>(())?);
         lua.set_app_data(ScalarFallback(Rc::clone(&convert)));
         Ok(Self { hash, convert })
+    }
+
+    pub(super) fn invalid_entity(&self, handle: i32) -> Error {
+        Error::runtime(format!(
+            "native {:016x}: Tried to access invalid entity: {handle}",
+            self.hash
+        ))
     }
 
     pub(super) fn word(&self, value: Value) -> mlua::Result<i32> {

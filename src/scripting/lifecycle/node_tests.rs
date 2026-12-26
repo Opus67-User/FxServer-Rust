@@ -550,6 +550,8 @@ exports('GetCoreObject', function(delayed)
 end)
 exports('plain', function() return {{value = false}, {value = 42}} end)
 exports('failed', function() Wait(0) error('expected') end)
+exports('broken', function() error('hidden') end)
+exports('pair', function() return 1, 2 end)
 "#,
     )?;
     std::fs::write(
@@ -569,9 +571,17 @@ function verify(core) {
 const provider = exports.provider;
 verify(provider.GetCoreObject(false));
 assert.deepEqual(provider.plain(), [{value: false}, {value: 42}]);
+assert.deepEqual(provider.pair(), [1, 2]);
+assert.throws(() => provider.broken(), {
+    message: 'An error occurred while calling export broken of resource provider - see above for details'
+});
+assert.throws(() => provider.missing(), /No such export missing in resource provider/);
+assert.throws(() => GetPlayerName(null), {
+    message: 'native 00000000406b4b20: Argument at index 0 was null.'
+});
 let result = 'pending';
 exports('status', () => result);
-Promise.all([provider.GetCoreObject(true).then(verify), assert.rejects(provider.failed())])
+Promise.all([provider.GetCoreObject(true).then(verify), assert.rejects(provider.failed(), /SCRIPT ERROR: @provider.*expected/)])
     .then(() => result = 'ok', error => result = String(error));
 "#,
     )?;

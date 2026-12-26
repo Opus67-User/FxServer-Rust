@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 
 use super::{
     arguments::ScalarArgument,
-    players::{Players, player_id, wrap_query},
+    players::{Players, strict_player_id, wrap_query},
 };
 use crate::{
     hash::rage_hash,
@@ -47,8 +47,8 @@ pub(super) fn register(
         let players = Rc::clone(players);
         let lookup =
             lua.create_function(move |_, (id, first, second): (LuaString, Value, Value)| {
-                if let Some(target) =
-                    player_id(&id.as_bytes()).and_then(|id| players.connected_snapshot(id))
+                if let Some(target) = strict_player_id(&id.as_bytes(), hash)?
+                    .and_then(|id| players.connected_snapshot(id))
                 {
                     let first = if length > 0 { scalar.word(first)? } else { 0 };
                     let second = if length > 1 { scalar.word(second)? } else { 0 };

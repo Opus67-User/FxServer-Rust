@@ -4,7 +4,9 @@ use std::rc::Rc;
 
 use mlua::{Error, Function, Lua, LuaString, Table, Value};
 
-use super::arguments::{c_string, convert_string, scalar_argument, string_argument};
+use super::arguments::{
+    ScalarArgument, c_string, convert_string, scalar_argument, string_argument,
+};
 use crate::scripting::messagepack;
 
 pub(in crate::scripting) use changes::StateBags;
@@ -21,8 +23,12 @@ pub(super) fn register(
     bags: &Rc<StateBags>,
     get_reference: &Function,
 ) -> mlua::Result<Function> {
+    let string = string_argument(lua)?;
     let read = bags.world.clone();
-    let get_value = lua.create_function(move |lua, (name, key): (LuaString, LuaString)| {
+    let convert = string.clone();
+    let get_value = lua.create_function(move |lua, (name, key): (Value, Value)| {
+        let name = convert_string(&convert, name, 0x637f_4c75, 0)?;
+        let key = convert_string(&convert, key, 0x637f_4c75, 1)?;
         let Some(value) =
             read.state_bag_value(c_string(&name.as_bytes()), c_string(&key.as_bytes()))
         else {
@@ -33,9 +39,11 @@ pub(super) fn register(
     globals.raw_set("GetStateBagValue", &get_value)?;
 
     let read = bags.world.clone();
+    let convert = string.clone();
     globals.raw_set(
         "GetStateBagKeys",
-        lua.create_function(move |lua, name: LuaString| {
+        lua.create_function(move |lua, name: Value| {
+            let name = convert_string(&convert, name, 0x78d8_64c7, 0)?;
             let keys = read.state_bag_keys(c_string(&name.as_bytes()));
             let keys = keys
                 .iter()
@@ -46,9 +54,12 @@ pub(super) fn register(
     )?;
 
     let read = bags.world.clone();
+    let convert = string.clone();
     globals.raw_set(
         "StateBagHasKey",
-        lua.create_function(move |_, (name, key): (LuaString, LuaString)| {
+        lua.create_function(move |_, (name, key): (Value, Value)| {
+            let name = convert_string(&convert, name, 0x0012_a330, 0)?;
+            let key = convert_string(&convert, key, 0x0012_a330, 1)?;
             Ok(read
                 .state_bag_value(c_string(&name.as_bytes()), c_string(&key.as_bytes()))
                 .is_some_and(|data| data != [0xc0]))
@@ -56,23 +67,32 @@ pub(super) fn register(
     )?;
 
     let slot = scalar_argument(lua, SET)?;
+    let convert = string.clone();
     let write = Rc::clone(bags);
     globals.raw_set(
         "SetStateBagValue",
         lua.create_function(
             move |lua,
                   (name, key, data, length, replicate): (
-                LuaString,
-                LuaString,
-                LuaString,
+                Value,
+                Value,
+                Value,
                 Value,
                 Value,
             )| {
+                let name = convert_string(&convert, name, SET, 0)?;
+                let key = convert_string(&convert, key, SET, 1)?;
+                let data = convert_string(&convert, data, SET, 2)?;
                 let length = slot.call::<i32>(length)? as u32 as usize;
                 let data = data.as_bytes();
                 let data = data
                     .get(..length)
-                    .ok_or_else(|| Error::runtime("state bag payload length exceeds its input"))?;
+                    .ok_or_else(|| {
+                    Error::runtime(format!(
+                        "native {SET:016x}: arg[2]: buffer length too large ({length} > {})",
+                        data.len()
+                    ))
+                })?;
                 messagepack::unpack_state(lua, data)?;
                 write.write(
                     c_string(&name.as_bytes()),
@@ -99,13 +119,11 @@ pub(super) fn register(
         },
     )?;
     let read = bags.world.clone();
-    let slot = scalar_argument(lua, 0x3bb7_8f05)?;
+    let slot = ScalarArgument::new(lua, 0x3bb7_8f05)?;
     let ensure = lua.create_function(move |_, handle: Value| {
-        let handle = slot.call::<i32>(handle)?;
+        let handle = slot.word(handle)?;
         if handle != 0 && read.script_entity(handle).is_none() {
-            return Err(Error::runtime(format!(
-                "Tried to access invalid entity: {handle}"
-            )));
+            return Err(slot.invalid_entity(handle));
         }
         Ok(())
     })?;

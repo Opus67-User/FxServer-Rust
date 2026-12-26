@@ -12,7 +12,7 @@ use super::{
     arguments::{c_string, string_argument},
     build_tasks::BuildTasks,
 };
-use crate::scripting::{csharp::Host, messagepack, scheduler};
+use crate::scripting::{csharp::Host, error_text, messagepack, scheduler};
 
 const MAX_CALL_DEPTH: usize = 256;
 const PACKED_NIL: u8 = 0xc0;
@@ -149,7 +149,7 @@ enum Invocation {
 
 #[derive(Default)]
 struct PendingResult {
-    value: Option<Vec<u8>>,
+    value: Option<Result<Vec<u8>, String>>,
     callback: Option<Function>,
     waiter: Option<scheduler::Awaited>,
 }
@@ -349,16 +349,16 @@ impl References {
         let weak = lua.weak();
         let name = Rc::clone(&runtime.name);
         let registry = Rc::clone(self);
-        let complete = move |result| {
+        let complete = move |result: mlua::Result<MultiValue>| {
             let Some(lua) = weak.try_upgrade() else {
                 return;
             };
-            let encoded = encode_result(&lua, &name, result).unwrap_or_else(|error| {
-                eprintln!(
-                    "resource {name:?} could not encode function reference results: {error:#}"
-                );
-                vec![PACKED_NIL]
-            });
+            let encoded = result
+                .and_then(|values| messagepack::pack_results(&lua, values))
+                .map_err(|error| {
+                    eprintln!("resource {name:?} function reference failed: {error:#}");
+                    format!("SCRIPT ERROR: {}", error_text(&error))
+                });
             let (callback, waiter) = {
                 let mut pending = completion.borrow_mut();
                 pending.value = Some(encoded.clone());
@@ -505,7 +505,15 @@ impl Invocation {
         lua.create_string(payload)
     }
 
-    fn poll(self, lua: &Lua, error_message: Option<String>) -> mlua::Result<Function> {
+    fn poll(self, lua: &Lua, export: Option<(String, String)>) -> mlua::Result<Function> {
+        let failure = move |reason: Option<&str>| match (&export, reason) {
+            (Some((name, resource)), reason) => Error::runtime(format!(
+                "\n^5 An error occurred while calling export `{name}` in resource `{resource}`:\n  {}\n^5 ---",
+                reason.unwrap_or("nil")
+            )),
+            (None, Some(reason)) => Error::runtime(reason),
+            (None, None) => unknown_reference(),
+        };
         lua.create_function(move |lua, ()| {
             let mut result;
             let payload = match &self {
@@ -525,12 +533,12 @@ impl Invocation {
                         .value
                         .as_ref()
                         .expect("completed function reference result")
+                        .as_ref()
+                        .map_err(|reason| failure(Some(reason)))?
                 }
             };
             if payload == &[PACKED_NIL] {
-                return Err(error_message
-                    .as_ref()
-                    .map_or_else(unknown_reference, Error::runtime));
+                return Err(failure(None));
             }
             let mut values = messagepack::unpack_values(lua, payload)?;
             values.push_front(Value::Boolean(true));
@@ -549,7 +557,15 @@ fn encode_result(lua: &Lua, name: &str, result: mlua::Result<MultiValue>) -> mlu
     }
 }
 
-fn send_result(lua: &Lua, callback: &Function, payload: &[u8]) -> mlua::Result<()> {
+fn send_result(
+    lua: &Lua,
+    callback: &Function,
+    result: &Result<Vec<u8>, String>,
+) -> mlua::Result<()> {
+    let payload = match result {
+        Ok(payload) => payload.as_slice(),
+        Err(reason) => return callback.call((Value::Nil, reason.as_str())),
+    };
     if payload == [PACKED_NIL] {
         return callback.call((Value::Nil, ""));
     }
@@ -733,38 +749,57 @@ pub(super) fn register(
     let registry = Rc::clone(references);
     let providers = resources.clone();
     let resolve = lua.create_function(move |lua, (resource, name): (LuaString, LuaString)| {
-        let service = lua.app_data_ref::<crate::config::SharedStartupState>()
+        let service = lua
+            .app_data_ref::<crate::config::SharedStartupState>()
             .and_then(|state| crate::config::StartupState::read(&state).escrow.clone());
         if let Some(service) = service.filter(|s| s.runs_lua(&resource.to_string_lossy()))
-            && registry.lookup_export(&resource.as_bytes(), &providers).is_none_or(|target| {
-                !target.runtime_exports.raw_get::<Value>(name.to_string_lossy()).is_ok_and(|value| !value.is_nil())
-            })
+            && registry
+                .lookup_export(&resource.as_bytes(), &providers)
+                .is_none_or(|target| {
+                    !target
+                        .runtime_exports
+                        .raw_get::<Value>(name.to_string_lossy())
+                        .is_ok_and(|value| !value.is_nil())
+                })
         {
             let resource = resource.to_str()?.to_owned();
             let method = name.to_str()?.to_owned();
             let call = lua.create_function(move |lua, (_, args): (Value, MultiValue)| {
-                let result = service.export(&resource, &method, args.len(), messagepack::pack(args)?)
+                let result = service
+                    .export(&resource, &method, args.len(), messagepack::pack(args)?)
                     .map_err(Error::external)?;
                 let (values, count) = messagepack::unpack_network(lua, &result)?;
-                (1..=count).map(|i| values.raw_get::<Value>(i)).collect::<mlua::Result<MultiValue>>()
+                (1..=count)
+                    .map(|i| values.raw_get::<Value>(i))
+                    .collect::<mlua::Result<MultiValue>>()
             })?;
             return Ok((Some(call), None));
         }
-        let Some(target) = registry.lookup_export(&resource.as_bytes(), &providers) else { return Ok((None, None)) };
-        let Some(target_lua) = target.lua.try_upgrade() else { return Ok((None, None)) };
-        let Some(callback) = target.export(&target_lua, &resource.as_bytes(), &name.as_bytes())? else { return Ok((None, None)) };
+        let Some(target) = registry.lookup_export(&resource.as_bytes(), &providers) else {
+            return Ok((None, None));
+        };
+        let Some(target_lua) = target.lua.try_upgrade() else {
+            return Ok((None, None));
+        };
+        let Some(callback) = target.export(&target_lua, &resource.as_bytes(), &name.as_bytes())?
+        else {
+            return Ok((None, None));
+        };
         let id = target.add_reference(&target_lua, &callback, 1)?;
         let generation = target.generation;
-        let reference = RetainedReference { runtime: target, id };
+        let reference = RetainedReference {
+            runtime: target,
+            id,
+        };
         let registry = Rc::clone(&registry);
         let invoking = Rc::clone(&owner);
         let begin = lua.create_function(move |lua, (_, args): (Value, MultiValue)| {
             let payload = messagepack::pack_for(lua, args)?;
             let result = registry.invoke(&invoking, &reference.runtime, reference.id, &payload)?;
-            result.poll(lua, Some(format!(
-                    "\n^5 An error occurred while calling export `{}` in resource `{}`:\n  nil\n^5 ---",
-                    name.to_string_lossy(), resource.to_string_lossy()
-            )))
+            result.poll(
+                lua,
+                Some((name.to_string_lossy(), resource.to_string_lossy())),
+            )
         })?;
         Ok((Some(wrapper.call::<Function>(begin)?), Some(generation)))
     })?;

@@ -695,17 +695,24 @@ fn build_vm(limited: bool) -> Result<Lua> {
 
 fn error_value(lua: &Lua, value: Value) -> mlua::Result<Value> {
     if let Value::Error(error) = &value {
-        let mut cause = error.as_ref();
-        while let mlua::Error::CallbackError { cause: inner, .. } = cause {
-            cause = inner;
-        }
-        let message = match cause {
-            mlua::Error::RuntimeError(message) => message.clone(),
-            other => other.to_string(),
-        };
-        return Ok(Value::String(lua.create_string(message)?));
+        return Ok(Value::String(lua.create_string(error_text(error))?));
     }
     Ok(value)
+}
+
+/// The message as the script raised it, without the stack traces mlua adds.
+fn error_text(error: &mlua::Error) -> String {
+    let mut cause = error;
+    while let mlua::Error::CallbackError { cause: inner, .. } = cause {
+        cause = inner;
+    }
+    let mlua::Error::RuntimeError(message) = cause else {
+        return cause.to_string();
+    };
+    let end = message
+        .find("\nstack traceback:\n")
+        .unwrap_or(message.len());
+    message[..end].to_owned()
 }
 
 fn instruction_triggers() -> HookTriggers {

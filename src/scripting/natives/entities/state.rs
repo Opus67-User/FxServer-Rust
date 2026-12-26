@@ -19,7 +19,7 @@ pub(super) fn register_script(
         "GetEntityScript",
         lua.create_function(move |lua, handle: Value| {
             let handle = slot.word(handle)?;
-            let script = entity(registry.world.as_ref(), handle)?
+            let script = entity(registry.world.as_ref(), handle, &slot)?
                 .and_then(|entity| entity.flags.script_hash)
                 .and_then(|hash| registry.name_for_script_hash(hash));
             script
@@ -41,7 +41,7 @@ pub(super) fn register(
         "GetVehicleNumberPlateText",
         lua.create_function(move |lua, handle: Value| {
             let handle = slot.word(handle)?;
-            entity(read.as_ref(), handle)?
+            entity(read.as_ref(), handle, &slot)?
                 .map(|entity| lua.create_string(c_string(&entity.appearance.plate)))
                 .transpose()
         })?,
@@ -53,7 +53,7 @@ pub(super) fn register(
         "GetEntityAttachedTo",
         lua.create_function(move |_, handle: Value| {
             let handle = slot.word(handle)?;
-            let target = entity(read.as_ref(), handle)?
+            let target = entity(read.as_ref(), handle, &slot)?
                 .and_then(|entity| entity.flags.attachment_target)
                 .and_then(|object| read.as_ref()?.entity_for_object(object));
             Ok(target.map_or(0, |entity| entity.handle))
@@ -70,7 +70,7 @@ pub(super) fn register(
             name,
             lua.create_function(move |_, handle: Value| {
                 let handle = slot.word(handle)?;
-                let result = entity(read.as_ref(), handle)?
+                let result = entity(read.as_ref(), handle, &slot)?
                     .filter(|entity| !only_dead || entity.health.current <= 0)
                     .and_then(|entity| {
                         read.as_ref()?
@@ -88,7 +88,7 @@ pub(super) fn register(
         lua.create_function(move |_, (handle, index): (Value, Value)| {
             let handle = slot.word(handle)?;
             let index = slot.word(index)?;
-            let intact = entity(read.as_ref(), handle)?.is_some_and(|entity| {
+            let intact = entity(read.as_ref(), handle, &slot)?.is_some_and(|entity| {
                 entity.kind == 2
                     && (0..8).contains(&index)
                     && entity.flags.vehicle_damage.broken_windows & (1 << index) == 0
@@ -108,7 +108,7 @@ pub(super) fn register(
         lua.create_function(move |_, (handle, index): (Value, Value)| {
             let handle = slot.word(handle)?;
             let index = slot.word(index)?;
-            Ok(entity(read.as_ref(), handle)?
+            Ok(entity(read.as_ref(), handle, &slot)?
                 .map_or(0, |entity| entity.ped_script_task().specific_type(index)))
         })?,
     )?;
@@ -123,7 +123,7 @@ pub(super) fn register(
                 let index = slot.word(index)?;
                 let completely = slot.word(completely)? != 0;
                 let expected = if completely { 2 } else { 1 };
-                let burst = entity(read.as_ref(), handle)?.is_some_and(|entity| {
+                let burst = entity(read.as_ref(), handle, &slot)?.is_some_and(|entity| {
                     !entity.health.tyres_fine
                         && usize::try_from(index)
                             .ok()
@@ -159,7 +159,8 @@ pub(super) fn register(
         "GetNetTypeFromEntity",
         lua.create_function(move |_, handle: Value| {
             let handle = slot.word(handle)?;
-            Ok(entity(read.as_ref(), handle)?.map_or(-1, |entity| i32::from(entity.net_type)))
+            Ok(entity(read.as_ref(), handle, &slot)?
+                .map_or(-1, |entity| i32::from(entity.net_type)))
         })?,
     )?;
 
@@ -170,7 +171,7 @@ pub(super) fn register(
         lua.create_function(move |_, handle: Value| {
             let handle = slot.word(handle)?;
             Ok(
-                match entity(read.as_ref(), handle)?.map(|entity| entity.net_type) {
+                match entity(read.as_ref(), handle, &slot)?.map(|entity| entity.net_type) {
                     Some(0) => Some("automobile"),
                     Some(1) => Some("bike"),
                     Some(2) => Some("boat"),

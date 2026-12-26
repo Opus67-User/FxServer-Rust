@@ -13,7 +13,7 @@ pub(super) fn register_lights(
     let slot = ScalarArgument::new(lua, VEHICLE_LIGHTS)?;
     let vehicle_lights = lua.create_function(move |_, handle: Value| {
         let handle = slot.word(handle)?;
-        Ok(match entity(read.as_ref(), handle)? {
+        Ok(match entity(read.as_ref(), handle, &slot)? {
             Some(entity) => {
                 let [lights, high_beams] = entity.flags.lights.map(i32::from);
                 (1, Some(lights), Some(high_beams))
@@ -49,7 +49,7 @@ pub(super) fn register_colours_and_extras(
         let count = arguments.len() - 1;
         let read_colour = lua.create_function(move |_, handle: Value| {
             let handle = slot.word(handle)?;
-            let colour = entity(read.as_ref(), handle)?.map(query);
+            let colour = entity(read.as_ref(), handle, &slot)?.map(query);
             let mut values = MultiValue::new();
             values.push_back(int(i32::from(colour.is_some())));
             for index in 0..count {
@@ -100,8 +100,8 @@ fn register_vehicle_light_queries(
             lua.create_function(move |_, (handle, index): (Value, Value)| {
                 let handle = slot.word(handle)?;
                 let index = slot.word(index)?;
-                let enabled =
-                    entity(read.as_ref(), handle)?.is_some_and(|entity| query(entity, index));
+                let enabled = entity(read.as_ref(), handle, &slot)?
+                    .is_some_and(|entity| query(entity, index));
                 Ok(if enabled {
                     int(1)
                 } else {

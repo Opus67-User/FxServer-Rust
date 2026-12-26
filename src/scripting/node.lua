@@ -222,6 +222,14 @@ local function encodeResult(ticket, value)
     if ticket then return encode({{returned = ticket, ok = true}, values, refs}) end
     return encode({values = values, refs = refs})
 end
+local function exportError(resource, name, message)
+    message = tostring(message)
+    local reason = message:match("^\n%^5 An error occurred while calling export .-:\n  (.*)\n%^5 %-%-%-$") or message
+    if reason == "nil" then
+        reason = ("An error occurred while calling export %s of resource %s - see above for details"):format(name, resource)
+    end
+    return reason
+end
 local pending, stopped = {}, false
 local nextExport, waitingExports = 0, 0
 local new, await = promise.new, Citizen.Await
@@ -320,19 +328,24 @@ request = function(input)
         listenerHandles[key] = nil
     elseif op == "export" then
         local resource = exports[key]
-        local invoke = resource[value]
+        local found, invoke = pcall(function() return resource[value] end)
+        if not found then return encode({error = tostring(invoke):match("No such export.*") or tostring(invoke)}) end
         local ticket, ok, result
         local yielded = Citizen.CreateThreadNow(function()
-            ok, result = pcall(invoke, resource, incoming(args[4]))
+            local results = table.pack(pcall(invoke, resource, incoming(args[4])))
+            ok, result = results[1], results[2]
+            if ok and results.n > 2 then result = {unpack(results, 2, results.n)} end
             if not ticket or stopped then return end
             waitingExports = waitingExports - 1
             local encoded, reply
             if ok then encoded, reply = pcall(encodeResult, ticket, result) end
-            if not encoded then reply = encode({{returned = ticket, ok = false}}) end
+            if not encoded then
+                reply = encode({{returned = ticket, error = exportError(key, value, ok and reply or result)}})
+            end
             dispatch(reply, request)
         end)
         if not yielded then
-            if not ok then error(result) end
+            if not ok then return encode({error = exportError(key, value, result)}) end
             return encodeResult(nil, result)
         end
         nextExport = nextExport + 1

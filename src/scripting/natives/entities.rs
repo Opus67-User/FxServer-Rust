@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
-use mlua::{Error, Function, Lua, Table, Value};
+use mlua::{Function, Lua, Table, Value};
 
+use super::arguments::ScalarArgument;
 use crate::scripting::ScriptResources;
 use crate::server::{ScriptEntity, ScriptWorld};
 
@@ -72,12 +73,16 @@ pub(super) const VEHICLE_COLOURS: &[(u32, &str, &str, ColourQuery)] = &[
     }),
 ];
 
-fn entity(world: Option<&ScriptWorld>, handle: i32) -> mlua::Result<Option<ScriptEntity>> {
+fn entity(
+    world: Option<&ScriptWorld>,
+    handle: i32,
+    native: &ScalarArgument,
+) -> mlua::Result<Option<ScriptEntity>> {
     match (world, handle) {
         (Some(world), handle) if handle != 0 => world
             .script_entity(handle)
             .map(Some)
-            .ok_or_else(|| Error::runtime(format!("Tried to access invalid entity: {handle}"))),
+            .ok_or_else(|| native.invalid_entity(handle)),
         _ => Ok(None),
     }
 }

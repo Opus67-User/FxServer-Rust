@@ -151,7 +151,7 @@ pub(super) fn register_integers(
             name,
             lua.create_function(move |_, handle: Value| {
                 let handle = handle_slot.word(handle)?;
-                Ok(entity(world.as_ref(), handle)?.map_or(0, query))
+                Ok(entity(world.as_ref(), handle, &handle_slot)?.map_or(0, query))
             })?,
         )?;
     }
@@ -258,7 +258,7 @@ pub(super) fn register_flags(
             name,
             lua.create_function(move |_, handle: Value| {
                 let handle = slot.word(handle)?;
-                let result = entity(read.as_ref(), handle)?.is_some_and(query);
+                let result = entity(read.as_ref(), handle, &slot)?.is_some_and(query);
                 Ok(if result {
                     Value::Integer(1)
                 } else {
@@ -292,7 +292,7 @@ pub(super) fn register_vectors_and_floats(
             name,
             lua.create_function(move |_, handle: Value| {
                 let handle = slot.word(handle)?;
-                let components = entity(read.as_ref(), handle)?.map_or([0.0; 3], query);
+                let components = entity(read.as_ref(), handle, &slot)?.map_or([0.0; 3], query);
                 Ok(Vector::xyz(components))
             })?,
         )?;
@@ -379,7 +379,7 @@ pub(super) fn register_vectors_and_floats(
             name,
             lua.create_function(move |_, handle: Value| {
                 let handle = slot.word(handle)?;
-                Ok(entity(read.as_ref(), handle)?.map_or(0.0, query))
+                Ok(entity(read.as_ref(), handle, &slot)?.map_or(0.0, query))
             })?,
         )?;
     }

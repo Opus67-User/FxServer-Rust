@@ -14,10 +14,8 @@ Open bugs and missing features, most important first. Measured results are in [c
 
 ## Small differences
 
-- [ ] **Native errors.** The text lacks the `native HASH:` prefix. `GetPlayerName(nil)`, `DoesPlayerExist(nil)` and player setters with an invalid ID give no error.
-- [ ] **Export errors.** An export that fails after it yielded reports `nil` in place of the error text.
-- [ ] **Return values.** `MumbleCreateChannel` and `MumbleSetPlayerMuted` return a random number in place of `false`.
-- [ ] **HTTP.** `/` returns JSON in place of the server page, and `/perf` has no content type.
+- [ ] **State bags.** `SetStateBagValue` with a damaged payload gives an error. Stock ignores it.
+- [ ] **HTTP.** `/files/` returns 404 in place of 400, and a file of an unknown resource 403 in place of 404.
 
 ## Other games
 

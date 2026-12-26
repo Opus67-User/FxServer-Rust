@@ -29,15 +29,15 @@ December 26, 2026. The same resources ran on Windows 38781 and on this server wi
 | Area | Same | Share |
 | --- | --- | --- |
 | Natives available in Lua | 385 of 385 | 100% |
-| Results of native calls with valid, empty and wrong arguments | 1,435 of 1,509 | 95% |
+| Results of native calls with valid, empty and wrong arguments | 1,507 of 1,551 | 97% |
 | Natives available in JavaScript | 385 of 385 | 100% |
-| HTTP answers | 23 of 26 | 88% |
+| HTTP answers | 25 of 26 | 96% |
 | Console commands | 29 of 31 | 94% |
 | Settings known to the server | 73 of 77 | 95% |
 | Lua library functions | 363 of 397 | 91% |
 | Large data and long loops | 24 of 24 | 100% |
 
-The plain average is 95%. It is a rough guide: the areas are not equally important, and gameplay with players is not part of it. Native calls ignore random handles and the missing error prefix. Open points are in the [roadmap](../TODO.md).
+The plain average is 97%. It is a rough guide: the areas are not equally important, and gameplay with players is not part of it. Native calls ignore random handles. Open points are in the [roadmap](../TODO.md).
 
 ## Known differences from stock
 
@@ -61,6 +61,8 @@ The plain average is 95%. It is a rough guide: the areas are not equally importa
 | JavaScript `print` | Missing. On stock it ends the server. |
 | Whole numbers as JavaScript coordinates | Exact. Stock adds 0.0000001. |
 | `GetEntityCoords` of a missing entity | Zeros. Stock returns arbitrary numbers. |
+| Export errors after a `Wait` | Give the error text without the list of calls that stock adds. |
+| An empty `POST /client` | Answers with `missing method`. Stock never answers. |
 | Error text | Some bitwise and arithmetic errors omit the constant or variable name. |
 | Node listener order | Runs the promise continuation before the immediate callback, as Node.js does. Stock does the reverse. |
 | `add_ace` during startup | Needs the resource's own permission. Stock allows it with console authority before the first yield. |

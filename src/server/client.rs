@@ -661,6 +661,14 @@ impl Admission {
     }
 }
 
+fn invalid_client() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Body::from("Filter failed: Not a valid client.."),
+    )
+        .into_response()
+}
+
 async fn download(
     State(state): State<Arc<ClientState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -672,7 +680,7 @@ async fn download(
         .get(TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
     else {
-        return StatusCode::FORBIDDEN.into_response();
+        return invalid_client();
     };
     if request.headers().contains_key(header::ORIGIN)
         || !state
@@ -680,7 +688,7 @@ async fn download(
             .as_ref()
             .is_some_and(|s| s.authorizes_http(peer.ip(), token))
     {
-        return StatusCode::FORBIDDEN.into_response();
+        return invalid_client();
     }
     if file != "resource.rpf" {
         let startup = StartupState::read(&state.startup);

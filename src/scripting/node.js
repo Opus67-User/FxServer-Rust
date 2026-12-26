@@ -118,7 +118,7 @@ async function main() {
                 const forward = messages.length && input.length <= 65536 && !['now', 'path', 'pack', 'unpack'].includes(args[0]);
                 const result = invoke(input, forward ? stringify(messages.splice(0)) : undefined);
                 if (typeof result !== 'string') throw Error('Node bridge failure');
-                if (result.startsWith('!')) throw Error(result.slice(1));
+                if (result.startsWith('!')) throw Error(result.slice(1).trimEnd());
                 return parse(result);
             }
             const path = { sep: String.fromCharCode(92), delimiter: ':' };
@@ -338,6 +338,7 @@ async function main() {
                 return packet.callbacks.length ? { packet } : { value };
             }
             function resultValue(reply) {
+                if (reply.error) throw Error(reply.error);
                 return incoming(reply.values, reply.refs)[0];
             }
             function emit(event, ...args) {
@@ -692,7 +693,7 @@ async function main() {
                         const pending = waitingExports.get(index.returned);
                         waitingExports.delete(index.returned);
                         if (index.ok) pending?.resolve(incoming(source, args)[0]);
-                        else pending?.reject(Error('Resource callback failed'));
+                        else pending?.reject(Error(index.error));
                     } else if (typeof index === 'object' && typeof index?.event === 'string') {
                         for (const path of index.binary || []) restore(args, path, hex => fromHex(hex).buffer);
                         deliver(index.event, source, incoming(args, raw), index.payload && fromHex(index.payload),

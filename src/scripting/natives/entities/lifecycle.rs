@@ -19,9 +19,7 @@ pub(super) fn register(
             let marked = match (read.as_ref(), handle) {
                 (Some(world), handle) if handle != 0 => world
                     .entity_marked_as_no_longer_needed(handle)
-                    .ok_or_else(|| {
-                        Error::runtime(format!("Tried to access invalid entity: {handle}"))
-                    })?,
+                    .ok_or_else(|| slot.invalid_entity(handle))?,
                 _ => false,
             };
             Ok(if marked {
@@ -38,7 +36,7 @@ pub(super) fn register(
         "DeleteTrain",
         lua.create_function(move |_, handle: Value| {
             let handle = slot.word(handle)?;
-            if entity(write.as_ref(), handle)?.is_some()
+            if entity(write.as_ref(), handle, &slot)?.is_some()
                 && let Some(world) = &write
             {
                 world.delete_train(handle);
@@ -52,7 +50,7 @@ pub(super) fn register(
         "DeleteEntity",
         lua.create_function(move |_, handle: Value| {
             let handle = handle_slot.word(handle)?;
-            if entity(write.as_ref(), handle)?.is_some()
+            if entity(write.as_ref(), handle, &handle_slot)?.is_some()
                 && let Some(world) = &write
             {
                 world.request_entity_deletion(handle);
@@ -69,10 +67,10 @@ pub(super) fn register(
             let handle = slot.word(handle)?;
             let mode = slot.word(mode)?;
             if handle != 0 && let Some(world) = &write {
-                entity(Some(world), handle)?;
+                entity(Some(world), handle, &slot)?;
                 let policy = OrphanMode::from_raw(mode).ok_or_else(|| {
                     Error::runtime(format!(
-                        "Tried to set entities ({handle}) orphan mode to an invalid orphan mode: {mode}"
+                        "native 00000000489e9162: Tried to set entities ({handle}) orphan mode to an invalid orphan mode: {mode}"
                     ))
                 })?;
                 world.set_entity_orphan_mode(handle, policy);
@@ -83,10 +81,12 @@ pub(super) fn register(
 
     let read = world.clone();
     let slot = ScalarArgument::new(lua, 0x91b3_8fb6)?;
-    let read_remote_scene_permission = lua.create_function(move |_, handle: Value| {
-        let handle = slot.word(handle)?;
-        Ok(entity(read.as_ref(), handle)?.map_or(0, |entity| entity.remote_scene_permission))
-    })?;
+    let read_remote_scene_permission =
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.word(handle)?;
+            Ok(entity(read.as_ref(), handle, &slot)?
+                .map_or(0, |entity| entity.remote_scene_permission))
+        })?;
     let read = read_remote_scene_permission.clone();
     globals.raw_set(
         "GetEntityRemoteSyncedScenesAllowed",
@@ -112,9 +112,7 @@ pub(super) fn register(
                 return Ok(0);
             }
             if !world.set_remote_scene_permission(handle, permission) {
-                return Err(Error::runtime(format!(
-                    "Tried to access invalid entity: {handle}"
-                )));
+                return Err(slot.invalid_entity(handle));
             }
             Ok(1)
         })?;

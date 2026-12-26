@@ -1,8 +1,10 @@
 use std::rc::Rc;
 
-use mlua::{Error, Function, Lua, LuaString, Table, Value};
+use mlua::{Function, Lua, LuaString, Table, Value};
 
-use super::super::arguments::{ScalarArgument, c_string, convert_string, string_argument};
+use super::super::arguments::{
+    ScalarArgument, c_string, convert_string, required_string, string_argument,
+};
 use super::super::players::player_id;
 use super::{entity, int};
 use crate::scripting::ScriptResources;
@@ -22,10 +24,9 @@ pub(super) fn register(
     globals.raw_set(
         "SetPlayerRoutingBucket",
         lua.create_function(move |_, (id, bucket): (Value, Value)| {
-            let text = stringify.call::<Option<LuaString>>(id)?;
+            let text = convert_string(&stringify, id, 0x6504_eb38, 0)?;
             let bucket = bucket_slot.word(bucket)?;
-            if let Some(text) = text
-                && let Some(id) = player_id(&text.as_bytes())
+            if let Some(id) = player_id(&text.as_bytes())
                 && let Some(world) = &write
                 && bucket >= 0
                 && let Some(previous) = world.set_player_bucket(id, bucket)
@@ -47,7 +48,7 @@ pub(super) fn register(
         lua.create_function(move |_, (handle, bucket): (Value, Value)| {
             let handle = value_slot.word(handle)?;
             let bucket = value_slot.word(bucket)?;
-            let found = entity(write.as_ref(), handle)?;
+            let found = entity(write.as_ref(), handle, &value_slot)?;
             if let (Some(world), Some(found)) = (&write, found) {
                 if bucket >= 0 {
                     world.set_entity_bucket(handle, bucket);
@@ -66,7 +67,8 @@ pub(super) fn register(
     let player_radius =
         lua.create_function(move |_, (id, radius): (Option<LuaString>, Value)| {
             let radius = f32::from_bits(radius_slot.word(radius)? as u32);
-            let Some(id) = id.and_then(|text| player_id(&text.as_bytes())) else {
+            let id = required_string(id, 0x8a2f_bad4, 0)?;
+            let Some(id) = player_id(&id.as_bytes()) else {
                 return Ok(0);
             };
             Ok(i32::from(write.as_ref().is_some_and(|world| {
@@ -89,7 +91,7 @@ pub(super) fn register(
         let handle = value_slot.word(handle)?;
         let radius = f32::from_bits(value_slot.word(radius)? as u32);
         if let Some(world) = &write
-            && entity(Some(world), handle)?.is_some()
+            && entity(Some(world), handle, &value_slot)?.is_some()
         {
             world.set_entity_culling_radius(handle, radius);
             return Ok(1);
@@ -113,9 +115,7 @@ pub(super) fn register(
                 return Ok(0);
             }
             if !world.set_control_filter_override(handle, ignore) {
-                return Err(Error::runtime(format!(
-                    "native 000000009f7f8d36: Tried to access invalid entity: {handle}"
-                )));
+                return Err(slot.invalid_entity(handle));
             }
             Ok(1)
         })?;

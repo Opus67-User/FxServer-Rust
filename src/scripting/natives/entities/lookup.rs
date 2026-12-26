@@ -70,7 +70,7 @@ pub(super) fn register(
         "GetVehicleLockOnTarget",
         lua.create_function(move |_, handle: Value| {
             let handle = slot.word(handle)?;
-            let target = entity(read.as_ref(), handle)?
+            let target = entity(read.as_ref(), handle, &slot)?
                 .and_then(|entity| {
                     let target = entity.flags.aircraft_lock_on.target;
                     (target != 0).then_some(target)
