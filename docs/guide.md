@@ -19,7 +19,7 @@ Use `restart NAME` to reload and `quit` to stop the server.
 
 ### Server name and logo
 
-Set the name, tagline, description, tags, language, banner and logo in the [Cfx Portal](https://portal.cfx.re/). Builds after Beta 13 load them when `sv_licenseKey` is set. Restart the server after a Portal change.
+Set the name, tagline, description, tags, language, banner and logo in the [Cfx Portal](https://portal.cfx.re/). Beta 14 and later load them when `sv_licenseKey` is set. Restart the server after a Portal change.
 
 - The console shows `Loaded the server profile from the Cfx Portal`, usually within half a minute of starting.
 - Portal values replace `sv_hostname`, `sv_projectName`, `sv_projectDesc`, `tags`, `locale`, `banner_detail` and the server icon. Empty Portal fields keep the `server.cfg` values.

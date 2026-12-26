@@ -8,7 +8,7 @@
 ![Windows x64](https://img.shields.io/badge/Windows%2010%20%2F%2011-x64-black)
 [![License](https://img.shields.io/badge/license-Apache--2.0-black)](LICENSE)
 
-[**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.13/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
+[**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.14/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
 
 </div>
 
@@ -17,7 +17,7 @@
 
 ## Quick start
 
-1. Put [FXServer.exe](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.13/FXServer.exe) in an empty, writable folder and start it. The first start needs internet.
+1. Put [FXServer.exe](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.14/FXServer.exe) in an empty, writable folder and start it. The first start needs internet.
 2. Enter `n` for a local server, then finish the txAdmin setup at `http://127.0.0.1:40120`.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
@@ -54,7 +54,7 @@ add_unsafe_child_process_permission my_resource
 set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"
 ```
 
-In builds after Beta 13, a server with a license key takes its name, logo, description, tags, language and banner [from the Cfx Portal](docs/guide.md#server-name-and-logo).
+A server with a license key takes its name, logo, description, tags, language and banner [from the Cfx Portal](docs/guide.md#server-name-and-logo).
 
 ## Benchmarks
 
