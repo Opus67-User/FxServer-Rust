@@ -1,13 +1,22 @@
-use super::storage::{self, BLOCK_HEADER, MAX_DECODED, PACKED, PACKED_BLOCK, PACKED_HEADER, RAW};
-use super::{Bounds, Triangle, tree::LEAF_SIZE};
+use super::storage::{
+    BLOCK_HEADER, Block, MAX_DECODED, PACKED, PACKED_BLOCK, PACKED_HEADER, Storage,
+};
+use super::{
+    Bounds, Point, Triangle,
+    tree::{LANES, cheapest_cut},
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashMap,
-    io::{BufReader, BufWriter, Seek, Write},
+    fs::File,
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
-const SORT_BATCH: usize = PACKED_BLOCK * 512;
+const REGION: usize = PACKED_BLOCK * if cfg!(test) { 2 } else { 512 };
+const COLUMN_METERS: f32 = 64.;
+const TRIANGLE_BYTES: usize = 36;
+const SPOOL_BUFFER: usize = TRIANGLE_BYTES * 1024;
 
 pub(crate) fn pack_fog_of_war(input: &Path, output: &Path) -> Result<()> {
     let (opaque, count) = pack(input, output)?;
@@ -24,10 +33,12 @@ pub(super) fn pack(input: &Path, output: &Path) -> Result<(usize, usize)> {
         "output already exists: {}",
         output.display()
     );
-    let file = storage::open_file(input).with_context(|| format!("opening {}", input.display()))?;
-    let mut reader = BufReader::with_capacity(256 * 1024, file);
-    let (magic, count) = storage::header(&mut reader)?;
-    ensure!(&magic == RAW, "expected an FXLOS001 export");
+    let (mut source, blocks) = Storage::open_path(input)?;
+    let count = source.surfaces;
+    let opaque = blocks
+        .iter()
+        .map(|block| usize::from(block.triangles))
+        .sum::<usize>();
     let directory = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -38,19 +49,20 @@ pub(super) fn pack(input: &Path, output: &Path) -> Result<(usize, usize)> {
         .tempfile_in(directory)?;
     let mut writer = BufWriter::with_capacity(256 * 1024, temporary.as_file_mut());
     writer.write_all(&[0; PACKED_HEADER])?;
-    let mut batch = Vec::with_capacity(SORT_BATCH);
     let mut encoder = Encoder::default();
-    let opaque = storage::raw_blocks(&mut reader, count, |_, triangles| {
-        for &triangle in triangles {
-            batch.push(triangle);
-            if batch.len() == SORT_BATCH {
-                encoder.write_batch(&mut writer, &mut batch)?;
-                batch.clear();
-            }
+    if opaque <= REGION {
+        let mut triangles = Vec::with_capacity(opaque);
+        for block in &blocks {
+            source.read(block)?;
+            triangles.extend_from_slice(&source.triangles);
         }
-        Ok(())
-    })?;
-    encoder.write_batch(&mut writer, &mut batch)?;
+        encoder.write_region(&mut writer, &mut triangles)?;
+    } else {
+        let mut spool = Spool::fill(&mut source, &blocks, tempfile::tempfile_in(directory)?)?;
+        for region in 0..spool.ends.len() {
+            encoder.write_region(&mut writer, &mut spool.region(region)?)?;
+        }
+    }
     writer.rewind()?;
     let surfaces = (count as u32).to_le_bytes();
     let solid = (opaque as u32).to_le_bytes();
@@ -80,14 +92,14 @@ struct Encoder {
 }
 
 impl Encoder {
-    fn write_batch(&mut self, writer: &mut impl Write, triangles: &mut [Triangle]) -> Result<()> {
-        order_triangles(triangles);
+    fn write_region(&mut self, writer: &mut impl Write, triangles: &mut [Triangle]) -> Result<()> {
+        order_blocks(triangles);
         for block in triangles.chunks(PACKED_BLOCK) {
             self.encode(block);
             self.compressed
                 .resize(lz4_flex::block::get_maximum_output_size(MAX_DECODED), 0);
             let bytes = lz4_flex::block::compress_into(&self.planes, &mut self.compressed)?;
-            let bounds = Bounds::around(block);
+            let bounds = Bounds::around(block.as_flattened());
             let mut meta = [0; BLOCK_HEADER];
             for (dst, value) in meta
                 .as_chunks_mut::<4>()
@@ -133,15 +145,167 @@ impl Encoder {
     }
 }
 
-fn order_triangles(triangles: &mut [Triangle]) {
-    if triangles.len() <= LEAF_SIZE {
+type Column = ([i32; 2], usize);
+
+struct Spool {
+    file: File,
+    ends: Vec<usize>,
+}
+
+fn column(&[corner, ..]: &Triangle) -> [i32; 2] {
+    std::array::from_fn(|axis| (corner[axis] / COLUMN_METERS).floor() as i32)
+}
+
+fn divide(columns: &mut [Column], regions: &mut Vec<Vec<Column>>) {
+    let total: usize = columns.iter().map(|(_, count)| count).sum();
+    if total <= REGION || columns.len() == 1 {
+        regions.push(columns.to_vec());
         return;
     }
-    let axis = Bounds::around(triangles).longest_axis();
-    let center = |[a, b, c]: &Triangle| a[axis] + b[axis] + c[axis];
-    let middle = triangles.len() / 2;
-    triangles.select_nth_unstable_by(middle, |a, b| center(a).total_cmp(&center(b)));
+    let extent = |axis: usize| {
+        let values = columns.iter().map(|(cell, _)| i64::from(cell[axis]));
+        values.clone().max().unwrap_or_default() - values.min().unwrap_or_default()
+    };
+    let axis = usize::from(extent(1) > extent(0));
+    columns.sort_unstable_by_key(|(cell, _)| (cell[axis], cell[1 - axis]));
+    let mut below = 0;
+    let middle = columns
+        .iter()
+        .position(|(_, count)| {
+            below += count;
+            below * 2 >= total
+        })
+        .unwrap_or_default()
+        .clamp(1, columns.len() - 1);
+    let (left, right) = columns.split_at_mut(middle);
+    divide(left, regions);
+    divide(right, regions);
+}
+
+impl Spool {
+    fn fill(source: &mut Storage, blocks: &[Block], mut file: File) -> Result<Self> {
+        let mut columns: HashMap<[i32; 2], usize> = HashMap::new();
+        for block in blocks {
+            source.read(block)?;
+            for triangle in &source.triangles {
+                *columns.entry(column(triangle)).or_default() += 1;
+            }
+        }
+        let mut columns: Vec<_> = columns.into_iter().collect();
+        columns.sort_unstable();
+        let mut regions = Vec::new();
+        divide(&mut columns, &mut regions);
+        let mut region_of = HashMap::new();
+        let mut next = Vec::with_capacity(regions.len());
+        let mut end = 0;
+        let mut ends = Vec::with_capacity(regions.len());
+        for (region, columns) in regions.into_iter().enumerate() {
+            next.push(end);
+            for (cell, count) in columns {
+                region_of.insert(cell, region);
+                end += count;
+            }
+            ends.push(end / PACKED_BLOCK * PACKED_BLOCK);
+        }
+        if let Some(last) = ends.last_mut() {
+            *last = end;
+        }
+        let mut buffers = vec![Vec::with_capacity(SPOOL_BUFFER); next.len()];
+        let mut flush = |buffer: &mut Vec<u8>, end: usize| {
+            let start = end * TRIANGLE_BYTES - buffer.len();
+            file.seek(SeekFrom::Start(start as u64))?;
+            file.write_all(buffer)?;
+            buffer.clear();
+            anyhow::Ok(())
+        };
+        for block in blocks {
+            source.read(block)?;
+            for triangle in &source.triangles {
+                let region = region_of[&column(triangle)];
+                let buffer = &mut buffers[region];
+                for value in triangle.as_flattened() {
+                    buffer.extend(value.to_le_bytes());
+                }
+                next[region] += 1;
+                if buffer.len() == SPOOL_BUFFER {
+                    flush(buffer, next[region])?;
+                }
+            }
+        }
+        for (buffer, end) in buffers.iter_mut().zip(next) {
+            flush(buffer, end)?;
+        }
+        Ok(Self { file, ends })
+    }
+
+    fn region(&mut self, region: usize) -> Result<Vec<Triangle>> {
+        let start = region.checked_sub(1).map_or(0, |last| self.ends[last]);
+        let mut bytes = vec![0; (self.ends[region] - start) * TRIANGLE_BYTES];
+        self.file
+            .seek(SeekFrom::Start((start * TRIANGLE_BYTES) as u64))?;
+        self.file.read_exact(&mut bytes)?;
+        let value = |record: &[u8; TRIANGLE_BYTES], at: usize| {
+            f32::from_le_bytes(std::array::from_fn(|byte| record[at * 4 + byte]))
+        };
+        Ok(bytes
+            .as_chunks()
+            .0
+            .iter()
+            .map(|record| {
+                std::array::from_fn(|corner| {
+                    std::array::from_fn(|axis| value(record, corner * 3 + axis))
+                })
+            })
+            .collect())
+    }
+}
+
+fn order_blocks(triangles: &mut [Triangle]) {
+    if triangles.len() <= PACKED_BLOCK {
+        order_triangles(triangles);
+        return;
+    }
+    let (axis, below) = cheapest_cut(triangles, |triangle| Bounds::around(triangle))
+        .unwrap_or((0, triangles.len() / 2));
+    let last = (triangles.len() - 1) / PACKED_BLOCK;
+    let middle = (below as f32 / PACKED_BLOCK as f32).round() as usize;
+    let middle = middle.clamp(1, last) * PACKED_BLOCK;
+    separate(triangles, middle, axis);
+    let (left, right) = triangles.split_at_mut(middle);
+    order_blocks(left);
+    order_blocks(right);
+}
+
+pub(super) fn order_triangles(triangles: &mut [Triangle]) {
+    let packs = triangles.len().div_ceil(LANES);
+    if packs < 2 {
+        return;
+    }
+    let middle = packs.next_power_of_two() / 2 * LANES;
+    let cost = |triangles: &[Triangle]| {
+        let (left, right) = triangles.split_at(middle);
+        [left, right]
+            .map(|half| half.len() as f32 * Bounds::around(half.as_flattened()).half_area())
+            .iter()
+            .sum::<f32>()
+    };
+    let mut best = (f32::INFINITY, 0);
+    for axis in 0..3 {
+        separate(triangles, middle, axis);
+        let found = cost(triangles);
+        if found < best.0 {
+            best = (found, axis);
+        }
+    }
+    if best.1 != 2 {
+        separate(triangles, middle, best.1);
+    }
     let (left, right) = triangles.split_at_mut(middle);
     order_triangles(left);
     order_triangles(right);
+}
+
+fn separate(triangles: &mut [Triangle], middle: usize, axis: usize) {
+    let center = |[a, b, c]: &[Point; 3]| a[axis] + b[axis] + c[axis];
+    triangles.select_nth_unstable_by(middle, |a, b| center(a).total_cmp(&center(b)));
 }

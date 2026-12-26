@@ -1,4 +1,5 @@
 mod maps;
+mod mesh;
 mod pack;
 mod props;
 mod storage;
@@ -11,19 +12,23 @@ use std::{cell::RefCell, collections::HashMap, path::Path};
 use anyhow::Result;
 
 pub(super) use maps::{MapCollision, MapLayers};
+use mesh::{Face, Mesh, Pack};
 pub(crate) use pack::pack_fog_of_war;
 use props::Props;
 use storage::{Block, Storage};
-use tree::{Bounds, Tree};
+use tree::{Bounds, LANES, Tree};
 
 const MAX_CACHED_TRIANGLES: usize = 1_572_864;
 const MAX_ANSWERS: usize = 16_384;
-const RECENT_BLOCKERS: usize = 4;
+const HINTS: usize = 8192;
+const HINT_METERS: f32 = 2.;
 const EDGE_DEPTH: f32 = 3.0;
 const EDGE_ENTER: f32 = 0.75;
 const EDGE_STAY: f32 = 1.0;
 const PROP_MARGIN: f32 = 0.4;
 const MISSING: u16 = u16::MAX;
+const MIN_SLOPE: f32 = 1e-30;
+const MAX_INVERSE: f32 = 1e30;
 
 type Point = [f32; 3];
 type Triangle = [Point; 3];
@@ -49,15 +54,17 @@ struct Cache {
     capacity: usize,
     hand: usize,
     answers: HashMap<Sightline, bool>,
-    recent_blockers: Vec<Triangle>,
+    recent: Pack,
+    oldest: usize,
+    last_blocker: Face,
+    hints: Vec<Face>,
     reported_error: bool,
 }
 
 struct Page {
     key: usize,
     used: bool,
-    triangles: Vec<Triangle>,
-    tree: Tree,
+    mesh: Mesh,
 }
 
 #[derive(Clone, Copy)]
@@ -72,7 +79,13 @@ impl Ray {
         Self {
             origin,
             direction,
-            inverse: direction.map(f32::recip),
+            inverse: direction.map(|d| {
+                if d.abs() < MIN_SLOPE {
+                    MAX_INVERSE
+                } else {
+                    d.recip()
+                }
+            }),
         }
     }
 }
@@ -115,7 +128,10 @@ impl CollisionMap {
                 slots,
                 hand: 0,
                 answers: HashMap::new(),
-                recent_blockers: Vec::new(),
+                recent: Pack::EMPTY,
+                oldest: 0,
+                last_blocker: Face::default(),
+                hints: Vec::new(),
                 reported_error: false,
             }),
             layer: None,
@@ -152,7 +168,8 @@ impl CollisionMap {
     fn forget_answers(&mut self) {
         let cache = self.cache.get_mut();
         cache.answers.clear();
-        cache.recent_blockers.clear();
+        cache.recent = Pack::EMPTY;
+        cache.hints = Vec::new();
     }
 
     pub(super) fn clear_cache(&mut self) {
@@ -164,7 +181,8 @@ impl CollisionMap {
         cache.slots.fill(MISSING);
         cache.hand = 0;
         cache.answers = HashMap::new();
-        cache.recent_blockers.clear();
+        cache.recent = Pack::EMPTY;
+        cache.hints = Vec::new();
     }
 
     #[cfg(test)]
@@ -204,10 +222,13 @@ impl CollisionMap {
     ) -> bool {
         let key = Sightline::Player([camera, eye, target].map(|p| p.map(f32::to_bits)), known);
         self.cached(key, |cache| {
-            if self.trace(camera, target, None, cache)? {
-                return Ok(true);
+            let hint = cache.recall_blocker(camera, target);
+            let visible = self.trace(camera, target, None, cache)?
+                || self.edge_visible(eye, target, known, cache)?;
+            if !visible {
+                cache.hints[hint] = cache.last_blocker;
             }
-            self.edge_visible(eye, target, known, cache)
+            Ok(visible)
         })
     }
 
@@ -327,30 +348,28 @@ impl CollisionMap {
     }
 
     fn sample_clear(&self, eye: Point, sample: Point, cache: &mut Cache) -> Result<bool> {
-        let direction = subtract(sample, eye);
-        if cache
-            .recent_blockers
-            .iter()
-            .any(|t| crosses(eye, direction, t))
-        {
-            return Ok(false);
-        }
-        let Some(blocker) = self.blocker(Ray::new(eye, direction), cache)? else {
+        let ray = Ray::new(eye, subtract(sample, eye));
+        let known = cache.recent.blocker(ray);
+        let found = match known {
+            None => self.blocker(ray, cache)?,
+            _ => known,
+        };
+        let Some(blocker) = found else {
             return Ok(true);
         };
-        if cache.recent_blockers.len() == RECENT_BLOCKERS {
-            cache.recent_blockers.pop();
+        if known.is_none() {
+            cache.remember(blocker);
         }
-        cache.recent_blockers.insert(0, blocker);
+        cache.last_blocker = blocker;
         Ok(false)
     }
 
-    fn blocker(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Triangle>> {
+    fn blocker(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Face>> {
         let hit = self.map_blocker(ray, cache)?;
         Ok(hit.or_else(|| self.props.as_ref()?.blocker(ray)))
     }
 
-    fn map_blocker(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Triangle>> {
+    fn map_blocker(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Face>> {
         let hit = self.nearest_block(ray, cache)?;
         match &self.layer {
             Some(layer) if hit.is_none() => layer.blocker(ray, &mut layer.cache.borrow_mut()),
@@ -358,25 +377,15 @@ impl CollisionMap {
         }
     }
 
-    fn nearest_block(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Triangle>> {
-        for range in self.tree.intersections(ray) {
-            for key in range {
-                let block = &self.blocks[key];
-                if !block.bounds.intersects(ray) {
-                    continue;
-                }
-                let page = cache.page(key, block)?;
-                for leaf in page.tree.intersections(ray) {
-                    if let Some(t) = page.triangles[leaf]
-                        .iter()
-                        .find(|t| crosses(ray.origin, ray.direction, t))
-                    {
-                        return Ok(Some(*t));
-                    }
-                }
-            }
-        }
-        Ok(None)
+    fn nearest_block(&self, ray: Ray, cache: &mut Cache) -> Result<Option<Face>> {
+        self.tree
+            .find(ray, |key| {
+                cache
+                    .page(key, &self.blocks[key])
+                    .map(|page| page.mesh.blocker(ray))
+                    .transpose()
+            })
+            .transpose()
     }
 }
 
@@ -387,6 +396,26 @@ impl Cache {
             self.reported_error = true;
         }
         false
+    }
+
+    fn recall_blocker(&mut self, eye: Point, target: Point) -> usize {
+        self.hints.resize(HINTS, Face::default());
+        let slot = [eye, target]
+            .as_flattened()
+            .iter()
+            .fold(0, |hash: u32, value| {
+                let cell = (value / HINT_METERS).floor() as i32;
+                (hash.rotate_left(5) ^ cell as u32).wrapping_mul(0x9e37_79b9)
+            }) as usize
+            >> 19;
+        let hint = self.hints[slot];
+        self.remember(hint);
+        slot
+    }
+
+    fn remember(&mut self, blocker: Face) {
+        self.recent.set(self.oldest, blocker);
+        self.oldest = (self.oldest + 1) % LANES;
     }
 
     fn page(&mut self, key: usize, block: &Block) -> Result<&Page> {
@@ -405,8 +434,7 @@ impl Cache {
             self.pages.push(Page {
                 key,
                 used: false,
-                triangles: Vec::with_capacity(self.source.block_size()),
-                tree: Tree::default(),
+                mesh: Mesh::default(),
             });
             self.pages.len() - 1
         } else {
@@ -423,8 +451,7 @@ impl Cache {
         self.slots[key] = index as u16;
         let page = &mut self.pages[index];
         page.key = key;
-        std::mem::swap(&mut page.triangles, &mut self.source.triangles);
-        page.tree.rebuild(&page.triangles);
+        page.mesh.rebuild(&self.source.triangles);
         Ok(index)
     }
 }
@@ -433,29 +460,6 @@ fn subtract(a: Point, b: Point) -> Point {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn cross([a, b, c]: Point, [x, y, z]: Point) -> Point {
-    [b * z - c * y, c * x - a * z, a * y - b * x]
-}
-
 fn dot([a, b, c]: Point, [x, y, z]: Point) -> f32 {
     a * x + b * y + c * z
-}
-
-fn crosses(origin: Point, direction: Point, &[a, b, c]: &Triangle) -> bool {
-    let ab = subtract(b, a);
-    let ac = subtract(c, a);
-    let normal = cross(direction, ac);
-    let det = dot(ab, normal);
-    if det.abs() < 1e-7 {
-        return false;
-    }
-    let offset = subtract(origin, a);
-    let u = dot(offset, normal) / det;
-    if !(0.0..=1.0).contains(&u) {
-        return false;
-    }
-    let q = cross(offset, ab);
-    let v = dot(direction, q) / det;
-    let t = dot(ac, q) / det;
-    v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < 1.0
 }

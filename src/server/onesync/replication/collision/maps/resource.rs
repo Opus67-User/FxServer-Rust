@@ -46,7 +46,7 @@ impl Transform {
     pub(super) const IDENTITY: Self =
         Self([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 0., 0.]]);
 
-    fn rotate(self, [x, y, z]: Point) -> Point {
+    pub(in super::super) fn rotate(self, [x, y, z]: Point) -> Point {
         let [a, b, c, _] = self.0;
         std::array::from_fn(|i| x * a[i] + y * b[i] + z * c[i])
     }

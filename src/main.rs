@@ -44,7 +44,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.first().is_some_and(|flag| flag == "--pack-fog-of-war") {
         let [_, input, output] = args.as_slice() else {
-            anyhow::bail!("Usage: fxserver-rust --pack-fog-of-war RAW_FILE OUTPUT_FILE");
+            anyhow::bail!("Usage: fxserver-rust --pack-fog-of-war INPUT_FILE OUTPUT_FILE");
         };
         return server::pack_fog_of_war(input.as_ref(), output.as_ref());
     }
@@ -67,7 +67,7 @@ fn main() -> Result<()> {
         );
         println!("{USAGE}");
         println!(
-            "--pack-fog-of-war RAW_FILE OUTPUT_FILE writes a new compact OneSync collision map."
+            "--pack-fog-of-war INPUT_FILE OUTPUT_FILE writes a new compact OneSync collision map from a raw or packed file."
         );
         return Ok(());
     }

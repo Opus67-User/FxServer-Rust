@@ -10,8 +10,9 @@ use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Bounds, Point, Ray, Triangle, crosses,
+    Bounds, Face, Mesh, Point, Ray, Triangle,
     maps::{Entity, Transform},
+    pack::order_triangles,
     storage::{MAX_COORDINATE, open_file},
     subtract,
     tree::Tree,
@@ -26,8 +27,7 @@ const MOVABLE: u16 = 1;
 const SAME_PLACE: f32 = 0.5;
 
 pub(super) struct Model {
-    triangles: Vec<Triangle>,
-    tree: Tree,
+    mesh: Mesh,
     bounds: Bounds,
     movable: bool,
 }
@@ -76,16 +76,16 @@ pub(super) struct Props {
 struct Reader<'a>(&'a [u8]);
 
 impl Model {
-    pub(super) fn new(triangles: Vec<Triangle>, movable: bool) -> Option<Self> {
+    pub(super) fn new(mut triangles: Vec<Triangle>, movable: bool) -> Option<Self> {
         if triangles.is_empty() {
             return None;
         }
-        let mut tree = Tree::default();
-        tree.rebuild(&triangles);
+        order_triangles(&mut triangles);
+        let mut mesh = Mesh::default();
+        mesh.rebuild(&triangles);
         Some(Self {
-            bounds: Bounds::around(&triangles),
-            triangles,
-            tree,
+            bounds: Bounds::around(triangles.as_flattened()),
+            mesh,
             movable,
         })
     }
@@ -305,24 +305,22 @@ impl Props {
         self.instances.len()
     }
 
-    pub(super) fn blocker(&self, ray: Ray) -> Option<Triangle> {
-        self.tree.intersections(ray).flatten().find_map(|index| {
-            let instance = &self.instances[index];
-            if !instance.bounds.intersects(ray) || self.absent.contains(&(index as u32)) {
+    pub(super) fn blocker(&self, ray: Ray) -> Option<Face> {
+        self.tree.find(ray, |index| {
+            if self.absent.contains(&(index as u32)) {
                 return None;
             }
-            let transform = instance.transform;
+            let Instance {
+                model, transform, ..
+            } = &self.instances[index];
             let local = Ray::new(
                 transform.to_local(subtract(ray.origin, transform.origin())),
                 transform.to_local(ray.direction),
             );
-            let model = &instance.model;
             model
-                .tree
-                .intersections(local)
-                .flatten()
-                .find(|&i| crosses(local.origin, local.direction, &model.triangles[i]))
-                .map(|i| model.triangles[i].map(|point| transform.apply(point)))
+                .mesh
+                .blocker(local)
+                .map(|face| face.transformed(*transform))
         })
     }
 

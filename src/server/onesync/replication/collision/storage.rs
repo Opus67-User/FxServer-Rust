@@ -52,7 +52,7 @@ pub(super) fn open_file(path: &Path) -> Result<File> {
     Ok(options.open(path)?)
 }
 
-pub(super) fn header(reader: &mut impl Read) -> Result<([u8; 8], usize)> {
+fn header(reader: &mut impl Read) -> Result<([u8; 8], usize)> {
     let mut magic = [0; 8];
     let mut count = [0; 4];
     reader.read_exact(&mut magic)?;
@@ -92,18 +92,17 @@ fn decode_raw(records: &[u8], triangles: &mut Vec<Triangle>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn raw_blocks(
+fn raw_blocks(
     reader: &mut BufReader<File>,
     count: usize,
-    mut visit: impl FnMut(Block, &[Triangle]) -> Result<()>,
-) -> Result<usize> {
+    mut visit: impl FnMut(Block),
+) -> Result<()> {
     ensure!(
         reader.get_ref().metadata()?.len() == 12 + count as u64 * RECORD_BYTES as u64,
         "invalid raw collision file length"
     );
     let mut records = vec![0; RAW_BLOCK * RECORD_BYTES];
     let mut triangles = Vec::with_capacity(RAW_BLOCK);
-    let mut opaque_count = 0;
     for first in (0..count).step_by(RAW_BLOCK) {
         let data = &mut records[..(count - first).min(RAW_BLOCK) * RECORD_BYTES];
         reader.read_exact(data)?;
@@ -111,20 +110,16 @@ pub(super) fn raw_blocks(
         decode_raw(data, &mut triangles)
             .with_context(|| format!("decoding collision records starting at {first}"))?;
         if !triangles.is_empty() {
-            opaque_count += triangles.len();
-            visit(
-                Block {
-                    bounds: Bounds::around(&triangles),
-                    offset: 12 + first as u64 * RECORD_BYTES as u64,
-                    checksum: crc32fast::hash(data),
-                    bytes: data.len() as u16,
-                    triangles: triangles.len() as u16,
-                },
-                &triangles,
-            )?;
+            visit(Block {
+                bounds: Bounds::around(triangles.as_flattened()),
+                offset: 12 + first as u64 * RECORD_BYTES as u64,
+                checksum: crc32fast::hash(data),
+                bytes: data.len() as u16,
+                triangles: triangles.len() as u16,
+            });
         }
     }
-    Ok(opaque_count)
+    Ok(())
 }
 
 fn packed_blocks(reader: &mut BufReader<File>, count: usize) -> Result<(Vec<Block>, usize)> {
@@ -188,7 +183,11 @@ impl Storage {
             path.canonicalize()? == path,
             "expected fog-of-war.bin inside the server root"
         );
-        let file = open_file(&path).with_context(|| format!("opening {}", path.display()))?;
+        Self::open_path(&path)
+    }
+
+    pub(super) fn open_path(path: &Path) -> Result<(Self, Vec<Block>)> {
+        let file = open_file(path).with_context(|| format!("opening {}", path.display()))?;
         let mut reader = BufReader::with_capacity(256 * 1024, file);
         let (magic, count) = header(&mut reader)?;
         let blocks = if &magic == PACKED {
@@ -196,10 +195,7 @@ impl Storage {
         } else {
             ensure!(&magic == RAW, "unrecognized collision format");
             let mut blocks = Vec::with_capacity(count.div_ceil(RAW_BLOCK));
-            raw_blocks(&mut reader, count, |block, _| {
-                blocks.push(block);
-                Ok(())
-            })?;
+            raw_blocks(&mut reader, count, |block| blocks.push(block))?;
             blocks
         };
         let source = Self {

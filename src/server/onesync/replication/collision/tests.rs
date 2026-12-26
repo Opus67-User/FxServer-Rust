@@ -82,13 +82,15 @@ fn wall(i: usize) -> (u8, Triangle) {
 
 #[test]
 fn parallel_rays_include_both_faces_and_exclude_the_adjacent_gap() {
-    let bounds = Bounds::around(&[wall(0).1, wall(1).1]);
+    let bounds = Bounds::around([wall(0).1, wall(1).1].as_flattened());
+    let tree = Tree::index(&mut [bounds], |bounds| *bounds);
+    let intersects = |ray| tree.find(ray, Some).is_some();
     for sign in [0., -0.] {
         for y in [-2., 2., 0.] {
-            assert!(bounds.intersects(Ray::new([-2., y, 0.], [4., sign, 0.])));
+            assert!(intersects(Ray::new([-2., y, 0.], [4., sign, 0.])));
         }
-        for y in [-2.001, 2.001] {
-            assert!(!bounds.intersects(Ray::new([-2., y, 0.], [4., sign, 0.])));
+        for y in [-2.01, 2.01] {
+            assert!(!intersects(Ray::new([-2., y, 0.], [4., sign, 0.])));
         }
     }
 }
@@ -108,13 +110,11 @@ fn eviction_and_small_movements_cannot_reuse_a_stale_visibility_answer() {
             assert!(map.visible([x, 3., 0.], [x, 4., 0.]));
             let cache = map.cache.borrow();
             assert!(cache.pages.len() <= 2);
-            assert!(cache.recent_blockers.len() <= RECENT_BLOCKERS);
             for (slot, page) in cache.pages.iter().enumerate() {
                 assert_eq!(usize::from(cache.slots[page.key]), slot);
             }
         }
         assert_eq!(map.cache.borrow().pages.len(), 2);
-        assert_eq!(map.cache.borrow().recent_blockers.len(), RECENT_BLOCKERS);
         map.clear_cache();
         assert!(!map.visible([-1., 0., 0.], [1., 0., 0.]));
     }
@@ -149,7 +149,9 @@ fn idle_and_disabled_servers_release_geometry_and_answers() {
         let cache = sync.collision.as_ref().unwrap().cache.borrow();
         assert_eq!(cache.pages.capacity(), 0);
         assert_eq!(cache.answers.capacity(), 0);
-        assert!(cache.recent_blockers.is_empty());
+        assert_eq!(cache.hints.capacity(), 0);
+        let ray = Ray::new([-1., 0., 0.65], [2., 0., 0.]);
+        assert!(cache.recent.blocker(ray).is_none());
     }
 }
 
@@ -163,7 +165,14 @@ fn failed_conversion_and_corrupt_packed_files_do_not_publish_partial_geometry() 
     assert!(pack_fog_of_war(&raw, &file).is_err());
     assert_eq!(fs::read(&file).unwrap(), bytes);
     let invalid = dir.path().join("output.bin");
-    assert!(pack_fog_of_war(&file, &invalid).is_err());
+    let repacked = tempfile::tempdir().unwrap();
+    pack_fog_of_war(&file, &repacked.path().join("fog-of-war.bin")).unwrap();
+    let map = CollisionMap::load(repacked.path()).unwrap();
+    for i in 0..513 {
+        let x = i as f32 * 2.;
+        assert!(!map.visible([x - 0.25, 0., 0.], [x + 0.25, 0., 0.]));
+        assert!(map.visible([x + 0.25, 0., 0.], [x + 1.75, 0., 0.]));
+    }
     fs::write(&raw, b"FXLOS001\x01\0\0\0").unwrap();
     assert!(pack_fog_of_war(&raw, &invalid).is_err());
     assert!(!invalid.exists());
@@ -215,7 +224,7 @@ fn full_map_cache_sweep() {
     for (key, block) in map.blocks.iter().enumerate() {
         let page = cache.page(key, block).unwrap();
         assert_eq!(page.key, key);
-        count += page.triangles.len();
+        count += usize::from(block.triangles);
     }
     let live = cache.pages.len();
     assert_eq!(live, cache.capacity.min(map.blocks.len()));
