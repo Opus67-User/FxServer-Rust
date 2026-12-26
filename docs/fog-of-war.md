@@ -42,6 +42,21 @@ add_ace group.admin bypassFOW allow
 
 This affects only what the admin sees. Buckets, streaming distance and slot limits still apply. Revoke live with `remove_ace group.admin bypassFOW allow`.
 
+If an admin still cannot see through cover, compare `GetPlayerIdentifiers(source)` with the `add_principal identifier...` line. In Local mode (`sv_lan true`) players only have an `ip:` identifier, so a `license:` or `fivem:` principal never matches. `IsPlayerAceAllowed(source, 'bypassFOW')` shows the result.
+
+## Reveal one player to another
+
+```lua
+SetPlayerCanSeeOtherPlayer(victimServerId, whoServerId, visible)
+```
+
+- `true`: `who` receives the position of `victim` and their vehicle through cover. It does not work the other way round.
+- `false`: normal Fog of War applies again. It does not hide a player who is in plain sight or override `bypassFOW`.
+- Both players must be connected. The setting ends when either one leaves.
+- Buckets, streaming distance and slot limits still apply.
+
+Server only. It works in Lua and JavaScript, and by hash `0xFB35048B`.
+
 ## Resource maps and interiors
 
 Custom maps in started resources block sight too. They load in the background at start and when resources change.
