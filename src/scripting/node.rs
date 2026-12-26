@@ -55,6 +55,10 @@ const CALLBACK_COLLECT_INTERVAL: u32 = 8192;
 const SOURCE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
 const SOURCE_TOTAL_LIMIT: usize = 8 * 1024 * 1024;
 const SOURCE_COUNT_LIMIT: usize = 256;
+const PACKAGE_FILE_LIMIT: u64 = 32 * 1024 * 1024;
+const PACKAGE_TOTAL_LIMIT: usize = 256 * 1024 * 1024;
+const PACKAGE_COUNT_LIMIT: usize = 16_384;
+const PACKAGE_LOOKUP_LIMIT: usize = 262_144;
 
 fn module_file(name: &str) -> bool {
     [".js", ".cjs", ".mjs", ".json"]
@@ -103,13 +107,12 @@ impl ModuleTree {
     fn source(&self, name: &str) -> Result<Option<String>> {
         ensure!(
             name.len() <= 2048
-                && module_file(name)
                 && !name.contains(['*', '?', '\\', ':', '\0'])
                 && name.split('/').all(|part| !matches!(part, "" | "." | "..")),
             "invalid Node module path"
         );
         ensure!(
-            self.lookups.get() < 4096,
+            self.lookups.get() < PACKAGE_LOOKUP_LIMIT,
             "Node module lookup limit exceeded"
         );
         self.lookups.set(self.lookups.get() + 1);
@@ -125,19 +128,16 @@ impl ModuleTree {
             }
             Err(error) => return Err(error.into()),
         };
-        ensure!(
-            path.starts_with(&self.root) && path.to_str().is_some_and(module_file),
-            "Node module outside resource"
-        );
+        ensure!(path.starts_with(&self.root), "Node module outside resource");
         if path.is_dir() {
             return Ok(None);
         }
         ensure!(
-            self.files.get() < SOURCE_COUNT_LIMIT,
+            self.files.get() < PACKAGE_COUNT_LIMIT,
             "Node module count limit exceeded"
         );
-        let remain = SOURCE_TOTAL_LIMIT - self.bytes.get();
-        let data = read_source(&path, "Node module", SOURCE_FILE_LIMIT.min(remain as u64))?;
+        let remain = PACKAGE_TOTAL_LIMIT - self.bytes.get();
+        let data = read_source(&path, "Node module", PACKAGE_FILE_LIMIT.min(remain as u64))?;
         let source = String::from_utf8(data).context("Node module must be UTF-8")?;
         self.files.set(self.files.get() + 1);
         self.bytes.set(self.bytes.get() + source.len());
@@ -218,6 +218,7 @@ pub(super) struct Runtime<'a> {
     pub(super) database_url: Option<&'a str>,
     pub(super) default: &'a Path,
     pub(super) versions: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
+    pub(super) native_resources: &'a [String],
 }
 
 fn oxmysql_bundle(source: &str) -> bool {
@@ -511,6 +512,10 @@ pub(super) fn start(
             return Ok(Some(host));
         }
     }
+    let native_packages = runtime
+        .native_resources
+        .iter()
+        .any(|resource| resource == name);
     let input = if core {
         serde_json::to_vec(&(name, scripts, modules, connection))?
     } else {
@@ -531,6 +536,7 @@ pub(super) fn start(
             discover,
             bundled_pool,
             &definition.root,
+            native_packages,
         ))?
     };
     let selected = definition
@@ -578,6 +584,7 @@ pub(super) fn start(
         concat!(
             include_str!("sdphone.js"),
             include_str!("node_commonjs.js"),
+            include_str!("node_modules.js"),
             include_str!("node_stream.js"),
             include_str!("node.js")
         )
@@ -590,7 +597,16 @@ pub(super) fn start(
         command.arg(format!("--allow-fs-read={path}"));
         command.arg(format!("--allow-fs-write={path}"));
         network::allow(&mut command, runtime.server_root)?;
+        if native_packages {
+            command.args([
+                "--addons",
+                "--allow-addons",
+                "--allow-child-process",
+                "--allow-worker",
+            ]);
+        }
         command.args([
+            "--max-old-space-size=512",
             "--expose-gc",
             "--zero-fill-buffers",
             "--disallow-code-generation-from-strings",
@@ -600,6 +616,7 @@ pub(super) fn start(
         concat!(
             include_str!("node_builtins.js"),
             include_str!("node_commonjs.js"),
+            include_str!("node_modules.js"),
             include_str!("node.js")
         )
     };
@@ -870,7 +887,7 @@ impl Pipe {
         if depth == 0 {
             self.requests.set(0);
             self.deadline
-                .set(Instant::now() + Duration::from_secs(if self.started.get() { 1 } else { 5 }));
+                .set(Instant::now() + Duration::from_secs(if self.started.get() { 1 } else { 30 }));
         } else {
             message.insert(0, b'@');
         }
@@ -913,12 +930,15 @@ impl Pipe {
     }
 
     fn run(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
-        let deadline = self.deadline.get();
         while self.requests.get() < 256 {
             self.input.try_send(message).context("sending Node input")?;
             let response = self
                 .output
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .recv_timeout(
+                    self.deadline
+                        .get()
+                        .saturating_duration_since(Instant::now()),
+                )
                 .map_err(|error| match error {
                     mpsc::RecvTimeoutError::Disconnected => {
                         anyhow::anyhow!("Node host exited before responding")
@@ -947,6 +967,11 @@ impl Pipe {
                 continue;
             }
             if json[0] == "module" {
+                self.deadline.set(
+                    self.deadline
+                        .get()
+                        .max(Instant::now() + Duration::from_secs(5)),
+                );
                 let tree = self
                     .modules
                     .as_ref()

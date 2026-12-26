@@ -1,29 +1,94 @@
-function installBuiltins(context, resourceRoot) {
+const deniedBuiltins = ['child_process', 'cluster', 'inspector', 'inspector/promises', 'repl', 'test', 'trace_events', 'vm', 'wasi',
+    'worker_threads'];
+
+function deniedBuiltin(name) {
+    const denied = () => {
+        throw Object.assign(Error('Node module ' + name + ' is not available to this resource'), { code: 'ERR_ACCESS_DENIED' });
+    };
+    const values = Object.fromEntries(Object.entries(require('node:' + name))
+        .map(([key, value]) => [key, typeof value === 'function' ? function () { denied(); } : undefined]));
+    if (name === 'worker_threads') {
+        const threads = require('node:worker_threads');
+        for (const key of ['MessageChannel', 'MessagePort', 'isMarkedAsUntransferable', 'markAsUncloneable', 'markAsUntransferable',
+            'receiveMessageOnPort']) {
+            if (key in threads) values[key] = threads[key];
+        }
+        Object.assign(values, { isMainThread: true, threadId: 0, parentPort: null, workerData: null });
+    }
+    if (name === 'cluster') Object.assign(values, { isMaster: true, isPrimary: true, isWorker: false });
+    return values;
+}
+
+function createProcess(context, root) {
+    const { EventEmitter } = require('node:events');
+    const { PassThrough } = require('node:stream');
+    const output = (fd, write) => Object.assign(new EventEmitter(), {
+        fd, isTTY: false, writable: true, write: message => { write(String(message)); return true; }, end() {}
+    });
+    const stdin = Object.assign(new PassThrough(), { fd: 0, isTTY: false });
+    stdin.end();
+    return Object.assign(new EventEmitter(), {
+        title: 'node', platform: process.platform, arch: process.arch, version: process.version,
+        versions: { ...process.versions }, release: { name: 'node' }, features: { ...process.features },
+        config: { variables: {}, target_defaults: {} },
+        env: {}, argv: [], execArgv: [], execPath: '', pid: 0, ppid: 0, exitCode: undefined,
+        hrtime: process.hrtime, uptime: process.uptime, memoryUsage: process.memoryUsage,
+        cpuUsage: process.cpuUsage, resourceUsage: process.resourceUsage, nextTick: process.nextTick,
+        cwd: () => root, umask: () => 0,
+        emitWarning: warning => context.console.warn(String(warning)),
+        exit() { throw Error('process.exit is not available to resources'); },
+        stdin,
+        stdout: output(1, message => context.console.log(message)),
+        stderr: output(2, message => context.console.error(message))
+    });
+}
+
+function createOs(root) {
+    const os = require('node:os');
+    const values = Object.fromEntries(['arch', 'availableParallelism', 'cpus', 'endianness', 'freemem', 'loadavg', 'machine',
+        'platform', 'release', 'totalmem', 'type', 'uptime', 'version', 'constants', 'EOL', 'devNull'].map(key => [key, os[key]]));
+    return Object.assign(values, {
+        homedir: () => root, tmpdir: () => root, hostname: () => 'localhost', networkInterfaces: () => ({}),
+        userInfo: () => ({ username: '', uid: -1, gid: -1, shell: null, homedir: root })
+    });
+}
+
+function installBuiltins(context, resourceRoot, nativePackages) {
+    const path = require('node:path');
+    const { fileURLToPath } = require('node:url');
+    const root = path.resolve(resourceRoot.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, ''));
     const native = new Set([
-        'timers/promises', 'diagnostics_channel', 'constants', 'punycode', 'dgram', 'dns', 'dns/promises', 'http', 'http2', 'https', 'net', 'tls',
+        '_http_agent', '_http_client', '_http_common', '_http_incoming', '_http_outgoing', '_http_server', '_tls_common', '_tls_wrap',
+        'perf_hooks', 'sqlite', 'readline', 'readline/promises', 'sys', 'timers/promises', 'diagnostics_channel', 'constants', 'punycode', 'dgram', 'dns', 'dns/promises', 'http', 'http2', 'https', 'net', 'tls',
         'assert', 'assert/strict', 'async_hooks', 'buffer', 'crypto', 'domain', 'events',
         'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/consumers',
         'stream/promises', 'stream/web', 'string_decoder', 'url', 'util', 'util/types', 'zlib'
     ]);
-    const system = Object.freeze({ platform: process.platform, version: process.version,
-        versions: {node: process.versions.node}, env: Object.freeze(Object.create(null)),
-        argv: [], hrtime: process.hrtime,
-        stdout: { fd: 1, isTTY: false, write: message => context.console.log(message) },
-        stderr: { fd: 2, isTTY: false, write: message => context.console.error(message) },
-        nextTick: process.nextTick, cwd: () => '.', pid: 0 });
+    const system = createProcess(context, root);
     const builtin = context.require;
     const files = resourceFilesystem(resourceRoot, context);
     const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = context;
     const local = new Map(Object.entries({
         process: system,
-        os: {platform: () => system.platform, release: require('node:os').release, EOL: require('node:os').EOL},
-        tty: {isatty: () => false},
+        os: createOs(root),
+        tty: {isatty: () => false, ReadStream: class ReadStream {}, WriteStream: class WriteStream {}},
         fs: files, 'fs/promises': files.promises,
         timers: {promises: require('node:timers/promises'), setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate},
-        perf_hooks: {performance: {now: () => performance.now()}}
+        v8: Object.fromEntries(['serialize', 'deserialize', 'Serializer', 'Deserializer', 'DefaultSerializer',
+            'DefaultDeserializer', 'getHeapStatistics', 'getHeapSpaceStatistics'].map(key => [key, require('node:v8')[key]])),
+        console: Object.assign(Object.create(context.console), { Console: require('node:console').Console }),
+        module: {}
     }));
-    for (const key of ['fetch', 'Headers', 'Request', 'Response', 'FormData', 'Blob', 'WebSocket',
-                       'ReadableStream', 'WritableStream', 'TransformStream']) {
+    for (const name of deniedBuiltins) {
+        if (nativePackages) native.add(name);
+        else local.set(name, undefined);
+    }
+    const globals = ['fetch', 'Headers', 'Request', 'Response', 'FormData', 'Blob', 'File', 'WebSocket', 'MessageEvent', 'CloseEvent',
+        'ReadableStream', 'WritableStream', 'TransformStream', 'ReadableStreamDefaultReader', 'ByteLengthQueuingStrategy',
+        'CountQueuingStrategy', 'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream',
+        'Event', 'EventTarget', 'CustomEvent', 'MessageChannel', 'MessagePort', 'DOMException',
+        'structuredClone', 'queueMicrotask', 'performance', 'crypto', 'atob', 'btoa'];
+    for (const key of globals.filter(key => key in globalThis && !(key in context))) {
         Object.defineProperty(context, key, {
             configurable: true, enumerable: true,
             get() { return globalThis[key]; },
@@ -32,16 +97,69 @@ function installBuiltins(context, resourceRoot) {
             }
         });
     }
+    for (const key of ['ArrayBuffer', 'SharedArrayBuffer', 'DataView', 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array',
+        'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array', 'WebAssembly']) {
+        Object.defineProperty(context, key, { value: globalThis[key], writable: true, configurable: true });
+    }
     Object.assign(context, {
         process: system, Buffer, URL, URLSearchParams, AbortController, AbortSignal, TextEncoder, TextDecoder,
         require(id) {
             const key = id.replace(/^node:/, '');
             if (native.has(key)) return require('node:' + key);
-            if (local.has(key)) return local.get(key);
+            if (local.has(key)) {
+                if (!local.get(key)) local.set(key, deniedBuiltin(key));
+                return local.get(key);
+            }
             return builtin(id);
         }
     });
-    return [...native, ...local.keys()];
+    const names = [...native, ...local.keys()];
+    const host = {
+        filename: key => path.join(root, key).replace(/[\\/]$/, ''),
+        exists: key => fs.existsSync(path.join(root, key)),
+        real(key) {
+            try {
+                return host.local(fs.realpathSync(path.join(root, key))) || key;
+            } catch {
+                return key;
+            }
+        },
+        local(id) {
+            if (id.startsWith('file:')) id = fileURLToPath(id);
+            if (!path.isAbsolute(id)) return;
+            const relative = path.relative(root, id);
+            if (path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return;
+            return relative.split(path.sep).join('/');
+        },
+        isModule(source) {
+            if (!/\b(?:import|export|await)\b/.test(source)) return false;
+            try {
+                vm.compileFunction(source);
+                return false;
+            } catch (error) {
+                return /import statement outside|token 'export'|import\.meta|await is only valid|'import' and 'export'/.test(error.message);
+            }
+        },
+        addon(module) {
+            if (!nativePackages) {
+                throw Object.assign(Error('Native add-on ' + path.relative(root, module.filename) +
+                    ' requires this resource in node_native_resources in server.toml'), { code: 'ERR_DLOPEN_DISABLED' });
+            }
+            process.dlopen(module, module.filename);
+        }
+    };
+    function installLoader(loader) {
+        const isBuiltin = id => names.includes(String(id).replace(/^node:/, ''));
+        Object.assign(local.get('module'), {
+            builtinModules: [...names], isBuiltin,
+            createRequire(file) {
+                const key = host.local(file instanceof URL ? file.href : String(file));
+                if (key === undefined) throw TypeError('createRequire needs a path inside the resource');
+                return loader.createRequire(/[\\/]$/.test(file) ? key + '/' : key);
+            }
+        });
+    }
+    return { names, host, installLoader };
 }
 
 function resourceFilesystem(resourceRoot, context) {
@@ -152,8 +270,8 @@ function resourceFilesystem(resourceRoot, context) {
         files[operation] = callbackOperation((fd, ...args) => fs[operation](owned(fd), ...args));
         files[sync] = (fd, ...args) => fs[sync](owned(fd), ...args);
     }
-    const queries = new Set(['access', 'exists', 'lstat', 'stat', 'statfs', 'realpath', 'readdir', 'opendir', 'watch']);
-    const operations = [...queries, 'mkdir', 'rmdir', 'rm', 'unlink', 'readFile', 'writeFile',
+    const queries = new Set(['access', 'exists', 'lstat', 'stat', 'statfs', 'realpath', 'readdir', 'opendir', 'watch', 'readlink']);
+    const operations = [...queries, 'chmod', 'lchown', 'chown', 'lutimes', 'mkdtemp', 'mkdir', 'rmdir', 'rm', 'unlink', 'readFile', 'writeFile',
         'appendFile', 'truncate', 'utimes', 'rename', 'copyFile', 'createReadStream', 'createWriteStream'];
     function invoke(method, operation, args) {
         if (typeof args[0] === 'number' && ['readFile', 'writeFile', 'appendFile'].includes(operation)) {
@@ -186,6 +304,18 @@ function resourceFilesystem(resourceRoot, context) {
         }
         if (typeof fs.promises[operation] === 'function') {
             files.promises[operation] = async (...args) => invoke(fs.promises[operation], operation, args);
+        }
+    }
+    for (const key of ['ReadStream', 'WriteStream']) {
+        files[key] = function (...args) {
+            if (!(this instanceof files[key])) return new files[key](...args);
+            invoke((...checkedArgs) => fs[key].apply(this, checkedArgs), 'create' + key, args);
+        };
+        files[key].prototype = fs[key].prototype;
+    }
+    for (const [target, original] of [[files, fs], [files.promises, fs.promises]]) {
+        for (const key of Object.keys(original)) {
+            if (!Object.hasOwn(target, key) && typeof original[key] === 'function') target[key] = function () { denied(); };
         }
     }
     files.promises.watch = (...args) => invoke(fs.promises.watch, 'watch', args);

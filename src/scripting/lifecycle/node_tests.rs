@@ -73,8 +73,8 @@ fn node_stream_pipelines_preserve_bytes_and_report_errors() -> Result<()> {
     std::fs::write(
         resource.join("start.js"),
         r#"
-        for (const id of ['node:module', 'node:vm', 'node:worker_threads', 'node:child_process']) {
-            require('assert').throws(() => require(id), /Unsupported Node module/);
+        for (const [id, name] of [['node:vm', 'runInThisContext'], ['node:worker_threads', 'Worker'], ['node:child_process', 'spawn']]) {
+            require('assert').throws(() => new (require(id)[name])(), {code: 'ERR_ACCESS_DENIED'});
         }
         if (Function('return process')() !== process) throw Error('wrong scope');
         require('assert').throws(() => Buffer.constructor('return process'), /Code generation/);
@@ -900,9 +900,9 @@ fn node_resource_lifecycle() -> Result<()> {
             try { GetGamePool(null); throw Error('missing native error'); }
             catch (error) { if (!error.message.includes('Argument at index 0 was null')) throw error; }
             if (Citizen.invokeNative(0x6ccd2564, 'sv_licensekey', 'fallback', Citizen.resultAsString()) !== 'fallback') throw Error('private convar access');
-            for (const id of ['vm', 'module', 'child_process']) {
-                try { require(id); throw Error('host access'); } catch (error) {
-                    if (!error.message.startsWith('Unsupported Node module')) throw error;
+            for (const [id, name] of [['vm', 'runInThisContext'], ['child_process', 'execSync']]) {
+                try { require(id)[name]('1'); throw Error('host access'); } catch (error) {
+                    if (error.code !== 'ERR_ACCESS_DENIED') throw error;
                 }
             }
             if (require('path').basename('folder/example.js') !== 'example.js') throw Error('path');
@@ -1036,5 +1036,154 @@ exports('send', first => {
         send.call::<()>(round == 0)?;
         runtime.tick(&metrics);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_imports_packages_with_every_module_format() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("packages");
+    for (path, source) in [
+        (
+            "fxmanifest.lua",
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'main.js', 'classic.js', 'verify.js'}",
+        ),
+        (
+            "node_modules/dual/package.json",
+            r#"{"name":"dual","version":"1.2.3","exports":{".":{"import":"./index.mjs","require":"./index.cjs"},"./package.json":"./package.json"}}"#,
+        ),
+        ("node_modules/dual/index.mjs", "export default 'import';"),
+        ("node_modules/dual/index.cjs", "module.exports = 'require';"),
+        (
+            "node_modules/modern/package.json",
+            r#"{"type":"module","main":"lib/index.js"}"#,
+        ),
+        (
+            "node_modules/modern/lib/index.js",
+            "import { named } from 'legacy'; import { late } from './late.js'; export default class Modern {} export { named, late };",
+        ),
+        (
+            "node_modules/modern/lib/late.js",
+            "export let late = 0; setTimeout(() => { late = 1; }, 1);",
+        ),
+        (
+            "node_modules/legacy/index.js",
+            "exports.named = 7; exports.lazy = () => import('dual');",
+        ),
+        (
+            "node_modules/legacy/bin",
+            "#!/usr/bin/env node\nmodule.exports = 'bin';",
+        ),
+        (
+            "node_modules/waiting/index.mjs",
+            "export const value = await new Promise(resolve => setTimeout(() => resolve('waited'), 5));",
+        ),
+        (
+            "node_modules/untyped/index.js",
+            "export const value = import.meta.url;",
+        ),
+        (
+            "node_modules/named/index.js",
+            "const __dirname = import.meta.dirname; const require = 1; export default __dirname + require;",
+        ),
+        ("node_modules/broken/index.js", "module.exports = missing;"),
+        ("node_modules/native/index.node", "not a library"),
+        (
+            "main.js",
+            r#"
+import assert from 'node:assert/strict';
+import { createRequire, isBuiltin } from 'module';
+import path from 'path';
+import dual from 'dual';
+import details from 'dual/package.json' with { type: 'json' };
+import Modern, { named } from 'modern';
+import * as legacy from 'legacy';
+import { value } from 'waiting/index.mjs';
+import { value as url } from 'untyped';
+import named1 from 'named';
+const require = createRequire(import.meta.url);
+assert.equal(dual, 'import');
+assert.equal(require('dual'), 'require');
+assert.equal(details.version, '1.2.3');
+assert.equal(named, 7);
+assert(named1.endsWith('named1'));
+assert.equal(legacy.default, require('legacy'));
+assert.equal((await legacy.lazy()).default, 'import');
+assert.equal(value, 'waited');
+assert.equal(path.basename(import.meta.filename), 'main.js');
+assert(url.startsWith('file:') && url.endsWith('/node_modules/untyped/index.js'));
+assert.equal(require('modern').default, Modern);
+assert.equal(require('legacy/bin'), 'bin');
+assert.equal(require(path.join(import.meta.dirname, 'node_modules/legacy')), legacy.default);
+assert.equal(require.cache[require.resolve('legacy')].exports, legacy.default);
+assert.throws(() => require('waiting/index.mjs'), { code: 'ERR_REQUIRE_ASYNC_MODULE' });
+assert.throws(() => require('broken'), /missing is not defined/);
+assert.throws(() => require('native'), { code: 'ERR_DLOPEN_DISABLED' });
+assert.throws(() => require('absent'), { code: 'MODULE_NOT_FOUND' });
+await assert.rejects(import('absent'), { code: 'MODULE_NOT_FOUND' });
+assert.throws(() => require('child_process').spawn('cmd'), { code: 'ERR_ACCESS_DENIED' });
+assert(isBuiltin('node:worker_threads'));
+process.env.PACKAGE_MODE = 'test';
+globalThis.fromModule = true;
+"#,
+        ),
+        (
+            "classic.js",
+            "var classic = 1; import('modern').then(module => { classic = module.named; });",
+        ),
+        (
+            "verify.js",
+            "if (!fromModule || classic !== 7 || process.env.PACKAGE_MODE !== 'test') throw Error('order ' + classic);",
+        ),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().context("missing fixture folder")?)?;
+        std::fs::write(path, source)?;
+    }
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    runtime.lifecycle.start_one("packages", 0)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_native_resources_can_start_processes_and_workers() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("trusted");
+    std::fs::create_dir(&root)?;
+    std::fs::write(
+        root.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'main.js'",
+    )?;
+    std::fs::write(root.join("bad.node"), "not a library")?;
+    std::fs::write(
+        root.join("main.js"),
+        r#"
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
+import { createRequire } from 'node:module';
+assert.throws(() => createRequire(import.meta.url)('./bad.node'), { code: 'ERR_DLOPEN_FAILED' });
+assert.equal(typeof execFileSync, 'function');
+const worker = new Worker("require('worker_threads').parentPort.postMessage(42)", { eval: true });
+assert.equal(await new Promise((resolve, reject) => worker.once('message', resolve).once('error', reject)), 42);
+"#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    let catalog = ResourceCatalog::discover(directory.path())?;
+    assert!(
+        ScriptRuntime::start(&catalog, &config)?
+            .lifecycle
+            .start_one("trusted", 0)
+            .is_err()
+    );
+    config.node_native_resources.push("trusted".into());
+    ScriptRuntime::start(&catalog, &config)?
+        .lifecycle
+        .start_one("trusted", 0)?;
     Ok(())
 }

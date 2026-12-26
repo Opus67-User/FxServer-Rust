@@ -1,6 +1,6 @@
 'use strict';
 
-function commonJS(readFile, compile, evaluate, names) {
+function commonJS(readFile, compile, evaluate, names, host) {
     const cache = Object.create(null);
     const files = new Map();
     function failure(code, message) {
@@ -9,7 +9,8 @@ function commonJS(readFile, compile, evaluate, names) {
         return error;
     }
     function source(key) {
-        if (!/\.(?:js|cjs|mjs|json)$/.test(key)) return null;
+        if (key.endsWith('.node')) return host?.exists(key) ? '' : null;
+        if (!key || (!host && !/\.(?:js|cjs|mjs|json)$/.test(key))) return null;
         if (!files.has(key)) {
             const text = readFile(key);
             if (text === false) throw failure('ERR_ACCESS_DENIED', 'Cannot load Node module ' + key);
@@ -35,7 +36,7 @@ function commonJS(readFile, compile, evaluate, names) {
         return result.join('/');
     }
     function fileAt(base) {
-        return [base, base + '.js', base + '.json'].find(key => source(key) != null);
+        return [base, base + '.js', base + '.json', base + '.node'].find(key => source(key) != null);
     }
     function find(base, folder = false) {
         const direct = !folder && fileAt(base);
@@ -120,7 +121,7 @@ function commonJS(readFile, compile, evaluate, names) {
                 'Unavailable package path ' + subpath);
         }
         if (!entry.startsWith('./')) return resolve(entry, dir + 'package.json', condition);
-        const key = dir + entry.slice(2);
+        const key = normalize(dir + entry.slice(2));
         if (source(key) != null) return key;
         throw failure('MODULE_NOT_FOUND', 'Missing package entry ' + key);
     }
@@ -134,6 +135,8 @@ function commonJS(readFile, compile, evaluate, names) {
         }
     }
     function resolve(id, parent, condition = 'require') {
+        const inside = typeof id === 'string' ? host?.local(id) : undefined;
+        if (inside !== undefined) return find(inside);
         if (typeof id !== 'string' || !id || /[\\:\0]/.test(id) || id.startsWith('/')) return;
         let dir = directory(parent);
         if (/^\.\.?($|\/)/.test(id)) return find(normalize(dir + id), /(?:^|\/)\.{0,2}$/.test(id));
@@ -160,49 +163,74 @@ function commonJS(readFile, compile, evaluate, names) {
         }
     }
     const builtins = new Set([...names, 'path', 'buffer', 'events', 'stream', 'stream/promises', 'dns', 'dns/promises', 'fs', 'assert', 'assert/strict']);
-    function loader(parent) {
-        function lookup(id) {
-            if (typeof id !== 'string') throw TypeError('Expected a module name');
-            if (builtins.has(id) || id.startsWith('node:')) return id;
-            const key = resolve(id, parent);
-            if (!key) throw failure('MODULE_NOT_FOUND', 'Unsupported Node module: ' + id);
-            return key;
+    const formats = new Map();
+    const filename = key => host ? host.filename(key) : key;
+    const dirname = key => host ? host.filename(directory(key)) : directory(key).slice(0, -1) || '.';
+    function format(key) {
+        if (formats.has(key)) return formats.get(key);
+        let value = /\.(mjs|cjs|json|node)$/.exec(key)?.[1];
+        if (!value && host) {
+            const type = scope(key)?.info.type;
+            if (type === 'module' || type === 'commonjs') value = type;
+            else if (host.isModule(source(key))) value = 'module';
         }
-        function require(id) {
-            const key = lookup(id);
-            if (builtins.has(key) || key.startsWith('node:')) return builtin(key);
-            if (cache[key]) return cache[key].exports;
-            const child = loader(key);
-            const module = {id: key, exports: {}, filename: key, require: child, loaded: false};
-            cache[key] = module;
-            try {
-                if (key.endsWith('.mjs')) {
-                    const value = evaluate(key, (id, from) => {
-                        if (builtins.has(id)) return 'node:' + id;
-                        if (id.startsWith('node:')) return id;
-                        const path = resolve(id, from, 'import');
-                        if (!path || !path.endsWith('.mjs')) throw failure('MODULE_NOT_FOUND', 'Unsupported ES module');
-                        return path;
-                    });
-                    if (typeof value === 'string') throw failure(value, 'Cannot load ES module ' + key);
-                    module.exports = value;
-                } else if (key.endsWith('.json')) {
-                    module.exports = JSON.parse(source(key));
-                } else {
-                    const factory = compile(key);
-                    if (!factory) throw SyntaxError('Invalid CommonJS module: ' + key);
-                    factory.call(module.exports, module.exports, child, module, key, directory(key).slice(0, -1) || '.');
-                }
-                module.loaded = true;
-                return module.exports;
-            } catch (error) {
-                delete cache[key];
-                throw error;
+        value = {mjs: 'module', cjs: 'commonjs'}[value] || value || 'commonjs';
+        formats.set(key, value);
+        return value;
+    }
+    function locate(id, parent, condition) {
+        if (typeof id !== 'string') throw TypeError('Expected a module name');
+        if (builtins.has(id) || id.startsWith('node:')) return id;
+        const key = resolve(id, parent, condition);
+        if (!key) throw failure('MODULE_NOT_FOUND', 'Unsupported Node module: ' + id);
+        return host?.real(key) || key;
+    }
+    function load(key, parent) {
+        const name = filename(key);
+        if (cache[name]) return cache[name].exports;
+        const child = loader(key);
+        const module = {
+            id: name, path: dirname(key), exports: {}, filename: name, require: child, loaded: false,
+            parent, children: [], paths: []
+        };
+        child.module = module;
+        cache[name] = module;
+        try {
+            const kind = format(key);
+            if (kind === 'module') module.exports = evaluate(key);
+            else if (kind === 'json') module.exports = JSON.parse(source(key).replace(/^\uFEFF/, ''));
+            else if (kind === 'node') host.addon(module);
+            else {
+                const factory = compile(key, name);
+                factory.call(module.exports, module.exports, child, module, name, module.path);
             }
+            module.loaded = true;
+            parent?.children.push(module);
+            return module.exports;
+        } catch (error) {
+            delete cache[name];
+            throw error;
         }
-        require.resolve = lookup;
+    }
+    function loader(parent) {
+        function require(id) {
+            const key = locate(id, parent);
+            if (builtins.has(key) || key.startsWith('node:')) return builtin(key);
+            return load(key, require.module);
+        }
+        require.resolve = id => {
+            const key = locate(id, parent);
+            return builtins.has(key) || key.startsWith('node:') ? key : filename(key);
+        };
+        require.resolve.paths = () => [];
         require.cache = cache;
         return require;
     }
-    return loader('');
+    return {
+        require: loader(''), createRequire: loader, format, load,
+        resolveImport(id, parent) {
+            const key = locate(id, parent, 'import');
+            return builtins.has(key) ? 'node:' + key : key;
+        }
+    };
 }

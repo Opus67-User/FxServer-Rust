@@ -46,13 +46,13 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, sources, connection, discover, bundledPool, resourceRoot] = JSON.parse(read());
+    const [name, scripts, sources, connection, discover, bundledPool, resourceRoot, nativePackages] = JSON.parse(read());
     const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
     const phone = typeof initPhone === "function";
     const standard = typeof installBuiltins === "function";
     const context = vm.createContext({ resourceName: name }, {
-        codeGeneration: { strings: standard, wasm: false },
+        codeGeneration: { strings: standard, wasm: standard },
         microtaskMode: core || library || standard ? undefined : 'afterEvaluate'
     });
     function run(source, filename = 'resource-host') {
@@ -759,61 +759,33 @@ async function main() {
         context.input = input;
         return run('host.nested(input)');
     };
-    const names = standard ? installBuiltins(context, resourceRoot) : [];
+    const builtins = standard ? installBuiltins(context, resourceRoot, nativePackages) : undefined;
+    const names = builtins?.names || [];
+    let runScript = (source, filename) => { run(source, filename); };
+    async function settle(result, filename) {
+        if (!standard) return result;
+        const limit = performance.now() + 5000;
+        let settled = false;
+        result.finally(() => { settled = true; }).catch(() => {});
+        while (!settled) {
+            await new Promise(resolve => setImmediate(resolve));
+            if (settled) break;
+            if (performance.now() > limit) {
+                result.catch(error => context.console.error('Script failed', filename, String(error)));
+                return;
+            }
+            run('host.tick()');
+            await new Promise(resolve => setTimeout(resolve, 1));
+        }
+        return result;
+    }
     if (phone) initPhone(context);
     if (!library && (discover || Object.keys(sources).length)) {
-        const loader = run('(' + commonJS.toString() + ')');
-        const modulesByPath = new Map();
-        const builtin = context.require;
-        function builtinModule(identifier) {
-            const value = builtin(identifier);
-            const names = Object.keys(value).filter(name => name !== 'default');
-            return new vm.SyntheticModule(['default', ...names], function () {
-                this.setExport('default', value);
-                for (const name of names) this.setExport(name, value[name]);
-            }, { context, identifier });
-        }
-        function hasAsyncGraph(module) {
-            if (typeof module.hasAsyncGraph === 'function') return module.hasAsyncGraph();
-            const wrap = Object.getOwnPropertySymbols(module).find(key => key.description === 'kWrap');
-            if (!wrap || typeof module[wrap].isGraphAsync !== 'function') {
-                throw Error('Cannot check the ES module graph');
-            }
-            return module[wrap].isGraphAsync();
-        }
-        function evaluate(key, resolve) {
-            const added = [];
-            function load(path) {
-                if (modulesByPath.has(path)) return modulesByPath.get(path);
-                if (path.startsWith('node:')) {
-                    const mod = builtinModule(path);
-                    modulesByPath.set(path, mod);
-                    added.push(path);
-                    return mod;
-                }
-                if (!Object.hasOwn(sources, path)) throw Error('Missing ES module');
-                const mod = new vm.SourceTextModule(sources[path], { context, identifier: path });
-                modulesByPath.set(path, mod);
-                added.push(path);
-                mod.linkRequests(mod.moduleRequests.map(({specifier, attributes}) => {
-                    if (Object.keys(attributes).length) throw Error('Unsupported import attributes');
-                    return load(resolve(specifier, path));
-                }));
-                return mod;
-            }
-            try {
-                const module = load(key);
-                if (module.status === 'unlinked') module.instantiate();
-                if (hasAsyncGraph(module)) return 'ERR_REQUIRE_ASYNC_MODULE';
-                if (module.status === 'linked') module.evaluate({timeout: 500}).catch(() => {});
-                if (module.status !== 'evaluated') return 'ERR_MODULE_EVALUATION';
-                return module.namespace;
-            } catch (error) {
-                for (const path of added) modulesByPath.delete(path);
-                return 'ERR_MODULE_LINK_FAILURE';
-            }
-        }
-        context.require = loader(key => {
+        const createLoader = run('(' + commonJS.toString() + ')');
+        const compile = (key, filename) => vm.compileFunction(
+            sources[key].replace(/^#!.*/, ''), ['exports', 'require', 'module', '__filename', '__dirname'],
+            { parsingContext: context, filename, importModuleDynamically: standard ? id => esModules.importFrom(id, key) : undefined });
+        const loader = createLoader(key => {
             if (typeof key !== 'string') return false;
             if (Object.hasOwn(sources, key)) return sources[key];
             if (!discover) return null;
@@ -822,15 +794,12 @@ async function main() {
             const source = JSON.parse(response);
             if (source !== null) sources[key] = source;
             return source;
-        }, key => {
-            if (typeof key !== 'string' || !Object.hasOwn(sources, key)) return null;
-            try {
-                return vm.compileFunction(sources[key], ['exports', 'require', 'module', '__filename', '__dirname'],
-                    { parsingContext: context, filename: key });
-            } catch {
-                return null;
-            }
-        }, evaluate, names);
+        }, compile, key => esModules.evaluate(key), names, builtins?.host);
+        const builtin = context.require;
+        const esModules = createModules(context, sources, loader, builtin, builtins?.host);
+        context.require = loader.require;
+        builtins?.installLoader(loader);
+        if (standard) runScript = (source, filename) => esModules.runScript(source, filename.replaceAll('\\', '/'));
     }
     let failure;
     try {
@@ -838,7 +807,7 @@ async function main() {
         if (library) await initLibrary(context, sources, run);
         else for (const [filename, source] of scripts) {
             try {
-                run(source, filename);
+                await settle(Promise.resolve(runScript(source, filename)), filename);
                 if (standard) await new Promise(resolve => setImmediate(resolve));
             } catch (error) {
                 if (core) throw error;
