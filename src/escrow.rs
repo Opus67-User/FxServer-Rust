@@ -338,6 +338,12 @@ fn original_runtime(executable: &Path) -> Option<std::path::PathBuf> {
         .find(|path| path.join("txAdmin.exe").is_file() && path.join("citizen").is_dir())
 }
 
+fn profile_config(key: &str, address: SocketAddr, slots: &str) -> Zeroizing<String> {
+    Zeroizing::new(format!(
+        "set sv_licenseKey \"{key}\"\nendpoint_add_tcp \"{address}\"\nendpoint_add_udp \"{address}\"\nsv_lan false\nsv_master1 \"\"\nsv_maxclients {slots}\n"
+    ))
+}
+
 #[derive(Clone)]
 pub(crate) struct Service {
     trusted: Arc<HashSet<String>>,
@@ -356,17 +362,14 @@ impl fmt::Debug for Service {
 }
 
 impl Service {
-    pub(crate) fn start_original(&self) -> Result<Option<OriginalServer>> {
+    pub(crate) fn start_original(&self, slots: &str) -> Result<Option<OriginalServer>> {
         let Some(runtime) = original_runtime(&std::env::current_exe()?) else {
             return Ok(None);
         };
         let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
         let root = tempfile::Builder::new().prefix("fx-profile-").tempdir()?;
         std::fs::create_dir(root.path().join("resources"))?;
-        let config = Zeroizing::new(format!(
-            "set sv_licenseKey \"{}\"\nendpoint_add_tcp \"{address}\"\nendpoint_add_udp \"{address}\"\nsv_lan false\nsv_master1 \"\"\nsv_maxclients 1\n",
-            self.key.as_str()
-        ));
+        let config = profile_config(&self.key, address, slots);
         std::fs::write(root.path().join("server.cfg"), config.as_bytes())?;
         let citizen = runtime.join("citizen").to_string_lossy().replace('\\', "/");
         let child = isolated(&runtime.join("txAdmin.exe"))
@@ -719,6 +722,13 @@ impl Drop for Asset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portal_profile_start_reports_the_real_slots_and_stays_unlisted() {
+        let config = profile_config("test-key", "127.0.0.1:30125".parse().unwrap(), "128");
+        assert!(config.contains("\nsv_maxclients 128\n"));
+        assert!(config.contains("\nsv_master1 \"\"\n"));
+    }
 
     #[test]
     fn invalid_timing_frame_fails_before_sending_a_key() -> Result<()> {

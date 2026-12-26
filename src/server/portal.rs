@@ -166,8 +166,11 @@ async fn listed_profile(code: &str) -> Option<Profile> {
 }
 
 async fn start_original(state: &SharedStartupState) -> Option<OriginalServer> {
-    let service = StartupState::read(state).escrow.clone()?;
-    let started = tokio::task::spawn_blocking(move || service.start_original()).await;
+    let (service, slots) = {
+        let state = StartupState::read(state);
+        (state.escrow.clone()?, state.text_convar("sv_maxclients"))
+    };
+    let started = tokio::task::spawn_blocking(move || service.start_original(&slots)).await;
     started.ok()?.unwrap_or_else(|error| {
         crate::console::error!("Could not start FXServer to read the Portal profile: {error:#}");
         None

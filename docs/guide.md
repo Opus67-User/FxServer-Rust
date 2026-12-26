@@ -25,6 +25,7 @@ Set the name, tagline, description, tags, language, banner and logo in the [Cfx 
 - This works in txAdmin and with `FXServer.exe --escrow`. A plain `+exec server.cfg` start ignores the license key.
 - Portal values replace `sv_hostname`, `sv_projectName`, `sv_projectDesc`, `tags`, `locale`, `banner_detail` and the server icon. Empty Portal fields keep the `server.cfg` values.
 - Cfx only hands out the profile of an original FXServer. If it has none, the server runs the installed original in the background for up to three minutes, on a private loopback port, then stops it ([details](fxserver-38781-audit.md#server-profile-from-the-cfx-portal)).
+- Cfx shows this background start as a private server with your slot count for a few minutes. It does not change your own server or block players from joining by address.
 - Cfx keeps a profile for a few minutes, so a change made right after a start can need one more restart.
 - The profile is saved as `cfx-profile-CODE.json` in the data folder and shown at once on later starts. Delete the file to return to `server.cfg` values.
 
