@@ -29,9 +29,9 @@ Remaining difference: stock runs the immediate callback before the promise conti
 - Stock 38781 does not load the Portal profile itself. After a stock heartbeat, Cfx returns it at `https://frontend.cfx-services.net/api/servers/single/CODE`.
 - The same heartbeat from Rust was accepted, but Cfx replaced the name with `Invalid server (internal validation failed)`.
 - So this server never sends a heartbeat to get the profile. It starts the installed original FXServer with the same key, no resources and a loopback port, reads the published profile and stops it.
-- The key is written to a temporary file that is deleted as soon as the original has read it.
+- The key is written to a temporary file that is deleted within a few seconds, once the original has read it. If Cfx rate-limits the key check (HTTP 429), the original exits and the saved profile or `server.cfg` is used.
 - A profile was still available four minutes after the last stock heartbeat and gone after eight.
-- December 26, 2026, with no published profile and no saved file: name and logo loaded 15 seconds after the start. No process or key file remained.
+- December 26, 2026, with no published profile and no saved file: name and logo loaded 15 to 25 seconds after the start in three runs. No process or key file remained.
 
 Setup steps: [server name and logo](guide.md#server-name-and-logo).
 

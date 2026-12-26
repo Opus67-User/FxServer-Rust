@@ -25,8 +25,9 @@ const FIELDS: [&str; 5] = [
 ];
 const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(60);
 const PROFILE_TIMEOUT: Duration = Duration::from_secs(180);
+const PUBLISH_DELAY: Duration = Duration::from_secs(60);
 const LISTING_CHECK: Duration = Duration::from_secs(75);
-const POLL: Duration = Duration::from_secs(4);
+const POLL: Duration = Duration::from_secs(3);
 
 #[derive(Deserialize)]
 struct Listed {
@@ -138,9 +139,16 @@ pub(super) async fn run(state: SharedStartupState) {
     current.publish(&Profile::default(), &state);
     let mut listed = listed_profile(&code).await;
     if listed.is_none() {
-        let original = start_original(&state).await;
-        let deadline = Instant::now() + PROFILE_TIMEOUT;
-        while original.is_some() && listed.is_none() && Instant::now() < deadline {
+        let mut original = start_original(&state).await;
+        let mut deadline = Instant::now();
+        if original.is_some() {
+            deadline += PROFILE_TIMEOUT;
+        }
+        while listed.is_none() && Instant::now() < deadline {
+            if original.as_mut().is_some_and(|server| !server.running()) {
+                original = None;
+                deadline = deadline.min(Instant::now() + PUBLISH_DELAY);
+            }
             tokio::time::sleep(POLL).await;
             listed = listed_profile(&code).await;
         }

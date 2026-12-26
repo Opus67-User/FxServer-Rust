@@ -302,6 +302,20 @@ fn isolated(program: &Path) -> Command {
 pub(crate) struct OriginalServer {
     child: Child,
     root: tempfile::TempDir,
+    address: SocketAddr,
+}
+
+impl OriginalServer {
+    pub(crate) fn running(&mut self) -> bool {
+        let config = self.root.path().join("server.cfg");
+        if config.exists()
+            && std::net::TcpStream::connect_timeout(&self.address, Duration::from_millis(100))
+                .is_ok()
+        {
+            let _ = std::fs::remove_file(config);
+        }
+        matches!(self.child.try_wait(), Ok(None))
+    }
 }
 
 impl Drop for OriginalServer {
@@ -346,17 +360,14 @@ impl Service {
         let Some(runtime) = original_runtime(&std::env::current_exe()?) else {
             return Ok(None);
         };
-        let port = std::net::TcpListener::bind("127.0.0.1:0")?
-            .local_addr()?
-            .port();
+        let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
         let root = tempfile::Builder::new().prefix("fx-profile-").tempdir()?;
         std::fs::create_dir(root.path().join("resources"))?;
         let config = Zeroizing::new(format!(
-            "set sv_licenseKey \"{}\"\nendpoint_add_tcp \"127.0.0.1:{port}\"\nendpoint_add_udp \"127.0.0.1:{port}\"\nsv_lan false\nsv_master1 \"\"\nsv_maxclients 1\n",
+            "set sv_licenseKey \"{}\"\nendpoint_add_tcp \"{address}\"\nendpoint_add_udp \"{address}\"\nsv_lan false\nsv_master1 \"\"\nsv_maxclients 1\n",
             self.key.as_str()
         ));
-        let config_path = root.path().join("server.cfg");
-        std::fs::write(&config_path, config.as_bytes())?;
+        std::fs::write(root.path().join("server.cfg"), config.as_bytes())?;
         let citizen = runtime.join("citizen").to_string_lossy().replace('\\', "/");
         let child = isolated(&runtime.join("txAdmin.exe"))
             .args([
@@ -371,15 +382,11 @@ impl Service {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        let original = OriginalServer { child, root };
-        for _ in 0..200 {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        std::fs::remove_file(config_path)?;
-        Ok(Some(original))
+        Ok(Some(OriginalServer {
+            child,
+            root,
+            address,
+        }))
     }
 
     pub(crate) async fn wait_for_exit(&self) {
