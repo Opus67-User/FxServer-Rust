@@ -33,6 +33,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     binding!(SetEntityOrphanMode, "nn", "void"),
     binding!(SetEntityDistanceCullingRadius, "nn", "void"),
     binding!(SetPlayerCullingRadius, "sn", "void"),
+    (
+        super::entities::SET_PLAYER_CAN_SEE_HASH as i64,
+        "SetPlayerCanSeeOtherPlayer",
+        "ssn",
+        "void",
+    ),
     binding!(DeleteTrain, "n", "void"),
     binding!(GetTrainBackwardCarriage, "n", "int32"),
     binding!(GetTrainCarriageEngine, "n", "int32"),
@@ -926,7 +932,7 @@ mod tests {
             };
             assert_eq!(call(&entries, slot & 0xffff_ffff)?, expected, "{name}");
         }
-        assert_eq!(bindings().count(), 385);
+        assert_eq!(bindings().count(), 386);
         assert_eq!(layouts.len(), super::LAYOUT.signatures.len());
         assert_eq!(entries.raw_len(), bindings().count() + 2 * layouts.len());
         let hash_key = server_hash!(GetHashKey) * 32 + 1;
@@ -950,6 +956,9 @@ mod tests {
                 hashes.insert(hash),
                 "duplicate hash 0x{hash:08X} for {name}"
             );
+            if name == "SetPlayerCanSeeOtherPlayer" {
+                continue;
+            }
             let row = format!("{name},0x{hash:08X},");
             ensure!(
                 inventory.lines().any(|line| line.starts_with(&row)),
@@ -975,7 +984,7 @@ mod tests {
         lua.load(
             r#"
 local invoke = Citizen.InvokeNative
-for _, unknown in ipairs({1, 385, 386, 0x100000001, -1}) do
+for _, unknown in ipairs({1, 385, 386, 387, 0x100000001, -1}) do
     assert(invoke(unknown) == false)
     assert(invoke(unknown, Citizen.ResultAsInteger()) == 0)
 end

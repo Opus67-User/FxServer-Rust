@@ -213,6 +213,7 @@ impl StreamScope<'_> {
         if self.settings.fog_of_war
             && recipient.id != entity.owner
             && !recipient.bypasses_fog
+            && !recipient.revealed.contains(&object)
             && let Some(Sight { vehicle, heading }) = self.sight(object, entity)
         {
             if vehicle.is_some() && vehicle == recipient.vehicle {
@@ -353,10 +354,27 @@ impl Replication {
             camera_rotation: camera.map(|camera| camera.rotation),
             custom_radius: world.is_some_and(|world| world.custom_player_radius(id)),
             bypasses_fog: world.is_some_and(|world| world.bypasses_fog(id)),
+            revealed: self.revealed_objects(id, world),
             fog_cameras,
             fog_origin: OnceCell::new(),
             vehicle,
         }
+    }
+
+    fn revealed_objects(&self, observer: u16, world: Option<&World>) -> Vec<u16> {
+        world
+            .filter(|_| self.settings.fog_of_war)
+            .into_iter()
+            .flat_map(|world| world.revealed_players(observer))
+            .flat_map(|target| {
+                let ped = self
+                    .players
+                    .get(&target)
+                    .and_then(|player| player.entity_id);
+                [ped, self.player_vehicle(target)]
+            })
+            .flatten()
+            .collect()
     }
 
     pub(super) fn occupied_vehicles(&self) -> BTreeSet<u16> {

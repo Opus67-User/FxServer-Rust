@@ -368,6 +368,59 @@ fn car_and_occupants_follow_the_vehicle_across_cover_and_use_its_camera() {
 }
 
 #[test]
+fn revealed_players_are_visible_with_their_car_only_to_the_chosen_observer() {
+    let root = profile(&wall(27., 98., 1, 0));
+    let (mut sync, world) = big_world(8);
+    sync.settings.fog_of_war = true;
+    sync.collision = Some(collision::CollisionMap::load(root.path()).unwrap());
+    sync.handle(
+        1,
+        ClientPacket::Clones(vec![automobile(130, 0x1234, 5, 0)]),
+        |_| true,
+    )
+    .unwrap();
+    assert!(world.resolve_creation(world.entity_for_object(130).unwrap().handle, true));
+    set_position(
+        &mut sync.entities.get_mut(&130).unwrap().tree,
+        16,
+        17,
+        513,
+        false,
+    );
+    sit(&mut sync, 1, 130, 0);
+    sit(&mut sync, 2, 130, 1);
+    let mut now = 0;
+    let mut tick = |sync: &mut Replication| {
+        now += 60;
+        let index = sync.spatial_index();
+        let occupied = sync.occupied_vehicles();
+        for id in [1, 3, 4] {
+            sync.frame_for_tick(id, now, None, &occupied, index.as_ref())
+                .unwrap();
+        }
+    };
+    world.set_player_revealed(1, 3, true);
+    tick(&mut sync);
+    assert!(sync.player_relevant_to(1, 3));
+    assert!(sync.players[&3].visible.contains_key(&130));
+    assert!(!sync.player_relevant_to(2, 3));
+    assert!(!sync.player_relevant_to(1, 4));
+    assert!(!sync.player_relevant_to(3, 1));
+
+    world.set_player_revealed(1, 3, false);
+    tick(&mut sync);
+    assert!(!sync.player_relevant_to(1, 3));
+    assert!(!sync.players[&3].visible.contains_key(&130));
+
+    world.set_player_revealed(1, 4, true);
+    world.set_player_bucket(1, 7);
+    tick(&mut sync);
+    assert!(!sync.player_relevant_to(1, 4));
+    world.remove_player(1);
+    assert_eq!(world.read().revealed_players(4).count(), 0);
+}
+
+#[test]
 fn indexed_seats_use_live_vehicle_coordinates_for_driver_and_passenger() {
     let root = profile(&wall(27., 98., 1, 0));
     let (mut sync, world) = big_world(128);

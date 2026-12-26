@@ -1,6 +1,92 @@
 use super::*;
 use tokio::sync::watch;
 
+fn send(client: &mut Host<StdUdpSocket>, peer: PeerID, name: &[u8], args: &[u8]) -> Result<()> {
+    let packet = message(
+        SERVER_EVENT,
+        &[&(name.len() as u16).to_le_bytes(), name, args],
+    );
+    client.peer_mut(peer).send(GAME_CHANNEL, &packet)?;
+    client.flush();
+    Ok(())
+}
+
+async fn status(client: &mut Host<StdUdpSocket>, enabled: bool) {
+    loop {
+        let (_, event) = next_kind(client, packet_type("msgNetEvent")).await;
+        let (name, args) = split_client_event(&event.data()[6..]).unwrap();
+        if name == b"rust_client:fog" {
+            assert_eq!(rmp_serde::from_slice::<[bool; 1]>(args).unwrap(), [enabled]);
+            return;
+        }
+    }
+}
+
+async fn create(client: &mut Host<StdUdpSocket>) -> u64 {
+    loop {
+        let (_, frame) = next_kind(client, packet_type("msgPackedClones")).await;
+        let bits = lz4_flex::block::decompress(&frame.data()[12..], 16_384).unwrap();
+        if read_bits(&bits, 67, 3) == 1 {
+            return read_bits(&bits, 70, 13);
+        }
+    }
+}
+
+async fn culled(client: &mut Host<StdUdpSocket>, object: u64) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (_, frame) = next_kind(client, packet_type("msgPackedClones")).await;
+            let bits = lz4_flex::block::decompress(&frame.data()[12..], 16_384).unwrap();
+            if read_bits(&bits, 67, 3) == 3 {
+                assert_eq!(read_bits(&bits, 70, 1), 1);
+                assert_eq!(read_bits(&bits, 71, 13), object);
+                return;
+            }
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+fn walled_map() -> Result<tempfile::TempDir> {
+    let root = tempfile::tempdir()?;
+    let mut file = b"FXLOS001".to_vec();
+    file.extend(1u32.to_le_bytes());
+    file.extend([1, 0, 0, 0]);
+    for value in [27f32, -10., -43., 27., 10., -43., 27., 0., -60.] {
+        file.extend(value.to_le_bytes());
+    }
+    std::fs::write(root.path().join("fog-of-war.bin"), file)?;
+    Ok(root)
+}
+
+fn spawn_behind_wall(client: &mut Host<StdUdpSocket>, peer: PeerID, object: u64, x: u64) {
+    send_transform_test_clones(
+        client,
+        peer,
+        &[
+            (3, 1),
+            (16, 14),
+            (13, object),
+            (32, 7),
+            (4, 11),
+            (12, 15),
+            (13, 5),
+            (5, 25),
+            (7, 0),
+            (1, 1),
+            (13, 26),
+            (10, x),
+            (10, 512),
+            (6, 24),
+            (1, 1),
+            (13, 37),
+            (37, 0),
+            (4, 0),
+        ],
+    );
+}
+
 #[tokio::test]
 async fn routes_onesync_arrays_to_late_peers_in_their_bucket() {
     let local = Ipv4Addr::LOCALHOST;
@@ -100,45 +186,7 @@ async fn routes_onesync_arrays_to_late_peers_in_their_bucket() {
 
 #[tokio::test]
 async fn fog_camera_events_change_only_the_senders_view_over_enet() -> Result<()> {
-    fn send(client: &mut Host<StdUdpSocket>, peer: PeerID, name: &[u8], args: &[u8]) -> Result<()> {
-        let packet = message(
-            SERVER_EVENT,
-            &[&(name.len() as u16).to_le_bytes(), name, args],
-        );
-        client.peer_mut(peer).send(GAME_CHANNEL, &packet)?;
-        client.flush();
-        Ok(())
-    }
-
-    async fn status(client: &mut Host<StdUdpSocket>, enabled: bool) {
-        loop {
-            let (_, event) = next_kind(client, packet_type("msgNetEvent")).await;
-            let (name, args) = split_client_event(&event.data()[6..]).unwrap();
-            if name == b"rust_client:fog" {
-                assert_eq!(rmp_serde::from_slice::<[bool; 1]>(args).unwrap(), [enabled]);
-                return;
-            }
-        }
-    }
-
-    async fn create(client: &mut Host<StdUdpSocket>) -> u64 {
-        loop {
-            let (_, frame) = next_kind(client, packet_type("msgPackedClones")).await;
-            let bits = lz4_flex::block::decompress(&frame.data()[12..], 16_384).unwrap();
-            if read_bits(&bits, 67, 3) == 1 {
-                return read_bits(&bits, 70, 13);
-            }
-        }
-    }
-
-    let root = tempfile::tempdir()?;
-    let mut file = b"FXLOS001".to_vec();
-    file.extend(1u32.to_le_bytes());
-    file.extend([1, 0, 0, 0]);
-    for value in [27f32, -10., -43., 27., 10., -43., 27., 0., -60.] {
-        file.extend(value.to_le_bytes());
-    }
-    std::fs::write(root.path().join("fog-of-war.bin"), file)?;
+    let root = walled_map()?;
     let mut sync = OneSync::for_test(2);
     sync.enable_fog_for_test(root.path())?;
     let state = sync.test_state();
@@ -159,30 +207,7 @@ async fn fog_camera_events_change_only_the_senders_view_over_enet() -> Result<()
     next_kind(&mut b, HANDSHAKE).await;
     for (client, peer, object, x) in [(&mut a, pa, 1, 512), (&mut b, pb, 65, 513)] {
         next_kind(client, packet_type("msgObjectIds")).await;
-        send_transform_test_clones(
-            client,
-            peer,
-            &[
-                (3, 1),
-                (16, 14),
-                (13, object),
-                (32, 7),
-                (4, 11),
-                (12, 15),
-                (13, 5),
-                (5, 25),
-                (7, 0),
-                (1, 1),
-                (13, 26),
-                (10, x),
-                (10, 512),
-                (6, 24),
-                (1, 1),
-                (13, 37),
-                (37, 0),
-                (4, 0),
-            ],
-        );
+        spawn_behind_wall(client, peer, object, x);
         next_kind(client, packet_type("msgPackedAcks")).await;
         send(client, peer, b"rust_client:ready\0", &[0x90])?;
         status(client, true).await;
@@ -200,24 +225,163 @@ async fn fog_camera_events_change_only_the_senders_view_over_enet() -> Result<()
         65
     );
     assert!(tokio::time::timeout(short, create(&mut b)).await.is_err());
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let (_, frame) = next_kind(&mut a, packet_type("msgPackedClones")).await;
-            let bits = lz4_flex::block::decompress(&frame.data()[12..], 16_384).unwrap();
-            if read_bits(&bits, 67, 3) == 3 {
-                assert_eq!(read_bits(&bits, 70, 1), 1);
-                assert_eq!(read_bits(&bits, 71, 13), 65);
-                break;
-            }
-        }
-    })
-    .await?;
+    culled(&mut a, 65).await?;
     StartupState::write(&state).set_convar(b"sv_enableFogOfWar", b"false");
     status(&mut a, false).await;
     status(&mut b, false).await;
     StartupState::write(&state).set_convar(b"sv_enableFogOfWar", b"true");
     status(&mut a, true).await;
     task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn bypass_ace_and_reveal_native_show_players_behind_walls_over_enet() -> Result<()> {
+    tokio::try_join!(reveal_through_wall(false), reveal_through_wall(true))?;
+    Ok(())
+}
+
+async fn reveal_through_wall(big: bool) -> Result<()> {
+    use crate::{
+        config::{ConsoleInput, ServerConfig, StartupCommand},
+        resources::ResourceCatalog,
+        scripting::ScriptRuntime,
+        server::sessions::PlayerIdentity,
+    };
+
+    let root = walled_map()?;
+    let probe = root.path().join("reveal");
+    std::fs::create_dir(&probe)?;
+    std::fs::write(
+        probe.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+    )?;
+    std::fs::write(
+        probe.join("server.lua"),
+        r#"
+RegisterCommand('reveal', function(_, args)
+    assert(select('#', SetPlayerCanSeeOtherPlayer(tonumber(args[1]), args[2], args[3] == 'true')) == 0)
+end, true)
+SetPlayerCanSeeOtherPlayer(9999, '9998', true)
+assert(not pcall(SetPlayerCanSeeOtherPlayer, nil, 1, true))
+"#,
+    )?;
+    let mut sync = OneSync::for_test(2);
+    sync.enable_fog_for_test(root.path())?;
+    if big {
+        sync.enable_big_for_test();
+    }
+    let world = sync.create_script_world();
+    let state = sync.test_state();
+    let local = Ipv4Addr::LOCALHOST;
+    let server = UdpSocket::bind((local, 0)).await?;
+    let address = server.local_addr()?;
+    let sessions = Sessions::new(2);
+    let admit = |guid: u64, license: &str| {
+        let identity = PlayerIdentity {
+            identifiers: [format!("license:{license}")].into(),
+            tokens: Default::default(),
+            commerce: Default::default(),
+        };
+        let reservation = sessions
+            .reserve_connecting(local.into(), false, guid, license.into(), identity.clone())
+            .map_err(anyhow::Error::msg)?;
+        sessions
+            .admit_with_source(
+                local.into(),
+                guid,
+                license.into(),
+                identity,
+                Some(&reservation),
+                None,
+            )
+            .map_err(anyhow::Error::msg)
+    };
+    let admin_token = admit(42, "aa")?;
+    let target_token = admit(43, "bb")?;
+    let (incoming, mut client_events) = mpsc::channel(16);
+    let (server_events, outgoing) = mpsc::channel(16);
+    let (console, commands) = mpsc::channel(4);
+    let (output, _outputs) = mpsc::channel(1);
+    let mut config = ServerConfig::default();
+    config.server_root = root.path().to_path_buf();
+    config.start_resources.push("reveal".into());
+    config.startup_commands = ConsoleInput::line(
+        "add_ace group.admin bypassFOW allow; add_principal identifier.license:aa group.admin",
+    )
+    .map(StartupCommand::Console)
+    .collect();
+    let mut scripts = ScriptRuntime::start_with_state(
+        &ResourceCatalog::discover(root.path())?,
+        &config,
+        state.clone(),
+        Some(sessions.clone()),
+        Some(server_events),
+        Some(world.clone()),
+    )?;
+    let transport = tokio::spawn(
+        Transport::new(sessions.clone())
+            .with_onesync(Some(sync))
+            .with_script_events(Some(GameEvents {
+                incoming,
+                outgoing,
+                state,
+            }))
+            .run(server, Discovery::new("OneSync", "", "", "2".into(), 0)),
+    );
+    let target_ped = if big { 5 } else { 65 };
+    let exercise = async {
+        let (mut admin, admin_peer) = connect_client(address, &admin_token, 42).await;
+        next_kind(&mut admin, HANDSHAKE).await;
+        let (mut target, target_peer) = connect_client(address, &target_token, 43).await;
+        next_kind(&mut target, HANDSHAKE).await;
+        for (client, peer, object, x) in [
+            (&mut admin, admin_peer, 1, 512),
+            (&mut target, target_peer, target_ped, 513),
+        ] {
+            next_kind(client, packet_type("msgObjectIds")).await;
+            spawn_behind_wall(client, peer, object, x);
+            next_kind(client, packet_type("msgPackedAcks")).await;
+        }
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), create(&mut admin)).await?,
+            target_ped
+        );
+        let short = Duration::from_millis(150);
+        assert!(
+            tokio::time::timeout(short, create(&mut target))
+                .await
+                .is_err()
+        );
+        console
+            .send(CommandRequest::Terminal(
+                "remove_ace group.admin bypassFOW allow".into(),
+            ))
+            .await?;
+        culled(&mut admin, target_ped).await?;
+        console
+            .send(CommandRequest::Terminal("reveal 1 2 true".into()))
+            .await?;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), create(&mut target)).await?,
+            1
+        );
+        assert!(
+            tokio::time::timeout(short, create(&mut admin))
+                .await
+                .is_err()
+        );
+        console
+            .send(CommandRequest::Terminal("reveal 1 2 false".into()))
+            .await?;
+        culled(&mut target, 1).await?;
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(8), exercise) => result??,
+        _ = scripts.run(&config, commands, output, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
+    }
+    transport.abort();
     Ok(())
 }
 

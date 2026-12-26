@@ -153,6 +153,7 @@ struct Player {
     initial_bag_revision: u64,
     bucket: i32,
     bypass_fow: bool,
+    revealed_players: BTreeSet<u16>,
     ped: Option<u16>,
     last_ped: Option<Arc<Entity>>,
     culling_radius_squared: f32,
@@ -795,6 +796,13 @@ impl World {
         self.players
             .get(&observer)
             .is_some_and(|player| player.bypass_fow)
+    }
+
+    pub(super) fn revealed_players(&self, observer: u16) -> impl Iterator<Item = u16> + '_ {
+        self.players
+            .get(&observer)
+            .into_iter()
+            .flat_map(|player| player.revealed_players.iter().copied())
     }
 
     fn entity_position(&self, entity: &Entity) -> [f32; 3] {
