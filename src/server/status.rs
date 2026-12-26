@@ -492,11 +492,7 @@ fn profile_data(state: &SharedStartupState, uri: &Uri) -> Response {
 }
 
 fn server_root(state: &SharedStartupState) -> Response {
-    let base = StartupState::read(state).text_convar("web_baseUrl");
-    if let Some((host, _)) = base.split_once(".users.cfx.re")
-        && let Some((_, code)) = host.rsplit_once('-')
-        && !code.is_empty()
-        && code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    if let Some(code) = StartupState::read(state).join_code()
         && let Ok(location) = HeaderValue::from_str(&format!("https://cfx.re/join/{code}"))
     {
         return (

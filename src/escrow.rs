@@ -200,8 +200,10 @@ fn authenticate(
         vars.get("sv_licenseKeyToken")
             .is_some_and(|s| !s.is_empty())
             && vars.iter().all(|(name, value)| {
-                matches!(name.as_str(), "sv_licenseKeyToken" | "sv_serverId")
-                    && !value.contains(key.as_str())
+                matches!(
+                    name.as_str(),
+                    "sv_licenseKeyToken" | "sv_serverId" | "nucleusToken"
+                ) && !value.contains(key.as_str())
             }),
         "unexpected Cfx server metadata"
     );
@@ -276,6 +278,7 @@ pub(crate) struct Service {
     process: Arc<Process>,
     active: Arc<Mutex<BTreeMap<String, String>>>,
     pub(crate) public_info: BTreeMap<String, String>,
+    pub(crate) nucleus_token: String,
 }
 
 impl fmt::Debug for Service {
@@ -398,8 +401,9 @@ impl Service {
                     }
                 }
             })?;
-        let info = process.receive(result)?;
+        let mut info = process.receive(result)?;
         Ok(Self {
+            nucleus_token: info.remove("nucleusToken").unwrap_or_default(),
             trusted: Arc::new(trusted),
             process,
             active: Arc::default(),

@@ -29,7 +29,17 @@ struct Registered {
 }
 
 impl Registration {
-    pub(super) fn configured() -> Option<Self> {
+    pub(super) fn configured(state: &SharedStartupState, listed: bool) -> Option<Self> {
+        if let Some(service) = &StartupState::read(state).escrow {
+            let token = service.public_info.get("sv_licenseKeyToken")?.clone();
+            if let Some(registration) = Self::with_credentials(token, service.nucleus_token.clone())
+            {
+                return Some(registration);
+            }
+            if !listed {
+                return None;
+            }
+        }
         Self::with_credentials(
             std::env::var("CFX_LICENSE_KEY_TOKEN").ok()?,
             std::env::var("CFX_NUCLEUS_TOKEN").ok()?,

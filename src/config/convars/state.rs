@@ -484,6 +484,13 @@ impl StartupState {
         info
     }
 
+    pub(crate) fn join_code(&self) -> Option<String> {
+        let base = self.text_convar("web_baseUrl");
+        let (_, code) = base.split_once(".users.cfx.re")?.0.rsplit_once('-')?;
+        (!code.is_empty() && code.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+            .then(|| code.to_owned())
+    }
+
     pub(crate) fn text_convar(&self, name: &str) -> String {
         self.convar(name.as_bytes())
             .map(String::from_utf8_lossy)

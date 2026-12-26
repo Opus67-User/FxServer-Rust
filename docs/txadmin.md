@@ -1,6 +1,6 @@
 # txAdmin
 
-1. Put [FXServer.exe](../README.md#set-up-a-local-fivem-server-on-windows) in a private writable folder. The dev launcher targets Windows 10 and 11 x64. Double-click it and open [txAdmin](http://127.0.0.1:40120).
+1. Put [FXServer.exe](../README.md#quick-start) in a private writable folder. The dev launcher targets Windows 10 and 11 x64. Double-click it and open [txAdmin](http://127.0.0.1:40120).
 2. Use the txAdmin setup wizard to deploy a recipe or select an existing server data folder. Start the server from txAdmin.
 3. Connect in FiveM with `connect 127.0.0.1:30120`. The in-game `/tx` menu requires a signed player linked to a txAdmin administrator.
 
@@ -161,6 +161,6 @@ The launcher and game host imports were checked against the [Windows 10 SDK 1904
 
 ## Optional licensed directory registration
 
-In online mode with a non-loopback primary TCP listener, the licensed host accepts an explicit startup master such as `set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"`. Listing requires a provider-issued `CFX_LISTING_TOKEN` in the host environment. Registration also requires `CFX_LICENSE_KEY_TOKEN` and `CFX_NUCLEUS_TOKEN`. These values are separate from the server registration key. Keep them out of CFG files and scripts. The licensed host ignores custom HTTP and UDP masters and reads the destination before starting scripts. Local mode keeps this path disabled.
+In online mode with a non-loopback primary TCP listener, the licensed host accepts an explicit startup master such as `set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"`. Listing requires a provider-issued `CFX_LISTING_TOKEN` in the host environment. With `sv_licenseKey`, the server registers with the tokens from its license and [loads the Portal profile](guide.md#server-name-and-logo), also in Local mode. Without one, registration requires `CFX_LICENSE_KEY_TOKEN` and `CFX_NUCLEUS_TOKEN`. These values are separate from the server registration key. Keep them out of CFG files and scripts. The licensed host ignores custom HTTP and UDP masters and reads the destination before starting scripts. Local mode sends no listing.
 
-The destination test uses synthetic credentials and the callback test uses a loopback provider. External registration, relay access and directory visibility remain unverified.
+The destination test uses synthetic credentials and the callback test uses a loopback provider. A licensed registration returned a join code. Cfx [rejected the server](fxserver-38781-audit.md#server-profile-from-the-cfx-portal) in its directory. Relay access remains unverified.

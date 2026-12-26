@@ -384,6 +384,7 @@ public:
                     vars[name] = var->GetValue();
                 }
             });
+            vars["nucleusToken"] = GetComponent<ServerLicensingComponent>()->GetNucleusToken();
             return vars;
         }
         if (op == "client") return client(input);

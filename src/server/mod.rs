@@ -10,6 +10,7 @@ mod listing;
 #[cfg(windows)]
 mod mdns;
 mod onesync;
+mod portal;
 pub(crate) mod registration;
 pub(crate) mod resource_http;
 mod script_events;
@@ -153,9 +154,8 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         && crate::console::styled()
         && endpoints.tcp.len() == 1
         && matches!(endpoints.udp.as_slice(), [udp] if Some(udp.local_addr()?) == primary_tcp);
-    if (!licensed || listing.is_some())
-        && let Some((registration, address)) =
-            registration::Registration::configured().zip(primary_tcp)
+    if let Some((registration, address)) =
+        registration::Registration::configured(&state, listing.is_some()).zip(primary_tcp)
     {
         let registration_shutdown = shutdown.subscribe();
         let state = state.clone();
@@ -164,6 +164,16 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             tokio::select! {
                 () = registration.run(address.port(), state, events) => {}
                 () = wait_for_shutdown(registration_shutdown) => {}
+            }
+        });
+    }
+    if licensed {
+        let portal_state = state.clone();
+        let portal_shutdown = shutdown.subscribe();
+        background.spawn(async move {
+            tokio::select! {
+                () = portal::run(portal_state) => {}
+                () = wait_for_shutdown(portal_shutdown) => {}
             }
         });
     }
