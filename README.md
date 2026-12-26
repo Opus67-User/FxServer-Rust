@@ -286,4 +286,4 @@ With eight native HTTP workers opening fresh TCP connections on Windows loopback
 
 Build both revisions with `cargo build --release --locked --bin fxserver-rust`. Run `python -B tools/benchmarks/tcp_phases.py tcp.json before.exe after.exe` in both launch orders. [TCP measurements](docs/benchmarks.md#fresh-tcp-connections) · [P2 results](docs/benchmarks.md#network-and-game-ticks)
 
-[Earlier HTTP and download trials](docs/http-stability.md) · [Pre-Preview 8 measurements](docs/http-before-preview8.md)
+[Earlier HTTP and download trials](docs/http-stability.md)

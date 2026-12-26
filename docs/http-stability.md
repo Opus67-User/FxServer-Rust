@@ -1,6 +1,6 @@
 # HTTP and pack transfer measurements
 
-The comparison uses Windows on an AMD Ryzen 5 5500. The original comparison was already running when Windows Asset Escrow and Preview 8 packaging landed on main. We updated the separate clone to `3a35ea7` and merged that revision into dev as `d1da1a3`. Its diff against the updated main contains only the HTTP changes, pack reader, metrics and measurement tool. The [earlier comparison and discarded experiments](http-before-preview8.md) cover the original baseline. The two comparisons use different binaries and their samples are kept separate. Both releases used `cargo build --release --locked` on this machine. See the [reproduction commands](#reproduction) and [raw trials](observations/2026-12-13/http/preview8/).
+The comparison uses Windows on an AMD Ryzen 5 5500. The original comparison was already running when Windows Asset Escrow and Preview 8 packaging landed on main. We updated the separate clone to `3a35ea7` and merged that revision into dev as `d1da1a3`. Its diff against the updated main contains only the HTTP changes, pack reader, metrics and measurement tool. Both releases used `cargo build --release --locked` on this machine. See the [reproduction commands](#reproduction) and [raw trials](observations/2026-12-13/http/preview8/).
 
 ## What changed
 
