@@ -116,15 +116,6 @@ exec @vMenu.Enhanced/config/configuration.cfg
 
 `[fxserver-rust]` is the server, `[resources]` marks starts and stops, `[script:NAME]` is script output. `^7` resets colors. Set `NO_COLOR` to disable colors.
 
-## Optional licensed directory registration
+## Public server list
 
-| Requirement | Value |
-| --- | --- |
-| Mode | Online, non-loopback TCP listener |
-| Master | `set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"` |
-| Environment | Provider-issued `CFX_LISTING_TOKEN` |
-| Tokens | From `sv_licenseKey`, or `CFX_LICENSE_KEY_TOKEN` and `CFX_NUCLEUS_TOKEN` |
-
-Keep tokens out of CFG files and scripts. Custom HTTP and UDP masters are ignored. Local mode sends no listing.
-
-A licensed registration returned a join code, but Cfx [rejected the server](fxserver-38781-audit.md#server-profile-from-the-cfx-portal) in its directory. Relay access is unverified.
+See [how to turn it on](guide.md#public-server-list). It needs Online mode, a non-loopback TCP listener and a valid `sv_licenseKey`. Local mode sends no listing, and custom masters are ignored when a license is active.

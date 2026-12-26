@@ -57,6 +57,7 @@ const INCOMING_EVENT_CAPACITY: usize = 256;
 struct HttpEndpoint {
     incoming: mpsc::Sender<IncomingEvent>,
     resources: mpsc::Sender<resource_http::Request>,
+    body_ready: Arc<tokio::sync::Notify>,
 }
 
 #[cfg(test)]
@@ -147,7 +148,8 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         peer_blocks.clone(),
     );
     let (shutdown, _) = watch::channel::<Option<String>>(None);
-    let (resource_http_tx, resource_http_rx) = mpsc::channel(64);
+    let (resource_http_tx, resource_http_rx) = mpsc::channel(256);
+    let body_ready = scripts.http_body_ready();
     let mut listeners = JoinSet::new();
     let mut background = JoinSet::new();
     let show_banner = sessions.is_some()
@@ -167,7 +169,12 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             }
         });
     }
-    if licensed {
+    if licensed && listing.is_none() {
+        if listing::requested(&StartupState::read(&state)) {
+            crate::console::error!(
+                "The public server list needs Online mode and a public address. Run FXServer.exe --network-setup to change it."
+            );
+        }
         let portal_state = state.clone();
         let portal_shutdown = shutdown.subscribe();
         background.spawn(async move {
@@ -189,9 +196,17 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         } else {
             None
         };
+        let listed = async move {
+            if licensed {
+                portal::run(listing_state.clone()).await;
+                tokio::spawn(portal::report_listing(listing_state.clone()));
+            }
+            let port = primary_tcp.map(|address| address.port());
+            listing.run(port, udp, listing_status, listing_state).await;
+        };
         background.spawn(async move {
             tokio::select! {
-                () = listing.run(primary_tcp.map(|address| address.port()), udp, listing_status, listing_state) => {}
+                () = listed => {}
                 () = wait_for_shutdown(listing_shutdown) => {}
             }
         });
@@ -229,6 +244,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             let endpoint = HttpEndpoint {
                 incoming: incoming.clone(),
                 resources: resource_http_tx.clone(),
+                body_ready: Arc::clone(&body_ready),
             };
             let app = app.clone().layer(axum::Extension(Arc::new(endpoint)));
             let graceful = shutdown.subscribe();

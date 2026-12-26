@@ -202,7 +202,7 @@ fn authenticate(
             && vars.iter().all(|(name, value)| {
                 matches!(
                     name.as_str(),
-                    "sv_licenseKeyToken" | "sv_serverId" | "nucleusToken"
+                    "sv_licenseKeyToken" | "sv_serverId" | "nucleusToken" | "listingToken"
                 ) && !value.contains(key.as_str())
             }),
         "unexpected Cfx server metadata"
@@ -272,6 +272,58 @@ impl Drop for Process {
     }
 }
 
+fn isolated(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command.env_clear();
+    for name in [
+        "SYSTEMROOT",
+        "WINDIR",
+        "SYSTEMDRIVE",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMFILES",
+        "PROGRAMDATA",
+        "TMP",
+        "TEMP",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
+pub(crate) struct OriginalServer {
+    child: Child,
+    root: tempfile::TempDir,
+}
+
+impl Drop for OriginalServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(self.root.path()).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn original_runtime(executable: &Path) -> Option<std::path::PathBuf> {
+    let runtime = executable.parent()?;
+    [runtime.to_owned(), runtime.with_file_name("txRuntime")]
+        .into_iter()
+        .find(|path| path.join("txAdmin.exe").is_file() && path.join("citizen").is_dir())
+}
+
 #[derive(Clone)]
 pub(crate) struct Service {
     trusted: Arc<HashSet<String>>,
@@ -279,6 +331,8 @@ pub(crate) struct Service {
     active: Arc<Mutex<BTreeMap<String, String>>>,
     pub(crate) public_info: BTreeMap<String, String>,
     pub(crate) nucleus_token: String,
+    pub(crate) listing_token: String,
+    key: Arc<Zeroizing<String>>,
 }
 
 impl fmt::Debug for Service {
@@ -288,6 +342,46 @@ impl fmt::Debug for Service {
 }
 
 impl Service {
+    pub(crate) fn start_original(&self) -> Result<Option<OriginalServer>> {
+        let Some(runtime) = original_runtime(&std::env::current_exe()?) else {
+            return Ok(None);
+        };
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let root = tempfile::Builder::new().prefix("fx-profile-").tempdir()?;
+        std::fs::create_dir(root.path().join("resources"))?;
+        let config = Zeroizing::new(format!(
+            "set sv_licenseKey \"{}\"\nendpoint_add_tcp \"127.0.0.1:{port}\"\nendpoint_add_udp \"127.0.0.1:{port}\"\nsv_lan false\nsv_master1 \"\"\nsv_maxclients 1\n",
+            self.key.as_str()
+        ));
+        let config_path = root.path().join("server.cfg");
+        std::fs::write(&config_path, config.as_bytes())?;
+        let citizen = runtime.join("citizen").to_string_lossy().replace('\\', "/");
+        let child = isolated(&runtime.join("txAdmin.exe"))
+            .args([
+                "+set",
+                "citizen_dir",
+                &format!("{citizen}/"),
+                "+exec",
+                "server.cfg",
+            ])
+            .current_dir(root.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let original = OriginalServer { child, root };
+        for _ in 0..200 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::remove_file(config_path)?;
+        Ok(Some(original))
+    }
+
     pub(crate) async fn wait_for_exit(&self) {
         loop {
             let running = self
@@ -340,33 +434,12 @@ impl Service {
 
     fn launch(key: Zeroizing<String>, settings: Value, trusted: HashSet<String>) -> Result<Self> {
         let root = tempfile::Builder::new().prefix("fx-resource-").tempdir()?;
-        let mut command = Command::new(std::env::current_exe()?);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        command.env_clear();
+        let mut command = isolated(&std::env::current_exe()?);
         let profile = crate::startup_profile::enabled();
         if profile {
             command.env("FXSERVER_STARTUP_PROFILE", "1");
         }
-        for name in [
-            "SYSTEMROOT",
-            "WINDIR",
-            "SYSTEMDRIVE",
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "PROGRAMFILES",
-            "PROGRAMDATA",
-            "TMP",
-            "TEMP",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        let license = key.clone();
         let mut child = command
             .arg("--cfx-escrow-worker")
             .current_dir(root.path())
@@ -404,6 +477,8 @@ impl Service {
         let mut info = process.receive(result)?;
         Ok(Self {
             nucleus_token: info.remove("nucleusToken").unwrap_or_default(),
+            listing_token: info.remove("listingToken").unwrap_or_default(),
+            key: Arc::new(license),
             trusted: Arc::new(trusted),
             process,
             active: Arc::default(),

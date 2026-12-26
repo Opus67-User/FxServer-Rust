@@ -6,7 +6,6 @@
 
 [![Release](https://img.shields.io/github/v/release/Opus67-User/FxServer-Rust?include_prereleases&filter=v*&label=release&color=black)](https://github.com/Opus67-User/FxServer-Rust/releases)
 ![Windows x64](https://img.shields.io/badge/Windows%2010%20%2F%2011-x64-black)
-![GTA V Legacy 3889](https://img.shields.io/badge/GTA%20V%20Legacy-3889-black)
 [![License](https://img.shields.io/badge/license-Apache--2.0-black)](LICENSE)
 
 [**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.13/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
@@ -14,7 +13,7 @@
 </div>
 
 > [!NOTE]
-> This is an experimental beta for local servers. Not every FXServer feature works yet, and Cfx does not accept it in the public server list.
+> This is an experimental beta for local servers. Not every FXServer feature works yet, and Cfx has not accepted it in the public server list so far.
 
 ## Quick start
 
@@ -50,6 +49,9 @@ set sv_enableFogOfWar true
 # Let a JavaScript resource use workers or child processes.
 add_unsafe_worker_permission my_resource
 add_unsafe_child_process_permission my_resource
+
+# Ask Cfx to show the server in the public list. Needs Online mode.
+set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"
 ```
 
 In builds after Beta 13, a server with a license key takes its name, logo, description, tags, language and banner [from the Cfx Portal](docs/guide.md#server-name-and-logo).
@@ -65,10 +67,6 @@ Measured on Windows 11 with an i7-13700H.
 | HTTP requests, 8 workers opening new connections | 26,992/s | **40,421/s** |
 
 ![Lua batch times against FXServer 38781](docs/images/benchmarks.svg)
-
-| Fog of War, 64 moving players | Before | Now |
-| --- | ---: | ---: |
-| Server tick | 16.4 ms | **5.9 ms** |
 
 The FXServer comparison used Preview 15. FXServer also checked its license during startup and Rust did not. Results depend on your PC and resources. [All results and how to repeat them](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust)
 

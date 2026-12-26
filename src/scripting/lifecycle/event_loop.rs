@@ -20,6 +20,10 @@ const TICK: Duration = Duration::from_millis(15);
 const RELAY_TIMEOUT: Duration = Duration::from_millis(250);
 
 impl ScriptRuntime {
+    pub(crate) fn http_body_ready(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        std::sync::Arc::clone(&self.registry.http.body_ready)
+    }
+
     fn nucleus_connected(&self, host: &str) {
         {
             let mut state = StartupState::write(&self.state);
@@ -233,6 +237,11 @@ impl ScriptRuntime {
                         }
                         self.apply_commands(config);
                     }
+                }
+                () = self.registry.http.body_ready.notified() => {
+                    self.registry.http.poll(&self.registry.references, Instant::now());
+                    self.apply_commands(config);
+                    tokio::task::yield_now().await;
                 }
                 () = wait_for_world(self.registry.world.as_ref()) => {
                     self.dispatch_world_events();

@@ -384,7 +384,9 @@ public:
                     vars[name] = var->GetValue();
                 }
             });
-            vars["nucleusToken"] = GetComponent<ServerLicensingComponent>()->GetNucleusToken();
+            auto licensing = GetComponent<ServerLicensingComponent>();
+            vars["nucleusToken"] = licensing->GetNucleusToken();
+            vars["listingToken"] = licensing->GetListingToken();
             return vars;
         }
         if (op == "client") return client(input);

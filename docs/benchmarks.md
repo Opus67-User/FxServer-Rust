@@ -18,7 +18,7 @@ The rows come from different PCs and builds. Each section gives the conditions.
 
 ## FXServer 38781 vs FxServer-Rust
 
-Windows 11 x64, i7-13700H, [Preview 15](https://github.com/Pandatean/FxServer-Rust/releases/tag/v0.1.0-preview.15).
+Windows 11 x64, i7-13700H, Preview 15.
 
 With 128 Lua resources, the median time to all startup markers and a valid `/dynamic.json` was 1,150 ms on stock and 518 ms on Rust (−54.9%). Rust was first in all five pairs.
 
@@ -55,6 +55,21 @@ A separate native client opening new connections with 8 workers measured 26,992 
 - The build is Preview 15, not the current release.
 - Stock closed some keep-alive connections.
 - With the Python client, New TCP × 8 changed direction with launch order (5,338 → 4,022 and 5,176 → 6,348 requests/s).
+
+### Lua HTTP handlers and outgoing requests
+
+December 26, 2026, the same PC, stock 38781 against the current `dev` build, one short run each. Values are requests/s, higher is better.
+
+| Workload | Stock | Rust before | Rust |
+| --- | ---: | ---: | ---: |
+| `/info.json`, 8 connections | 11,812 | | 17,677 |
+| Lua handler, 8 connections | 6,961 | | 13,721 |
+| Lua handler, 8 workers on new connections | 5,572 | | 6,819 |
+| Lua handler reading a POST body, 8 connections | 8,747 | 306 | 11,116 |
+
+- A POST body used to wait for the next script tick. It is now delivered when it arrives.
+- 200 `PerformHttpRequest` calls at once took about 110 ms on stock and 90 ms on Rust. Before, calls above 64 failed. At most 100 run at the same time and the rest wait.
+- 100 sequential calls to a server that delays each new connection by 60 ms took 5.5 s on stock and under 0.1 s on Rust, which keeps connections open.
 
 ## Startup
 

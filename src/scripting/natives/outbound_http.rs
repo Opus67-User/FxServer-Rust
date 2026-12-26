@@ -12,7 +12,10 @@ use std::{
 use curl::easy::{Easy2, Handler, List, WriteError};
 use mlua::{Error, Function, Lua, LuaString, Table, Value, WeakLua};
 use serde::Deserialize;
-use tokio::{sync::mpsc, task::AbortHandle};
+use tokio::{
+    sync::{Semaphore, mpsc},
+    task::AbortHandle,
+};
 
 use super::{arguments::c_string, events::Events};
 use crate::scripting::{messagepack, scheduler};
@@ -20,12 +23,14 @@ use crate::scripting::{messagepack, scheduler};
 pub(super) const JSON_HASH: i64 = 0x8e8c_c653;
 pub(super) const OBJECT_HASH: i64 = 0x6b17_1e87;
 const EVENT: &[u8] = b"__cfx_internal:httpResponse";
-const MAX_REQUESTS: usize = 64;
+const MAX_REQUESTS: usize = 1024;
+const MAX_TRANSFERS: usize = 100;
+const MAX_IDLE: usize = 32;
 const BYTE_LIMIT: usize = 8 * 1024 * 1024;
 
-#[derive(Default)]
 pub(in crate::scripting) struct Requests {
     primary_port: Option<u16>,
+    transfers: Arc<Semaphore>,
     sequence: Cell<i32>,
     active: RefCell<BTreeMap<i32, Pending>>,
 }
@@ -163,6 +168,14 @@ impl Request {
     }
 }
 
+fn origin(url: &str) -> Option<&str> {
+    let authority = url.find("://")? + 3;
+    let end = url[authority..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |length| authority + length);
+    (!url[authority..end].contains('@')).then_some(&url[..end])
+}
+
 fn relay_url(url: &str, port: u16) -> Option<String> {
     let (scheme, destination) = url.split_once("://")?;
     if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
@@ -184,7 +197,9 @@ impl Requests {
     pub(in crate::scripting) fn new(primary_port: Option<u16>) -> Self {
         Self {
             primary_port,
-            ..Self::default()
+            transfers: Arc::new(Semaphore::new(MAX_TRANSFERS)),
+            sequence: Cell::default(),
+            active: RefCell::default(),
         }
     }
 
@@ -215,12 +230,19 @@ impl Requests {
         let canceled = Arc::new(AtomicBool::new(false));
         let flag = canceled.clone();
         let sender = sender.clone();
+        let transfers = Arc::clone(&self.transfers);
         let task = runtime
-            .spawn_blocking(move || {
-                let response = client.transfer(request, Arc::clone(&flag));
-                if !flag.load(Ordering::Relaxed) {
-                    let _ = sender.send(Completed { token, response });
-                }
+            .spawn(async move {
+                let Ok(permit) = transfers.acquire_owned().await else {
+                    return;
+                };
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let response = client.transfer(request, Arc::clone(&flag));
+                    if !flag.load(Ordering::Relaxed) {
+                        let _ = sender.send(Completed { token, response });
+                    }
+                });
             })
             .abort_handle();
         self.active.borrow_mut().insert(
@@ -265,7 +287,7 @@ impl Requests {
 
 #[derive(Default)]
 struct Client {
-    idle: Mutex<Option<Easy2<Receiver>>>,
+    idle: Mutex<Vec<(String, Easy2<Receiver>)>>,
 }
 
 #[derive(Default)]
@@ -308,19 +330,26 @@ impl Handler for Receiver {
 }
 
 impl Client {
+    fn take(&self, origin: &str) -> Option<Easy2<Receiver>> {
+        let mut idle = self.idle.lock().unwrap();
+        let index = idle.iter().rposition(|(name, _)| name == origin)?;
+        Some(idle.remove(index).1)
+    }
+
+    fn keep(&self, origin: String, easy: Easy2<Receiver>) {
+        let mut idle = self.idle.lock().unwrap();
+        if idle.len() == MAX_IDLE {
+            idle.remove(0);
+        }
+        idle.push((origin, easy));
+    }
+
     fn transfer(&self, request: Request, canceled: Arc<AtomicBool>) -> Response {
-        let reusable = !request.url.contains('@')
-            && !request.headers.keys().any(|name| {
-                ["authorization", "proxy-authorization", "cookie"]
-                    .iter()
-                    .any(|header| name.trim().eq_ignore_ascii_case(header))
-            });
-        let idle = if reusable {
-            self.idle.lock().unwrap().take()
-        } else {
-            None
-        };
-        let mut easy = idle.unwrap_or_else(|| Easy2::new(Receiver::default()));
+        let origin = origin(&request.url).map(str::to_ascii_lowercase);
+        let mut easy = origin
+            .as_deref()
+            .and_then(|origin| self.take(origin))
+            .unwrap_or_else(|| Easy2::new(Receiver::default()));
         easy.get_mut().canceled = canceled;
         let outcome = configure(&mut easy, request).and_then(|()| easy.perform());
         let status = easy.response_code().unwrap_or_default();
@@ -328,13 +357,13 @@ impl Client {
             return Response::error(status, error.to_string());
         }
         let data = std::mem::take(easy.get_mut());
-        if reusable
+        if let Some(origin) = origin
             && !data.canceled.load(Ordering::Relaxed)
             && matches!(easy.redirect_count(), Ok(0))
             && easy.http_headers(List::new()).is_ok()
         {
             easy.reset();
-            *self.idle.lock().unwrap() = Some(easy);
+            self.keep(origin, easy);
         }
         let body = data.body;
         if status >= 400 {
@@ -495,7 +524,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}/test", listener.local_addr()?);
         let server = std::thread::spawn(move || -> std::io::Result<()> {
-            for count in [2, 1, 1] {
+            for count in [3, 1] {
                 let (stream, _) = listener.accept()?;
                 stream.set_read_timeout(Some(Duration::from_secs(3)))?;
                 let mut input = BufReader::new(stream);
@@ -504,7 +533,7 @@ mod tests {
                     while !head.ends_with("\r\n\r\n") {
                         assert_ne!(input.read_line(&mut head)?, 0);
                     }
-                    let extra = if count == 2 && index == 0 {
+                    let extra = if count == 3 && index == 0 {
                         assert!(head.starts_with("POST ") && head.contains("X-Once: yes"));
                         let mut body = [0; 4];
                         input.read_exact(&mut body)?;

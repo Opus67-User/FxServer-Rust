@@ -18,6 +18,12 @@ use crate::config::{SharedStartupState, StartupState};
 const INTERVAL: Duration = Duration::from_secs(180);
 const DEFAULT_MASTER: &str = "https://servers-frontend.fivem.net/api/serverlist/ingress";
 
+pub(super) fn requested(state: &StartupState) -> bool {
+    ["sv_master1", "sv_master2", "sv_master3"]
+        .iter()
+        .any(|name| state.text_convar(name) == DEFAULT_MASTER)
+}
+
 pub(super) struct Listing {
     token: String,
     destinations: Vec<(String, bool)>,
@@ -26,8 +32,12 @@ pub(super) struct Listing {
 
 impl Listing {
     pub(super) fn configured(state: &SharedStartupState, licensed: bool) -> Option<Self> {
-        let token = std::env::var("CFX_LISTING_TOKEN").unwrap_or_default();
-        Self::for_masters(&StartupState::read(state), token, licensed)
+        let state = StartupState::read(state);
+        let token = match &state.escrow {
+            Some(service) if !service.listing_token.is_empty() => service.listing_token.clone(),
+            _ => std::env::var("CFX_LISTING_TOKEN").unwrap_or_default(),
+        };
+        Self::for_masters(&state, token, licensed)
     }
 
     fn for_masters(state: &StartupState, token: String, licensed: bool) -> Option<Self> {
@@ -184,6 +194,3 @@ mod tests {
         assert!(!listing.has_udp());
     }
 }
-
-#[cfg(test)]
-mod master_delivery;

@@ -877,6 +877,8 @@ pub(crate) fn escrow(root: &Path, binary: impl Host) -> Result<()> {
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
             {
                 fs::rename(item.path(), stage.path().join(name))?;
+            } else if name == "FXServer.exe" {
+                fs::rename(item.path(), stage.path().join("txAdmin.exe"))?;
             }
         }
         publish_runtime(stage.path(), &runtime, upgrade)?;

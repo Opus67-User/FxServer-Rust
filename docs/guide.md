@@ -19,18 +19,23 @@ Use `restart NAME` to reload and `quit` to stop the server.
 
 ### Server name and logo
 
-Set the name, tagline, description, tags, language, banner and logo in the [Cfx Portal](https://portal.cfx.re/). Builds after Beta 13 load them when `sv_licenseKey` is set.
+Set the name, tagline, description, tags, language, banner and logo in the [Cfx Portal](https://portal.cfx.re/). Builds after Beta 13 load them when `sv_licenseKey` is set. Restart the server after a Portal change.
 
-- Loading takes about half a minute. The server checks for changes every three minutes.
-- Portal values replace `sv_hostname`, `sv_projectName`, `sv_projectDesc`, `tags`, `locale`, `banner_detail` and the server icon.
-- Empty Portal fields keep the `server.cfg` values.
+- The console shows `Loaded the server profile from the Cfx Portal`, usually within half a minute of starting.
+- Portal values replace `sv_hostname`, `sv_projectName`, `sv_projectDesc`, `tags`, `locale`, `banner_detail` and the server icon. Empty Portal fields keep the `server.cfg` values.
+- Cfx only hands out the profile of an original FXServer. If it has none, the server runs the installed original in the background for up to three minutes, on a private loopback port, then stops it ([details](fxserver-38781-audit.md#server-profile-from-the-cfx-portal)).
+- Cfx keeps a profile for a few minutes, so a change made right after a start can need one more restart.
+- The profile is saved as `cfx-profile-CODE.json` in the data folder and shown at once on later starts. Delete the file to return to `server.cfg` values.
 
-Cfx publishes the profile only while an original FXServer runs with the same key, and a few minutes afterwards. It [does not accept Rust servers](fxserver-38781-audit.md#server-profile-from-the-cfx-portal). On first setup and after each Portal change:
+### Public server list
 
-1. Start the original FXServer with your key, wait until it runs, then stop it.
-2. Start this server within five minutes. The console shows `Loaded the server profile from the Cfx Portal`.
+Off by default. To turn it on, choose Online mode with `FXServer.exe --network-setup` and add this to `server.cfg`:
 
-The profile is saved as `cfx-profile-CODE.json` in the data folder and reused. Delete the file to return to `server.cfg` values.
+```cfg
+set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"
+```
+
+About a minute after the first heartbeat the console shows whether Cfx accepted the server. Cfx has [rejected Rust servers](fxserver-38781-audit.md#server-profile-from-the-cfx-portal) so far. Players can still join by address.
 
 ### Missing client files
 

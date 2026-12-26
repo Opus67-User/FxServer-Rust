@@ -14,8 +14,14 @@ async fn completes_once_when_response_exceeds_event_limit() -> anyhow::Result<()
     check_completion(messagepack::MAX_BYTES, 4 * 1024 * 1024).await
 }
 
-async fn check_completion(size: usize, available: usize) -> anyhow::Result<()> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+type Probe = (
+    mlua::Lua,
+    Rc<Events>,
+    Rc<Requests>,
+    mpsc::UnboundedReceiver<Completed>,
+);
+
+fn probe(listener: &TcpListener) -> anyhow::Result<Probe> {
     let lua = crate::scripting::new_vm()?;
     let globals = lua.globals();
     globals.raw_set("Citizen", lua.create_table()?)?;
@@ -30,9 +36,47 @@ async fn check_completion(size: usize, available: usize) -> anyhow::Result<()> {
         None,
         StartupState::new(&ServerConfig::default()),
     )?;
-    let requests = Rc::new(Requests::default());
-    let (sender, mut replies) = mpsc::unbounded_channel();
+    let requests = Rc::new(Requests::new(None));
+    let (sender, replies) = mpsc::unbounded_channel();
     register(&lua, &globals, "probe", &requests, &sender)?;
+    drop(globals);
+    Ok((lua, events, requests, replies))
+}
+
+#[tokio::test]
+async fn queues_more_requests_than_open_transfers() -> anyhow::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (lua, events, requests, mut replies) = probe(&listener)?;
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.is_ok_and(|size| size > 0) {
+                    if line == "\r\n" {
+                        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                        reader.write_all(response).await.unwrap();
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+    lua.load("passed = 0 for _ = 1, 400 do PerformHttpRequest(url, function(status, body) if status == 200 and body == 'ok' then passed = passed + 1 end end) end").exec()?;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for _ in 0..400 {
+            requests.complete(replies.recv().await.unwrap(), &events)?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(lua.globals().get::<u32>("passed")?, 400);
+    Ok(())
+}
+
+async fn check_completion(size: usize, available: usize) -> anyhow::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (lua, events, requests, mut replies) = probe(&listener)?;
     lua.load(
         r#"
         callbacks, resumed = 0, 0

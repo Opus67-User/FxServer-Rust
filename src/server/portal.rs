@@ -4,9 +4,13 @@ use anyhow::Context;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::time::Instant;
 
 use super::registration::download;
-use crate::config::{SharedStartupState, StartupState};
+use crate::{
+    config::{SharedStartupState, StartupState},
+    escrow::OriginalServer,
+};
 
 const PROFILE_URL: &str = "https://frontend.cfx-services.net/api/servers/single/";
 const IMAGE_URL: &str = "https://cfx-server-metadata.cfx-services.net/";
@@ -19,8 +23,10 @@ const FIELDS: [&str; 5] = [
     "locale",
     "banner_detail",
 ];
-const FIRST_RETRY: Duration = Duration::from_secs(3);
-const REFRESH: Duration = Duration::from_secs(180);
+const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(60);
+const PROFILE_TIMEOUT: Duration = Duration::from_secs(180);
+const LISTING_CHECK: Duration = Duration::from_secs(75);
+const POLL: Duration = Duration::from_secs(4);
 
 #[derive(Deserialize)]
 struct Listed {
@@ -115,50 +121,86 @@ impl Profile {
 }
 
 pub(super) async fn run(state: SharedStartupState) {
-    let mut current = Profile::default();
-    let mut cache = None;
-    let mut delay = FIRST_RETRY;
-    loop {
-        tokio::time::sleep(delay).await;
-        let Some(code) = StartupState::read(&state).join_code() else {
-            continue;
-        };
-        delay = (delay * 2).min(REFRESH);
-        let path = cache.get_or_insert_with(|| {
-            let path = StartupState::read(&state)
-                .server_root
-                .join(format!("cfx-profile-{code}.json"));
-            if let Some(saved) = Profile::load(&path) {
-                saved.publish(&current, &state);
-                current = saved;
-            }
-            path
-        });
-        let Some(mut profile) = fetch(format!("{PROFILE_URL}{code}"))
-            .await
-            .as_deref()
-            .and_then(Profile::parse)
-        else {
-            continue;
-        };
-        delay = REFRESH;
-        profile.icon.clone_from(&current.icon);
-        if profile == current {
-            continue;
+    let deadline = Instant::now() + REGISTRATION_TIMEOUT;
+    let code = loop {
+        if let Some(code) = StartupState::read(&state).join_code() {
+            break code;
         }
-        if profile.icon_url != current.icon_url
-            && let Some(url) = &profile.icon_url
-        {
-            match fetch(url.clone()).await {
-                Some(image) => profile.icon = Some(STANDARD.encode(image)),
-                None => profile.icon_url.clone_from(&current.icon_url),
-            }
+        if Instant::now() >= deadline {
+            return;
         }
-        profile.publish(&current, &state);
-        if let Err(error) = profile.save(path) {
-            crate::console::error!("Could not save the Cfx Portal profile: {error:#}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    let path = StartupState::read(&state)
+        .server_root
+        .join(format!("cfx-profile-{code}.json"));
+    let current = Profile::load(&path).unwrap_or_default();
+    current.publish(&Profile::default(), &state);
+    let mut listed = listed_profile(&code).await;
+    if listed.is_none() {
+        let original = start_original(&state).await;
+        let deadline = Instant::now() + PROFILE_TIMEOUT;
+        while original.is_some() && listed.is_none() && Instant::now() < deadline {
+            tokio::time::sleep(POLL).await;
+            listed = listed_profile(&code).await;
         }
-        current = profile;
+    }
+    match listed {
+        Some(profile) => refresh(&current, profile, &path, &state).await,
+        None => crate::console::error!(
+            "The Cfx Portal profile is not available. Using the saved profile or server.cfg."
+        ),
+    }
+}
+
+async fn listed_profile(code: &str) -> Option<Profile> {
+    Profile::parse(&fetch(format!("{PROFILE_URL}{code}")).await?)
+}
+
+async fn start_original(state: &SharedStartupState) -> Option<OriginalServer> {
+    let service = StartupState::read(state).escrow.clone()?;
+    let started = tokio::task::spawn_blocking(move || service.start_original()).await;
+    started.ok()?.unwrap_or_else(|error| {
+        crate::console::error!("Could not start FXServer to read the Portal profile: {error:#}");
+        None
+    })
+}
+
+pub(super) async fn report_listing(state: SharedStartupState) {
+    tokio::time::sleep(LISTING_CHECK).await;
+    let Some(code) = StartupState::read(&state).join_code() else {
+        return;
+    };
+    let body = fetch(format!("{PROFILE_URL}{code}")).await;
+    if body
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<Listed>(bytes).ok())
+        .is_none_or(|listed| listed.data.hostname.starts_with(REJECTED))
+    {
+        crate::console::error!(
+            "Cfx did not accept this server in the public list. Players can still join by address."
+        );
+    } else {
+        crate::console::info!("Listed publicly: https://cfx.re/join/{code}");
+    }
+}
+
+async fn refresh(current: &Profile, mut profile: Profile, path: &Path, state: &SharedStartupState) {
+    profile.icon.clone_from(&current.icon);
+    if profile == *current {
+        return;
+    }
+    if profile.icon_url != current.icon_url
+        && let Some(url) = &profile.icon_url
+    {
+        match fetch(url.clone()).await {
+            Some(image) => profile.icon = Some(STANDARD.encode(image)),
+            None => profile.icon_url.clone_from(&current.icon_url),
+        }
+    }
+    profile.publish(current, state);
+    if let Err(error) = profile.save(path) {
+        crate::console::error!("Could not save the Cfx Portal profile: {error:#}");
     }
 }
 

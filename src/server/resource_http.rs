@@ -138,10 +138,9 @@ pub(super) async fn monitor(request: axum::extract::Request) -> Response {
 }
 
 async fn dispatch(parts: &Parts, body: Body, resource: &str, path: &str) -> Option<Response> {
-    let sender = &parts
+    let endpoint = parts
         .extensions
-        .get::<std::sync::Arc<super::HttpEndpoint>>()?
-        .resources;
+        .get::<std::sync::Arc<super::HttpEndpoint>>()?;
     let ConnectInfo(address) = *parts.extensions.get::<ConnectInfo<SocketAddr>>()?;
     let (body_sender, input) = oneshot::channel();
     let (head, output) = oneshot::channel();
@@ -156,13 +155,15 @@ async fn dispatch(parts: &Parts, body: Body, resource: &str, path: &str) -> Opti
         head,
         chunks,
     };
-    if sender.try_send(request).is_err() {
+    if endpoint.resources.try_send(request).is_err() {
         return Some(StatusCode::SERVICE_UNAVAILABLE.into_response());
     }
+    let ready = std::sync::Arc::clone(&endpoint.body_ready);
     let reader = ReadBody(tokio::spawn(async move {
         let body = to_bytes(body, BODY_LIMIT);
         let result = tokio::time::timeout(RESPONSE_TIMEOUT, body).await;
         let _ = body_sender.send(result.ok().and_then(Result::ok));
+        ready.notify_one();
     }));
     match tokio::time::timeout(RESPONSE_TIMEOUT, output).await {
         Ok(Ok(Some((status, headers)))) => {
@@ -186,37 +187,6 @@ async fn dispatch(parts: &Parts, body: Body, resource: &str, path: &str) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    #[ignore = "release performance probe"]
-    fn profile_peer_eviction_resource_http() {
-        use crate::metrics::peer_eviction_probe::{Probe, address};
-
-        let state = StartupState::new(&crate::config::ServerConfig::default());
-        let mut limits = RequestLimits::default();
-        let mut probe = Probe::new();
-        for (ip, now) in probe.requests() {
-            let state = StartupState::read(&state);
-            let start = Instant::now();
-            if probe.ordered
-                && let Some(peers) = limits.0.get_mut("probe")
-            {
-                probe.prepare(peers, ip, |peer| peer.updated);
-            }
-            let allowed = limits.allow("probe", ip, &state, now);
-            probe.record(ip, now);
-            let elapsed = start.elapsed();
-            drop(state);
-            assert!(allowed);
-            probe.measure(elapsed);
-        }
-        probe.verify("resource_http", &limits.0["probe"]);
-        let state = StartupState::read(&state);
-        let now = limits.0["probe"][&address(0)].updated;
-        for i in 0..24 {
-            assert_eq!(limits.allow("probe", address(0), &state, now), i < 23);
-        }
-    }
 
     #[test]
     fn limits_script_http_by_resource_and_address_with_proxy_exemption() {

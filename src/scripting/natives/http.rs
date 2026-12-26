@@ -2,6 +2,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -10,7 +11,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
 };
 use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value, WeakLua};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::references::{References, RetainedReference};
 use crate::scripting::scheduler;
@@ -18,7 +19,7 @@ use crate::server::resource_http::{Request, RequestLimits};
 
 pub(super) const HASH: i64 = 0xf5c6_330c;
 const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PENDING: usize = 64;
+const MAX_PENDING: usize = 256;
 const DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
@@ -26,6 +27,7 @@ pub(in crate::scripting) struct Handlers {
     limits: RefCell<RequestLimits>,
     registered: RefCell<HashMap<String, Rc<RetainedReference>>>,
     requests: RefCell<Vec<ActiveRequest>>,
+    pub(in crate::scripting) body_ready: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -185,10 +187,12 @@ impl Handlers {
         input.raw_set("address", request.address.to_string())?;
         input.raw_set("path", request.path)?;
         let register = callbacks.clone();
+        let ready = Arc::clone(&self.body_ready);
         input.raw_set(
             "setDataHandler",
             lua.create_function(move |_, callback: Function| {
                 register.borrow_mut().data = Some(callback);
+                ready.notify_one();
                 Ok(())
             })?,
         )?;
