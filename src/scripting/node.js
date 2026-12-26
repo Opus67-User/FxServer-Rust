@@ -250,7 +250,6 @@ async function main() {
                 }
             }
             function deliver(event, source, args, payload, wire) {
-                const previous = globalThis.source;
                 globalThis.source = source;
                 try {
                     if (rawEmitter.listenerCount(event)) {
@@ -263,15 +262,14 @@ async function main() {
                     if (payload && listeners.get(event)?.length) args = unpack(payload);
                     for (const handler of [...(listeners.get(event) || [])]) {
                         try {
-                            const result = handler(...args);
+                            const result = handler.apply(null, args);
                             if (result?.then) Promise.resolve(result).catch(error => log('error', ['Event failed', event, reason(error)]));
                         } catch (error) {
                             log('error', ['Event failed', event, reason(error)]);
                         }
                     }
                 } finally {
-                    if (previous === undefined) delete globalThis.source;
-                    else globalThis.source = previous;
+                    globalThis.source = null;
                 }
             }
             const maxCallbacks = 16384;
@@ -633,8 +631,8 @@ async function main() {
                 },
                 dropped(id, reason) {
                     globalThis.source = id;
-                    try { for (const fn of listeners.get('playerDropped') || []) fn(reason); }
-                    finally { delete globalThis.source; }
+                    try { for (const fn of listeners.get('playerDropped') || []) fn.call(null, reason); }
+                    finally { globalThis.source = null; }
                 },
                 stop() { active = false; if (localOnly) emit('onResourceStop', name); },
                 ready() {
@@ -709,8 +707,8 @@ async function main() {
                         }
                     } else if (index < 0) {
                         globalThis.source = source;
-                        try { network[-index - 1][1](...args); }
-                        finally { delete globalThis.source; }
+                        try { network[-index - 1][1].apply(null, args); }
+                        finally { globalThis.source = null; }
                     } else commands[index - 1][2](source, args, raw);
                 },
                 flush() {

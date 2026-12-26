@@ -131,7 +131,15 @@ These results replace the matching rows above. Rust and stock 38781 ran the same
 
 Source review of the pinned commit found three earlier entries to be stock behavior. Rust keeps them. Stock [does not broadcast](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/messagehandler.cpp) a channel change sent with `plugin_context`. It applies a self-mute and then stops at an invalid channel without telling others. The listing's `private` flag [depends on master order](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp).
 
-The startup fixture matched 8 of 17 rows. The six listener rows, both manifest rows and the `ClearTimeout` row still differ and are in the [roadmap](../TODO.md#resources-and-scripting).
+The startup fixture matched 8 of 17 rows.
+
+On December 26 all 17 rows matched stock 38781 on Windows. Node listeners receive a null `this` and `source` is null after dispatch. Manifests can use `coroutine` within the manifest instruction limit, and `ClearTimeout` uses the low 32 bits of an ID. The listener order still differs on one point. Stock runs the immediate callback before the promise continuation and Rust runs it after, as Node.js does.
+
+#### Server profile from the Cfx Portal
+
+Stock 38781 does not load the Portal profile. After license authentication `sv_hostname` stayed at its default, and `info.json` had no icon, `sv_projectName` or tags. Stock sent an unlisted heartbeat even with an empty `sv_master1`. Cfx then returned the Portal name, tagline, description, tags, language, banner and icon URL for the server's join code at `https://frontend.cfx-services.net/api/servers/single/CODE`.
+
+The same heartbeat from Rust was accepted, but Cfx replaced the name with `Invalid server (internal validation failed)` and omitted the Portal fields. A new stock heartbeat restored them. Rust therefore sends no heartbeat for the profile. It registers with the license's nucleus token as stock does, takes the join code from `web_baseUrl` and only reads the profile. In a local Windows run the name, texts and icon were in `info.json` and `dynamic.json` 5.6 s after launch.
 
 #### Two live clients
 

@@ -357,7 +357,7 @@ end
     })?;
     let clear_timeout = lua.create_function(|lua, id: i64| {
         let pending = lua.app_data_ref::<RefCell<Pending>>().expect("scheduler");
-        let removed = pending.borrow_mut().remove(id);
+        let removed = pending.borrow_mut().remove(i64::from(id as i32));
         if let Some(entry) = removed {
             entry.cancel();
             return Ok(true);
@@ -618,7 +618,7 @@ end
 assert(coroutine == nil)
 steps = {}
 local id = SetTimeout(0, function() error("canceled timeout ran") end)
-assert(ClearTimeout(id))
+assert(ClearTimeout(id + 0x100000000))
 assert(not ClearTimeout(id))
 Citizen.CreateThread(function()
     steps[#steps + 1] = 'before wait'

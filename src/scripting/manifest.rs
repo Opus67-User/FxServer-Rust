@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::Result;
-use mlua::{Error, LuaString, Table, Value};
+use mlua::{Error, Function, Lua, LuaString, StdLib, Table, Value};
 use serde_json::Value as JsonValue;
 
 use super::{MAX_SOURCE_BYTES, exec_source, new_vm, read_source};
@@ -168,6 +168,7 @@ fn literal_manifest(source: &[u8]) -> Option<Manifest> {
 
 fn evaluate_lua(path: &Path, source: Vec<u8>) -> Result<Manifest> {
     let lua = new_vm()?;
+    register_coroutines(&lua)?;
     lua.globals().raw_set("load", Value::Nil)?;
     let metadata = Rc::new(RefCell::new(Manifest::default()));
     let entries = Rc::clone(&metadata);
@@ -219,6 +220,29 @@ fn evaluate_lua(path: &Path, source: Vec<u8>) -> Result<Manifest> {
 
     exec_source(&lua, path, None, source)?;
     Ok(std::mem::take(&mut *metadata.borrow_mut()))
+}
+
+fn register_coroutines(lua: &Lua) -> mlua::Result<()> {
+    lua.load_std_libs(StdLib::COROUTINE)?;
+    let coroutine: Table = lua.globals().raw_get("coroutine")?;
+    coroutine.raw_set("create", lua.create_function(super::scheduler::new_thread)?)?;
+    super::builtin::load!(
+        lua,
+        "manifest.coroutine",
+        r#"
+local coroutine, error = ...
+local create, resume = coroutine.create, coroutine.resume
+local function results(ok, ...)
+    if not ok then error((...), 0) end
+    return ...
+end
+function coroutine.wrap(callback)
+    local thread = create(callback)
+    return function(...) return results(resume(thread, ...)) end
+end
+"#
+    )?
+    .call((coroutine, lua.globals().raw_get::<Function>("error")?))
 }
 
 fn c_string(value: &[u8]) -> &[u8] {
@@ -374,6 +398,25 @@ mod tests {
         }
         assert!(matched > 0);
         println!("MANIFEST_CORPUS scanned={scanned} matched={matched} values={values}");
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_coroutines_run_within_the_instruction_limit() -> Result<()> {
+        let path = Path::new("fxmanifest.lua");
+        let source = b"local next = coroutine.wrap(function() for i = 1, 2 do coroutine.yield(i) end end)\nserver_script(next()..'.lua')\nserver_script(next()..'.lua')";
+        let manifest = evaluate_lua(path, source.to_vec())?;
+        assert_eq!(
+            manifest.entries[b"server_script".as_slice()],
+            [b"1.lua".to_vec(), b"2.lua".to_vec()]
+        );
+        for endless in [
+            "coroutine.wrap(function() while true do end end)()",
+            "while true do coroutine.resume(coroutine.create(function() while true do end end)) end",
+            "coroutine.wrap(function() pcall(function() while true do end end) while true do end end)()",
+        ] {
+            assert!(evaluate_lua(path, endless.into()).is_err(), "{endless}");
+        }
         Ok(())
     }
 
