@@ -137,6 +137,8 @@ Startup was checked on Windows with Node 26.14.0, OneSync, OxMySQL and MariaDB 1
 | Server or shared script file | 8 MiB |
 | Manifest | 1 MiB |
 | Event, export, JSON or `load()` text | 64 MiB |
+| Event sent to a client | 32 MiB |
+| Event sent by a client | 384 KiB, latent 8 MiB |
 | State bag value | 8 MiB |
 | Memory per resource | 4 GiB |
 | Memory of a manifest | 16 MiB |

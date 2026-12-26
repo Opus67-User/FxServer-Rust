@@ -9,7 +9,9 @@ use super::{PlayerSnapshot, ScriptEntity, Sessions};
 
 pub(crate) const MAX_EVENT_NAME: usize = 1024;
 pub(crate) const MAX_EVENT_PAYLOAD: usize = 384 * 1024;
-pub(crate) const MAX_LATENT_EVENT_PAYLOAD: usize = 1024 * 1024;
+pub(crate) const MAX_LATENT_EVENT_PAYLOAD: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_SENT_EVENT_PAYLOAD: usize =
+    rusty_enet::consts::HOST_DEFAULT_MAXIMUM_PACKET_SIZE as usize - 4096;
 
 pub(crate) struct ClientEvent {
     pub(crate) source: u16,

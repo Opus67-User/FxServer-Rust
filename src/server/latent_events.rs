@@ -10,10 +10,11 @@ use rusty_enet::Packet;
 use super::event_limits::{Bucket, Limit};
 use crate::{config::StartupState, hash::rage_hash};
 
-use super::script_events::{MAX_EVENT_NAME, MAX_LATENT_EVENT_PAYLOAD};
+use super::script_events::{MAX_EVENT_NAME, MAX_LATENT_EVENT_PAYLOAD, MAX_SENT_EVENT_PAYLOAD};
 
 const MAX_EVENT_BYTES: usize = 2 + MAX_EVENT_NAME + 1 + MAX_LATENT_EVENT_PAYLOAD;
 const MAX_PENDING_BYTES: usize = 2 * MAX_EVENT_BYTES;
+const MAX_SENDING_BYTES: usize = 2 * (2 + MAX_EVENT_NAME + MAX_SENT_EVENT_PAYLOAD);
 const MAX_COMPLETED: usize = 8192;
 const DEFAULT_BPS: u32 = 25_000;
 const RETRY_DELAY: Duration = Duration::from_millis(250);
@@ -358,7 +359,7 @@ impl LatentPeer {
 
     pub(super) fn enqueue(&mut self, id: u64, bytes: Arc<[u8]>, bps: i32, now: Instant) {
         if self.sending.len() >= MAX_SEND_PER_TICK
-            || bytes.len() > MAX_PENDING_BYTES - self.sending_bytes
+            || bytes.len() > MAX_SENDING_BYTES - self.sending_bytes
         {
             return;
         }

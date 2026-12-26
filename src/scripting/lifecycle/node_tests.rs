@@ -581,7 +581,7 @@ assert.throws(() => GetPlayerName(null), {
 });
 let result = 'pending';
 exports('status', () => result);
-Promise.all([provider.GetCoreObject(true).then(verify), assert.rejects(provider.failed(), /SCRIPT ERROR: @provider.*expected/)])
+Promise.all([provider.GetCoreObject(true).then(verify), provider.failed().then(assert.fail, error => assert.match(error, /^SCRIPT ERROR: @provider.*expected/))])
     .then(() => result = 'ok', error => result = String(error));
 "#,
     )?;

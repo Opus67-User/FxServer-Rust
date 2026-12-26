@@ -693,7 +693,7 @@ async function main() {
                         const pending = waitingExports.get(index.returned);
                         waitingExports.delete(index.returned);
                         if (index.ok) pending?.resolve(incoming(source, args)[0]);
-                        else pending?.reject(Error(index.error));
+                        else pending?.reject(index.error);
                     } else if (typeof index === 'object' && typeof index?.event === 'string') {
                         for (const path of index.binary || []) restore(args, path, hex => fromHex(hex).buffer);
                         deliver(index.event, source, incoming(args, raw), index.payload && fromHex(index.payload),

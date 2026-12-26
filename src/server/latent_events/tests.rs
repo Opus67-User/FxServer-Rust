@@ -434,7 +434,7 @@ fn v2_bounds_tiny_pending_transfers_to_one_tick_of_first_fragments() {
 fn v2_keeps_the_pending_byte_limit() {
     let mut peer = LatentPeer::default();
     let now = Instant::now();
-    let large = outgoing_payload(&[b'x'; MAX_EVENT_NAME], &vec![1; MAX_LATENT_EVENT_PAYLOAD]);
+    let large = outgoing_payload(&[b'x'; MAX_EVENT_NAME], &vec![1; MAX_SENT_EVENT_PAYLOAD]);
     peer.enqueue(1, large.clone(), 0, now);
     peer.enqueue(2, large, 0, now);
     peer.enqueue(3, outgoing_payload(b"x", &[1]), 0, now);

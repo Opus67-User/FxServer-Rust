@@ -18,7 +18,7 @@ Both 38781 and 38790 reproduce the CSV: 385 hashes, 4 aliases, 78 RPC entries. A
 | Lua | 385 names, 385 hashes, 4 aliases registered | Behaviour compared only in the cases below |
 | OneSync | Two 3889 clients on loopback: ownership, state bags | Timing can differ |
 | RPCs | 154 of 156 calls per ID width | `RemoveBlip` differs on purpose |
-| Game events | V2 on build 3889 | Legacy packets and latent limits not compared |
+| Game events | V2 on build 3889, up to 24 MB to a client and 2 MB latent from one | Legacy packets not compared |
 | Voice (Mumble) | UDP negotiated, synthetic audio over UDP and TLS | Live spatial playback unverified |
 | Server access | Local gameplay | Public listing and internet play pending |
 

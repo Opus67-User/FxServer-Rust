@@ -11,10 +11,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     config::{SharedStartupState, StartupState},
-    server::{
-        ClientEvent, ConnectionRequest, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD,
-        MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
-    },
+    server::{ClientEvent, ConnectionRequest, MAX_EVENT_NAME, MAX_SENT_EVENT_PAYLOAD, ServerEvent},
 };
 
 use super::{
@@ -782,15 +779,17 @@ fn send_client_event(
     payload: &[u8],
     latent_bps: Option<i32>,
 ) -> mlua::Result<()> {
-    let max_payload = if latent_bps.is_some() {
-        MAX_LATENT_EVENT_PAYLOAD
-    } else {
-        MAX_EVENT_PAYLOAD
-    };
-    if name.is_empty() || name.len() > MAX_EVENT_NAME || payload.len() > max_payload {
+    if name.is_empty() || name.len() > MAX_EVENT_NAME {
         return Err(Error::runtime(
-            "client event name or payload exceeds its limit",
+            "client event name is empty or longer than 1024 bytes",
         ));
+    }
+    if payload.len() > MAX_SENT_EVENT_PAYLOAD {
+        return Err(Error::runtime(format!(
+            "client event {} is {} bytes, the limit is {MAX_SENT_EVENT_PAYLOAD}. Send it in smaller parts",
+            String::from_utf8_lossy(name),
+            payload.len()
+        )));
     }
     let target = if target == b"-1" {
         None
@@ -849,6 +848,25 @@ mod tests {
         )?;
         lua.load(source).exec()?;
         Ok(lua)
+    }
+
+    #[test]
+    fn sends_large_client_events_up_to_the_packet_limit() {
+        let (transmit, mut receive) = mpsc::channel(4);
+        let send =
+            |size, bps| send_client_event(Some(&transmit), b"large", b"1", &vec![1; size], bps);
+        for bps in [None, Some(1_000_000)] {
+            send(MAX_SENT_EVENT_PAYLOAD, bps).unwrap();
+            assert!(matches!(
+                receive.try_recv(),
+                Ok(ServerEvent::Resource { payload, .. } | ServerEvent::Latent { payload, .. })
+                    if payload.len() == MAX_SENT_EVENT_PAYLOAD
+            ));
+            let error = send(MAX_SENT_EVENT_PAYLOAD + 1, bps)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("client event large is"), "{error}");
+        }
     }
 
     #[test]
