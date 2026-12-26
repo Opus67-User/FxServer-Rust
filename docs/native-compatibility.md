@@ -22,6 +22,23 @@ Both 38781 and 38790 reproduce the CSV: 385 hashes, 4 aliases, 78 RPC entries. A
 | Voice (Mumble) | UDP negotiated, synthetic audio over UDP and TLS | Live spatial playback unverified |
 | Server access | Local gameplay | Public listing and internet play pending |
 
+## Measured match
+
+December 26, 2026. The same resources ran on Windows 38781 and on this server without players.
+
+| Area | Same | Share |
+| --- | --- | --- |
+| Natives available in Lua | 385 of 385 | 100% |
+| Results of native calls with valid, empty and wrong arguments | 1,435 of 1,509 | 95% |
+| Natives available in JavaScript | 366 of 385 | 95% |
+| HTTP answers | 23 of 26 | 88% |
+| Console commands | 26 of 31 | 84% |
+| Settings known to the server | 65 of 77 | 84% |
+| Lua library functions | 289 of 397 | 73% |
+| Large data and long loops | 7 of 24 | 29% |
+
+The plain average is 81%. It is a rough guide: the areas are not equally important, and gameplay with players is not part of it. Native calls ignore random handles and the missing error prefix. Open points are in the [roadmap](../TODO.md).
+
 ## Known differences from stock
 
 | Area | This server |
