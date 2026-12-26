@@ -57,7 +57,7 @@ Of 19 additional Python server probes, 17 completed with their expected local ou
 
 ## Combined release comparison
 
-On Windows, compare the code at `cf5cccb95` and `bdd48ec` with the commands in the [README](../README.md#december-roadmap-comparison). Each column pools both launch orders. HTTP uses 14 trials per cell and shows the median of the individual trial p95 values. Lua uses 18 batches per build and probe. All 13 workload checksums matched across both builds and both launch orders. These are localhost measurements. An earlier control using two copies of the baseline measured 6,181 and 7,190 requests/s with one persistent connection. Small differences are difficult to attribute to the changes.
+On Windows, compare the code at `cf5cccb95` and `bdd48ec` with the commands in the [README](https://github.com/Opus67-User/FxServer-Rust/blob/2db8cd424684476651bed17b540946df9e441d78/README.md#december-roadmap-comparison). Each column pools both launch orders. HTTP uses 14 trials per cell and shows the median of the individual trial p95 values. Lua uses 18 batches per build and probe. All 13 workload checksums matched across both builds and both launch orders. These are localhost measurements. An earlier control using two copies of the baseline measured 6,181 and 7,190 requests/s with one persistent connection. Small differences are difficult to attribute to the changes.
 
 | HTTP mode / workers | Before req/s | After req/s | Before p95 ms | After p95 ms |
 | --- | ---: | ---: | ---: | ---: |

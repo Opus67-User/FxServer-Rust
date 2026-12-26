@@ -745,7 +745,7 @@ To rerun the extra Node tests, set `NODE_EXECUTABLE` to each absolute executable
 cargo test --locked --bin fxserver-rust --test server_administration --test resource_lifecycle -- --ignored --test-threads=1 node_tests:: menu_worker_refreshes_the_shared_deadline_after_polling node_resource_files_and_loopback_network_match_stock node_resource_stock_ node_resource_logs_before_startup_failure node_awaits_concurrent_exports_and_recovers_from_rejection
 ```
 
-See the [README instructions](../README.md#lua-node-and-rpf-startup) for the release measurement commands.
+See the [README instructions](https://github.com/Opus67-User/FxServer-Rust/blob/2db8cd424684476651bed17b540946df9e441d78/README.md#lua-node-and-rpf-startup) for the release measurement commands.
 
 ## Large clothing resources on Windows
 

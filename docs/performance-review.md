@@ -124,7 +124,7 @@ The third reference run stopped at 3.968 seconds on a damage sequence mismatch f
 
 The three complete pairs from the first series delivered 290,862 → 1,001,461 updates in the active interval. Payload rose from 1.924 to 6.171 MB/s, Lua p95 from 13.0 to 23.7 ms and server CPU from 84.3 to 101.0 ticks/s. All three comparisons moved in the same direction. Repeat on separate machines with constrained links and real clients before adopting the routing change.
 
-Two more pairs used the diagnostic driver and the same two game binaries. All four runs passed with 480,000 unique movement acknowledgments, 48,000 Lua replies and 24,000 damage events in total. The failure did not recur. Median payload again increased, from 1.624 to 5.855 MB/s. A clean socket counter does not rule out an application-level queue or scope decision. The [roadmap](../TODO.md#damage-and-game-events) retains the investigation.
+Two more pairs used the diagnostic driver and the same two game binaries. All four runs passed with 480,000 unique movement acknowledgments, 48,000 Lua replies and 24,000 damage events in total. The failure did not recur. Median payload again increased, from 1.624 to 5.855 MB/s. A clean socket counter does not rule out an application-level queue or scope decision. It did not recur in later runs.
 
 [Stationary probes](observations/2026-12-18/probes.json) · [Transport results](observations/2026-12-18/transport.json) · [FiveM client checks](../testing.md#two-clients-and-a-late-join)
 
