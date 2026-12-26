@@ -255,6 +255,12 @@ local ok, err = pcall(error, marker, 0)
 assert(not ok and err == marker and debug.traceback(marker) == marker)
 assert(debug.sethook == nil and debug.getlocal == nil)
 assert(debug.traceback("hello", 1):find("hello\nstack traceback:", 1, true))
+local function runaway() return 1 + runaway() end
+local overflow_start = os.clock()
+local overflowed, overflow_trace = xpcall(runaway, debug.traceback)
+assert(not overflowed and overflow_trace:find('stack overflow', 1, true), overflow_trace)
+assert(select(2, overflow_trace:gsub('\n', '')) < 30 and overflow_trace:find('skipping %d+ levels'))
+assert(os.clock() - overflow_start < 20)
 "#,
         )
         .exec()?;

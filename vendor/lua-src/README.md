@@ -17,6 +17,10 @@ In `lua-5.4.9/lgc.c`, `__gc` of a table runs only when script code or
 it allocates, so its collections put the table back for the next cycle.
 Table finalizers do not run when the VM closes.
 
+`lua_getcaller` in `ldebug.c` moves a `lua_Debug` to the calling frame.
+A walk over a deep stack stays linear, since `lua_getstack` starts at
+the top each time.
+
 The string library has the `blob` functions of CfxLua. A blob is a long
 string with contents that can change. It never equals a normal string.
 

@@ -177,6 +177,14 @@ LUA_API int lua_getstack (lua_State *L, int level, lua_Debug *ar) {
 }
 
 
+LUA_API int lua_getcaller (lua_State *L, lua_Debug *ar) {
+  CallInfo *ci = ar->i_ci->previous;
+  if (ci == &L->base_ci) return 0;
+  ar->i_ci = ci;
+  return 1;
+}
+
+
 static const char *upvalname (const Proto *p, int uv) {
   TString *s = check_exp(uv < p->sizeupvalues, p->upvalues[uv].name);
   if (s == NULL) return "?";

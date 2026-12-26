@@ -1,6 +1,9 @@
-use std::{collections::HashMap, ffi::c_void};
+use std::{
+    collections::HashMap,
+    ffi::{c_int, c_void},
+};
 
-use mlua::{Error, Lua, LuaString, Result, Table, Thread, Value};
+use mlua::{Error, Lua, LuaString, Result, Table, Thread, Value, ffi};
 
 use super::{MAX_BUFFER_BYTES, charge_instruction_budget};
 
@@ -15,15 +18,49 @@ enum Frame {
     Boundary,
 }
 
+unsafe extern "C-unwind" {
+    fn lua_getcaller(state: *mut ffi::lua_State, frame: *mut ffi::lua_Debug) -> c_int;
+}
+
+fn wrapped_levels(lua: &Lua, wrappers: &Table) -> Result<(usize, Vec<usize>)> {
+    const EXTRA_FRAMES: usize = 1;
+    let mut depth = 0;
+    let mut wrapped = Vec::new();
+    unsafe {
+        lua.exec_raw::<()>(wrappers, |state| {
+            let mut frame: ffi::lua_Debug = std::mem::zeroed();
+            let mut found = ffi::lua_getstack(state, EXTRA_FRAMES as c_int, &mut frame);
+            while found != 0 {
+                ffi::lua_getinfo(state, c"f".as_ptr(), &mut frame);
+                if ffi::lua_rawget(state, 1) != ffi::LUA_TNIL {
+                    wrapped.push(depth);
+                }
+                ffi::lua_settop(state, 1);
+                depth += 1;
+                found = lua_getcaller(state, &mut frame);
+            }
+            ffi::lua_settop(state, 0);
+        })?;
+    }
+    Ok((depth, wrapped))
+}
+
 fn frames(lua: &Lua) -> Result<Vec<Frame>> {
     let wrappers: Table = lua.named_registry_value("resource.traceback.wrappers")?;
     let mut frames = Vec::new();
-    for level in 0.. {
-        let Some(function) = lua.inspect_stack(level, |frame| frame.function()) else {
-            break;
+    let (depth, wrapped) = wrapped_levels(lua, &wrappers)?;
+    let mut wrapped = wrapped.into_iter().peekable();
+    for level in 0..depth {
+        charge_instruction_budget(lua, 1)?;
+        let tag = match wrapped.next_if_eq(&level) {
+            Some(_) => lua
+                .inspect_stack(level, |frame| frame.function())
+                .map(|function| wrappers.raw_get::<Option<LuaString>>(function))
+                .transpose()?
+                .flatten(),
+            None => None,
         };
-        charge_instruction_budget(lua, 1 + (level / 32) as u32)?;
-        match wrappers.raw_get::<Option<LuaString>>(function)? {
+        match tag {
             Some(tag) if tag == "hidden" => continue,
             Some(tag) if tag == "handler" => {
                 if let Some(Frame::Script { caller, .. }) = frames.last_mut() {
