@@ -1,6 +1,6 @@
 use super::super::{
-    BitOutput, ClientClone, MAX_OWNED_ENTITIES, PLAYER_TYPE, Replication, STALE_OWNER_MILLIS,
-    ScriptWorld,
+    BitOutput, ClientClone, MAX_OWNED_ENTITIES, NodeData, PLAYER_TYPE, Population, Replication,
+    STALE_OWNER_MILLIS, ScriptWorld, SpawnKind,
 };
 use std::time::Instant;
 
@@ -59,6 +59,70 @@ fn simultaneous_migrations_use_the_next_peer_in_the_same_tick() {
         assert_eq!(sync.players[&2].owned.len(), MAX_OWNED_ENTITIES);
         assert_eq!(sync.players[&3].owned.len(), 2);
     }
+}
+
+#[test]
+fn distant_vehicles_still_reach_peers_with_a_wider_radius_or_the_sector() {
+    fn spawn(world: &ScriptWorld, x: f32) -> u16 {
+        let handle = world
+            .spawn(0xeb70965f, SpawnKind::Automobile, [x, 10.0, 30.0, 0.0], 0)
+            .unwrap();
+        (1..=u16::MAX)
+            .find(|&id| {
+                world
+                    .entity_for_object(id)
+                    .is_some_and(|entity| entity.handle == handle)
+            })
+            .unwrap()
+    }
+    let world = ScriptWorld::default();
+    let mut sync = Replication {
+        big: true,
+        ..Replication::default()
+    };
+    sync.set_script_world(world.clone());
+    for peer in [1, 2, 3] {
+        sync.add_peer(peer);
+        sync.handle_clones(peer, vec![create(peer, PLAYER_TYPE)], |_| true, 0)
+            .unwrap();
+        let entity = world.entity_for_object(peer).unwrap();
+        assert!(world.resolve_creation(entity.handle, true));
+        let tree = &mut sync.entities.get_mut(&peer).unwrap().tree;
+        for (node, len) in [(28, 26), (29, 37)] {
+            let mut bits = BitOutput::default();
+            if node == 28 {
+                bits.write(10, 512);
+                bits.write(10, 512);
+                bits.write(6, 25);
+            } else {
+                bits.write(37, 0);
+            }
+            tree.nodes[node] = Some(NodeData {
+                bits: bits.bytes,
+                len,
+            });
+        }
+    }
+    let mut population = Population::default();
+    for now in [0, 200] {
+        population.update(now, [(3, 0, [900.0, 10.0])].into_iter());
+    }
+    let near = spawn(&world, 100.0);
+    let in_sector = spawn(&world, 900.0);
+    let remote = spawn(&world, 3000.0);
+    let owners = |sync: &Replication| [near, in_sector, remote].map(|id| sync.entities[&id].owner);
+    sync.process_world_with_population(1, Some(&population));
+    assert_eq!(owners(&sync), [1, 3, 0]);
+    assert!(world.set_player_culling_radius(2, 4000.0));
+    sync.process_world_with_population(2, Some(&population));
+    assert_eq!(owners(&sync), [1, 3, 2]);
+    assert!(world.set_player_culling_radius(2, 0.0));
+    sync.process_world_with_population(3, Some(&population));
+    assert_eq!(owners(&sync), [1, 3, 0]);
+    let handle = world.entity_for_object(remote).unwrap().handle;
+    world.set_entity_culling_radius(handle, 4000.0);
+    sync.process_world_with_population(4, Some(&population));
+    assert_eq!(owners(&sync), [1, 3, 1]);
 }
 
 #[test]

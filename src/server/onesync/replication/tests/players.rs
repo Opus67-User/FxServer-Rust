@@ -227,15 +227,7 @@ fn ranks_at_most_five_relevant_slots_using_the_first_three_dimensional_focus() {
             (1, 7.0, 0.0),
         ]
         .into_iter()
-        .map(|(id, x, z)| Recipient {
-            id,
-            bucket: 0,
-            focus: Some([x, 0.0, z]),
-            camera_position: Some([7.0, 0.0, 0.0]),
-            camera_rotation: None,
-            fog_origin: None,
-            vehicle: None,
-        })
+        .map(|(id, x, z)| (id, Some([x, 0.0, z])))
     };
     assert_eq!(
         sync.closest_candidate(Some([7.0, 0.0, 0.0]), candidates()),
@@ -249,7 +241,7 @@ fn ranks_at_most_five_relevant_slots_using_the_first_three_dimensional_focus() {
     assert_eq!(
         sync.closest_candidate(
             Some([7.0, 0.0, 0.0]),
-            candidates().filter(|peer| peer.id != 10)
+            candidates().filter(|&(id, _)| id != 10)
         ),
         Some(1)
     );

@@ -48,7 +48,7 @@ fn visibility(
     sync: &Replication,
     scope: &StreamScope<'_>,
     index: &SpatialIndex,
-    recipient: Recipient,
+    recipient: &Recipient,
     indexed: bool,
 ) -> Vec<u16> {
     let player = &sync.players[&recipient.id];
@@ -89,11 +89,11 @@ fn compare(rounds: usize, indexed: bool) {
         world: Some(&state),
         population: None,
         occupied: &BTreeSet::new(),
+        index: Some(&index),
     };
     let mut cases = Vec::new();
     for id in 1..=256 {
-        let mut recipient = sync.recipient(id, 0);
-        let [x, y, z] = recipient.focus.unwrap();
+        let [x, y, z] = sync.recipient(id, Some(&state)).focus.unwrap();
         let edge = (x + 8192.).div_euclid(450.) * 450. - 8192.;
         let neighbor = if id == 256 { 255 } else { id + 1 };
         let [nx, ny, _] = index.position(neighbor).unwrap();
@@ -105,10 +105,11 @@ fn compare(rounds: usize, indexed: bool) {
             (edge - 1., y),
             (edge + 1., y),
         ] {
+            let mut recipient = sync.recipient(id, Some(&state));
             recipient.focus = Some([focus, y, z]);
-            let expected = visibility(&sync, &scope, &index, recipient, false);
+            let expected = visibility(&sync, &scope, &index, &recipient, false);
             assert_eq!(
-                visibility(&sync, &scope, &index, recipient, true),
+                visibility(&sync, &scope, &index, &recipient, true),
                 expected,
                 "{id} at {focus}"
             );
@@ -119,7 +120,7 @@ fn compare(rounds: usize, indexed: bool) {
     for _ in 0..rounds {
         for (recipient, expected) in &cases {
             assert_eq!(
-                &visibility(&sync, &scope, &index, *recipient, indexed),
+                &visibility(&sync, &scope, &index, recipient, indexed),
                 expected
             );
         }

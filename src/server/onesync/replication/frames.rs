@@ -42,11 +42,7 @@ impl Replication {
         let world = self.script_world.as_ref().map(ScriptWorld::read);
         #[cfg(test)]
         let lock_start = std::time::Instant::now();
-        let bucket = world
-            .as_ref()
-            .and_then(|world| world.player_bucket(net_id))
-            .unwrap_or_default();
-        let recipient = self.recipient(net_id, bucket);
+        let recipient = self.recipient(net_id, world.as_deref());
         let scope = StreamScope {
             entities: &self.entities,
             big: self.big,
@@ -55,6 +51,7 @@ impl Replication {
             world: world.as_deref(),
             population,
             occupied,
+            index,
         };
         let player = self.players.get_mut(&net_id)?;
         let frame = player.server_frame + 1;
@@ -65,7 +62,7 @@ impl Replication {
         let mut candidates = Vec::new();
         let mut slot_distances = Vec::new();
         let mut scope_events = Vec::new();
-        let selected = index.and_then(|index| index.select(&scope, recipient, player));
+        let selected = index.and_then(|index| index.select(&scope, &recipient, player));
         let mut all = self.entities.iter();
         let mut subset = selected
             .as_ref()
@@ -104,32 +101,29 @@ impl Replication {
             if entity.owner == net_id && !owner_notice && !entity.needs_owner_update() {
                 continue;
             }
-            let in_bucket = scope.bucket_allows(recipient, object_id);
+            let in_bucket = scope.bucket_allows(&recipient, object_id);
             if !in_bucket && known.is_none() {
                 continue;
             }
             let position = if in_bucket {
-                index.map_or_else(
-                    || entity.stream_position(&self.entities, self.settings.fog_of_war),
-                    |index| index.position(object_id),
-                )
+                scope.position(object_id, entity)
             } else {
                 None
             };
-            let relevant = if in_bucket {
-                scope.relevant_in_bucket(recipient, object_id, entity, position, known.is_some())
+            let relevant = if in_bucket && entity.owner != 0 {
+                scope.relevant_in_bucket(&recipient, object_id, entity, position, known.is_some())
             } else {
                 None
             };
             let player_or_vehicle = match relevant {
-                Some(player_or_vehicle) if entity.owner != 0 => player_or_vehicle,
-                _ if (owner_notice || entity.needs_owner_update())
+                Some(player_or_vehicle) => player_or_vehicle,
+                None if (owner_notice || entity.needs_owner_update())
                     && entity.owner == net_id
                     && in_bucket =>
                 {
                     false
                 }
-                _ => {
+                None => {
                     if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
                         player.leave_scope(object_id, entity.owner, &self.names);
                         player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
@@ -159,7 +153,7 @@ impl Replication {
             let (last_frame, creating) = if let Some(known) = known {
                 let creating = known.create_frame.is_none();
                 if known.sent_frame != 0 {
-                    let delay = scope.sync_delay(recipient, entity, position, player_or_vehicle);
+                    let delay = scope.sync_delay(&recipient, entity, position, player_or_vehicle);
                     let deltas = !self.settings.arq && entity.node_revisions.is_some();
                     let unchanged = known.sent_revision == entity.revision;
                     if !creating

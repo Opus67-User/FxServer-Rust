@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     cmp::{Ordering, Reverse},
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::PathBuf,
@@ -186,14 +187,16 @@ struct Entity {
     tree: SyncTree,
 }
 
-#[derive(Clone, Copy)]
 struct Recipient {
     id: u16,
     bucket: i32,
     focus: Option<[f32; 3]>,
     camera_position: Option<[f32; 3]>,
     camera_rotation: Option<[f32; 3]>,
-    fog_origin: Option<[f32; 3]>,
+    custom_radius: bool,
+    bypasses_fog: bool,
+    fog_cameras: [Option<[f32; 3]>; 2],
+    fog_origin: OnceCell<[f32; 3]>,
     vehicle: Option<u16>,
 }
 
@@ -205,6 +208,7 @@ struct StreamScope<'a> {
     world: Option<&'a World>,
     population: Option<&'a Population>,
     occupied: &'a BTreeSet<u16>,
+    index: Option<&'a SpatialIndex>,
 }
 
 impl Entity {

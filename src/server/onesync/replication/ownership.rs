@@ -106,11 +106,11 @@ impl Replication {
     pub(super) fn closest_candidate(
         &self,
         position: Option<[f32; 3]>,
-        candidates: impl Iterator<Item = Recipient>,
+        candidates: impl Iterator<Item = (u16, Option<[f32; 3]>)>,
     ) -> Option<u16> {
-        let mut highest: [Option<(u16, Recipient)>; 5] = [None; 5];
+        let mut highest = [None; 5];
         for peer in candidates {
-            let slot = self.players[&peer.id].slot;
+            let slot = self.players[&peer.0].slot;
             if let Some(index) = highest
                 .iter()
                 .position(|entry| entry.is_none_or(|(current, _)| current < slot))
@@ -119,24 +119,24 @@ impl Replication {
                 highest[index] = Some((slot, peer));
             }
         }
-        let distance = |recipient: &Recipient| {
-            position
-                .filter(|point| point[0] != 0.0)
-                .zip(recipient.focus)
-                .map_or(f32::INFINITY, |(position, focus)| {
+        let distance = |&(_, focus): &(u16, Option<[f32; 3]>)| {
+            position.filter(|point| point[0] != 0.0).zip(focus).map_or(
+                f32::INFINITY,
+                |(position, focus)| {
                     position
                         .into_iter()
                         .zip(focus)
                         .map(|(a, b)| (a - b).powi(2))
                         .sum()
-                })
+                },
+            )
         };
         highest
             .into_iter()
             .flatten()
             .map(|(_, peer)| peer)
             .min_by(|left, right| distance(left).total_cmp(&distance(right)))
-            .map(|peer| peer.id)
+            .map(|(id, _)| id)
     }
 
     fn migration_target(&self, owner: u16, object: u16) -> Option<u16> {
@@ -153,7 +153,7 @@ impl Replication {
             .keys()
             .copied()
             .filter(|&id| self.can_receive_group(id, owner, &group))
-            .map(|id| self.recipient(id, 0));
+            .map(|id| (id, self.recipient(id, None).focus));
         self.closest_candidate(position, candidates)
     }
 
@@ -472,14 +472,14 @@ impl Replication {
             world: world.as_deref(),
             population,
             occupied,
+            index: None,
         };
         let mut peers: BTreeMap<_, _> = self
             .players
             .iter()
             .filter(|(_, player)| player.entity_id.is_some())
             .map(|(&id, player)| {
-                let bucket = world.as_ref().and_then(|world| world.player_bucket(id));
-                let recipient = self.recipient(id, bucket.unwrap_or_default());
+                let recipient = self.recipient(id, world.as_deref());
                 (id, (recipient, player.owned.len()))
             })
             .collect();
@@ -492,12 +492,12 @@ impl Replication {
                 continue;
             }
             let position = entity.position_3d();
-            let relevant = |peer: Recipient, known: bool| {
+            let relevant = |peer: &Recipient, known: bool| {
                 scope.relevant(peer, id, entity, position, known).is_some()
             };
             let owner_relevant = peers
                 .get(&entity.owner)
-                .is_some_and(|&(recipient, _)| relevant(recipient, true));
+                .is_some_and(|(recipient, _)| relevant(recipient, true));
             let stale = (self.settings.force_migration || self.big)
                 && entity.owner != 0
                 && now.saturating_sub(entity.last_received) > STALE_OWNER_MILLIS;
@@ -510,21 +510,35 @@ impl Replication {
             if entity.entity_type == 8 && position.is_some_and(|[x, y, _]| x == 0.0 && y == 0.0) {
                 continue;
             }
-            let mut candidates = peers.values().filter_map(|&(recipient, planned_count)| {
-                let peer = recipient.id;
-                let player = &self.players[&peer];
-                ((peer == entity.owner || planned_count < MAX_OWNED_ENTITIES)
-                    && !player.has_pending_removal(id)
-                    && relevant(
-                        recipient,
-                        peer == entity.owner || player.visible.contains_key(&id),
-                    ))
-                .then_some(recipient)
+            let culled_position = position.filter(|_| {
+                self.settings.distance_culling
+                    && !scope.occupied.contains(&id)
+                    && !world
+                        .as_ref()
+                        .is_some_and(|world| world.custom_entity_radius(id))
             });
+            let mut candidates = peers
+                .values()
+                .filter_map(|&(ref recipient, planned_count)| {
+                    if culled_position
+                        .is_some_and(|position| scope.beyond_streaming(recipient, position))
+                    {
+                        return None;
+                    }
+                    let peer = recipient.id;
+                    let player = &self.players[&peer];
+                    ((peer == entity.owner || planned_count < MAX_OWNED_ENTITIES)
+                        && !player.has_pending_removal(id)
+                        && relevant(
+                            recipient,
+                            peer == entity.owner || player.visible.contains_key(&id),
+                        ))
+                    .then_some((peer, recipient.focus))
+                });
             let target = if stale {
                 self.closest_candidate(position, candidates)
             } else {
-                candidates.next().map(|recipient| recipient.id)
+                candidates.next().map(|(id, _)| id)
             };
             if let Some(target) = target {
                 if target != entity.owner {

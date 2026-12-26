@@ -181,6 +181,12 @@ fn camera_pair(root: &tempfile::TempDir) -> OneSync {
     sync
 }
 
+fn fog_origin(sync: &OneSync, player: u16) -> Option<[f32; 3]> {
+    sync.replication
+        .recipient(player, None)
+        .fog_origin(sync.replication.collision.as_ref()?)
+}
+
 fn sit(sync: &mut Replication, ped: u16, vehicle: usize, seat: usize) {
     sync.entities.get_mut(&ped).unwrap().tree.nodes[4] = Some(seat_node(vehicle, seat));
 }
@@ -234,10 +240,7 @@ fn invalid_or_occluded_camera_cannot_move_the_view_through_a_wall() {
         camera_payload(2, [0., 0., 5.]),
     ] {
         sync.report_camera(2, &payload);
-        assert_eq!(
-            sync.replication.recipient(2, 0).fog_origin,
-            Some([0., 0., 94.65])
-        );
+        assert_eq!(fog_origin(&sync, 2), Some([0., 0., 94.65]));
     }
     let mut camera = BitOutput::default();
     camera.write(3, 2);
@@ -249,13 +252,10 @@ fn invalid_or_occluded_camera_cannot_move_the_view_through_a_wall() {
         bits: camera.bytes,
         len: camera.offset,
     });
-    let fallback = sync.replication.recipient(2, 0).fog_origin.unwrap();
+    let fallback = fog_origin(&sync, 2).unwrap();
     assert!((fallback[2] - 95.953).abs() < 0.002);
     sync.report_camera(2, &camera_payload(-1, [0., 0., 1.]));
-    assert_eq!(
-        sync.replication.recipient(2, 0).fog_origin,
-        Some([0., 0., 95.])
-    );
+    assert_eq!(fog_origin(&sync, 2), Some([0., 0., 95.]));
     StartupState::write(&sync.state).set_convar(b"sv_enableFogOfWar", b"false");
     sync.refresh_settings();
     assert!(sync.replication.players[&2].fog_camera.is_none());
@@ -343,10 +343,7 @@ fn car_and_occupants_follow_the_vehicle_across_cover_and_use_its_camera() {
         assert_eq!(sync.replication.player_vehicle(1), Some(2));
         assert!(received(&mut sync, 1).is_empty());
         sync.report_camera(1, &camera_payload(-1, [0., 0., 3.]));
-        assert_eq!(
-            sync.replication.recipient(1, 0).fog_origin,
-            Some([54., 0., 94.65])
-        );
+        assert_eq!(fog_origin(&sync, 1), Some([54., 0., 94.65]));
         sync.report_camera(1, &camera_payload(2, [0., 0., 3.]));
         let records: Vec<_> = sync
             .frame(1, 120)
@@ -406,6 +403,65 @@ fn indexed_seats_use_live_vehicle_coordinates_for_driver_and_passenger() {
     assert!(!sync.player_relevant_to(2, 3));
     assert!(!sync.players[&3].visible.contains_key(&130));
     assert!(sync.players[&2].visible.contains_key(&130));
+}
+
+#[test]
+fn shared_tick_lookups_match_separate_decoding_in_small_worlds() {
+    let root = profile(&wall(27., 98., 1, 0));
+    let build = |big| {
+        let (mut sync, world) = big_world(8);
+        sync.big = big;
+        sync.settings.fog_of_war = true;
+        sync.collision = Some(collision::CollisionMap::load(root.path()).unwrap());
+        sync.handle(
+            1,
+            ClientPacket::Clones(vec![automobile(20, 0x1234, 5, 0)]),
+            |_| true,
+        )
+        .unwrap();
+        assert!(world.resolve_creation(world.entity_for_object(20).unwrap().handle, true));
+        (sync, world)
+    };
+    for big in [false, true] {
+        let (mut shared, _shared_world) = build(big);
+        let (mut separate, _separate_world) = build(big);
+        for step in 1..=8 {
+            for sync in [&mut shared, &mut separate] {
+                for id in 1..=8 {
+                    let sector = 512 + usize::from(id + step) % 2;
+                    let tree = &mut sync.entities.get_mut(&id).unwrap().tree;
+                    set_position(tree, 28, 29, sector, true);
+                }
+                let car = &mut sync.entities.get_mut(&20).unwrap().tree;
+                set_position(car, 16, 17, 512 + usize::from(step / 2) % 2, false);
+                if step == 3 {
+                    sit(sync, 1, 20, 0);
+                    sit(sync, 2, 20, 1);
+                }
+            }
+            let mut occupied = BTreeSet::new();
+            shared.process_tick(1, None, &mut occupied);
+            separate.process_tick(1, None, &mut BTreeSet::new());
+            assert_eq!(occupied.contains(&20), step >= 3);
+            let index = shared.spatial_index().unwrap();
+            let now = u64::from(step) * 200;
+            for id in 1..=8 {
+                assert_eq!(
+                    shared.frame_for_tick(id, now, None, &occupied, Some(&index)),
+                    separate.frame(id, now),
+                    "big {big}, step {step}, player {id}"
+                );
+                assert!(
+                    shared.players[&id]
+                        .visible
+                        .keys()
+                        .eq(separate.players[&id].visible.keys())
+                );
+            }
+            assert!(shared.player_relevant_to(4, 6));
+            assert!(!shared.player_relevant_to(4, 5));
+        }
+    }
 }
 
 fn acknowledge(sync: &mut OneSync, kind: usize, objects: &[usize]) {

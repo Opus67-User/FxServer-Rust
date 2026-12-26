@@ -67,7 +67,9 @@ fn p2_profile_replication() {
         bytes
     });
     report("world_guard", holds, 0);
-    let peers = (1..=96).map(|id| sync.recipient(id, 0)).collect::<Vec<_>>();
+    let peers = (1..=96)
+        .map(|id| (id, sync.recipient(id, None).focus))
+        .collect::<Vec<_>>();
     measure("ownership", 101, |step| {
         (0..100)
             .map(|n| {

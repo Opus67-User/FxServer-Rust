@@ -1,6 +1,7 @@
 use std::{cell::OnceCell, collections::BTreeMap};
 
 use super::super::population::sector_coordinate;
+use super::scope::Sight;
 use super::{
     Entity, Player, Recipient, Replication, STREAM_IN_DISTANCE, ScriptWorld, StreamScope, UPDATE,
 };
@@ -11,6 +12,7 @@ const _: () = assert!(STREAM_IN_DISTANCE < SECTORS as f32 * 150.0);
 
 struct FrameEntity {
     position: Option<[f32; 3]>,
+    sight: OnceCell<Option<Sight>>,
     delta: OnceCell<(u32, Option<Vec<u8>>)>,
 }
 
@@ -19,6 +21,7 @@ pub(in crate::server) struct SpatialIndex {
     global: Vec<u16>,
     slots: Vec<u16>,
     entities: Vec<FrameEntity>,
+    selective: bool,
     radius_revision: u64,
 }
 
@@ -31,7 +34,8 @@ fn cell([x, y, _]: [f32; 3]) -> Cell {
 
 impl Replication {
     pub(in crate::server::onesync) fn spatial_index(&self) -> Option<SpatialIndex> {
-        if !self.big || !self.settings.distance_culling || self.entities.len() < 128 {
+        let selective = self.big && self.settings.distance_culling && self.entities.len() >= 128;
+        if !selective && self.players.len() < 2 {
             return None;
         }
         let world = self.script_world.as_ref().map(ScriptWorld::read);
@@ -40,6 +44,7 @@ impl Replication {
             global: Vec::new(),
             entities: Vec::with_capacity(self.entities.len()),
             slots: vec![0; usize::from(*self.entities.last_key_value()?.0) + 1],
+            selective,
             radius_revision: world.as_ref().map_or(0, |world| world.radius_revision),
         };
         for (&id, entity) in &self.entities {
@@ -47,8 +52,12 @@ impl Replication {
             index.slots[usize::from(id)] = index.entities.len() as u16;
             index.entities.push(FrameEntity {
                 position,
+                sight: OnceCell::new(),
                 delta: OnceCell::new(),
             });
+            if !selective {
+                continue;
+            }
             if let Some(pos) = position
                 && pos.iter().all(|n| n.is_finite())
                 && !world.as_ref().is_some_and(|w| w.custom_entity_radius(id))
@@ -71,6 +80,10 @@ impl SpatialIndex {
         self.entity(id).position
     }
 
+    pub(super) fn sight(&self, id: u16) -> &OnceCell<Option<Sight>> {
+        &self.entity(id).sight
+    }
+
     pub(super) fn delta(&self, id: u16, entity: &Entity, selected: u32) -> Option<Vec<u8>> {
         let encode = || entity.tree.encode_nodes(UPDATE, false, selected);
         let (mask, payload) = self.entity(id).delta.get_or_init(|| (selected, encode()));
@@ -84,14 +97,17 @@ impl SpatialIndex {
     pub(super) fn select(
         &self,
         scope: &StreamScope<'_>,
-        recipient: Recipient,
+        recipient: &Recipient,
         player: &Player,
     ) -> Option<Vec<u16>> {
+        if !self.selective {
+            return None;
+        }
         if let Some(world) = scope.world {
             if world.radius_revision != self.radius_revision {
                 return None;
             }
-            if world.custom_player_radius(recipient.id) {
+            if recipient.custom_radius {
                 let object = player.entity_id?;
                 if world.custom_entity_radius(object)
                     || world.culling_radius_squared(recipient.id, object)?
