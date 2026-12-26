@@ -757,7 +757,7 @@ mod tests {
                     .with_proxies(startup.clone()),
             ),
             file_server: String::new(),
-            onesync: None,
+            onesync: Some(OneSyncSettings::default()),
             custom_resources: watch::channel(Default::default()).1,
             startup,
             txadmin: None,

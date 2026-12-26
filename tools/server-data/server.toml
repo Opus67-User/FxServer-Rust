@@ -2,7 +2,6 @@ bind = "127.0.0.1:30120"
 resources_dir = "resources"
 local_game = true
 local_voice = true
-local_builtin_resources = false
 local_onesync = true
 local_onesync_big = true
 local_onesync_extended_ids = true

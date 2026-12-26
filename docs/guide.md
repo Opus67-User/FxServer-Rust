@@ -8,7 +8,7 @@ For the Windows download, follow [txAdmin](txadmin.md). For a source build, inst
 2. Add `ensure NAME` to the active `server.cfg` after its dependencies. Use `refresh` then `ensure NAME` for newly installed resources.
 3. Check [active resources](http://127.0.0.1:30120/info.json). In FiveM press F8 and enter `connect 127.0.0.1:30120`. Use `restart NAME` to reload or `quit` to stop the server.
 
-New servers start `spawnmanager` and `freeroam`, a small [spawn script](../resources/%5Blocal%5D/freeroam/client.lua). Setup also installs `mapmanager` and `baseevents` once for scripts that depend on them. Deleted base resources are not restored. With OneSync on, the server sends its own `rust_client` resource for server-created blips and the Fog of War camera.
+New servers start `spawnmanager` and `freeroam`, a small [spawn script](../resources/%5Blocal%5D/freeroam/client.lua). Setup also installs `mapmanager` and `baseevents` once for scripts that depend on them. Deleted base resources are not restored. With OneSync on, the server sends its own `rust_client` resource for server-created blips and the Fog of War camera. It has no built-in spawn, so without a spawn resource players stay on the loading screen. The former `local_builtin_resources` setting is accepted but has no effect.
 
 For a custom profile, TOML paths are relative to the TOML file. Ordinary `exec` paths use the working directory. See [resource CFGs](txadmin.md#resource-configuration).
 
@@ -166,7 +166,7 @@ The [network fixture](../tests/fixtures/node_network) sends a sequence number an
 
 #### Live FiveM and chat check
 
-1. Use a disposable loopback [Windows bridge](svadhesive.md) profile with signed admission, OneSync on, the built-in spawn resource and the 38781 system chat. Set `node_executable` to the absolute Node path and `resources_useSystemChat` to `1`. Copy `chat` and `observer` from [chat_refresh](../tests/fixtures/chat_refresh) and `js_provider` and `js_probe` from [node_network](../tests/fixtures/node_network) into the profile's `resources` folder. The local `chat` stub tests whether the system resource takes precedence.
+1. Use a disposable loopback [Windows bridge](svadhesive.md) profile with signed admission, OneSync on, the [live_spawn](../tests/fixtures/live_spawn) resource and the 38781 system chat. Set `node_executable` to the absolute Node path and `resources_useSystemChat` to `1`. Copy `chat` and `observer` from [chat_refresh](../tests/fixtures/chat_refresh) and `js_provider` and `js_probe` from [node_network](../tests/fixtures/node_network) into the profile's `resources` folder. The local `chat` stub tests whether the system resource takes precedence.
 2. Ensure `chat`, `observer`, `js_provider` and `js_probe` in that order. Join with FiveM build 3889. After spawn run `jsprobe` in F8. Run `refresh`, `restart js_provider` and `restart chat` on the server. Repeat `jsprobe` without disconnecting.
 3. Open the in-game chat and check for `JS probe: Pass 1` and `JS probe: Pass 2`. Send `jscheck` as ordinary chat text. The client starts a third request when it receives its own message back. Compare the client's `JSNET|reply` and server's `JSNET|ack` markers. Reconnect and run `jsprobe` before and after another `refresh`.
 

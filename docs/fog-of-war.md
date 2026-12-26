@@ -361,7 +361,7 @@ For the larger run set both player and group counts to 128 and the duration to 1
 
 ## Live client checks
 
-For the live test use a disposable loopback profile with the built-in Legion Square spawn, the game export above and [onesync_fog_live](../tests/fixtures/onesync_fog_live) as a started resource. Join two FiveM Legacy 3889 clients. After both can see each other, run `fogtest` in the server console. The fixture temporarily freezes and moves both players and switches the convar. Check both client logs and the server's `FOG|done` marker.
+For the live test use a disposable loopback profile with the game export above and [live_spawn](../tests/fixtures/live_spawn) and [onesync_fog_live](../tests/fixtures/onesync_fog_live) as started resources. Join two FiveM Legacy 3889 clients. After both can see each other, run `fogtest` in the server console. The fixture temporarily freezes and moves both players and switches the convar. Check both client logs and the server's `FOG|done` marker.
 
 Set `max_clients = 2` explicitly. Local game mode defaults to one client. From PowerShell 7 with both clients closed, use the installed FiveM executable and the test server's loopback address.
 

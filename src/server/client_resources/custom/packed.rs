@@ -871,7 +871,7 @@ mod tests {
                     .unwrap()
                     .version)
             };
-            let cached = || start(CustomResources::new(directory.path(), true));
+            let cached = || start(CustomResources::new(directory.path()));
             assert_eq!(cached()?, 16);
             let modified = target.metadata()?.modified()?;
             header[4] = 18;
@@ -947,7 +947,7 @@ mod tests {
             .unwrap()
             .pack_path()?;
         let start = || -> Result<CustomResources> {
-            let mut custom = CustomResources::new(directory.path(), true);
+            let mut custom = CustomResources::new(directory.path());
             custom.start("assets", definition)?;
             Ok(custom)
         };
@@ -1002,7 +1002,7 @@ mod tests {
         let definition = catalog.resource("assets").unwrap();
         let registered = definition.root.join("0.ytd");
         fs::write(&registered, b"startup")?;
-        let mut custom = CustomResources::new(directory.path(), true);
+        let mut custom = CustomResources::new(directory.path());
         custom.register_asset("assets", &definition.root, &registered)?;
         let startup = &custom.streams["assets"];
         let build = |budget| {

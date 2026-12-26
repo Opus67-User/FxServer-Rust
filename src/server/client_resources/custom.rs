@@ -33,7 +33,6 @@ const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, Default)]
 pub(crate) struct CustomResources {
-    pub(super) custom_only: bool,
     packages: Vec<(String, Arc<Resource>)>,
     pub(super) responses: Arc<Mutex<super::Responses>>,
     streams: BTreeMap<String, Arc<Streams>>,
@@ -75,9 +74,8 @@ struct ResourceHeader {
 }
 
 impl CustomResources {
-    pub(crate) fn new(server_root: &Path, local_builtin_resources: bool) -> Self {
+    pub(crate) fn new(server_root: &Path) -> Self {
         Self {
-            custom_only: !local_builtin_resources,
             stream_index_root: Some(Arc::from(server_root)),
             ..Self::default()
         }
@@ -908,7 +906,7 @@ mod tests {
             if expected == b"edited" {
                 fs::write(stream.join("base.ytd"), expected)?;
             }
-            let mut custom = CustomResources::new(directory.path(), true);
+            let mut custom = CustomResources::new(directory.path());
             custom.start("effects", definition)?;
             let config = serde_json::to_value(custom.configuration(&[]).next().unwrap())?;
             let files = config["streamFiles"].as_object().unwrap();
@@ -953,7 +951,7 @@ mod tests {
         location.save(snapshot(), vec![(model, metadata)])?;
         assert_eq!(location.load(&snapshot())?.len(), 1);
         for _ in 0..2 {
-            let mut custom = CustomResources::new(directory.path(), true);
+            let mut custom = CustomResources::new(directory.path());
             custom.start("interior", definition)?;
             assert!(custom.download("interior", "station.ymap").is_some());
             assert!(custom.download("interior", "_manifest.ymf").is_some());
@@ -1020,7 +1018,7 @@ mod tests {
         let catalog = ResourceCatalog::discover(directory.path())?;
         let definition = catalog.resource("clothes").unwrap();
         for _ in 0..2 {
-            let mut custom = CustomResources::new(directory.path(), true);
+            let mut custom = CustomResources::new(directory.path());
             custom.start("clothes", definition)?;
             assert_eq!(custom.streams["clothes"].entries.len(), count);
             assert!(custom.streams["clothes"].pending_paths.is_empty());
@@ -1051,7 +1049,7 @@ mod tests {
         let catalog = ResourceCatalog::discover(directory.path())?;
         let definition = catalog.resource("clothes").unwrap();
         let start = || -> Result<CustomResources> {
-            let mut custom = CustomResources::new(directory.path(), true);
+            let mut custom = CustomResources::new(directory.path());
             custom.start("clothes", definition)?;
             Ok(custom)
         };
@@ -1101,7 +1099,7 @@ mod tests {
         fs::write(&path, &bytes)?;
         let catalog = ResourceCatalog::discover(directory.path())?;
         let definition = catalog.resource("assets").unwrap();
-        let mut custom = CustomResources::new(directory.path(), true);
+        let mut custom = CustomResources::new(directory.path());
         let mut downloads = Vec::new();
         let hash = sha1_hex(&bytes);
         for _ in 0..2 {
@@ -1144,7 +1142,7 @@ mod tests {
         fs::write(&path, vec![7; 2 * 1024 * 1024])?;
         let catalog = ResourceCatalog::discover(directory.path())?;
         let definition = catalog.resource("assets").unwrap();
-        let mut custom = CustomResources::new(directory.path(), true);
+        let mut custom = CustomResources::new(directory.path());
         custom.start("assets", definition)?;
         let (original, hash) =
             super::super::download_with_hash("assets", ARCHIVE_NAME, false, &custom).unwrap();
@@ -1310,7 +1308,7 @@ mod tests {
         fs::create_dir(&root)?;
         fs::write(root.join("fxmanifest.lua"), "game 'gta5'")?;
         let catalog = ResourceCatalog::discover(directory.path())?;
-        let mut custom = CustomResources::new(directory.path(), false);
+        let mut custom = CustomResources::new(directory.path());
         let mut mappings = crate::config::FileServers::default();
         let body = |custom: &CustomResources,
                     filter: Option<&str>,

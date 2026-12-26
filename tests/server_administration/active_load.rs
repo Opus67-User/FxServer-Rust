@@ -553,7 +553,7 @@ fn drive(stream_assets: bool) -> Result<()> {
     fs::write(
         root.join("server.toml"),
         format!(
-            "bind='127.0.0.1:0'\nlocal_game=true\nlocal_builtin_resources=false\nlocal_onesync=true\nlocal_onesync_extended_ids=true\nlocal_onesync_big=true\nonesync_dictionary='dictionary.bin'\nmax_clients={slots}\nstart_resources=[{resources}]\n"
+            "bind='127.0.0.1:0'\nlocal_game=true\nlocal_onesync=true\nlocal_onesync_extended_ids=true\nlocal_onesync_big=true\nonesync_dictionary='dictionary.bin'\nmax_clients={slots}\nstart_resources=[{resources}]\n"
         ),
     )?;
     let binary = std::env::var_os("LOAD_EXECUTABLE")

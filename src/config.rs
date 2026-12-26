@@ -96,7 +96,8 @@ pub(crate) struct ServerConfig {
     profile_token: PlayersToken,
     pub(crate) local_game: bool,
     pub(crate) escrow_lua_resources: HashSet<String>,
-    pub(crate) local_builtin_resources: bool,
+    #[serde(rename = "local_builtin_resources")]
+    _local_builtin_resources: serde::de::IgnoredAny,
     pub(crate) local_voice: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
@@ -172,7 +173,7 @@ impl Default for ServerConfig {
             profile_token: PlayersToken::default(),
             local_game: false,
             escrow_lua_resources: HashSet::new(),
-            local_builtin_resources: true,
+            _local_builtin_resources: serde::de::IgnoredAny,
             local_voice: false,
             local_onesync: false,
             local_onesync_population: false,

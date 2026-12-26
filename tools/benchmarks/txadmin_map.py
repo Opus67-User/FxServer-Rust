@@ -60,7 +60,7 @@ def compare(args, root):
 
     def verify(status, port):
         if status["vars"]["txAdmin-version"] != "8.1.3" or sorted(status["resources"]) != [
-            "hardcap", "monitor", "rust_client"
+            "hardcap", "monitor"
         ]:
             raise ValueError("Unexpected txAdmin version or game resources")
         assets = check_static_files(args.runtime.parent, port)

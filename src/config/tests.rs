@@ -21,6 +21,15 @@ fn resolves_resources_relative_to_the_configuration() -> Result<()> {
 }
 
 #[test]
+fn accepts_the_retired_builtin_resources_setting() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("server.toml");
+    fs::write(&path, "local_game = true\nlocal_builtin_resources = false")?;
+    assert!(ServerConfig::load(&path)?.local_game);
+    Ok(())
+}
+
+#[test]
 fn configures_the_local_onesync_preset_for_the_3889_executable() -> Result<()> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("server.local-onesync.toml");
     let config = ServerConfig::load(&path)?;

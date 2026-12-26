@@ -1314,26 +1314,13 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     )?;
     let configuration: Value = serde_json::from_slice(&configuration)?;
     ensure!(configuration["fileServer"] == format!("http://{address}/files"));
-    ensure!(configuration["resources"][0]["name"] == "rust_client");
-    ensure!(configuration["resources"][0]["files"]["resource.rpf"].is_string());
-    let (status, archive) = request_http(
-        address,
-        "GET",
-        "/files/rust_client/resource.rpf",
-        &token_header,
-        "",
-    )?;
-    ensure!(status == 200);
-    ensure!(archive.starts_with(b"RPF2"));
-    let custom = configuration["resources"]
+    let resources = configuration["resources"]
         .as_array()
-        .context("missing resources")?
-        .iter()
-        .find(|resource| resource["name"] == "local_clothing")
-        .context("missing clothing resource")?;
+        .context("missing resources")?;
+    ensure!(resources.len() == 1 && resources[0]["name"] == "local_clothing");
+    let custom = &resources[0];
     ensure!(custom["files"]["resource.rpf"].is_string());
     ensure!(custom["fileServer"] == "https://startup.example.test/files");
-    ensure!(configuration["resources"][0].get("fileServer").is_none());
     let (status, clothing_archive) = request_http(
         address,
         "GET",
@@ -1373,7 +1360,7 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     let (missing, _) = request_http(
         address,
         "GET",
-        "/files/rust_client/server.toml",
+        "/files/local_clothing/server.toml",
         &token_header,
         "",
     )?;

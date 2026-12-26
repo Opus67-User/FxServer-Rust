@@ -316,7 +316,7 @@ impl ScriptResources {
             Rc::clone(&references),
         ));
         let primary_port = crate::config::StartupState::read(&state).primary_tcp_port;
-        let packages = CustomResources::new(&config.server_root, config.builtin_resources());
+        let packages = CustomResources::new(&config.server_root);
         let admin = Rc::new(administration::Administration::new(
             state,
             sessions.clone(),

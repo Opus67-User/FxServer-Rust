@@ -19,7 +19,6 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::{
-    client_resources::CLIENT_RESOURCE,
     discovery::Discovery,
     endpoints::PeerBlocks,
     event_limits::{Bucket, Limit},
@@ -250,14 +249,14 @@ impl StatusResponses {
     ) -> (Self, Discovery) {
         let shared_state = state.clone();
         let state = StartupState::read(&state);
-        let include_spawn = sessions.is_some() && state.local_builtin_resources;
-        let resources =
-            std::iter::once("hardcap")
-                .chain(include_spawn.then_some(CLIENT_RESOURCE))
-                .chain(started_resources.iter().copied().filter(|&name| {
-                    name != "hardcap" && !(include_spawn && name == CLIENT_RESOURCE)
-                }))
-                .collect::<Vec<_>>();
+        let resources = std::iter::once("hardcap")
+            .chain(
+                started_resources
+                    .iter()
+                    .copied()
+                    .filter(|&name| name != "hardcap"),
+            )
+            .collect::<Vec<_>>();
         let mut info = json!({
             "server": concat!("FxServer-Rust ", env!("CARGO_PKG_VERSION")),
             "enhancedHostSupport": true,

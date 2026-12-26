@@ -14,7 +14,6 @@ resources_dir = "D:/bench/resources"
 system_resources_dir = "D:/bench/system_resources"
 json_decode_bytes = { es_extended = 1300000 }
 local_game = true
-local_builtin_resources = false
 local_onesync = true
 local_onesync_big = true
 local_onesync_extended_ids = true

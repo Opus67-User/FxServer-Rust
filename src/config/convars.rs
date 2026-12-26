@@ -111,10 +111,6 @@ impl ServerConfig {
             .is_some_and(|(_, game)| game.eq_ignore_ascii_case("rdr3"))
     }
 
-    pub(crate) fn builtin_resources(&self) -> bool {
-        self.local_builtin_resources && !self.is_redm()
-    }
-
     pub(crate) fn startup_convars(&self) -> HashMap<String, String> {
         let mut variables: HashMap<_, _> = SERVER_INFO_CONVARS
             .into_iter()

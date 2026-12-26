@@ -15,8 +15,6 @@ type Script = (&'static str, &'static [u8]);
 pub(super) const CLIENT_RESOURCE: &str = "rust_client";
 const ARCHIVE_NAME: &str = "resource.rpf";
 const SECTOR_SIZE: usize = 2048;
-const ONESYNC_SCRIPT: Script = ("client.lua", include_bytes!("client_resources/client.lua"));
-const SPAWN_SCRIPT: Script = ("spawn.lua", include_bytes!("client_resources/spawn.lua"));
 #[cfg(feature = "live-onesync-probe")]
 const PROBE_RESOURCE: &str = "rust_onesync_probe";
 #[cfg(feature = "live-onesync-probe")]
@@ -27,18 +25,9 @@ static PROBE_ARCHIVE: LazyLock<Archive> = LazyLock::new(|| {
     )])
 });
 
-fn client_archive(onesync: bool, spawn: bool) -> Option<&'static Archive> {
-    static ONESYNC: LazyLock<Archive> = LazyLock::new(|| package_scripts(&[ONESYNC_SCRIPT]));
-    static SPAWN: LazyLock<Archive> = LazyLock::new(|| package_scripts(&[SPAWN_SCRIPT]));
-    static BOTH: LazyLock<Archive> =
-        LazyLock::new(|| package_scripts(&[ONESYNC_SCRIPT, SPAWN_SCRIPT]));
-    match (onesync, spawn) {
-        (true, true) => Some(&BOTH),
-        (true, false) => Some(&ONESYNC),
-        (false, true) => Some(&SPAWN),
-        (false, false) => None,
-    }
-}
+static CLIENT_ARCHIVE: LazyLock<Archive> = LazyLock::new(|| {
+    package_scripts(&[("client.lua", include_bytes!("client_resources/client.lua"))])
+});
 
 fn package_scripts(scripts: &[Script]) -> Archive {
     let mut manifest = String::from("fx_version 'cerulean'\ngame 'gta5'\n");
@@ -265,7 +254,7 @@ pub(super) fn configuration(
         .into_iter()
         .filter(|name| requested.is_empty() || requested.contains(name))
         .filter_map(|name| {
-            let (_, hash) = built_in_archive(name, onesync, custom)?;
+            let (_, hash) = built_in_archive(name, onesync)?;
             let streams = RawValue::from_string("{}".into()).expect("empty stream map");
             Some(Package::new(name, hash.clone(), streams))
         })
@@ -303,19 +292,15 @@ pub(super) fn download_with_hash<'a>(
     if file != ARCHIVE_NAME {
         return None;
     }
-    let (bytes, hash) = built_in_archive(resource, onesync, custom)?;
+    let (bytes, hash) = built_in_archive(resource, onesync)?;
     Some((Content::Memory(bytes.clone()), Some(hash)))
 }
 
-fn built_in_archive(
-    resource: &str,
-    onesync: bool,
-    custom: &CustomResources,
-) -> Option<&'static Archive> {
+fn built_in_archive(resource: &str, onesync: bool) -> Option<&'static Archive> {
     match resource {
-        CLIENT_RESOURCE => client_archive(onesync, !custom.custom_only),
+        CLIENT_RESOURCE if onesync => Some(&CLIENT_ARCHIVE),
         #[cfg(feature = "live-onesync-probe")]
-        PROBE_RESOURCE if !custom.custom_only => Some(&PROBE_ARCHIVE),
+        PROBE_RESOURCE => Some(&PROBE_ARCHIVE),
         _ => None,
     }
 }
@@ -524,7 +509,8 @@ end
         )
         .exec()?;
         lua.load(natives).exec()?;
-        lua.load(ONESYNC_SCRIPT.1).exec()?;
+        lua.load(&include_bytes!("client_resources/client.lua")[..])
+            .exec()?;
         lua.load(
             r#"
 blip, fog, stop = events['rust_client:blip'], events['rust_client:fog'], events.onClientResourceStop
@@ -805,48 +791,34 @@ assert(next(active)==nil)
     }
 
     #[tokio::test]
-    async fn client_package_contains_only_the_scripts_each_mode_needs() {
+    async fn client_package_is_sent_only_with_onesync() {
         let mappings = crate::config::FileServers::default();
-        for (onesync, local, scripts) in [
-            (true, true, vec![ONESYNC_SCRIPT, SPAWN_SCRIPT]),
-            (true, false, vec![ONESYNC_SCRIPT]),
-            (false, true, vec![SPAWN_SCRIPT]),
-            (false, false, vec![]),
-        ] {
-            let custom = CustomResources::new(std::path::Path::new("."), local);
-            let document = configuration("", Some(CLIENT_RESOURCE), onesync, &custom, &mappings);
-            let packages = document["resources"].as_array().unwrap();
-            let archive = download(CLIENT_RESOURCE, ARCHIVE_NAME, onesync, &custom);
-            if scripts.is_empty() {
-                assert!(packages.is_empty() && archive.is_none());
-                continue;
-            }
-            assert_eq!(packages.len(), 1);
-            assert_eq!(packages[0]["name"], CLIENT_RESOURCE);
-            let archive = archive.unwrap().bytes().await.unwrap();
-            assert_eq!(packages[0]["files"][ARCHIVE_NAME], sha1_hex(&archive));
-            let mut manifest = "fx_version 'cerulean'\ngame 'gta5'\n".to_owned();
-            for (name, _) in &scripts {
-                manifest += &format!("client_script '{name}'\n");
-            }
-            let mut files: Vec<(&str, &[u8])> = scripts;
-            files.push(("fxmanifest.lua", manifest.as_bytes()));
-            files.sort_unstable();
-            assert_archive(&archive, &files);
-        }
-    }
-
-    #[test]
-    fn external_game_mode_omits_local_demo_packages_and_downloads() {
-        let custom = CustomResources::new(std::path::Path::new("."), false);
-        let mappings = crate::config::FileServers::default();
-        let packages = configuration("http://127.0.0.1/files", None, true, &custom, &mappings);
-        assert_eq!(packages["resources"].as_array().unwrap().len(), 1);
-        assert_eq!(packages["resources"][0]["name"], CLIENT_RESOURCE);
+        let custom = CustomResources::default();
+        let document = configuration("", None, true, &custom, &mappings);
+        let packages = document["resources"].as_array().unwrap();
+        let archive = download(CLIENT_RESOURCE, ARCHIVE_NAME, true, &custom)
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0]["name"], CLIENT_RESOURCE);
+        assert_eq!(packages[0]["files"][ARCHIVE_NAME], sha1_hex(&archive));
+        assert_archive(
+            &archive,
+            &[
+                ("client.lua", include_bytes!("client_resources/client.lua")),
+                (
+                    "fxmanifest.lua",
+                    b"fx_version 'cerulean'\ngame 'gta5'\nclient_script 'client.lua'\n",
+                ),
+            ],
+        );
         assert_eq!(
             configuration("", None, false, &custom, &mappings)["resources"],
             json!([])
         );
+        assert!(download(CLIENT_RESOURCE, ARCHIVE_NAME, false, &custom).is_none());
         for name in ["rust_spawn", "rust_blips", "rust_fog", "rust_onesync_probe"] {
             let response = configuration("", Some(name), true, &custom, &mappings);
             assert_eq!(response["resources"], json!([]));
@@ -859,8 +831,8 @@ assert(next(active)==nil)
         let file_server = "http://127.0.0.1:30120/files";
         let custom = CustomResources::default();
         let mappings = crate::config::FileServers::default();
-        let response = configuration(file_server, None, false, &custom, &mappings);
-        let archive = download(CLIENT_RESOURCE, ARCHIVE_NAME, false, &custom)
+        let response = configuration(file_server, None, true, &custom, &mappings);
+        let archive = download(CLIENT_RESOURCE, ARCHIVE_NAME, true, &custom)
             .unwrap()
             .bytes()
             .await
@@ -880,18 +852,18 @@ assert(next(active)==nil)
         assert_eq!(hash.len(), 40);
         assert_eq!(digest, Sha1::digest(&archive).as_slice());
         assert_eq!(
-            configuration(file_server, Some(""), false, &custom, &mappings),
+            configuration(file_server, Some(""), true, &custom, &mappings),
             response
         );
         assert_eq!(
-            configuration(file_server, Some(";other"), false, &custom, &mappings),
+            configuration(file_server, Some(";other"), true, &custom, &mappings),
             response
         );
         assert_eq!(
             configuration(
                 file_server,
                 Some("other;rust_client"),
-                false,
+                true,
                 &custom,
                 &mappings,
             )["resources"],
@@ -901,24 +873,24 @@ assert(next(active)==nil)
             configuration(
                 file_server,
                 Some("other;;rust_client"),
-                false,
+                true,
                 &custom,
                 &mappings,
             )["resources"],
             json!([])
         );
-        assert!(download("example", ARCHIVE_NAME, false, &custom).is_none());
-        assert!(download(CLIENT_RESOURCE, "../resource.rpf", false, &custom).is_none());
-        assert!(download(CLIENT_RESOURCE, "spawn.lua", false, &custom).is_none());
+        assert!(download("example", ARCHIVE_NAME, true, &custom).is_none());
+        assert!(download(CLIENT_RESOURCE, "../resource.rpf", true, &custom).is_none());
+        assert!(download(CLIENT_RESOURCE, "spawn.lua", true, &custom).is_none());
     }
 
     #[tokio::test]
     async fn built_in_archives_validate_if_range_with_their_advertised_hash() {
         use axum::http::{HeaderMap, StatusCode, header};
 
-        for (onesync, local) in [(true, true), (true, false), (false, true)] {
-            let custom = CustomResources::new(std::path::Path::new("."), local);
-            let archive = client_archive(onesync, local).unwrap();
+        {
+            let custom = CustomResources::default();
+            let archive = &*CLIENT_ARCHIVE;
             let tag = format!("\"{}\"", archive.1);
             for (condition, status) in [
                 (tag.as_str(), StatusCode::PARTIAL_CONTENT),
@@ -928,7 +900,7 @@ assert(next(active)==nil)
                 headers.insert(header::RANGE, "bytes=4-7".parse().unwrap());
                 headers.insert(header::IF_RANGE, condition.parse().unwrap());
                 let (content, hash) =
-                    download_with_hash(CLIENT_RESOURCE, ARCHIVE_NAME, onesync, &custom).unwrap();
+                    download_with_hash(CLIENT_RESOURCE, ARCHIVE_NAME, true, &custom).unwrap();
                 let response = content.serve(&headers, hash);
                 assert_eq!(response.status(), status);
                 assert_eq!(response.headers()[header::ETAG], tag);

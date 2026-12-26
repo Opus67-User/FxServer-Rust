@@ -86,7 +86,6 @@ impl ServerConfig {
             self.local_onesync_extended_ids = true;
             self.local_onesync_population = true;
             self.local_voice = true;
-            self.local_builtin_resources = false;
             self.onesync_dictionary = Some(package.join("onesync-dictionary.bin"));
             self.max_clients = Some(32);
             for name in ["sv_statebagstrictmode", "sv_protectserverentities"] {
