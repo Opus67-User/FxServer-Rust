@@ -1,8 +1,9 @@
+use std::ops::Range;
+
 use super::{Point, Ray, maps::Transform};
 
 pub(super) const LANES: usize = 8;
 const BINS: usize = 16;
-const SPLIT_BY_COST_DEPTH: usize = 9;
 const MAX_PENDING: usize = 128;
 const EDGE: f32 = 1. / 512.;
 
@@ -84,11 +85,13 @@ struct Split {
     low: f32,
     scale: f32,
     bin: usize,
+    below: Bounds,
+    above: Bounds,
 }
 
 impl Split {
     fn bin(&self, bounds: Bounds) -> usize {
-        ((bounds.center()[self.axis] - self.low) * self.scale) as usize
+        (((bounds.center()[self.axis] - self.low) * self.scale) as usize).min(BINS - 1)
     }
 }
 
@@ -139,8 +142,9 @@ impl Tree {
     pub(super) fn index<T>(items: &mut [T], bounds: fn(&T) -> Bounds) -> Self {
         let mut tree = Self::default();
         if !items.is_empty() {
-            tree.nodes.reserve(items.len().div_ceil(LANES / 2));
-            tree.branch(items, bounds, 0, 0);
+            let whole = items.iter().map(bounds).fold(Bounds::EMPTY, Bounds::join);
+            tree.branch(items, bounds, 0, whole);
+            tree.nodes.shrink_to_fit();
         }
         tree
     }
@@ -150,43 +154,37 @@ impl Tree {
         items: &mut [T],
         bounds_of: fn(&T) -> Bounds,
         start: usize,
-        depth: usize,
+        whole: Bounds,
     ) -> usize {
         let index = self.nodes.len();
         self.nodes.push(Node::EMPTY);
-        let whole = items
-            .iter()
-            .map(bounds_of)
-            .fold(Bounds::EMPTY, Bounds::join);
         let mut parts = vec![(0..items.len(), whole)];
         while parts.len() < LANES {
             let widest = parts
                 .iter()
                 .enumerate()
-                .filter(|(_, (range, _))| range.len() > 1)
+                .filter(|(_, (range, _))| range.len() > LANES)
                 .max_by(|(_, (_, a)), (_, (_, b))| a.half_area().total_cmp(&b.half_area()));
             let Some((part, _)) = widest else {
                 break;
             };
-            let (range, _) = parts.swap_remove(part);
-            let slice = &mut items[range.clone()];
-            let middle = split(slice, bounds_of, depth < SPLIT_BY_COST_DEPTH);
-            for half in [
-                range.start..range.start + middle,
-                range.start + middle..range.end,
-            ] {
-                let bounds = items[half.clone()]
-                    .iter()
-                    .map(bounds_of)
-                    .fold(Bounds::EMPTY, Bounds::join);
-                parts.push((half, bounds));
-            }
+            let (Range { start, end }, _) = parts.swap_remove(part);
+            let (middle, below, above) = split(&mut items[start..end], bounds_of);
+            parts.push((start..start + middle, below));
+            parts.push((start + middle..end, above));
+        }
+        parts.sort_unstable_by_key(|(range, _)| range.len());
+        while let Some((range, _)) = parts.iter().find(|(range, _)| range.len() > 1).cloned()
+            && parts.len() + range.len() <= LANES + 1
+        {
+            parts.retain(|(part, _)| *part != range);
+            parts.extend(range.map(|item| (item..item + 1, bounds_of(&items[item]))));
         }
         for (lane, (range, bounds)) in parts.into_iter().enumerate() {
             let inner = range.len() > 1;
             let child = if inner {
                 let from = start + range.start;
-                self.branch(&mut items[range], bounds_of, from, depth + 1)
+                self.branch(&mut items[range], bounds_of, from, bounds)
             } else {
                 start + range.start
             };
@@ -249,9 +247,8 @@ impl Tree {
     }
 }
 
-fn split<T>(items: &mut [T], bounds_of: fn(&T) -> Bounds, by_cost: bool) -> usize {
-    let centers = center_range(items, bounds_of);
-    if by_cost && let Some(split) = cheapest_split(items, bounds_of, centers) {
+fn split<T>(items: &mut [T], bounds_of: fn(&T) -> Bounds) -> (usize, Bounds, Bounds) {
+    if let Some(split) = cheapest_split(items, bounds_of) {
         let mut middle = 0;
         for i in 0..items.len() {
             if split.bin(bounds_of(&items[i])) < split.bin {
@@ -259,21 +256,16 @@ fn split<T>(items: &mut [T], bounds_of: fn(&T) -> Bounds, by_cost: bool) -> usiz
                 middle += 1;
             }
         }
-        return middle;
+        return (middle, split.below, split.above);
     }
-    let extent = |axis: usize| centers.max[axis] - centers.min[axis];
-    let axis = (0..3)
-        .max_by(|&a, &b| extent(a).total_cmp(&extent(b)))
-        .unwrap_or_default();
     let middle = items.len() / 2;
-    items.select_nth_unstable_by(middle, |a, b| {
-        bounds_of(a).center()[axis].total_cmp(&bounds_of(b).center()[axis])
-    });
-    middle
+    let (below, above) = items.split_at(middle);
+    let join = |half: &[T]| half.iter().map(bounds_of).fold(Bounds::EMPTY, Bounds::join);
+    (middle, join(below), join(above))
 }
 
 pub(super) fn cheapest_cut<T>(items: &[T], bounds_of: fn(&T) -> Bounds) -> Option<(usize, usize)> {
-    let split = cheapest_split(items, bounds_of, center_range(items, bounds_of))?;
+    let split = cheapest_split(items, bounds_of)?;
     let below = items
         .iter()
         .filter(|item| split.bin(bounds_of(item)) < split.bin)
@@ -281,52 +273,60 @@ pub(super) fn cheapest_cut<T>(items: &[T], bounds_of: fn(&T) -> Bounds) -> Optio
     Some((split.axis, below))
 }
 
-fn center_range<T>(items: &[T], bounds_of: fn(&T) -> Bounds) -> Bounds {
-    items.iter().fold(Bounds::EMPTY, |mut centers, item| {
+fn cheapest_split<T>(items: &[T], bounds_of: fn(&T) -> Bounds) -> Option<Split> {
+    let centers = items.iter().fold(Bounds::EMPTY, |mut centers, item| {
         centers.extend(bounds_of(item).center());
         centers
-    })
-}
-
-fn cheapest_split<T>(items: &[T], bounds_of: fn(&T) -> Bounds, centers: Bounds) -> Option<Split> {
-    let mut best: Option<(f32, Split)> = None;
-    for axis in 0..3 {
-        let low = centers.min[axis];
-        let extent = centers.max[axis] - low;
-        if extent <= 0. {
-            continue;
+    });
+    let scale: Point = std::array::from_fn(|axis| {
+        let extent = centers.max[axis] - centers.min[axis];
+        if extent > 0. {
+            BINS as f32 * 0.9999 / extent
+        } else {
+            0.
         }
-        let mut split = Split {
-            axis,
-            low,
-            scale: BINS as f32 * 0.9999 / extent,
-            bin: 0,
-        };
-        let mut bins = [(0, Bounds::EMPTY); BINS];
-        for item in items {
-            let bounds = bounds_of(item);
-            let (count, total) = &mut bins[split.bin(bounds).min(BINS - 1)];
+    });
+    let mut bins = [[(0, Bounds::EMPTY); BINS]; 3];
+    for item in items {
+        let bounds = bounds_of(item);
+        let center = bounds.center();
+        for (axis, bins) in bins.iter_mut().enumerate() {
+            let bin = ((center[axis] - centers.min[axis]) * scale[axis]) as usize;
+            let (count, total) = &mut bins[bin.min(BINS - 1)];
             *count += 1;
             *total = total.join(bounds);
         }
-        let mut below = [0.; BINS];
-        let mut running = (0, Bounds::EMPTY);
-        for (cost, (count, bounds)) in below.iter_mut().zip(bins) {
-            *cost = running.0 as f32 * running.1.half_area();
-            running = (running.0 + count, running.1.join(bounds));
+    }
+    let mut lowest = f32::INFINITY;
+    let mut best = None;
+    for (axis, bins) in bins.iter().enumerate() {
+        let mut below = [(0, Bounds::EMPTY); BINS];
+        for bin in 1..BINS {
+            let (count, bounds) = bins[bin - 1];
+            below[bin] = (below[bin - 1].0 + count, below[bin - 1].1.join(bounds));
         }
         let mut above = (0, Bounds::EMPTY);
         for bin in (1..BINS).rev() {
             above = (above.0 + bins[bin].0, above.1.join(bins[bin].1));
-            let cost = below[bin] + above.0 as f32 * above.1.half_area();
-            if above.0 != 0
-                && above.0 != items.len()
-                && best.as_ref().is_none_or(|(lowest, _)| cost < *lowest)
-            {
-                split.bin = bin;
-                best = Some((cost, Split { ..split }));
+            if above.0 == 0 || below[bin].0 == 0 {
+                continue;
+            }
+            let cost = [below[bin], above]
+                .map(|(count, bounds)| count as f32 * bounds.half_area())
+                .iter()
+                .sum();
+            if cost < lowest {
+                lowest = cost;
+                best = Some(Split {
+                    axis,
+                    low: centers.min[axis],
+                    scale: scale[axis],
+                    bin,
+                    below: below[bin].1,
+                    above: above.1,
+                });
             }
         }
     }
-    best.map(|(_, split)| split)
+    best
 }
