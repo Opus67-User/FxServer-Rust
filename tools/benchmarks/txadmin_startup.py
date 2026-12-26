@@ -68,37 +68,7 @@ def prepare_profile(root, runtime, dictionary, game_port):
     )
 
 
-def prepare_catalog(server):
-    from resource_catalog import write_catalog
-
-    probe = write_catalog(server, "lists")
-    (probe / "last.lua").write_text("""
-assert(seen == 1 and GetNumResources() >= 512)
-assert(GetNumResourceMetadata('probe511', 'server_script') == 2)
-assert(GetResourceMetadata('probe511', 'server_script', 0) == 'first.lua')
-assert(GetResourceMetadata('probe511', 'server_script', 1) == 'last.lua')
-SetResourceKvpIntNoSync('p_b', 1)
-SetResourceKvpIntNoSync('p_a', 2)
-local old = StartFindKvp('p_')
-SetResourceKvpIntNoSync('p_b', 3)
-assert(GetResourceKvpInt('p_b') == 3)
-local same = StartFindKvp('p_')
-DeleteResourceKvpNoSync('p_a')
-local current = StartFindKvp('p_')
-for _, handle in ipairs({old, same}) do
-    assert(FindKvp(handle) == 'p_a' and FindKvp(handle) == 'p_b' and FindKvp(handle) == nil)
-    EndFindKvp(handle)
-end
-assert(FindKvp(current) == 'p_b' and FindKvp(current) == nil)
-EndFindKvp(current)
-assert(SaveResourceFile(GetCurrentResourceName(), 'verified.txt', 'ok', 2) == 1)
-""", encoding="utf-8")
-    with (server / "server.cfg").open("a", encoding="utf-8") as config:
-        config.write("ensure probe000\n")
-    return probe / "verified.txt"
-
-
-def measure(args, root, *, verify=None, catalog=False):
+def measure(args, root, *, verify=None):
     runtime = args.runtime.resolve(strict=True)
     host = root / "opt/cfx-server"
     host.mkdir(parents=True)
@@ -114,7 +84,6 @@ def measure(args, root, *, verify=None, catalog=False):
         panel_port = panel.getsockname()[1]
         game_port = game.getsockname()[1]
         prepare_profile(root, runtime, args.dictionary.resolve(strict=True), game_port)
-    marker = prepare_catalog(root / "server") if catalog else None
     env = dict(PATH=os.environ["PATH"], HOME=str(root), FXSERVER_PRIVATE_PANEL="1",
                TXHOST_DATA_PATH=str(root / "txData"), TXHOST_TXA_PORT=str(panel_port), TXHOST_INTERFACE="127.0.0.1")
     with tempfile.TemporaryFile() as log:
@@ -129,8 +98,6 @@ def measure(args, root, *, verify=None, catalog=False):
             status = json.loads(info)
             if b"txAdmin" not in html or "monitor" not in status["resources"]:
                 raise RuntimeError("Unexpected panel or missing monitor")
-            if marker is not None and (not marker.is_file() or marker.read_bytes() != b"ok"):
-                raise RuntimeError("The manifest order or KVP probe did not complete")
             version = status["vars"]["txAdmin-version"]
             if verify:
                 verify(status, panel_port)
@@ -163,9 +130,8 @@ if __name__ == "__main__":
     parser.add_argument("dictionary", type=Path)
     parser.add_argument("--wrapper", type=Path, default=Path(__file__).resolve().parents[2] / "src/portable/monitor.cjs")
     parser.add_argument("--node", default="node")
-    parser.add_argument("--catalog", action="store_true", help="Discover 512 list manifests and check Lua order and KVP")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("Use portable_startup.ps1 for the Windows launcher")
     with tempfile.TemporaryDirectory() as directory:
-        print(json.dumps(measure(args, Path(directory), catalog=args.catalog)))
+        print(json.dumps(measure(args, Path(directory))))

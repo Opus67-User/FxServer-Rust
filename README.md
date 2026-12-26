@@ -54,7 +54,7 @@ add_unsafe_child_process_permission my_resource
 set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"
 ```
 
-A server with a license key takes its name, logo, description, tags, language and banner [from the Cfx Portal](docs/guide.md#server-name-and-logo).
+Started from txAdmin or with `--escrow`, a server with a license key takes its name, logo, description, tags, language and banner [from the Cfx Portal](docs/guide.md#server-name-and-logo).
 
 ## Benchmarks
 
