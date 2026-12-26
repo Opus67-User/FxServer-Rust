@@ -1,6 +1,6 @@
 local is_vector, advance, metafield, is_matrix, advance_column = ...
 local base_type, base_next, base_ipairs = type, next, ipairs
-local base_rawget, base_rawlen, base_getmetatable = rawget, rawlen, getmetatable
+local base_rawget, base_rawlen = rawget, rawlen
 local raise, select, integer = error, select, math.tointeger
 
 local function vector(value)
@@ -86,10 +86,4 @@ function rawget(...)
         return result
     end
     return nil
-end
-
-function getmetatable(...)
-    local value = ...
-    if vector(value) or matrix(value) then return nil end
-    return base_getmetatable(...)
 end

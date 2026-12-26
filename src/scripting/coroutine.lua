@@ -1,4 +1,4 @@
-local library, coroutines, detached, finish, error_value = ...
+local library, coroutines, detached, finish, error_value, native_resume = ...
 local create, resume, status, close = library.create, library.resume, library.status, library.close
 local type, raise = type, error
 setmetatable(coroutines, {__mode = "k"})
@@ -34,12 +34,7 @@ function library.create(callback)
     return thread
 end
 
-function library.resume(thread, ...)
-    if type(thread) ~= "thread" then
-        raise("bad argument #1 to 'resume' (coroutine expected)", 2)
-    end
-    return results(thread, resume(thread, ...))
-end
+library.resume = native_resume(error_value, resume, detached, results)
 
 function library.wrap(callback)
     local thread = start(callback, "wrap")

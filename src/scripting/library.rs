@@ -48,7 +48,28 @@ pub(super) fn argument_error(
     )
 }
 
+fn qualified_name(lua: &Lua, name: &str) -> Option<String> {
+    let function = lua
+        .inspect_stack(0, |frame| {
+            frame.names().name.is_none().then(|| frame.function())
+        })
+        .flatten()?;
+    [
+        "math", "os", "utf8", "debug", "string", "table", "json", "msgpack",
+    ]
+    .into_iter()
+    .find(|library| {
+        lua.globals()
+            .raw_get::<Table>(*library)
+            .and_then(|table| table.raw_get::<Value>(name))
+            .is_ok_and(|value| value == Value::Function(function.clone()))
+    })
+    .map(|library| format!("{library}.{name}"))
+}
+
 fn detail_error(lua: &Lua, name: &str, position: usize, detail: &str) -> Error {
+    let qualified = qualified_name(lua, name);
+    let name = qualified.as_deref().unwrap_or(name);
     Error::runtime(format!(
         "{}bad argument #{position} to '{name}' ({detail})",
         location(lua, 1)
@@ -156,18 +177,82 @@ fn register_math(lua: &Lua, globals: &Table) -> Result<()> {
     ];
     for (name, run) in binary {
         add(lua, &math, name, move |lua, name, args| {
-            Ok(run(
-                number(lua, name, 1, &args)?,
-                number(lua, name, 2, &args)?,
-            ))
+            let right = number(lua, name, 2, &args)?;
+            Ok(run(number(lua, name, 1, &args)?, right))
         })?;
     }
     add(lua, &math, "scalbn", |lua, name, args| {
-        let value = number(lua, name, 1, &args)?;
-        Ok(c::scalbn(value, integer(lua, name, 2, &args)? as c_int))
+        let exponent = integer(lua, name, 2, &args)? as c_int;
+        Ok(c::scalbn(number(lua, name, 1, &args)?, exponent))
     })?;
     math.raw_set("eps", f64::EPSILON)?;
     math.raw_set("feps", f64::from(f32::EPSILON))
+}
+
+const STOCK_UPVALUES: &CStr = c"resource.stock_upvalues";
+
+pub(super) fn expose_upvalues(
+    lua: &Lua,
+    function: &Function,
+    upvalues: &[(&str, Value)],
+) -> Result<()> {
+    let name = STOCK_UPVALUES.to_str().expect("ASCII registry name");
+    let exposed = match lua.named_registry_value::<Option<Table>>(name)? {
+        Some(exposed) => exposed,
+        None => {
+            let exposed = lua.create_table()?;
+            lua.set_named_registry_value(name, &exposed)?;
+            exposed
+        }
+    };
+    let list = lua.create_table()?;
+    for (name, value) in upvalues {
+        list.raw_push(*name)?;
+        list.raw_push(value)?;
+    }
+    exposed.raw_set(function, list)
+}
+
+unsafe fn push_stock_upvalue(state: *mut ffi::lua_State, index: i64) -> bool {
+    unsafe {
+        ffi::lua_settop(state, 2);
+        if ffi::lua_getfield(state, ffi::LUA_REGISTRYINDEX, STOCK_UPVALUES.as_ptr())
+            != ffi::LUA_TTABLE
+        {
+            ffi::lua_settop(state, 2);
+            return false;
+        }
+        ffi::lua_pushvalue(state, 1);
+        if ffi::lua_rawget(state, 3) != ffi::LUA_TTABLE {
+            ffi::lua_settop(state, 2);
+            return false;
+        }
+        ffi::lua_replace(state, 3);
+        ffi::lua_settop(state, 3);
+        if index < 1 || ffi::lua_rawgeti(state, 3, index.saturating_mul(2) - 1) == ffi::LUA_TNIL {
+            ffi::lua_settop(state, 2);
+            return true;
+        }
+        ffi::lua_rawgeti(state, 3, index * 2);
+        ffi::lua_rotate(state, 3, -1);
+        ffi::lua_settop(state, 4);
+        if CStr::from_ptr(ffi::lua_tostring(state, 3)) == c"eventKey" {
+            let mut upvalue = 1;
+            loop {
+                let name = ffi::lua_getupvalue(state, 1, upvalue);
+                if name.is_null() {
+                    break;
+                }
+                if CStr::from_ptr(name) == c"event_key" {
+                    ffi::lua_replace(state, 4);
+                    break;
+                }
+                ffi::lua_settop(state, 4);
+                upvalue += 1;
+            }
+        }
+        true
+    }
 }
 
 unsafe extern "C-unwind" fn get_upvalue(state: *mut ffi::lua_State) -> c_int {
@@ -182,6 +267,9 @@ unsafe extern "C-unwind" fn get_upvalue(state: *mut ffi::lua_State) -> c_int {
                     .to_str()
                     .is_ok_and(super::builtin::is_builtin);
         }
+        if !script && ffi::lua_isfunction(state, 1) != 0 && push_stock_upvalue(state, index) {
+            return ffi::lua_gettop(state) - 2;
+        }
         if !script {
             ffi::luaL_argerror(state, 1, c"Lua function expected".as_ptr());
         }
@@ -192,6 +280,63 @@ unsafe extern "C-unwind" fn get_upvalue(state: *mut ffi::lua_State) -> c_int {
         ffi::lua_pushstring(state, name);
         ffi::lua_rotate(state, -2, 1);
         2
+    }
+}
+
+unsafe extern "C-unwind" fn get_metatable(state: *mut ffi::lua_State) -> c_int {
+    unsafe {
+        let overrides = ffi::lua_upvalueindex(1);
+        ffi::luaL_checkany(state, 1);
+        if ffi::lua_isuserdata(state, 1) != 0 {
+            ffi::lua_pushvalue(state, 1);
+            if ffi::lua_rawget(state, overrides) == ffi::LUA_TTABLE {
+                return 1;
+            }
+        }
+        if ffi::lua_getmetatable(state, 1) == 0 {
+            ffi::lua_pushnil(state);
+            return 1;
+        }
+        ffi::lua_pushvalue(state, -1);
+        if ffi::lua_rawget(state, overrides) == ffi::LUA_TBOOLEAN {
+            ffi::lua_pushnil(state);
+            return 1;
+        }
+        ffi::lua_settop(state, -2);
+        ffi::luaL_getmetafield(state, 1, c"__metatable".as_ptr());
+        1
+    }
+}
+
+pub(super) fn metatable_overrides(lua: &Lua) -> Result<Table> {
+    const NAME: &str = "resource.metatables";
+    if let Some(overrides) = lua.named_registry_value::<Option<Table>>(NAME)? {
+        return Ok(overrides);
+    }
+    let overrides = lua.create_table()?;
+    let mode = lua.create_table()?;
+    mode.raw_set("__mode", "k")?;
+    overrides.set_metatable(Some(mode))?;
+    let function: Function = unsafe {
+        lua.exec_raw(&overrides, |state| {
+            ffi::lua_pushcclosure(state, get_metatable, 1);
+        })?
+    };
+    lua.globals().raw_set("getmetatable", function)?;
+    lua.set_named_registry_value(NAME, &overrides)?;
+    Ok(overrides)
+}
+
+pub(super) fn hide_metatable(lua: &Lua, sample: Value) -> Result<()> {
+    let overrides = metatable_overrides(lua)?;
+    unsafe {
+        lua.exec_raw((overrides, sample), |state| {
+            if ffi::lua_getmetatable(state, 2) != 0 {
+                ffi::lua_pushboolean(state, 0);
+                ffi::lua_rawset(state, 1);
+            }
+            ffi::lua_settop(state, 0);
+        })
     }
 }
 

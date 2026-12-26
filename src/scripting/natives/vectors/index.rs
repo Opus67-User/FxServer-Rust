@@ -101,6 +101,8 @@ pub(super) fn integer_index(value: f64) -> i64 {
 }
 
 pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
+    crate::scripting::library::hide_metatable(lua, Vector::xyz([0.0; 3]).into_lua(lua)?)?;
+    crate::scripting::library::hide_metatable(lua, super::matrix::empty().into_lua(lua)?)?;
     let is_vector = lua.create_function(|_, value: Value| Ok(super::vector(&value).is_some()))?;
     let is_matrix =
         lua.create_function(|_, value: Value| Ok(super::matrix::matrix(&value).is_some()))?;

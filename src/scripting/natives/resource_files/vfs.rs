@@ -393,6 +393,7 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
         MAX_BUFFER_BYTES,
         close,
         change,
+        crate::scripting::library::metatable_overrides(lua)?,
     ))
 }
 

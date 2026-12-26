@@ -13,6 +13,14 @@ pub(in crate::scripting) struct Matrix {
     data: [[f32; 4]; 4],
 }
 
+pub(super) fn empty() -> Matrix {
+    Matrix {
+        columns: 2,
+        rows: 2,
+        data: [[0.0; 4]; 4],
+    }
+}
+
 pub(super) fn matrix(value: &Value) -> Option<Matrix> {
     match value {
         Value::UserData(data) => data.borrow::<Matrix>().ok().map(|value| *value),

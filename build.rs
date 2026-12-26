@@ -74,6 +74,7 @@ fn main() {
     let sources = [
         "src/scripting/natives/invoke_fast.c",
         "src/scripting/natives/named_fast.c",
+        "src/scripting/stock_functions.c",
         "src/structured_trace_fd.c",
         "src/thread_cpu.c",
     ];

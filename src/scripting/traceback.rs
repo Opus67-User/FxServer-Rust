@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    ffi::{c_int, c_void},
+    ffi::{CStr, c_int, c_void},
 };
 
 use mlua::{Error, Lua, LuaString, Result, Table, Thread, Value, ffi};
@@ -22,8 +22,20 @@ unsafe extern "C-unwind" {
     fn lua_getcaller(state: *mut ffi::lua_State, frame: *mut ffi::lua_Debug) -> c_int;
 }
 
-fn wrapped_levels(lua: &Lua, wrappers: &Table) -> Result<(usize, Vec<usize>)> {
-    const EXTRA_FRAMES: usize = 1;
+const EXTRA_FRAMES: usize = 1;
+
+unsafe fn is_error_handler(state: *mut ffi::lua_State) -> bool {
+    unsafe {
+        ffi::lua_tocfunction(state, -1).is_some_and(|function| {
+            std::ptr::fn_addr_eq(
+                function,
+                super::stock_functions::fxserver_error_handler as ffi::lua_CFunction,
+            )
+        })
+    }
+}
+
+fn wrapped_levels(lua: &Lua, wrappers: &Table) -> Result<(usize, Vec<(usize, bool)>)> {
     let mut depth = 0;
     let mut wrapped = Vec::new();
     unsafe {
@@ -32,8 +44,10 @@ fn wrapped_levels(lua: &Lua, wrappers: &Table) -> Result<(usize, Vec<usize>)> {
             let mut found = ffi::lua_getstack(state, EXTRA_FRAMES as c_int, &mut frame);
             while found != 0 {
                 ffi::lua_getinfo(state, c"f".as_ptr(), &mut frame);
-                if ffi::lua_rawget(state, 1) != ffi::LUA_TNIL {
-                    wrapped.push(depth);
+                if is_error_handler(state) {
+                    wrapped.push((depth, true));
+                } else if ffi::lua_rawget(state, 1) != ffi::LUA_TNIL {
+                    wrapped.push((depth, false));
                 }
                 ffi::lua_settop(state, 1);
                 depth += 1;
@@ -45,6 +59,57 @@ fn wrapped_levels(lua: &Lua, wrappers: &Table) -> Result<(usize, Vec<usize>)> {
     Ok((depth, wrapped))
 }
 
+pub(super) struct Visible {
+    pub(super) level: usize,
+    pub(super) wrapper: Option<LuaString>,
+}
+
+pub(super) fn visible_frame(lua: &Lua, level: usize) -> Result<Option<Visible>> {
+    let wrappers: Table = lua.named_registry_value("resource.traceback.wrappers")?;
+    let mut remaining = level;
+    let mut actual = 0;
+    let wrapper = unsafe {
+        lua.exec_raw::<Value>(wrappers, |state| {
+            let mut frame: ffi::lua_Debug = std::mem::zeroed();
+            let mut found = ffi::lua_getstack(state, EXTRA_FRAMES as c_int, &mut frame);
+            while found != 0 {
+                ffi::lua_getinfo(state, c"f".as_ptr(), &mut frame);
+                let tag = if is_error_handler(state) {
+                    c"handler"
+                } else if ffi::lua_rawget(state, 1) == ffi::LUA_TSTRING {
+                    CStr::from_ptr(ffi::lua_tostring(state, -1))
+                } else {
+                    ffi::lua_pushboolean(state, 1);
+                    c""
+                };
+                if tag != c"hidden" && tag != c"handler" {
+                    if remaining == 0 {
+                        ffi::lua_replace(state, 1);
+                        ffi::lua_settop(state, 1);
+                        return;
+                    }
+                    remaining -= 1;
+                }
+                ffi::lua_settop(state, 1);
+                actual += 1;
+                found = lua_getcaller(state, &mut frame);
+            }
+            ffi::lua_settop(state, 0);
+        })?
+    };
+    Ok(match wrapper {
+        Value::Nil => None,
+        Value::String(tag) => Some(Visible {
+            level: actual,
+            wrapper: Some(tag),
+        }),
+        _ => Some(Visible {
+            level: actual,
+            wrapper: None,
+        }),
+    })
+}
+
 fn frames(lua: &Lua) -> Result<Vec<Frame>> {
     let wrappers: Table = lua.named_registry_value("resource.traceback.wrappers")?;
     let mut frames = Vec::new();
@@ -52,8 +117,9 @@ fn frames(lua: &Lua) -> Result<Vec<Frame>> {
     let mut wrapped = wrapped.into_iter().peekable();
     for level in 0..depth {
         charge_instruction_budget(lua, 1)?;
-        let tag = match wrapped.next_if_eq(&level) {
-            Some(_) => lua
+        let tag = match wrapped.next_if(|(wrapped, _)| *wrapped == level) {
+            Some((_, true)) => Some(lua.create_string("handler")?),
+            Some((_, false)) => lua
                 .inspect_stack(level, |frame| frame.function())
                 .map(|function| wrappers.raw_get::<Option<LuaString>>(function))
                 .transpose()?

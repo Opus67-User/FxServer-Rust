@@ -18,6 +18,7 @@ use super::{
     arguments::{c_string, convert_string, scalar_argument, string_argument},
     references::References,
 };
+use crate::scripting::library::expose_upvalues;
 use crate::scripting::{builtin, csharp::Host, messagepack, scheduler};
 
 const TRIGGER: u32 = 0x9131_0870;
@@ -745,19 +746,28 @@ pub(super) fn register(
     })?;
     let network_names = lua.create_table()?;
     let raw_node_events = lua.create_table()?;
-    let (add, remove, deliver, net, resolve_export, add_node): (
+    let (add, remove, deliver, net, resolve_export, add_node, handlers): (
         Function,
         Function,
         Function,
         Function,
         Function,
         Function,
+        Table,
     ) = builtin::EVENTS
         .load(lua)?
         .call((run_handler, register_event, &network_names))?;
     lua.set_named_registry_value("raw_node_events", &raw_node_events)?;
     lua.set_named_registry_value("add_node_event_handler", add_node)?;
     lua.set_named_registry_value("resolve_event_export", resolve_export)?;
+    let handlers = ("eventHandlers", Value::Table(handlers));
+    let environment = ("_ENV", Value::Table(globals.clone()));
+    let ignored = ("ignoreNetEvent", Value::Table(lua.create_table()?));
+    let fail = ("error", globals.raw_get::<Value>("error")?);
+    let key = ("eventKey", Value::Integer(0));
+    expose_upvalues(lua, &add, &[handlers.clone(), key, environment.clone()])?;
+    expose_upvalues(lua, &remove, &[fail, handlers.clone()])?;
+    expose_upvalues(lua, &net, &[ignored, handlers, environment])?;
     globals.raw_set("AddEventHandler", add)?;
     globals.raw_set("RemoveEventHandler", remove)?;
     globals.raw_set("RegisterNetEvent", &net)?;

@@ -388,6 +388,7 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
             detached,
             finish,
             lua.create_function(super::error_value)?,
+            lua.create_function(super::stock_functions::resume)?,
         ))?;
     let yield_fn: Function = coroutine.raw_get("yield")?;
     let wait: Function = crate::scripting::builtin::load!(

@@ -11,6 +11,7 @@ mod natives;
 mod node;
 mod runtime_helpers;
 mod scheduler;
+mod stock_functions;
 mod tick_queue;
 mod traceback;
 mod trusted_builds;
@@ -470,6 +471,7 @@ fn start_resource(
     scheduler::register(&lua)?;
     runtime_helpers::register(&lua)?;
     json::register(&lua)?;
+    stock_functions::install(&lua)?;
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
     lua.gc_restart();
     drop(registration);
@@ -649,6 +651,7 @@ fn build_vm(limited: bool) -> Result<Lua> {
     let libraries = StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8;
     let lua = Lua::new_with(libraries, LuaOptions::default())?;
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
+    stock_functions::remember_base(&lua)?;
     let globals = lua.globals();
     for key in ["dofile", "loadfile"] {
         globals.raw_set(key, Value::Nil)?;

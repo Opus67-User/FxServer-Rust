@@ -30,6 +30,7 @@ end
 wrappers[pcall], wrappers[xpcall] = "hidden", "hidden"
 wrappers[protected], wrappers[extended] = "pcall", "xpcall"
 wrappers[traceback] = "debug.traceback"
+wrappers["pcall"], wrappers["xpcall"], wrappers["debug.traceback"] = pcall, xpcall, traceback
 debug = {traceback = traceback}
 
 function load(source, name, mode, ...)
@@ -54,7 +55,7 @@ function load(source, name, mode, ...)
             if chunk == nil then return nil end
             if type(chunk) == "number" then chunk = tostring(chunk) end
             if type(chunk) ~= "string" then
-                raise("reader function must return a string", 4)
+                raise("reader function must return a string", 5)
             end
             total = total + #chunk
             if total > source_limit then

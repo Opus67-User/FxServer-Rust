@@ -75,9 +75,8 @@ file = assert(io.open("@" .. owner .. "/owner.txt"))
     for resource in resources.iter() {
         let lua = resource.test_lua();
         for (expression, source) in [
-            ("load", "Resource base library"),
             ("AddEventHandler", "Local event handlers"),
-            ("io.open", "Resource files"),
+            ("io.lines", "Resource files"),
             ("GetCurrentResourceName", "Resource natives"),
             ("StartResource", "Resource lifecycle native"),
             ("Citizen.Wait", "Citizen.Wait"),
@@ -168,8 +167,58 @@ for _, native in ipairs({string.char, debug.getinfo, coroutine.wrap, Citizen.Wai
     assert(info.linedefined == -1 and info.lastlinedefined == -1 and info.nparams == 0 and info.isvararg)
 end
 assert(debug.getinfo(print, 'S').func == nil and not pcall(debug.getinfo, print, 'x'))
+local seen
+local self_check = function() return xpcall(getmetatable, function(message)
+    seen = {message, debug.getinfo(1, 'f').func, debug.getinfo(2, 'f').func, debug.getinfo(3, 'f').func}
+end) end
+assert(not self_check() and seen[1] == "bad argument #1 to 'getmetatable' (value expected)", seen[1])
+assert(seen[3] == getmetatable and seen[4] == xpcall)
+assert(pcall(function() return assert(debug.getinfo(2, 'f').func == pcall) end))
+for name, message in pairs({
+    ipairs = "bad argument #1 to 'ipairs' (value expected)",
+    next = "bad argument #1 to 'next' (table expected, got no value)",
+    pairs = "bad argument #1 to 'pairs' (value expected)",
+    pcall = "bad argument #1 to 'pcall' (value expected)",
+    rawget = "bad argument #1 to 'rawget' (table expected, got no value)",
+    rawlen = "bad argument #1 to 'rawlen' (table or string or vector expected, got no value)",
+    type = "bad argument #1 to 'type' (value expected)",
+    load = "bad argument #1 to 'load' (function expected, got no value)",
+    tostring = "bad argument #1 to 'tostring' (value expected)",
+}) do
+    local fn, text, caller, outer = _G[name]
+    xpcall(fn, function(problem)
+        text, caller, outer = problem, debug.getinfo(2, 'f').func, debug.getinfo(3, 'f').func
+    end)
+    assert(text == message, text)
+    assert(caller == fn and outer == xpcall, name)
+end
+for _, fn in ipairs({coroutine.create, coroutine.resume, coroutine.wrap, string.strsplit, table.clone, os.remove, io.open, math.cbrt}) do
+    local caller
+    xpcall(fn, function() caller = debug.getinfo(2, 'f').func end)
+    assert(caller == fn)
+end
+assert(pairs({}) == next and select(2, pcall(rawget, vec3(1, 2, 3), 'y')) == 2)
+assert(select(2, pcall(function() return rawget() end)):find('^@helper/server.lua:%d+: bad argument #1 to .rawget.'))
+local yielding = coroutine.wrap(function() return pcall(function() return coroutine.yield(1), xpcall(coroutine.yield, print, 2) end) end)
+assert(yielding() == 1 and yielding(3) == 2)
+local finished = table.pack(yielding(4))
+assert(finished[1] and finished[2] == 3 and finished[3] and finished[4] == 4)
+local late = coroutine.create(function(a) local b = coroutine.yield(a + 1) error({b}) end)
+assert(select(2, coroutine.resume(late, 1)) == 2 and select(2, coroutine.resume(late, 7))[1] == 7)
+local upvalue, events = debug.getupvalue(AddEventHandler, 1)
+local handle = AddEventHandler('probe:event', print)
+assert(upvalue == 'eventHandlers' and events['probe:event'].handlers[handle.key] == print)
+assert(select(2, debug.getupvalue(AddEventHandler, 2)) == handle.key and debug.getupvalue(AddEventHandler, 9) == nil)
+RegisterNetEvent('probe:event')
+assert(events['probe:event'].safeForNet == true)
+RemoveEventHandler(handle)
+assert(next(events['probe:event'].handlers) == nil)
+assert(not pcall(debug.getupvalue, print, 1))
+assert(getmetatable(vec3(1, 2, 3)) == nil and getmetatable(mat2(1)) == nil)
+assert(getmetatable(io.stdout).__name == 'FILE*' and getmetatable('').__index == string and getmetatable({}) == nil)
+assert(getmetatable(setmetatable({}, {__metatable = 'locked'})) == 'locked')
 local _, problem = pcall(debug.getinfo, {})
-assert(problem:find("bad argument #1 to 'getinfo' (number expected, got table)", 1, true), problem)
+assert(problem:find("bad argument #1 to 'debug.getinfo' (number expected, got table)", 1, true), problem)
 local p, first, second = promise.new()
 assert(p.state == 0)
 assert(Citizen.CreateThreadNow(function() first = Citizen.Await(p) end))

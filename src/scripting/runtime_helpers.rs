@@ -47,10 +47,27 @@ fn describe(info: &Table, function: &Function, options: &str) -> Result<bool> {
     }
     if options.contains('u') {
         info.raw_set("nparams", if native { 0 } else { details.num_params })?;
-        info.raw_set("nups", if builtin { 0 } else { details.num_upvalues })?;
+        info.raw_set("nups", if native { 0 } else { details.num_upvalues })?;
         info.raw_set("isvararg", native || details.is_vararg)?;
     }
     Ok(native)
+}
+
+fn is_public(lua: &Lua, function: &Function) -> Result<bool> {
+    for entry in lua.globals().pairs::<Value, Value>() {
+        match entry?.1 {
+            Value::Function(global) if global == *function => return Ok(true),
+            Value::Table(library) if library != lua.globals() => {
+                for entry in library.pairs::<Value, Value>() {
+                    if matches!(entry?.1, Value::Function(member) if member == *function) {
+                        return Ok(true);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>> {
@@ -89,23 +106,43 @@ fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>
     if !(0..=i32::MAX as i64).contains(&level) {
         return Ok(None);
     }
+    let Some(visible) = super::traceback::visible_frame(lua, level as usize)? else {
+        return Ok(None);
+    };
+    let wrapped = visible
+        .wrapper
+        .map(|tag| {
+            lua.named_registry_value::<Table>("resource.traceback.wrappers")?
+                .raw_get::<Function>(tag)
+        })
+        .transpose()?;
     let info = lua.create_table()?;
-    lua.inspect_stack(level as usize, |frame| -> Result<_> {
-        let function = frame.function();
+    lua.inspect_stack(visible.level, |frame| -> Result<_> {
+        let function = wrapped.clone().unwrap_or_else(|| frame.function());
         let native = describe(&info, &function, &options)?;
         if options.contains('l') {
             let line = frame.current_line().filter(|_| !native);
             info.raw_set("currentline", line.map_or(-1, |line| line as i64))?;
         }
         if options.contains('n') {
-            let names = frame.names();
-            info.raw_set("name", names.name.as_deref())?;
-            info.raw_set("namewhat", names.name_what.unwrap_or(""))?;
+            let names = |frame: &mlua::debug::Debug| -> Result<()> {
+                let names = frame.names();
+                info.raw_set("name", names.name.as_deref())?;
+                info.raw_set("namewhat", names.name_what.unwrap_or(""))
+            };
+            if wrapped
+                .as_ref()
+                .is_some_and(|function| *function != frame.function())
+            {
+                lua.inspect_stack(visible.level + 1, names).transpose()?;
+            } else {
+                names(frame)?;
+            }
         }
         if options.contains('t') {
             info.raw_set("istailcall", frame.is_tail_call())?;
         }
-        if options.contains('f') && !native {
+        if options.contains('f') && (!native || wrapped.is_some() || is_public(lua, &function)?) {
             info.raw_set("func", function)?;
         }
         Ok(info)

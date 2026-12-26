@@ -1,4 +1,4 @@
-local handle, list, open, size, read, write, limit, close, change = ...
+local handle, list, open, size, read, write, limit, close, change, metatables = ...
 local type, tostring, tonumber, error = type, tostring, tonumber, error
 local select, pairs, pack, unpack = select, pairs, table.pack, table.unpack
 local concat, tointeger, min, print = table.concat, math.tointeger, math.min, print
@@ -71,21 +71,13 @@ local function displayDirectory(h)
     return #entries == 0 and '' or concat(entries, '\n') .. '\n'
 end
 
-local baseMetatable = getmetatable
 local fileMeta = {__name = 'FILE*', __index = fileMethods, __tostring = displayFile}
 local dirMeta = {__name = 'DIRECTORY*', __index = dirMethods, __tostring = displayDirectory}
-function getmetatable(...)
-    local object = ...
-    if type(object) == 'userdata' then
-        if files[object] ~= nil then return fileMeta end
-        if directories[object] ~= nil then return dirMeta end
-    end
-    return baseMetatable(...)
-end
 
 local function directory(entries)
     if not entries then return nil end
     local h = handle(dirMethods, displayDirectory, true)
+    metatables[h] = dirMeta
     directories[h] = entries
     return h
 end
@@ -127,6 +119,7 @@ end
 
 local function closed()
     local h = handle(fileMethods, displayFile, false)
+    metatables[h] = fileMeta
     files[h] = false
     return h
 end
@@ -145,6 +138,7 @@ function io.open(...)
     local file, writable = open(path, mode:find('[wa+]') ~= nil)
     if not file then return failure(path) end
     local h = handle(fileMethods, displayFile, false)
+    metatables[h] = fileMeta
     files[h] = {file = file, position = 0, writable = writable, append = mode:find('a') ~= nil}
     return h
 end
