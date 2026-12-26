@@ -22,7 +22,7 @@ For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](do
 
 ## npm packages
 
-Server `.js` scripts can use npm packages through `require` and `import`. Run `npm install <package>` in the resource folder and restart the resource. Packages with native add-ons, child processes or workers need an entry in [`node_native_resources`](docs/guide.md#nodejs-verification).
+Server `.js` scripts can use npm packages through `require` and `import`. Run `npm install <package>` in the resource folder and restart the resource. Packages that use workers, child processes or native add-ons need [a permission line in `server.cfg`](docs/guide.md#nodejs-verification), as on FXServer.
 
 ## OneSync fog of war
 

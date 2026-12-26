@@ -125,7 +125,6 @@ pub(crate) struct ServerConfig {
     pub(crate) node_executable: Option<PathBuf>,
     pub(crate) node_versions: BTreeMap<String, PathBuf>,
     pub(crate) node_module_sha256: BTreeMap<String, String>,
-    pub(crate) node_native_resources: Vec<String>,
     pub(crate) start_resources: Vec<String>,
     #[serde(skip)]
     pub(crate) startup_commands: Vec<StartupCommand>,
@@ -200,7 +199,6 @@ impl Default for ServerConfig {
             node_executable: None,
             node_versions: BTreeMap::new(),
             node_module_sha256: BTreeMap::new(),
-            node_native_resources: Vec::new(),
             start_resources: Vec::new(),
             startup_commands: Vec::new(),
             resource_write_permissions: BTreeMap::new(),

@@ -1,0 +1,15 @@
+CHECK|denied|exec|ERR_ACCESS_DENIED|Access to this API has been restricted. Use --allow-child-process to manage permissions.
+CHECK|denied|spawn|ERR_ACCESS_DENIED|Access to this API has been restricted. Use --allow-child-process to manage permissions.
+CHECK|denied|fork|ERR_ACCESS_DENIED|Access to this API has been restricted. Use --allow-child-process to manage permissions.
+CHECK|denied|worker|ERR_ACCESS_DENIED|Access to this API has been restricted. Use --allow-worker to manage permissions.
+CHECK|allowed|execSync|hi
+CHECK|allowed|exec|later
+CHECK|allowed|child console
+CHECK|allowed|inherit|0
+CHECK|allowed|spawn|0|typed
+CHECK|allowed|fork console
+CHECK|allowed|fork|2
+CHECK|allowed|worker console
+CHECK|allowed|worker|42
+CHECK|allowed|flood|flooded
+CHECK|DONE

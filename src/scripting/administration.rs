@@ -34,6 +34,8 @@ const BUILTINS: &[(&str, i32)] = &[
     ("add_convar_permission", 3),
     ("add_filesystem_permission", 3),
     ("add_principal", 2),
+    ("add_unsafe_child_process_permission", 1),
+    ("add_unsafe_worker_permission", 1),
     ("block_net_game_event", 1),
     ("ensure", 1),
     ("exec", 1),
@@ -631,8 +633,15 @@ impl Administration {
                 .acl
                 .borrow()
                 .list_principals(|line| self.console_output(line)),
-            ("add_filesystem_permission", [_, _, _]) => {
-                self.diagnostic("add_filesystem_permission is only executable before the server finished execution.\n");
+            (
+                "add_filesystem_permission"
+                | "add_unsafe_child_process_permission"
+                | "add_unsafe_worker_permission",
+                _,
+            ) => {
+                self.diagnostic(&format!(
+                    "{name} is only executable before the server finished execution.\n"
+                ));
             }
             ("add_convar_permission", [resource, operation, variable]) => {
                 if *operation == "read"

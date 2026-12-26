@@ -15,7 +15,7 @@ function read() {
     return Buffer.concat(chunks).toString();
 }
 function write(line) {
-    const data = Buffer.from(line + '\n');
+    const data = Buffer.from('\x01' + line + '\n');
     for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
 }
 let nested;
@@ -46,7 +46,7 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, sources, connection, discover, bundledPool, resourceRoot, nativePackages] = JSON.parse(read());
+    const [name, scripts, sources, connection, discover, bundledPool, resourceRoot, permissions] = JSON.parse(read());
     const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
     const phone = typeof initPhone === "function";
@@ -759,7 +759,7 @@ async function main() {
         context.input = input;
         return run('host.nested(input)');
     };
-    const builtins = standard ? installBuiltins(context, resourceRoot, nativePackages) : undefined;
+    const builtins = standard ? installBuiltins(context, resourceRoot, permissions) : undefined;
     const names = builtins?.names || [];
     let runScript = (source, filename) => { run(source, filename); };
     async function settle(result, filename) {

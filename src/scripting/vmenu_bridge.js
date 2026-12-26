@@ -82,7 +82,7 @@ lines.on('line', line => {
         run(require, () => resource, () => resource, (name, fn) => handlers.set(name, fn), emit);
         if (!handlers.has(namespace + 'Hello')) throw Error('Missing vMenu handshake');
         ready = true;
-        process.stdout.write('ready\n');
+        process.stdout.write('\x01ready\n');
         return;
     }
     if (line !== '-') for (const frame of line.split(',')) deliver(frame);
@@ -94,6 +94,6 @@ lines.on('line', line => {
         queued -= frame.length;
         batch.push(frame);
     }
-    process.stdout.write(batch.join(',') + '\n');
+    process.stdout.write('\x01' + batch.join(',') + '\n');
 });
 lines.on('close', () => handlers.get('onResourceStop')?.(resource));

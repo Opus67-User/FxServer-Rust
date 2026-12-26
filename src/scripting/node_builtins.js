@@ -1,9 +1,18 @@
 const deniedBuiltins = ['child_process', 'cluster', 'inspector', 'inspector/promises', 'repl', 'test', 'trace_events', 'vm', 'wasi',
     'worker_threads'];
 
-function deniedBuiltin(name) {
+const childBuiltins = ['child_process', 'cluster'];
+
+function deniedBuiltin(name, context) {
+    const [flag, command] = childBuiltins.includes(name)
+        ? ['--allow-child-process', 'add_unsafe_child_process_permission'] : ['--allow-worker', 'add_unsafe_worker_permission'];
+    let reported = false;
     const denied = () => {
-        throw Object.assign(Error('Node module ' + name + ' is not available to this resource'), { code: 'ERR_ACCESS_DENIED' });
+        if (!reported) {
+            reported = true;
+            context.console.warn(`Node module ${name} was denied. Add "${command} ${context.GetCurrentResourceName()}" to server.cfg to allow it.`);
+        }
+        throw Object.assign(Error(`Access to this API has been restricted. Use ${flag} to manage permissions.`), { code: 'ERR_ACCESS_DENIED' });
     };
     const values = Object.fromEntries(Object.entries(require('node:' + name))
         .map(([key, value]) => [key, typeof value === 'function' ? function () { denied(); } : undefined]));
@@ -19,7 +28,31 @@ function deniedBuiltin(name) {
     return values;
 }
 
-function createProcess(context, root) {
+function createChildProcess() {
+    const childProcess = require('node:child_process');
+    const detachInput = stdio => {
+        if (stdio === 'inherit') return ['ignore', 'inherit', 'inherit'];
+        if (!Array.isArray(stdio) || !['inherit', 0, process.stdin].includes(stdio[0])) return stdio;
+        return ['ignore', ...stdio.slice(1)];
+    };
+    const adapt = options => options && typeof options === 'object' && !Array.isArray(options) && 'stdio' in options
+        ? { ...options, stdio: detachInput(options.stdio) } : options;
+    const values = { ...childProcess };
+    for (const name of ['spawn', 'spawnSync', 'execFileSync', 'execSync']) {
+        values[name] = (...args) => childProcess[name](...args.map(adapt));
+    }
+    values.fork = (file, args, options) => {
+        if (!Array.isArray(args)) {
+            options ??= args;
+            args = [];
+        }
+        const stdio = options?.silent ? undefined : ['ignore', 'inherit', 'inherit', 'ipc'];
+        return childProcess.fork(file, args, adapt({ execArgv: [], stdio, ...options }));
+    };
+    return values;
+}
+
+function createProcess(context, root, permissions) {
     const { EventEmitter } = require('node:events');
     const { PassThrough } = require('node:stream');
     const output = (fd, write) => Object.assign(new EventEmitter(), {
@@ -31,7 +64,7 @@ function createProcess(context, root) {
         title: 'node', platform: process.platform, arch: process.arch, version: process.version,
         versions: { ...process.versions }, release: { name: 'node' }, features: { ...process.features },
         config: { variables: {}, target_defaults: {} },
-        env: {}, argv: [], execArgv: [], execPath: '', pid: 0, ppid: 0, exitCode: undefined,
+        env: {}, argv: [], execArgv: [], execPath: permissions.child_process ? process.execPath : '', pid: 0, ppid: 0, exitCode: undefined,
         hrtime: process.hrtime, uptime: process.uptime, memoryUsage: process.memoryUsage,
         cpuUsage: process.cpuUsage, resourceUsage: process.resourceUsage, nextTick: process.nextTick,
         cwd: () => root, umask: () => 0,
@@ -53,7 +86,7 @@ function createOs(root) {
     });
 }
 
-function installBuiltins(context, resourceRoot, nativePackages) {
+function installBuiltins(context, resourceRoot, permissions) {
     const path = require('node:path');
     const { fileURLToPath } = require('node:url');
     const root = path.resolve(resourceRoot.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, ''));
@@ -64,7 +97,7 @@ function installBuiltins(context, resourceRoot, nativePackages) {
         'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/consumers',
         'stream/promises', 'stream/web', 'string_decoder', 'url', 'util', 'util/types', 'zlib'
     ]);
-    const system = createProcess(context, root);
+    const system = createProcess(context, root, permissions);
     const builtin = context.require;
     const files = resourceFilesystem(resourceRoot, context);
     const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = context;
@@ -80,9 +113,13 @@ function installBuiltins(context, resourceRoot, nativePackages) {
         module: {}
     }));
     for (const name of deniedBuiltins) {
-        if (nativePackages) native.add(name);
+        const allowed = name === 'worker_threads' ? permissions.worker
+            : childBuiltins.includes(name) ? permissions.child_process
+            : permissions.worker || permissions.child_process;
+        if (allowed) native.add(name);
         else local.set(name, undefined);
     }
+    if (native.delete('child_process')) local.set('child_process', createChildProcess());
     const globals = ['fetch', 'Headers', 'Request', 'Response', 'FormData', 'Blob', 'File', 'WebSocket', 'MessageEvent', 'CloseEvent',
         'ReadableStream', 'WritableStream', 'TransformStream', 'ReadableStreamDefaultReader', 'ByteLengthQueuingStrategy',
         'CountQueuingStrategy', 'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream',
@@ -107,7 +144,7 @@ function installBuiltins(context, resourceRoot, nativePackages) {
             const key = id.replace(/^node:/, '');
             if (native.has(key)) return require('node:' + key);
             if (local.has(key)) {
-                if (!local.get(key)) local.set(key, deniedBuiltin(key));
+                if (!local.get(key)) local.set(key, deniedBuiltin(key, context));
                 return local.get(key);
             }
             return builtin(id);
@@ -141,9 +178,9 @@ function installBuiltins(context, resourceRoot, nativePackages) {
             }
         },
         addon(module) {
-            if (!nativePackages) {
+            if (!permissions.child_process) {
                 throw Object.assign(Error('Native add-on ' + path.relative(root, module.filename) +
-                    ' requires this resource in node_native_resources in server.toml'), { code: 'ERR_DLOPEN_DISABLED' });
+                    ' requires "add_unsafe_child_process_permission ' + context.GetCurrentResourceName() + '" in server.cfg'), { code: 'ERR_DLOPEN_DISABLED' });
             }
             process.dlopen(module, module.filename);
         }

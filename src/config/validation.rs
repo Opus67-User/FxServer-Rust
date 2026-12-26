@@ -108,15 +108,6 @@ impl ServerConfig {
             );
         }
         ensure!(
-            self.node_native_resources.is_empty()
-                || (self.node_executable.is_some()
-                    && self
-                        .node_native_resources
-                        .iter()
-                        .all(|name| !name.is_empty())),
-            "node_native_resources requires node_executable and resource names"
-        );
-        ensure!(
             !self.local_oxmysql || self.node_executable.is_some(),
             "local_oxmysql requires node_executable"
         );

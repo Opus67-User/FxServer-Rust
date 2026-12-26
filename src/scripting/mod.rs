@@ -50,6 +50,8 @@ const MAX_SCRIPT_START_INSTRUCTIONS: u32 = 8 * MAX_INSTRUCTIONS;
 const MAX_RESOURCE_START_INSTRUCTIONS: u32 = 32 * MAX_INSTRUCTIONS;
 const HOOK_INTERVAL: u32 = 1_000;
 const SOURCE_BYTES_PER_INSTRUCTION: u32 = 16;
+const WORKER_PERMISSION: &str = "add_unsafe_worker_permission";
+const CHILD_PROCESS_PERMISSION: &str = "add_unsafe_child_process_permission";
 
 struct InstructionBudget {
     remaining: Cell<u32>,
@@ -106,6 +108,7 @@ impl StartedResource {
 struct ScriptResources {
     open_writers: RefCell<HashSet<PathBuf>>,
     write_permissions: RefCell<BTreeMap<String, Vec<String>>>,
+    node_permissions: RefCell<BTreeMap<String, node::Permissions>>,
     json_decode_bytes: BTreeMap<String, usize>,
     lifecycle: RefCell<Weak<lifecycle::ResourceLifecycle>>,
     registry: RefCell<ResourceRegistry>,
@@ -324,6 +327,7 @@ impl ScriptResources {
         Self {
             open_writers: RefCell::default(),
             write_permissions: RefCell::new(config.resource_write_permissions.clone()),
+            node_permissions: RefCell::default(),
             json_decode_bytes: config.json_decode_bytes.clone(),
             lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
@@ -366,6 +370,25 @@ impl ScriptResources {
             }
             _ => {}
         }
+    }
+
+    fn grant_node_permission(&self, command: &str, resource: &str) {
+        let mut grants = self.node_permissions.borrow_mut();
+        match command {
+            WORKER_PERMISSION => grants.entry(resource.into()).or_default().worker = true,
+            CHILD_PROCESS_PERMISSION => {
+                grants.entry(resource.into()).or_default().child_process = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn node_permissions(&self, resource: &str) -> node::Permissions {
+        self.node_permissions
+            .borrow()
+            .get(resource)
+            .copied()
+            .unwrap_or_default()
     }
 
     fn write_granted(&self, caller: &str, target: &str) -> bool {

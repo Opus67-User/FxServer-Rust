@@ -1150,7 +1150,7 @@ globalThis.fromModule = true;
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
-fn node_native_resources_can_start_processes_and_workers() -> Result<()> {
+fn granted_node_resources_can_start_processes_and_workers() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("trusted");
     std::fs::create_dir(&root)?;
@@ -1181,7 +1181,14 @@ assert.equal(await new Promise((resolve, reject) => worker.once('message', resol
             .start_one("trusted", 0)
             .is_err()
     );
-    config.node_native_resources.push("trusted".into());
+    for name in [
+        "add_unsafe_worker_permission",
+        "add_unsafe_child_process_permission",
+    ] {
+        config.startup_commands.push(StartupCommand::Assign(
+            ConsoleInput::single(&format!("{name} trusted")).context("missing command")?,
+        ));
+    }
     ScriptRuntime::start(&catalog, &config)?
         .lifecycle
         .start_one("trusted", 0)?;

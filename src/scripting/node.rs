@@ -50,6 +50,7 @@ struct Pipe {
     resource: String,
 }
 
+const REPLY_MARKER: u8 = 1;
 const CALLBACK_RELEASE_BATCH: usize = 128;
 const CALLBACK_COLLECT_INTERVAL: u32 = 8192;
 const SOURCE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -218,7 +219,13 @@ pub(super) struct Runtime<'a> {
     pub(super) database_url: Option<&'a str>,
     pub(super) default: &'a Path,
     pub(super) versions: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
-    pub(super) native_resources: &'a [String],
+    pub(super) permissions: Permissions,
+}
+
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub(super) struct Permissions {
+    pub(super) worker: bool,
+    pub(super) child_process: bool,
 }
 
 fn oxmysql_bundle(source: &str) -> bool {
@@ -512,10 +519,7 @@ pub(super) fn start(
             return Ok(Some(host));
         }
     }
-    let native_packages = runtime
-        .native_resources
-        .iter()
-        .any(|resource| resource == name);
+    let permissions = runtime.permissions;
     let input = if core {
         serde_json::to_vec(&(name, scripts, modules, connection))?
     } else {
@@ -536,7 +540,7 @@ pub(super) fn start(
             discover,
             bundled_pool,
             &definition.root,
-            native_packages,
+            permissions,
         ))?
     };
     let selected = definition
@@ -597,19 +601,33 @@ pub(super) fn start(
         command.arg(format!("--allow-fs-read={path}"));
         command.arg(format!("--allow-fs-write={path}"));
         network::allow(&mut command, runtime.server_root)?;
-        if native_packages {
-            command.args([
-                "--addons",
-                "--allow-addons",
-                "--allow-child-process",
-                "--allow-worker",
-            ]);
+        if permissions.worker {
+            command.arg("--allow-worker");
+        }
+        if permissions.child_process {
+            command.args(["--addons", "--allow-addons", "--allow-child-process"]);
+            #[cfg(windows)]
+            {
+                let system = PathBuf::from(
+                    std::env::var_os("SystemRoot").context("missing Windows system root")?,
+                )
+                .join("System32");
+                command.env("ComSpec", system.join("cmd.exe"));
+                command.env("PATH", system);
+            }
+        }
+        if permissions.worker || permissions.child_process {
+            command.current_dir(path).env(
+                "NODE_OPTIONS",
+                "--disable-warning=PERM0001 --disable-warning=PERM0002 --disable-warning=PERM0006 --disable-warning=ExperimentalWarning",
+            );
+        } else {
+            command.arg("--disallow-code-generation-from-strings");
         }
         command.args([
             "--max-old-space-size=512",
             "--expose-gc",
             "--zero-fill-buffers",
-            "--disallow-code-generation-from-strings",
             "--experimental-vm-modules",
             "--disable-warning=ExperimentalWarning",
         ]);
@@ -698,6 +716,7 @@ fn launch(
     };
     let mut stdin = host.child.stdin.take().context("missing Node input")?;
     let mut stdout = BufReader::new(host.child.stdout.take().context("missing Node output")?);
+    let channel = format!("script:{name}");
     thread::Builder::new().spawn(move || {
         if stdin.write_all(runner.as_bytes()).is_err() {
             return;
@@ -716,20 +735,38 @@ fn launch(
             {
                 break;
             }
-            let mut line = Vec::new();
-            if stdout
-                .by_ref()
-                .take(1024 * 1024)
-                .read_until(b'\n', &mut line)
-                .is_err()
-                || !line.ends_with(b"\n")
-                || output_tx.send(line).is_err()
-            {
+            let Some(line) = read_reply(&mut stdout, &channel) else {
+                break;
+            };
+            if output_tx.send(line).is_err() {
                 break;
             }
         }
     })?;
     Ok(host)
+}
+
+fn read_reply(output: &mut impl BufRead, channel: &str) -> Option<Vec<u8>> {
+    loop {
+        let mut line = Vec::new();
+        output
+            .by_ref()
+            .take(1024 * 1024)
+            .read_until(b'\n', &mut line)
+            .ok()?;
+        if line.is_empty() {
+            return None;
+        }
+        let marker = line.iter().position(|byte| *byte == REPLY_MARKER);
+        let printed = String::from_utf8_lossy(&line[..marker.unwrap_or(line.len())]);
+        let printed = printed.trim_end_matches(['\r', '\n']);
+        if !printed.is_empty() {
+            crate::console::line(channel, format_args!("{printed}"), false);
+        }
+        if let Some(marker) = marker {
+            return line.ends_with(b"\n").then(|| line.split_off(marker + 1));
+        }
+    }
 }
 
 fn packed_value(bytes: &[u8]) -> Option<String> {

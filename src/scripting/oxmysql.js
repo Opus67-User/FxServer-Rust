@@ -183,6 +183,6 @@ lines.on('line', line => {
     else encoded = JSON.stringify(dispatch(api, input));
     const messages = connected ? [['info', 'OxMySQL connected']] : [];
     connected = false;
-    process.stdout.write(`["ready",${encoded},${pending > 0},${JSON.stringify(messages)}]\n`);
+    process.stdout.write(`\x01["ready",${encoded},${pending > 0},${JSON.stringify(messages)}]\n`);
 });
 lines.on('close', () => process.exit(0));

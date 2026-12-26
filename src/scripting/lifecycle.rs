@@ -75,7 +75,6 @@ pub(super) struct ResourceLifecycle {
     server_root: std::path::PathBuf,
     node_executable: Option<std::path::PathBuf>,
     node_versions: BTreeMap<String, std::path::PathBuf>,
-    node_native_resources: Vec<String>,
     node_module_sha256: BTreeMap<String, String>,
     local_game: bool,
     local_onesync: bool,
@@ -157,7 +156,6 @@ impl ScriptRuntime {
             server_root: config.server_root.clone(),
             node_executable: config.node_executable.clone(),
             node_versions: config.node_versions.clone(),
-            node_native_resources: config.node_native_resources.clone(),
             node_module_sha256: config.node_module_sha256.clone(),
             local_game: config.local_game,
             local_onesync: config.local_onesync,
@@ -185,6 +183,15 @@ impl ScriptRuntime {
         }
         runtime.registry.admin.begin_startup_aces();
         for command in &config.startup_commands {
+            if let StartupCommand::Assign(input) = command
+                && let [resource] = input.args.as_slice()
+            {
+                runtime
+                    .registry
+                    .grant_node_permission(&input.name, resource);
+            }
+        }
+        for command in &config.startup_commands {
             let input = match command {
                 StartupCommand::Set { name, value, mode } => {
                     runtime
@@ -205,6 +212,14 @@ impl ScriptRuntime {
                     runtime
                         .registry
                         .set_file_permission(source, operation, target);
+                    continue;
+                }
+                if input.args.len() == 1
+                    && matches!(
+                        input.name.as_str(),
+                        super::WORKER_PERMISSION | super::CHILD_PROCESS_PERMISSION
+                    )
+                {
                     continue;
                 }
                 runtime.registry.admin.terminal(input.clone());
@@ -864,7 +879,7 @@ impl ResourceLifecycle {
                     default,
                     server_root: &self.server_root,
                     versions: &self.node_versions,
-                    native_resources: &self.node_native_resources,
+                    permissions: self.registry.node_permissions(name),
                     database_url: self.database_url.0.as_deref(),
                 }),
             self.node_module_sha256.get(name).map(String::as_str),

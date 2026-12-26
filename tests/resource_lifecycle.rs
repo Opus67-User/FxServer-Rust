@@ -294,6 +294,13 @@ fn node_resource_stock_contract() -> Result<()> {
 }
 
 #[test]
+#[cfg(windows)]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn configured_node_permissions_match_stock() -> Result<()> {
+    check_stock_fixture("node_permissions", true)
+}
+
+#[test]
 fn configured_filesystem_permissions_match_stock() -> Result<()> {
     check_stock_fixture("resource_grants", false)
 }

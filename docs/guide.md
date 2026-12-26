@@ -117,21 +117,24 @@ Server `.js` scripts can load npm packages with `require`, `import` and `import(
 
 The loader accepts CommonJS, ES modules, JSON and extensionless files. It follows `exports`, `imports`, `main` and `type` in `package.json`, and pnpm links that stay inside the resource. A script containing `import`, `export` or top-level `await` runs as an ES module, so its variables are not global. If top-level `await` takes longer than five seconds, the resource continues starting and the script finishes in the background. Use `import()` instead of `require` for a package that uses top-level `await`. `import.meta.filename`, `import.meta.dirname` and `createRequire` work inside the resource.
 
-Scripts and packages share [the same built-ins](../src/scripting/node_builtins.js) with bare or `node:` names. By default a package can load `child_process`, `worker_threads`, `vm` and similar modules, but using them throws `ERR_ACCESS_DENIED`. Native `.node` add-ons throw `ERR_DLOPEN_DISABLED`. Packages such as `sharp`, `better-sqlite3` or `canvas` need them, so list their resource in `server.toml`:
+Scripts and packages share [the same built-ins](../src/scripting/node_builtins.js) with bare or `node:` names. By default a package can load `child_process`, `worker_threads`, `vm` and similar modules, but using them throws `ERR_ACCESS_DENIED`. The console then names the missing permission. Grant it in `server.cfg` with the FXServer commands:
 
-```toml
-node_native_resources = ["my-resource"]
+```cfg
+add_unsafe_worker_permission my-resource
+add_unsafe_child_process_permission my-resource
 ```
 
-This lets the resource run native code, processes and workers with the full rights of the server account. The resource folder no longer contains it, so use this only for code you trust. The environment passed to Node stays empty.
+The first line allows `worker_threads`. The second allows `child_process`, `cluster` and native `.node` add-ons, which packages such as `sharp`, `better-sqlite3` or `canvas` need. Either line also allows `vm`. The lines can come before or after `ensure`, but have no effect once the server has started.
+
+A resource with the child process permission has the full rights of the server account. The resource folder no longer contains it, so use this only for code you trust. Host environment values are not passed on. On Windows, `PATH` contains only `System32`, so give the full path of other programs or set `env.PATH`. Relative paths start in the resource folder. Output from workers and child processes with inherited output goes to the server console. An inherited input is empty. As on FXServer, a child process can outlive its resource, so stop it in `onResourceStop`.
 
 One resource can load up to 16,384 module files, 32 MiB per file and 256 MiB in total. Its JavaScript heap is limited to 512 MiB.
 
-Run `cargo test --locked node_ -- --ignored` with `NODE_EXECUTABLE` set to verify package loading, binary data, aliases, streams, callbacks and resource restarts. On Windows with Node 26.14.0, all 140 packages tried from npm 11.21.3 and `playwright-core` loaded through both `require` and `import`. Separate resources used `chalk`, `glob`, `lru-cache`, `prettier`, `undici`, `tar`, `ssri` and `fs-extra`. A minimal Node-API add-on, a child process and a worker ran with `node_native_resources` set.
+Run `cargo test --locked node_ -- --ignored` with `NODE_EXECUTABLE` set to verify package loading, binary data, aliases, streams, callbacks and resource restarts. On Windows with Node 26.14.0, all 140 packages tried from npm 11.21.3 and `playwright-core` loaded through both `require` and `import`. Separate resources used `chalk`, `glob`, `lru-cache`, `prettier`, `undici`, `tar`, `ssri` and `fs-extra`. `@npmcli/promise-spawn`, a minimal Node-API add-on, child processes, a forked script and workers ran with the `server.cfg` permissions.
 
 On Windows, a drive alias or short directory name can differ from the canonical directory granted to Node.js. For an aliased resource, the standard Node worker returns the canonical path from its own `GetResourcePath` so recursive directory entries use the same parent path. The filesystem wrapper resolves either spelling against the verified root before checking each child. The Lua binding keeps its original display path. To exercise this case, set `TEMP` and `TMP` to a directory on a temporary drive alias and run `cargo test --locked -- --ignored node_builtins_are_shared node_resource_files_and_loopback` with `NODE_EXECUTABLE` set. These checks cover file reads and writes, recursive directory listings, traversal and hard links.
 
-Use trusted scripts. The resource VM permits string compilation for bundled dependency wrappers. Its separate Node process uses zero-filled buffers, blocks string compilation in the outer host and runs with Node permissions enabled. The process facade starts with an empty environment that belongs to the resource. Worker threads, child processes, native add-ons and raw VM access require `node_native_resources`. Explicit operator pins and dedicated database and network workers retain their separate checks.
+Use trusted scripts. The resource VM permits string compilation for bundled dependency wrappers. Its separate Node process uses zero-filled buffers, blocks string compilation in the outer host and runs with Node permissions enabled. The process facade starts with an empty environment that belongs to the resource. Worker threads, child processes, native add-ons and raw VM access require the `server.cfg` permissions. Explicit operator pins and dedicated database and network workers retain their separate checks.
 
 ### Node filesystem and network access
 
