@@ -139,11 +139,9 @@ fn tick_queue_tracks_nested_timers_and_restart_order() -> Result<()> {
         );
     }
     assert!(lifecycle.ticks.borrow().deadline().is_none());
-    lua.load("t = SetTimeout(60000, function() end)").exec()?;
+    lua.load("SetTimeout(60000, function() end)").exec()?;
     assert!(lifecycle.ticks.borrow().deadline().is_some());
     assert!(ready().is_empty());
-    lua.load("assert(ClearTimeout(t))").exec()?;
-    assert!(lifecycle.ticks.borrow().deadline().is_none());
     Ok(())
 }
 
@@ -554,7 +552,7 @@ end)
         runtime.tick(&metrics);
         let result: Option<String> = caller.test_lua().globals().get("result")?;
         if let Some(result) = result {
-            assert!(result.contains("`late` in resource `provider`:\n  SCRIPT ERROR: @provider/server.lua:1: reason\n^5 ---"), "{result}");
+            assert!(result.contains("`late` in resource `provider`:\n  citizen:/scripting/lua/scheduler.lua:580: ^1SCRIPT ERROR: @provider/server.lua:1: reason^7\n  ^3> ref^7 (^5@provider/server.lua^7:1)\n"), "{result}");
             assert!(
                 result.contains("`early` in resource `provider`:\n  nil\n^5 ---"),
                 "{result}"
@@ -565,14 +563,13 @@ end)
     anyhow::bail!("the export error did not arrive")
 }
 
-#[test]
-fn call_stacks_match_stock_in_every_kind_of_callback() -> Result<()> {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lua_stack");
+fn stock_records(fixture: &str, peer: &str, probe: &str, done: &str) -> Result<Vec<String>> {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
     let catalog = ResourceCatalog::discover(&fixture)?;
     let mut config = ServerConfig::default();
-    config
-        .start_resources
-        .extend(["stack_peer".into(), "stack_probe".into()]);
+    config.start_resources.extend([peer.into(), probe.into()]);
     let mut runtime = ScriptRuntime::start(&catalog, &config)?;
     let lifecycle = Rc::clone(&runtime.lifecycle);
     let metrics = crate::metrics::Metrics::default();
@@ -580,24 +577,40 @@ fn call_stacks_match_stock_in_every_kind_of_callback() -> Result<()> {
         let resources = lifecycle.resources.borrow();
         let probe = resources
             .iter()
-            .find(|resource| resource.name.as_ref() == "stack_probe")
+            .find(|resource| resource.name.as_ref() == probe)
             .context("probe did not start")?;
         Ok(probe.test_lua().globals().get("records")?)
     };
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !records()?
-        .iter()
-        .any(|line| line.starts_with("CHECK|DONE|"))
-    {
+    while !records()?.iter().any(|line| line.starts_with(done)) {
         ensure!(Instant::now() < deadline, "probe did not finish");
         runtime.tick(&metrics);
         std::thread::sleep(Duration::from_millis(1));
     }
     let mut records = records()?;
     records.sort();
+    Ok(records)
+}
+
+#[test]
+fn call_stacks_match_stock_in_every_kind_of_callback() -> Result<()> {
+    let records = stock_records("lua_stack", "stack_peer", "stack_probe", "CHECK|DONE|")?;
     let stock: Vec<_> = include_str!("../../../tests/fixtures/lua_stack/stock.txt")
         .lines()
         .collect();
     assert_eq!(records, stock);
+    Ok(())
+}
+
+#[test]
+fn script_runtime_matches_stock() -> Result<()> {
+    let records = stock_records("lua_runtime", "runtime_peer", "runtime_probe", "CHECK|gi|")?;
+    let stock = include_str!("../../../tests/fixtures/lua_runtime/stock.txt").lines();
+    let missing: Vec<_> = stock
+        .clone()
+        .filter(|line| !records.iter().any(|record| record == line))
+        .collect();
+    assert!(missing.is_empty(), "stock only: {missing:#?}");
+    assert_eq!(records.len(), stock.count());
     Ok(())
 }

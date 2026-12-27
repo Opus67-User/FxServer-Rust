@@ -1,389 +1,389 @@
-AddBlipForArea 11 5
-AddBlipForCoord 6 3
-AddBlipForEntity 9 1
-AddBlipForRadius 9 4
-AddConvarChangeListener 11 2
-AddPedDecorationFromHashes 23 3
-AddStateBagChangeHandler 19 3
-ApplyForceToEntity 24 14
-ApplyPedOverlay 23 3
-CanPlayerStartCommerceSession 5 1
-CancelEvent 2 0
-ClearPedProp 4 2
-ClearPedSecondaryTask 2 1
-ClearPedTasks 3 1
-ClearPedTasksImmediately 3 1
-ClearPlayerWantedLevel 3 1
-CreateColshapeCircle 6 3
-CreateColshapeCuboid 9 6
-CreateColshapeCylinder 8 5
-CreateColshapePolygon 7 3
-CreateColshapeRectangle 10 6
-CreateColshapeSphere 8 4
-CreateObject 11 7
-CreateObjectNoOffset 11 7
-CreatePed 13 8
-CreatePedInsideVehicle 3 6
-CreateVehicle 14 7
-CreateVehicleServerSetter 11 6
-DeleteColshape 3 1
-DeleteEntity 4 1
-DeleteFunctionReference 2 1
-DeleteResourceKvp 3 1
-DeleteResourceKvpNoSync 3 1
-DeleteTrain 3 1
-DoesBoatSinkWhenWrecked 4 1
-DoesColshapeExist 4 1
-DoesEntityExist 2 1
-DoesPlayerExist 3 1
-DoesPlayerOwnSku 6 2
-DoesPlayerOwnSkuExt 5 2
-DoesTrainStopAtStations 4 1
-DropPlayer 2 2
-DuplicateFunctionReference 2 1
-EnableEnhancedHostSupport 2 1
-EndFindKvp 4 1
-EnsureEntityStateBag 2 1
-ExecuteCommand 2 1
-FindKvp 4 1
-FlagServerAsPrivate 2 1
-FlushResourceKvp 3 0
-FormatStackTrace 2 1
-FreezeEntityPosition 4 2
-GetAirDragMultiplierForPlayersVehicle 3 1
-GetAllObjects 7 0
-GetAllPeds 7 0
-GetAllVehicles 7 0
-GetBlipSprite 1 1
-GetColshapeCircleData 7 1
-GetColshapeCuboidData 10 1
-GetColshapeCylinderData 9 1
-GetColshapePolygonData 6 1
-GetColshapeRectangleData 10 1
-GetColshapeSphereData 8 1
-GetConsoleBuffer 3 0
-GetConvar 5 2
-GetConvarBool 5 2
-GetConvarFloat 5 2
-GetConvarInt 5 2
-GetCurrentPedWeapon 4 1
-GetCurrentResourceName 3 0
-GetEntitiesInRadius 29 7
-GetEntityAttachedTo 4 1
-GetEntityCollisionDisabled 4 1
-GetEntityCoords 5 1
-GetEntityFromStateBagName 4 1
-GetEntityHeading 2 1
-GetEntityHealth 6 1
-GetEntityMaxHealth 2 1
-GetEntityModel 2 1
-GetEntityOrphanMode 4 1
-GetEntityPopulationType 19 1
-GetEntityRemoteSyncedScenesAllowed 4 1
-GetEntityRotation 2 1
-GetEntityRotationVelocity 2 1
-GetEntityRoutingBucket 5 1
-GetEntityScript 2 1
-GetEntitySpeed 8 1
-GetEntityType 24 1
-GetEntityVelocity 2 1
-GetGameBuildNumber 31 0
-GetGameName 10 0
-GetGamePool 14 1
-GetGameTimer 3 0
-GetHashKey 2 1
-GetHeliBodyHealth 4 1
-GetHeliDisableExplodeFromBodyDamage 4 1
-GetHeliEngineHealth 4 1
-GetHeliGasTankHealth 4 1
-GetHeliMainRotorDamageScale 4 1
-GetHeliMainRotorHealth 4 1
-GetHeliPitchControl 4 1
-GetHeliRearRotorDamageScale 4 1
-GetHeliRearRotorHealth 4 1
-GetHeliRollControl 4 1
-GetHeliTailRotorDamageScale 4 1
-GetHeliTailRotorHealth 4 1
-GetHeliThrottleControl 4 1
-GetHeliYawControl 4 1
-GetHostId 2 0
-GetInstanceId 2 0
-GetInvokingResource 2 0
-GetIsHeliEngineRunning 4 1
-GetIsVehicleEngineRunning 2 1
-GetIsVehiclePrimaryColourCustom 2 1
-GetIsVehicleSecondaryColourCustom 2 1
-GetLandingGearState 4 1
-GetLastPedInVehicleSeat 5 2
-GetMount 4 1
-GetNetTypeFromEntity 60 1
-GetNumPlayerIdentifiers 2 1
-GetNumPlayerIndices 2 0
-GetNumPlayerTokens 2 1
-GetNumResourceMetadata 5 2
-GetNumResources 2 0
-GetPasswordHash 2 1
-GetPedArmour 2 1
-GetPedCauseOfDeath 2 1
-GetPedDesiredHeading 4 1
-GetPedInVehicleSeat 5 2
-GetPedMaxHealth 2 1
-GetPedRelationshipGroupHash 4 1
-GetPedScriptTaskCommand 4 1
-GetPedScriptTaskStage 4 1
-GetPedSourceOfDamage 4 1
-GetPedSourceOfDeath 4 1
-GetPedSpecificTaskType 8 2
-GetPedStealthMovement 4 1
-GetPlayerCameraRotation 4 1
-GetPlayerEndpoint 2 1
-GetPlayerFakeWantedLevel 4 1
-GetPlayerFocusPos 4 1
-GetPlayerFromIndex 2 1
-GetPlayerFromStateBagName 4 1
-GetPlayerGuid 2 1
-GetPlayerIdentifier 4 2
-GetPlayerIdentifierByType 6 2
-GetPlayerInvincible 4 1
-GetPlayerLastMsg 2 1
-GetPlayerMaxArmour 3 1
-GetPlayerMaxHealth 3 1
-GetPlayerMeleeWeaponDamageModifier 4 1
-GetPlayerName 2 1
-GetPlayerPed 4 1
-GetPlayerPeerStatistics 30 2
-GetPlayerPing 3 1
-GetPlayerRoutingBucket 5 1
-GetPlayerTeam 3 1
-GetPlayerTimeInPursuit 9 2
-GetPlayerTimeOnline 4 1
-GetPlayerToken 5 2
-GetPlayerWantedCentrePosition 4 1
-GetPlayerWantedLevel 4 1
-GetPlayerWeaponDamageModifier 4 1
-GetPlayerWeaponDefenseModifier 4 1
-GetPlayerWeaponDefenseModifier_2 4 1
-GetRegisteredCommands 18 0
-GetResourceByFindIndex 4 1
-GetResourceCommands 18 1
-GetResourceKvpFloat 4 1
-GetResourceKvpInt 4 1
-GetResourceKvpString 4 1
-GetResourceMetadata 6 3
-GetResourcePath 4 1
-GetResourceState 4 1
-GetSeatPedIsUsing 4 1
-GetSelectedPedWeapon 5 1
-GetStateBagKeys 4 1
-GetStateBagValue 3 2
-GetThrusterSideRcsThrottle 4 1
-GetThrusterThrottle 4 1
-GetTrainBackwardCarriage 4 1
-GetTrainCarriageEngine 4 1
-GetTrainCarriageIndex 4 1
-GetTrainCruiseSpeed 4 1
-GetTrainDirection 4 1
-GetTrainForwardCarriage 4 1
-GetTrainState 14 1
-GetTrainTrackIndex 4 1
-GetVehicleBodyHealth 2 1
-GetVehicleColours 2 1
-GetVehicleCustomPrimaryColour 2 1
-GetVehicleCustomSecondaryColour 2 1
-GetVehicleDashboardColour 2 2
-GetVehicleDirtLevel 2 1
-GetVehicleDoorLockStatus 17 1
-GetVehicleDoorStatus 5 2
-GetVehicleDoorsLockedForPlayer 2 1
-GetVehicleEngineHealth 2 1
-GetVehicleExtraColours 2 1
-GetVehicleFlightNozzlePosition 4 1
-GetVehicleHandbrake 2 1
-GetVehicleHeadlightsColour 2 1
-GetVehicleHomingLockonState 4 1
-GetVehicleHornType 13 1
-GetVehicleInteriorColour 2 2
-GetVehicleLightsState 2 1
-GetVehicleLivery 2 1
-GetVehicleLockOnTarget 4 1
-GetVehicleNeonColour 7 1
-GetVehicleNeonEnabled 14 2
-GetVehicleNumberPlateText 2 1
-GetVehicleNumberPlateTextIndex 2 1
-GetVehiclePedIsIn 5 2
-GetVehiclePetrolTankHealth 2 1
-GetVehicleRadioStationIndex 2 1
-GetVehicleRoofLivery 2 1
-GetVehicleSteeringAngle 2 1
-GetVehicleTotalRepairs 4 1
-GetVehicleType 14 1
-GetVehicleTyreSmokeColor 2 1
-GetVehicleWheelType 2 1
-GetVehicleWindowTint 2 1
-GiveWeaponComponentToPed 2 3
-GiveWeaponToPed 2 5
-HasEntityBeenMarkedAsNoLongerNeeded 2 1
-HasVehicleBeenDamagedByBullets 4 1
-HasVehicleBeenOwnedByPlayer 2 1
-IsAceAllowed 2 1
-IsBoatAnchoredAndFrozen 4 1
-IsBoatWrecked 4 1
-IsColshapeCircle 4 1
-IsColshapeCuboid 4 1
-IsColshapeCylinder 4 1
-IsColshapeEntityTypeSet 5 2
-IsColshapePolygon 4 1
-IsColshapeRectangle 4 1
-IsColshapeSphere 4 1
-IsDuplicityVersion 3 0
-IsEntityPositionFrozen 4 1
-IsEntityVisible 3 1
-IsFlashLightOn 4 1
-IsHeliTailBoomBreakable 4 1
-IsHeliTailBoomBroken 4 1
-IsPedAPlayer 3 1
-IsPedHandcuffed 4 1
-IsPedInAnyVehicle 4 1
-IsPedInVehicle 5 2
-IsPedOnMount 4 1
-IsPedRagdoll 4 1
-IsPedStrafing 4 1
-IsPedUsingActionMode 4 1
-IsPlayerAceAllowed 2 2
-IsPlayerCommerceInfoLoaded 5 1
-IsPlayerCommerceInfoLoadedExt 4 1
-IsPlayerEvadingWantedLevel 6 1
-IsPlayerInFreeCamMode 4 1
-IsPlayerUsingSuperJump 4 1
-IsPointInsideColshape 7 4
-IsPrincipalAceAllowed 2 2
-IsTrainCaboose 4 1
-IsVehicleEngineStarting 2 1
-IsVehicleExtraTurnedOn 2 2
-IsVehicleSirenOn 2 1
-IsVehicleTyreBurst 2 3
-IsVehicleWindowIntact 4 2
-LoadPlayerCommerceData 4 1
-LoadPlayerCommerceDataExt 6 1
-LoadResourceFile 7 2
-MumbleCreateChannel 3 1
-MumbleIsPlayerMuted 4 1
-MumbleSetPlayerMuted 4 2
-N_0xce5d0e5e315db238 11 5
-NetworkGetEntityFromNetworkId 2 1
-NetworkGetEntityOwner 4 1
-NetworkGetFirstEntityOwner 4 1
-NetworkGetNetworkIdFromEntity 2 1
-NetworkGetVoiceProximityOverrideForPlayer 3 1
-PerformHttpRequestInternal 2 2
-PerformHttpRequestInternalEx 2 1
-PrintStructuredTrace 4 1
-ProfilerEnterScope 3 1
-ProfilerExitScope 2 0
-ProfilerIsRecording 3 0
-RegisterCommand 9 3
-RegisterConsoleListener 3 1
-RegisterResourceAsEventHandler 3 1
-RegisterResourceAsset 6 2
-RegisterResourceBuildTaskFactory 14 2
-RemoveAllPedWeapons 4 2
-RemoveBlip 4 1
-RemoveConvarChangeListener 3 1
-RemoveStateBagChangeHandler 4 1
-RemoveWeaponComponentFromPed 2 3
-RemoveWeaponFromPed 9 2
-RequestPlayerCommerceSession 6 2
-SaveResourceFile 8 4
-ScanResourceRoot 5 2
-ScheduleResourceTick 3 1
-SetBlipSprite 5 2
-SetColshapeEntityType 44 3
-SetConvar 2 2
-SetConvarReplicated 4 2
-SetConvarServerInfo 2 2
-SetCurrentPedWeapon 2 3
-SetEntityCoords 10 8
-SetEntityDistanceCullingRadius 6 2
-SetEntityHeading 4 2
-SetEntityIgnoreRequestControlFilter 4 2
-SetEntityOrphanMode 20 2
-SetEntityRemoteSyncedScenesAllowed 5 2
-SetEntityRotation 11 6
-SetEntityRoutingBucket 5 2
-SetEntityVelocity 2 4
-SetGameType 2 1
-SetHttpHandler 34 1
-SetMapName 2 1
-SetPedAmmo 2 3
-SetPedArmour 4 2
-SetPedCanRagdoll 2 2
-SetPedComponentVariation 41 5
-SetPedConfigFlag 469 3
-SetPedDecoration 23 3
-SetPedDefaultComponentVariation 2 1
-SetPedEyeColor 33 2
-SetPedFaceFeature 29 3
-SetPedHairColor 8 3
-SetPedHairTint 8 3
-SetPedHeadBlendData 20 11
-SetPedHeadOverlay 24 4
-SetPedHeadOverlayColor 12 5
-SetPedIntoVehicle 3 3
-SetPedPropIndex 33 5
-SetPedRandomComponentVariation 2 2
-SetPedRandomProps 3 1
-SetPedResetFlag 3 3
-SetPedToRagdoll 10 7
-SetPedToRagdollWithFall 32 14
-SetPlayerControl 15 3
-SetPlayerCullingRadius 6 2
-SetPlayerInvincible 3 2
-SetPlayerModel 5 2
-SetPlayerName 11 2
-SetPlayerRoutingBucket 5 2
-SetPlayerWantedLevel 5 3
-SetResourceKvp 4 2
-SetResourceKvpFloat 4 2
-SetResourceKvpFloatNoSync 4 2
-SetResourceKvpInt 4 2
-SetResourceKvpIntNoSync 4 2
-SetResourceKvpNoSync 4 2
-SetRoutingBucketEntityLockdownMode 10 2
-SetRoutingBucketPopulationEnabled 4 2
-SetStateBagValue 2 5
-SetVehicleAlarm 2 2
-SetVehicleBodyHealth 2 2
-SetVehicleColourCombination 5 2
-SetVehicleColours 3 3
-SetVehicleCustomPrimaryColour 2 4
-SetVehicleCustomSecondaryColour 2 4
-SetVehicleDirtLevel 4 2
-SetVehicleDoorBroken 2 3
-SetVehicleDoorsLocked 33 2
-SetVehicleNumberPlateText 4 2
-StartFindKvp 4 1
-StartResource 2 1
-StateBagHasKey 5 2
-StopResource 2 1
-TaskCombatPed 4 4
-TaskDriveBy 7 10
-TaskEnterVehicle 5 7
-TaskEveryoneLeaveVehicle 2 1
-TaskGoStraightToCoord 10 8
-TaskGoToCoordAnyMeans 60 9
-TaskGoToEntity 5 7
-TaskHandsUp 4 5
-TaskLeaveAnyVehicle 2 3
-TaskLeaveVehicle 10 3
-TaskPlayAnim 46 11
-TaskPlayAnimAdvanced 17 16
-TaskReactAndFleePed 2 2
-TaskShootAtCoord 2 6
-TaskShootAtEntity 9 4
-TaskWarpPedIntoVehicle 9 3
-TempBanPlayer 2 2
-TriggerClientEventInternal 2 4
-TriggerEventInternal 2 3
-TriggerLatentClientEventInternal 2 5
-VerifyPasswordHash 2 2
-WasEventCanceled 3 0
+AddBlipForArea 11 5 0x6228f159 p0,p1,p2,p3,p4,_ri
+AddBlipForCoord 6 3 0xc6f43d0e p0,p1,p2,_ri
+AddBlipForEntity 9 1 0x30822554 p0,_ri
+AddBlipForRadius 9 4 0x4626756c p0,p1,p2,p3,_ri
+AddConvarChangeListener 11 2 0xab7f7241 _ts(p0),_mfr(p1),_ri
+AddPedDecorationFromHashes 23 3 0x70559ac7 p0,_ch(p1),_ch(p2)
+AddStateBagChangeHandler 19 3 0x5ba35aaf _ts(p0),_ts(p1),_mfr(p2),_ri
+ApplyForceToEntity 24 14 0xc1c0855a p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11,p12,p13
+ApplyPedOverlay 23 3 0x70559ac7 p0,_ch(p1),_ch(p2)
+CanPlayerStartCommerceSession 5 1 0x429461c3 _ts(p0),_r
+CancelEvent 2 0 0xfa29d35d -
+ClearPedProp 4 2 0x2d23d743 p0,p1
+ClearPedSecondaryTask 2 1 0xa635f451 p0
+ClearPedTasks 3 1 0xde3316ab p0
+ClearPedTasksImmediately 3 1 0xbc045625 p0
+ClearPlayerWantedLevel 3 1 0x54ea5bcc _ts(p0)
+CreateColshapeCircle 6 3 0xb9c5ac6d p0,p1,p2,_ri
+CreateColshapeCuboid 9 6 0x79ae8777 p0,p1,p2,p3,p4,p5,_ri
+CreateColshapeCylinder 8 5 0x59ad59ac p0,p1,p2,p3,p4,_ri
+CreateColshapePolygon 7 3 0x1b055f04 p0,p1,_obj(p2),_ri
+CreateColshapeRectangle 10 6 0x58c3f669 p0,p1,p2,p3,p4,p5,_ri
+CreateColshapeSphere 8 4 0xb6710acb p0,p1,p2,p3,_ri
+CreateObject 11 7 0x2f7aa05c _ch(p0),p1,p2,p3,p4,p5,p6,_ri
+CreateObjectNoOffset 11 7 0x58040420 _ch(p0),p1,p2,p3,p4,p5,p6,_ri
+CreatePed 13 8 0x389ef71 p0,_ch(p1),p2,p3,p4,p5,p6,p7,_ri
+CreatePedInsideVehicle 3 6 0x3000f092 p0,p1,_ch(p2),p3,p4,p5,_ri
+CreateVehicle 14 7 0xdd75460a _ch(p0),p1,p2,p3,p4,p5,p6,_ri
+CreateVehicleServerSetter 11 6 0x6ae51d4b _ch(p0),_ts(p1),p2,p3,p4,p5,_ri
+DeleteColshape 3 1 0x16b9f12b p0
+DeleteEntity 4 1 0xfaa3d236 p0
+DeleteFunctionReference 2 1 0x1e86f206 _ts(p0)
+DeleteResourceKvp 3 1 0x7389b5df _ts(p0)
+DeleteResourceKvpNoSync 3 1 0x4152c90 _ts(p0)
+DeleteTrain 3 1 0x523ba3da p0
+DoesBoatSinkWhenWrecked 4 1 0x43f15989 p0,_r
+DoesColshapeExist 4 1 0x9a2ec46d p0,_r
+DoesEntityExist 2 1 0x3ac90869 p0,_r
+DoesPlayerExist 3 1 0x12038599 _ts(p0),_r
+DoesPlayerOwnSku 6 2 0x167aba27 _ts(p0),p1,_r
+DoesPlayerOwnSkuExt 5 2 0xdef0480b _ts(p0),p1,_r
+DoesTrainStopAtStations 4 1 0x77cc80dc p0,_r
+DropPlayer 2 2 0xba0613e1 _ts(p0),_ts(p1)
+DuplicateFunctionReference 2 1 0xf4e2079d _ts(p0),_s
+EnableEnhancedHostSupport 2 1 0xf97b1c93 p0
+EndFindKvp 4 1 0xb3210203 p0
+EnsureEntityStateBag 2 1 0x3bb78f05 p0
+ExecuteCommand 2 1 0x561c060b _ts(p0)
+FindKvp 4 1 0xbd7bebc5 p0,_s
+FlagServerAsPrivate 2 1 0x13b6855d p0
+FlushResourceKvp 3 0 0xe27c97a0 -
+FormatStackTrace 2 1 0xd70c3bca _obj(p0),_s
+FreezeEntityPosition 4 2 0x65c16d57 p0,p1
+GetAirDragMultiplierForPlayersVehicle 3 1 0x62fc38d0 _ts(p0),_rf
+GetAllObjects 7 0 0x6886c3fe _ro
+GetAllPeds 7 0 0xb8584fef _ro
+GetAllVehicles 7 0 0x332169f5 _ro
+GetBlipSprite 1 1 0x72ff2e73 p0,_ri
+GetColshapeCircleData 7 1 0x1dc0d547 p0,_f,_f,_f,_r
+GetColshapeCuboidData 10 1 0x9d0bc07c p0,_f,_f,_f,_f,_f,_f,_r
+GetColshapeCylinderData 9 1 0x83b79cda p0,_f,_f,_f,_f,_f,_r
+GetColshapePolygonData 6 1 0xcd8bfe8d p0,_f,_f,_r
+GetColshapeRectangleData 10 1 0xed8b05df p0,_f,_f,_f,_f,_f,_f,_r
+GetColshapeSphereData 8 1 0xff94c6db p0,_f,_f,_f,_f,_r
+GetConsoleBuffer 3 0 0xe57429fa _s
+GetConvar 5 2 0x6ccd2564 _ts(p0),_ts(p1),_s
+GetConvarBool 5 2 0x7e8ebfe5 _ts(p0),p1,_r
+GetConvarFloat 5 2 0x9e666d _ts(p0),p1,_rf
+GetConvarInt 5 2 0x935c0ab2 _ts(p0),p1,_ri
+GetCurrentPedWeapon 4 1 0xb0237302 p0,_ri
+GetCurrentResourceName 3 0 0xe5e9ebbb _s
+GetEntitiesInRadius 29 7 0xdffba12f p0,p1,p2,p3,p4,p5,_obj(p6),_ro
+GetEntityAttachedTo 4 1 0xfe1589f9 p0,_ri
+GetEntityCollisionDisabled 4 1 0xe8c0c629 p0,_r
+GetEntityCoords 5 1 0x1647f1cb p0,_rv
+GetEntityFromStateBagName 4 1 0x4bdf1867 _ts(p0),_ri
+GetEntityHeading 2 1 0x972cc383 p0,_rf
+GetEntityHealth 6 1 0x8e3222b7 p0,_ri
+GetEntityMaxHealth 2 1 0xc7ae6aa1 p0,_ri
+GetEntityModel 2 1 0xdafcb3ec p0,_ri
+GetEntityOrphanMode 4 1 0xd16ea02f p0,_ri
+GetEntityPopulationType 19 1 0xfc30ddff p0,_ri
+GetEntityRemoteSyncedScenesAllowed 4 1 0x91b38fb6 p0,_r
+GetEntityRotation 2 1 0x8ff45b04 p0,_rv
+GetEntityRotationVelocity 2 1 0x9bf8a73f p0,_rv
+GetEntityRoutingBucket 5 1 0xed4b0486 p0,_ri
+GetEntityScript 2 1 0xb7f70784 p0,_s
+GetEntitySpeed 8 1 0x9e1e4798 p0,_rf
+GetEntityType 24 1 0xb1bd08d p0,_ri
+GetEntityVelocity 2 1 0xc14c9b6b p0,_rv
+GetGameBuildNumber 31 0 0x804b9f7b _ri
+GetGameName 10 0 0xe8eaa18b _s
+GetGamePool 14 1 0x2b9d4f50 _ts(p0),_ro
+GetGameTimer 3 0 0xa4ea0691 _rl
+GetHashKey 2 1 0x98eff6f1 _ts(p0),_ri
+GetHeliBodyHealth 4 1 0xa886495d p0,_ri
+GetHeliDisableExplodeFromBodyDamage 4 1 0x82afc0a3 p0,_r
+GetHeliEngineHealth 4 1 0xa0fa0354 p0,_ri
+GetHeliGasTankHealth 4 1 0xd4ec7858 p0,_ri
+GetHeliMainRotorDamageScale 4 1 0xc37d668 p0,_rf
+GetHeliMainRotorHealth 4 1 0xf01e2aab p0,_rf
+GetHeliPitchControl 4 1 0x1944ac95 p0,_rf
+GetHeliRearRotorDamageScale 4 1 0xc40161e2 p0,_rf
+GetHeliRearRotorHealth 4 1 0x33ee6e2b p0,_rf
+GetHeliRollControl 4 1 0x12948de9 p0,_rf
+GetHeliTailRotorDamageScale 4 1 0x22239130 p0,_rf
+GetHeliTailRotorHealth 4 1 0xa41bc13d p0,_rf
+GetHeliThrottleControl 4 1 0x8e86238d p0,_rf
+GetHeliYawControl 4 1 0x8fdc0768 p0,_rf
+GetHostId 2 0 0x5f70f5a3 _s
+GetInstanceId 2 0 0x9f1c4383 _ri
+GetInvokingResource 2 0 0x4d52fe5b _s
+GetIsHeliEngineRunning 4 1 0x3efe38d1 p0,_r
+GetIsVehicleEngineRunning 2 1 0x7dc6d022 p0,_r
+GetIsVehiclePrimaryColourCustom 2 1 0xd7ec8760 p0,_r
+GetIsVehicleSecondaryColourCustom 2 1 0x288ad228 p0,_r
+GetLandingGearState 4 1 0xa6f02670 p0,_ri
+GetLastPedInVehicleSeat 5 2 0xf7c6792d p0,p1,_ri
+GetMount 4 1 0xdd31ec4e p0,_ri
+GetNetTypeFromEntity 60 1 0x23b2a641 p0,_ri
+GetNumPlayerIdentifiers 2 1 0xff7f66ab _ts(p0),_ri
+GetNumPlayerIndices 2 0 0x63d13184 _ri
+GetNumPlayerTokens 2 1 0x619e4a3d _ts(p0),_ri
+GetNumResourceMetadata 5 2 0x776e864 _ts(p0),_ts(p1),_ri
+GetNumResources 2 0 0x863f27b _ri
+GetPasswordHash 2 1 0x23473ea4 _ts(p0),_s
+GetPedArmour 2 1 0x2ce311a7 p0,_ri
+GetPedCauseOfDeath 2 1 0x63458c27 p0,_ri
+GetPedDesiredHeading 4 1 0xc182f76e p0,_rf
+GetPedInVehicleSeat 5 2 0x388fde9a p0,p1,_ri
+GetPedMaxHealth 2 1 0xa45b6c8d p0,_ri
+GetPedRelationshipGroupHash 4 1 0x354f283c p0,_ri
+GetPedScriptTaskCommand 4 1 0x84fe084 p0,_ri
+GetPedScriptTaskStage 4 1 0x44b0e5e2 p0,_ri
+GetPedSourceOfDamage 4 1 0x535db43f p0,_ri
+GetPedSourceOfDeath 4 1 0x84adf9eb p0,_ri
+GetPedSpecificTaskType 8 2 0x7f4563d3 p0,p1,_ri
+GetPedStealthMovement 4 1 0x40321b83 p0,_r
+GetPlayerCameraRotation 4 1 0x433c765d _ts(p0),_rv
+GetPlayerEndpoint 2 1 0xfee404f9 _ts(p0),_s
+GetPlayerFakeWantedLevel 4 1 0x98d244 _ts(p0),_ri
+GetPlayerFocusPos 4 1 0x586f80ff _ts(p0),_rv
+GetPlayerFromIndex 2 1 0xc8a9ce08 p0,_s
+GetPlayerFromStateBagName 4 1 0xa56135e0 _ts(p0),_ri
+GetPlayerGuid 2 1 0xe52d9680 _ts(p0),_s
+GetPlayerIdentifier 4 2 0x7302dbcf _ts(p0),p1,_s
+GetPlayerIdentifierByType 6 2 0xa61c8fc6 _ts(p0),_ts(p1),_s
+GetPlayerInvincible 4 1 0x680c90ee _ts(p0),_r
+GetPlayerLastMsg 2 1 0x427e8e6a _ts(p0),_ri
+GetPlayerMaxArmour 3 1 0x2a50657 _ts(p0),_ri
+GetPlayerMaxHealth 3 1 0x8154e470 _ts(p0),_ri
+GetPlayerMeleeWeaponDamageModifier 4 1 0x8689a825 _ts(p0),_rf
+GetPlayerName 2 1 0x406b4b20 _ts(p0),_s
+GetPlayerPed 4 1 0x6e31e993 _ts(p0),_ri
+GetPlayerPeerStatistics 30 2 0x9a928294 _ts(p0),p1,_ri
+GetPlayerPing 3 1 0xff1290d4 _ts(p0),_ri
+GetPlayerRoutingBucket 5 1 0x52441c34 _ts(p0),_ri
+GetPlayerTeam 3 1 0x9873e404 _ts(p0),_ri
+GetPlayerTimeInPursuit 9 2 0x7ade63e1 _ts(p0),p1,_ri
+GetPlayerTimeOnline 4 1 0x67d2e605 _ts(p0),_ri
+GetPlayerToken 5 2 0x54c06897 _ts(p0),p1,_s
+GetPlayerWantedCentrePosition 4 1 0x821f2d2c _ts(p0),_rv
+GetPlayerWantedLevel 4 1 0xbdcdd163 _ts(p0),_ri
+GetPlayerWeaponDamageModifier 4 1 0x2a3d7cda _ts(p0),_rf
+GetPlayerWeaponDefenseModifier 4 1 0xf1543251 _ts(p0),_rf
+GetPlayerWeaponDefenseModifier_2 4 1 0x986b65ff _ts(p0),_rf
+GetRegisteredCommands 18 0 0xd4bef069 _ro
+GetResourceByFindIndex 4 1 0x387246b7 p0,_s
+GetResourceCommands 18 1 0x97628584 _ts(p0),_ro
+GetResourceKvpFloat 4 1 0x35bdceea _ts(p0),_rf
+GetResourceKvpInt 4 1 0x557b586a _ts(p0),_ri
+GetResourceKvpString 4 1 0x5240da5a _ts(p0),_s
+GetResourceMetadata 6 3 0x964bab1d _ts(p0),_ts(p1),p2,_s
+GetResourcePath 4 1 0x61dcf017 _ts(p0),_s
+GetResourceState 4 1 0x4039b485 _ts(p0),_s
+GetSeatPedIsUsing 4 1 0x57b78c17 p0,_ri
+GetSelectedPedWeapon 5 1 0xd240123e p0,_ri
+GetStateBagKeys 4 1 0x78d864c7 _ts(p0),_ro
+GetStateBagValue 3 2 0x637f4c75 _ts(p0),_ts(p1),_ro
+GetThrusterSideRcsThrottle 4 1 0x1c939e87 p0,_rf
+GetThrusterThrottle 4 1 0x94e24c96 p0,_rf
+GetTrainBackwardCarriage 4 1 0x456e34a p0,_ri
+GetTrainCarriageEngine 4 1 0x95070fa p0,_ri
+GetTrainCarriageIndex 4 1 0x4b8285cf p0,_ri
+GetTrainCruiseSpeed 4 1 0xa4921ef5 p0,_rf
+GetTrainDirection 4 1 0x8daf79b6 p0,_r
+GetTrainForwardCarriage 4 1 0x24dc88d9 p0,_ri
+GetTrainState 14 1 0x81b50033 p0,_ri
+GetTrainTrackIndex 4 1 0x9aa339d p0,_ri
+GetVehicleBodyHealth 2 1 0x2b2fcc28 p0,_rf
+GetVehicleColours 2 1 0x40d82d88 p0,_i,_i
+GetVehicleCustomPrimaryColour 2 1 0x1c2b9fef p0,_i,_i,_i
+GetVehicleCustomSecondaryColour 2 1 0x3ff247a2 p0,_i,_i,_i
+GetVehicleDashboardColour 2 2 0xa0dbd08d p0,_ii(p1)
+GetVehicleDirtLevel 2 1 0xfd15c065 p0,_rf
+GetVehicleDoorLockStatus 17 1 0xd72cef2 p0,_ri
+GetVehicleDoorStatus 5 2 0x6e35c49c p0,p1,_ri
+GetVehicleDoorsLockedForPlayer 2 1 0x1dc50247 p0,_ri
+GetVehicleEngineHealth 2 1 0x8880038a p0,_rf
+GetVehicleExtraColours 2 1 0x80e4659b p0,_i,_i
+GetVehicleFlightNozzlePosition 4 1 0xad40ad55 p0,_rf
+GetVehicleHandbrake 2 1 0x483b013c p0,_r
+GetVehicleHeadlightsColour 2 1 0xd7147656 p0,_ri
+GetVehicleHomingLockonState 4 1 0xfbde9fd8 p0,_ri
+GetVehicleHornType 13 1 0xdea49773 p0,_ri
+GetVehicleInteriorColour 2 2 0xccff3b6e p0,_ii(p1)
+GetVehicleLightsState 2 1 0x7c278621 p0,_i,_i,_r
+GetVehicleLivery 2 1 0xec82a51d p0,_ri
+GetVehicleLockOnTarget 4 1 0x4a557117 p0,_ri
+GetVehicleNeonColour 7 1 0xd9319dcb p0,_i,_i,_i
+GetVehicleNeonEnabled 14 2 0x684bdbf2 p0,p1,_r
+GetVehicleNumberPlateText 2 1 0xe8522d58 p0,_s
+GetVehicleNumberPlateTextIndex 2 1 0x499747b6 p0,_ri
+GetVehiclePedIsIn 5 2 0xafe92319 p0,p1,_ri
+GetVehiclePetrolTankHealth 2 1 0xe41595ce p0,_rf
+GetVehicleRadioStationIndex 2 1 0x57037960 p0,_ri
+GetVehicleRoofLivery 2 1 0x872cf42 p0,_ri
+GetVehicleSteeringAngle 2 1 0x1382fcea p0,_rf
+GetVehicleTotalRepairs 4 1 0x9963d5f9 p0,_ri
+GetVehicleType 14 1 0xa273060e p0,_s
+GetVehicleTyreSmokeColor 2 1 0x75280015 p0,_i,_i,_i
+GetVehicleWheelType 2 1 0xda58d7ae p0,_ri
+GetVehicleWindowTint 2 1 0x13d53892 p0,_ri
+GiveWeaponComponentToPed 2 3 0x3e1e286d p0,_ch(p1),_ch(p2)
+GiveWeaponToPed 2 5 0xc4d88a85 p0,_ch(p1),p2,p3,p4
+HasEntityBeenMarkedAsNoLongerNeeded 2 1 0x9c9a3be0 p0,_r
+HasVehicleBeenDamagedByBullets 4 1 0xb8af3137 p0,_r
+HasVehicleBeenOwnedByPlayer 2 1 0xe4e83a5b p0,_r
+IsAceAllowed 2 1 0x7ebb9929 _ts(p0),_r
+IsBoatAnchoredAndFrozen 4 1 0xd5c39ee6 p0,_r
+IsBoatWrecked 4 1 0x9049db44 p0,_r
+IsColshapeCircle 4 1 0xaaeb581a p0,_r
+IsColshapeCuboid 4 1 0x80a7b8df p0,_r
+IsColshapeCylinder 4 1 0xa9cc9f3d p0,_r
+IsColshapeEntityTypeSet 5 2 0xb5b22c62 p0,p1,_r
+IsColshapePolygon 4 1 0x91e01b1e p0,_r
+IsColshapeRectangle 4 1 0xae0f25ea p0,_r
+IsColshapeSphere 4 1 0xc53e0758 p0,_r
+IsDuplicityVersion 3 0 0xcf24c52e _r
+IsEntityPositionFrozen 4 1 0xedbe6add p0,_r
+IsEntityVisible 3 1 0x120b4ed5 p0,_r
+IsFlashLightOn 4 1 0x76876154 p0,_r
+IsHeliTailBoomBreakable 4 1 0x23e46bd7 p0,_r
+IsHeliTailBoomBroken 4 1 0x2c59f987 p0,_r
+IsPedAPlayer 3 1 0x404794ca p0,_r
+IsPedHandcuffed 4 1 0x25865633 p0,_r
+IsPedInAnyVehicle 4 1 0x3b0171ee p0,_r
+IsPedInVehicle 5 2 0x7da6bc83 p0,p1,_r
+IsPedOnMount 4 1 0x43103006 p0,_r
+IsPedRagdoll 4 1 0xc833bbe1 p0,_r
+IsPedStrafing 4 1 0xefeed13c p0,_r
+IsPedUsingActionMode 4 1 0x5ae7eda2 p0,_r
+IsPlayerAceAllowed 2 2 0xdedae23d _ts(p0),_ts(p1),_r
+IsPlayerCommerceInfoLoaded 5 1 0xbefe93f4 _ts(p0),_r
+IsPlayerCommerceInfoLoadedExt 4 1 0x1d14f4fe _ts(p0),_r
+IsPlayerEvadingWantedLevel 6 1 0x89a3881a _ts(p0),_r
+IsPlayerInFreeCamMode 4 1 0x1f14f2ac _ts(p0),_r
+IsPlayerUsingSuperJump 4 1 0xc7d2c20c _ts(p0),_r
+IsPointInsideColshape 7 4 0x324dcfa6 p0,p1,p2,p3,_r
+IsPrincipalAceAllowed 2 2 0x37cf52ce _ts(p0),_ts(p1),_r
+IsTrainCaboose 4 1 0xfa9336e5 p0,_r
+IsVehicleEngineStarting 2 1 0xbb340d04 p0,_r
+IsVehicleExtraTurnedOn 2 2 0x42098b5 p0,p1,_r
+IsVehicleSirenOn 2 1 0x25eb5873 p0,_r
+IsVehicleTyreBurst 2 3 0x48c80210 p0,p1,p2,_r
+IsVehicleWindowIntact 4 2 0xac4ef23d p0,p1,_r
+LoadPlayerCommerceData 4 1 0xa8f63eab _ts(p0)
+LoadPlayerCommerceDataExt 6 1 0x7995539e _ts(p0)
+LoadResourceFile 7 2 0x76a9ee1f _ts(p0),_ts(p1),_s
+MumbleCreateChannel 3 1 0x262663c5 p0
+MumbleIsPlayerMuted 4 1 0x1d5d50c2 p0,_r
+MumbleSetPlayerMuted 4 2 0xcc6c2eb1 p0,p1
+N_0xce5d0e5e315db238 11 5 0x6228f159 p0,p1,p2,p3,p4,_ri
+NetworkGetEntityFromNetworkId 2 1 0x5b912c3f p0,_ri
+NetworkGetEntityOwner 4 1 0x526fee31 p0,_ri
+NetworkGetFirstEntityOwner 4 1 0x1e546224 p0,_ri
+NetworkGetNetworkIdFromEntity 2 1 0x9e35dab6 p0,_ri
+NetworkGetVoiceProximityOverrideForPlayer 3 1 0xffeef513 _ts(p0),_rv
+PerformHttpRequestInternal 2 2 0x8e8cc653 _ts(p0),p1,_ri
+PerformHttpRequestInternalEx 2 1 0x6b171e87 _obj(p0),_ri
+PrintStructuredTrace 4 1 0x90892ded _ts(p0)
+ProfilerEnterScope 3 1 0xc795a4a9 _ts(p0)
+ProfilerExitScope 2 0 0xb39ca35c -
+ProfilerIsRecording 3 0 0xf8b7d7bb _r
+RegisterCommand 9 3 0x5fa79b0f _ts(p0),_mfr(p1),p2
+RegisterConsoleListener 3 1 0x281b5448 _mfr(p0)
+RegisterResourceAsEventHandler 3 1 0xd233a168 _ts(p0)
+RegisterResourceAsset 6 2 0x9862b266 _ts(p0),_ts(p1),_s
+RegisterResourceBuildTaskFactory 14 2 0x285b43ca _ts(p0),_mfr(p1)
+RemoveAllPedWeapons 4 2 0xa44ce817 p0,p1
+RemoveBlip 4 1 0xd8c3c1cd _ii(p0)
+RemoveConvarChangeListener 3 1 0xeac49841 p0
+RemoveStateBagChangeHandler 4 1 0xd36be661 p0
+RemoveWeaponComponentFromPed 2 3 0x412aa00d p0,_ch(p1),_ch(p2)
+RemoveWeaponFromPed 9 2 0x9c37f220 p0,_ch(p1)
+RequestPlayerCommerceSession 6 2 0x96f93cce _ts(p0),p1
+SaveResourceFile 8 4 0xa09e7e7b _ts(p0),_ts(p1),_ts(p2),p3,_r
+ScanResourceRoot 5 2 0x636f097f _ts(p0),_mfr(p1)
+ScheduleResourceTick 3 1 0xb88a73ad _ts(p0)
+SetBlipSprite 5 2 0x8dbbb0b9 p0,p1
+SetColshapeEntityType 44 3 0xb3a4d128 p0,p1,p2
+SetConvar 2 2 0x341b16d2 _ts(p0),_ts(p1)
+SetConvarReplicated 4 2 0xf292858c _ts(p0),_ts(p1)
+SetConvarServerInfo 2 2 0x9338d547 _ts(p0),_ts(p1)
+SetCurrentPedWeapon 2 3 0xb8278882 p0,_ch(p1),p2
+SetEntityCoords 10 8 0xdf70b41b p0,p1,p2,p3,p4,p5,p6,p7
+SetEntityDistanceCullingRadius 6 2 0xd3a183a3 p0,p1
+SetEntityHeading 4 2 0xe0ff064d p0,p1
+SetEntityIgnoreRequestControlFilter 4 2 0x9f7f8d36 p0,p1
+SetEntityOrphanMode 20 2 0x489e9162 p0,p1
+SetEntityRemoteSyncedScenesAllowed 5 2 0xd3fc9d88 p0,p1
+SetEntityRotation 11 6 0xa345efe p0,p1,p2,p3,p4,p5
+SetEntityRoutingBucket 5 2 0x635e5289 p0,p1
+SetEntityVelocity 2 4 0xff5a1988 p0,p1,p2,p3
+SetGameType 2 1 0xf90b7469 _ts(p0)
+SetHttpHandler 34 1 0xf5c6330c _mfr(p0)
+SetMapName 2 1 0xb7ba82dc _ts(p0)
+SetPedAmmo 2 3 0xbf90df1a p0,_ch(p1),p2
+SetPedArmour 4 2 0x4e3a0cc4 p0,p1
+SetPedCanRagdoll 2 2 0xcf1384c4 p0,p1
+SetPedComponentVariation 41 5 0xd4f7b05c p0,p1,p2,p3,p4
+SetPedConfigFlag 469 3 0x9cfbe10d p0,p1,p2
+SetPedDecoration 23 3 0x70559ac7 p0,_ch(p1),_ch(p2)
+SetPedDefaultComponentVariation 2 1 0xc866a984 p0
+SetPedEyeColor 33 2 0xec09db1b p0,p1
+SetPedFaceFeature 29 3 0x6c8d4458 p0,p1,p2
+SetPedHairColor 8 3 0xa23fe32c p0,p1,p2
+SetPedHairTint 8 3 0xa23fe32c p0,p1,p2
+SetPedHeadBlendData 20 11 0x60746b88 p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10
+SetPedHeadOverlay 24 4 0xd28dba90 p0,p1,p2,p3
+SetPedHeadOverlayColor 12 5 0x78935a27 p0,p1,p2,p3,p4
+SetPedIntoVehicle 3 3 0x7500c79 p0,p1,p2
+SetPedPropIndex 33 5 0x829f2e2 p0,p1,p2,p3,p4
+SetPedRandomComponentVariation 2 2 0x4111ba46 p0,p1
+SetPedRandomProps 3 1 0xe3318e0e p0
+SetPedResetFlag 3 3 0xcff6ff66 p0,p1,p2
+SetPedToRagdoll 10 7 0x83cb5052 p0,p1,p2,p3,p4,p5,p6
+SetPedToRagdollWithFall 32 14 0xfa12e286 p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11,p12,p13
+SetPlayerControl 15 3 0xd17afcd8 _ts(p0),p1,p2
+SetPlayerCullingRadius 6 2 0x8a2fbad4 _ts(p0),p1
+SetPlayerInvincible 3 2 0xdfb9a2a2 _ts(p0),p1
+SetPlayerModel 5 2 0x774a4c54 _ts(p0),_ch(p1)
+SetPlayerName 11 2 0xd9857112 _ts(p0),_ts(p1),_r
+SetPlayerRoutingBucket 5 2 0x6504eb38 _ts(p0),p1
+SetPlayerWantedLevel 5 3 0xb7a0914b _ts(p0),p1,p2
+SetResourceKvp 4 2 0x21c7a35b _ts(p0),_ts(p1)
+SetResourceKvpFloat 4 2 0x9add2938 _ts(p0),p1
+SetResourceKvpFloatNoSync 4 2 0x3517bfbe _ts(p0),p1
+SetResourceKvpInt 4 2 0x6a2b1e8 _ts(p0),p1
+SetResourceKvpIntNoSync 4 2 0x26aeb707 _ts(p0),p1
+SetResourceKvpNoSync 4 2 0xcf9a2ff _ts(p0),_ts(p1)
+SetRoutingBucketEntityLockdownMode 10 2 0xa0f2201f p0,_ts(p1)
+SetRoutingBucketPopulationEnabled 4 2 0xce51ac2c p0,p1
+SetStateBagValue 2 5 0x8d50e33a _ts(p0),_ts(p1),_ts(p2),p3,p4
+SetVehicleAlarm 2 2 0x24877d84 p0,p1
+SetVehicleBodyHealth 2 2 0x920c2517 p0,p1
+SetVehicleColourCombination 5 2 0xa557aead p0,p1
+SetVehicleColours 3 3 0x57f24253 p0,p1,p2
+SetVehicleCustomPrimaryColour 2 4 0x8df9f9bc p0,p1,p2,p3
+SetVehicleCustomSecondaryColour 2 4 0x9d77259e p0,p1,p2,p3
+SetVehicleDirtLevel 4 2 0x2b39128b p0,p1
+SetVehicleDoorBroken 2 3 0x8147fea7 p0,p1,p2
+SetVehicleDoorsLocked 33 2 0x4cdd35d0 p0,p1
+SetVehicleNumberPlateText 4 2 0x400f9556 p0,_ts(p1)
+StartFindKvp 4 1 0xdd379006 _ts(p0),_ri
+StartResource 2 1 0x29b440dc _ts(p0),_r
+StateBagHasKey 5 2 0x12a330 _ts(p0),_ts(p1),_r
+StopResource 2 1 0x21783161 _ts(p0),_r
+TaskCombatPed 4 4 0xcb0d8932 p0,p1,p2,p3
+TaskDriveBy 7 10 0x2b84d1c4 p0,p1,p2,p3,p4,p5,p6,p7,p8,_ch(p9)
+TaskEnterVehicle 5 7 0xb8689b4e p0,p1,p2,p3,p4,p5,p6
+TaskEveryoneLeaveVehicle 2 1 0xc1971f30 p0
+TaskGoStraightToCoord 10 8 0x80a9e7a7 p0,p1,p2,p3,p4,p5,p6,p7
+TaskGoToCoordAnyMeans 60 9 0xf91df93b p0,p1,p2,p3,p4,p5,p6,p7,p8
+TaskGoToEntity 5 7 0x374827c2 p0,p1,p2,p3,p4,p5,p6
+TaskHandsUp 4 5 0x8dcc19c5 p0,p1,p2,p3,p4
+TaskLeaveAnyVehicle 2 3 0xdbdd79fa p0,p1,p2
+TaskLeaveVehicle 10 3 0x7b1141c6 p0,p1,p2
+TaskPlayAnim 46 11 0x5ab552c6 p0,_ts(p1),_ts(p2),p3,p4,p5,p6,p7,p8,p9,p10
+TaskPlayAnimAdvanced 17 16 0x3ddeb0e6 p0,_ts(p1),_ts(p2),p3,p4,p5,p6,p7,p8,p9,p10,p11,p12,p13,p14,p15
+TaskReactAndFleePed 2 2 0x8a632bd8 p0,p1
+TaskShootAtCoord 2 6 0x601c22e3 p0,p1,p2,p3,p4,_ch(p5)
+TaskShootAtEntity 9 4 0xac0631c9 p0,p1,p2,_ch(p3)
+TaskWarpPedIntoVehicle 9 3 0x65d4a35d p0,p1,p2
+TempBanPlayer 2 2 0x1e35dbba _ts(p0),_ts(p1)
+TriggerClientEventInternal 2 4 0x2f7a49e6 _ts(p0),_ts(p1),_ts(p2),p3
+TriggerEventInternal 2 3 0x91310870 _ts(p0),_ts(p1),p2
+TriggerLatentClientEventInternal 2 5 0x70b35890 _ts(p0),_ts(p1),_ts(p2),p3,p4
+VerifyPasswordHash 2 2 0x2e310acd _ts(p0),_ts(p1),_r
+WasEventCanceled 3 0 0x58382a19 _r

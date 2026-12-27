@@ -332,9 +332,7 @@ impl ScriptRuntime {
         }
         let now = Instant::now();
         self.dispatch_colshape_events(now);
-        self.registry
-            .resource_scans
-            .deliver(&self.registry.references);
+        self.registry.resource_scans.deliver();
         let (resources, check_hosts) = if profiling {
             (self.lifecycle.resources.borrow().clone(), false)
         } else {
@@ -509,7 +507,7 @@ impl ResourceLifecycle {
         let cpu = self.monitor.get().map(|_| dashboard::cpu_ns());
         let started = Instant::now();
         if let Some(lua) = lua
-            && scheduler::tick(lua, &resource.name, now)
+            && scheduler::tick(lua, now)
         {
             let elapsed = started.elapsed();
             if let Some(before) = cpu {

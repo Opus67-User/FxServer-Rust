@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mlua::{Function, Lua, MultiValue, Table, Value};
+use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::{
     config::{
@@ -21,7 +21,7 @@ use crate::{
 };
 
 use self::acl::{Access, Acl, CONSOLE, EVERYONE};
-use super::natives::{convar_listeners::Listeners, references::References};
+use super::natives::{convar_listeners::Listeners, references::RetainedReference};
 
 const MAX_NESTING: usize = 32;
 const MAX_PENDING: usize = 1024;
@@ -116,14 +116,13 @@ pub(super) struct HeldCommands {
 struct Registered {
     name: String,
     resource: String,
-    handler: Function,
+    handler: Rc<RetainedReference>,
 }
 
 pub(super) struct Administration {
     state: SharedStartupState,
     sessions: Option<Sessions>,
     world: Option<ScriptWorld>,
-    references: Rc<References>,
     listeners: Rc<Listeners>,
     acl: RefCell<Acl>,
     exec: RefCell<exec::Execution>,
@@ -149,7 +148,6 @@ impl Administration {
         state: SharedStartupState,
         sessions: Option<Sessions>,
         world: Option<ScriptWorld>,
-        references: Rc<References>,
         listeners: Rc<Listeners>,
     ) -> Self {
         let mut acl = Acl::default();
@@ -158,7 +156,6 @@ impl Administration {
             state,
             sessions,
             world,
-            references,
             listeners,
             acl: RefCell::new(acl),
             exec: RefCell::default(),
@@ -181,7 +178,14 @@ impl Administration {
             || self.registered.borrow().contains_key(name)
     }
 
-    pub(super) fn register(&self, resource: &str, name: &str, restricted: bool, handler: Function) {
+    pub(super) fn register(
+        &self,
+        resource: &str,
+        name: &str,
+        restricted: bool,
+        handler: RetainedReference,
+    ) {
+        let handler = Rc::new(handler);
         let key = name.to_ascii_lowercase();
         if key.is_empty()
             || BUILTINS
@@ -440,8 +444,7 @@ impl Administration {
 
     pub(super) fn server_notice(&self, text: &str) {
         let _ = crate::console::write(crate::console::SERVER, text.as_bytes(), false);
-        self.console
-            .record(&self.references, "trace", text.as_bytes());
+        self.console.record("trace", text.as_bytes());
     }
 
     fn console_output(&self, text: &str) {
@@ -453,8 +456,7 @@ impl Administration {
     fn diagnostic(&self, text: &str) {
         if !self.capture_print(text) {
             let _ = crate::console::write("cmd", text.as_bytes(), true);
-            self.console
-                .record(&self.references, "cmd", text.as_bytes());
+            self.console.record("cmd", text.as_bytes());
         }
     }
 
@@ -478,8 +480,7 @@ impl Administration {
         for line in lines {
             if !self.capture_print(&line) {
                 let _ = crate::console::write("net", line.as_bytes(), false);
-                self.console
-                    .record(&self.references, "net", line.as_bytes());
+                self.console.record("net", line.as_bytes());
             }
         }
     }
@@ -546,7 +547,7 @@ impl Administration {
                 .filter(|name| state.can_read_convar(caller, name))
         };
         if let Some(name) = name {
-            self.listeners.notify(&self.references, caller, &name);
+            self.listeners.notify(&name);
         }
     }
 
@@ -590,7 +591,7 @@ impl Administration {
             .registered
             .borrow()
             .get(name)
-            .map(|command| command.handler.clone());
+            .map(|command| Rc::clone(&command.handler));
         let convar = StartupState::read(&self.state)
             .convar(name.as_bytes())
             .is_some();
@@ -615,7 +616,7 @@ impl Administration {
         }
         if let Some(handler) = handler {
             self.contexts.borrow_mut().push(principals);
-            self.run_handler(name, source, &input.args, raw, handler);
+            self.run_handler(name, source, &input.args, raw, &handler);
             self.contexts.borrow_mut().pop();
             return;
         }
@@ -860,29 +861,27 @@ impl Administration {
         }
     }
 
-    fn run_handler(&self, name: &str, source: u16, args: &[String], raw: &str, handler: Function) {
-        let Some(lua) = handler.weak_lua().try_upgrade() else {
+    fn run_handler(
+        &self,
+        name: &str,
+        source: u16,
+        args: &[String],
+        raw: &str,
+        handler: &RetainedReference,
+    ) {
+        let Some(lua) = handler.lua() else {
             return;
-        };
-        let report = |result: mlua::Result<MultiValue>| {
-            if let Err(error) = result {
-                crate::console::error!("Console command callback failed: {error:#}");
-            }
         };
         let result = (|| {
             let args = lua.create_sequence_from(args.iter().map(String::as_str))?;
-            let values = MultiValue::from_vec(vec![
+            handler.notify(MultiValue::from_vec(vec![
                 Value::Integer(i64::from(source)),
                 Value::Table(args),
                 Value::String(lua.create_string(raw)?),
-            ]);
-            self.references
-                .start_callback(&lua, None, handler, values, report)
+            ]))
         })();
-        match result {
-            Ok(Some(result)) => report(result),
-            Ok(None) => {}
-            Err(error) => crate::console::error!("Could not execute command {name:?}: {error:#}"),
+        if let Err(error) = result {
+            crate::console::error!("Could not execute command {name:?}: {error:#}");
         }
     }
 }
@@ -914,13 +913,7 @@ mod tests {
     fn seta_and_cmdlist_keep_secrets_hidden_and_read_only_settings_stay() {
         let state = StartupState::new(&ServerConfig::default());
         StartupState::write(&state).finish_configuration();
-        let admin = Administration::new(
-            state.clone(),
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-        );
+        let admin = Administration::new(state.clone(), None, None, Default::default());
         let run =
             |line| admin.capture_console(|| admin.terminal(ConsoleInput::single(line).unwrap()));
         run("seta shown 5");
@@ -954,14 +947,18 @@ mod tests {
         }
         let state = StartupState::new(&ServerConfig::default());
         StartupState::write(&state).server_root = temp.path().to_owned();
-        let admin = Administration::new(state, None, None, Rc::default(), Rc::default());
-        let lua = crate::scripting::test_vm()?;
+        let admin = Administration::new(state, None, None, Rc::default());
+        let references = Rc::default();
+        let lua = crate::scripting::test_vm_for("probe", 1, &references, &Rc::default())?;
         let log = Rc::new(RefCell::new(Vec::new()));
         let seen = Rc::clone(&log);
         let record = lua.create_function(move |_, (_, args): (Value, Vec<String>)| {
             seen.borrow_mut().push(args.concat());
             Ok(())
         })?;
+        let record = references
+            .retain_value(&lua, &Value::Function(record))?
+            .expect("function reference");
         admin.register("probe", "log", true, record);
         admin.terminal(ConsoleInput::single("set vs \"log v1;log v2\"").unwrap());
         let run = |line: &str| {
@@ -1014,7 +1011,6 @@ mod tests {
             None,
             Some(world),
             Rc::default(),
-            Rc::default(),
         );
         let run = |command| {
             admin.player_output.replace(Some(String::new()));
@@ -1039,7 +1035,7 @@ mod tests {
     #[test]
     fn toggle_and_vstr_follow_stock_and_keep_private_values_out_of_the_console() {
         let state = StartupState::new(&ServerConfig::default());
-        let admin = Administration::new(state.clone(), None, None, Rc::default(), Rc::default());
+        let admin = Administration::new(state.clone(), None, None, Rc::default());
         let run = |command| {
             admin.player_output.replace(Some(String::new()));
             admin.terminal(ConsoleInput::single(command).unwrap());

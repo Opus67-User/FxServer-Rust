@@ -32,6 +32,26 @@ mod c {
     }
 }
 
+fn is_wrapped(lua: &Lua) -> bool {
+    lua.inspect_stack(1, |frame| {
+        super::stock_functions::is_wrapper(&frame.function())
+    })
+    .unwrap_or(false)
+}
+
+fn caller_location(lua: &Lua) -> String {
+    location(lua, if is_wrapped(lua) { 2 } else { 1 })
+}
+
+pub(super) fn located(lua: &Lua, error: Error) -> Error {
+    match error {
+        Error::RuntimeError(message) => {
+            Error::RuntimeError(format!("{}{message}", caller_location(lua)))
+        }
+        error => error,
+    }
+}
+
 pub(super) fn argument_error(
     lua: &Lua,
     name: &str,
@@ -48,9 +68,9 @@ pub(super) fn argument_error(
     )
 }
 
-fn qualified_name(lua: &Lua, name: &str) -> Option<String> {
+pub(super) fn qualified_name(lua: &Lua, name: &str) -> Option<String> {
     let function = lua
-        .inspect_stack(0, |frame| {
+        .inspect_stack(usize::from(is_wrapped(lua)), |frame| {
             frame.names().name.is_none().then(|| frame.function())
         })
         .flatten()?;
@@ -67,16 +87,16 @@ fn qualified_name(lua: &Lua, name: &str) -> Option<String> {
     .map(|library| format!("{library}.{name}"))
 }
 
-fn detail_error(lua: &Lua, name: &str, position: usize, detail: &str) -> Error {
+pub(super) fn detail_error(lua: &Lua, name: &str, position: usize, detail: &str) -> Error {
     let qualified = qualified_name(lua, name);
     let name = qualified.as_deref().unwrap_or(name);
     Error::runtime(format!(
         "{}bad argument #{position} to '{name}' ({detail})",
-        location(lua, 1)
+        caller_location(lua)
     ))
 }
 
-fn number(lua: &Lua, name: &str, position: usize, args: &MultiValue) -> Result<f64> {
+pub(super) fn number(lua: &Lua, name: &str, position: usize, args: &MultiValue) -> Result<f64> {
     match args.get(position - 1) {
         Some(Value::Number(value)) => return Ok(*value),
         Some(Value::Integer(value)) => return Ok(*value as f64),
@@ -418,32 +438,8 @@ fn register_text(lua: &Lua, globals: &Table) -> Result<()> {
     })
 }
 
-const CLAIMED_ROUTINES: [&str; 9] = [
-    "SetBoundaryRoutine",
-    "SetCallRefRoutine",
-    "SetDeleteRefRoutine",
-    "SetDuplicateRefRoutine",
-    "SetEventRoutine",
-    "SetStackTraceRoutine",
-    "SetTickRoutine",
-    "SubmitBoundaryEnd",
-    "SubmitBoundaryStart",
-];
-
-fn register_citizen(lua: &Lua, citizen: &Table) -> Result<()> {
-    let ignore = lua.create_function(|_, _: MultiValue| Ok(()))?;
-    for name in CLAIMED_ROUTINES {
-        citizen.raw_set(name, &ignore)?;
-    }
-    add(lua, citizen, "LoadNative", |lua, name, args| {
-        let native = string(lua, name, 1, &args)?;
-        Ok(super::natives::wrapper_source(&native.as_bytes()))
-    })
-}
-
 pub(super) fn register(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
-    register_citizen(lua, &globals.raw_get("Citizen")?)?;
     register_math(lua, &globals)?;
     register_debug(lua, &globals)?;
     register_os(lua, &globals.raw_get("os")?)?;

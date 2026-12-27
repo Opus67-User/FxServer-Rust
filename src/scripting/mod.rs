@@ -11,7 +11,9 @@ mod natives;
 mod node;
 mod runtime_helpers;
 mod scheduler;
+mod script_host;
 mod stock_functions;
+mod system_files;
 mod tick_queue;
 mod traceback;
 mod trusted_builds;
@@ -295,7 +297,6 @@ impl ScriptResources {
             state,
             sessions.clone(),
             world.clone(),
-            Rc::clone(&references),
             Rc::clone(&convar_listeners),
         ));
         let events = Rc::new(Events::new(sessions.clone()));
@@ -472,16 +473,22 @@ fn start_resource(
     runtime_helpers::register(&lua)?;
     json::register(&lua)?;
     stock_functions::install(&lua)?;
-    if !definition
-        .metadata
-        .entries(natives::oal::MANIFEST_KEY)
-        .is_empty()
-    {
-        natives::oal::install(&lua)?;
-    }
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
     lua.gc_restart();
     drop(registration);
+    let direct_natives = !definition
+        .metadata
+        .entries(natives::oal::MANIFEST_KEY)
+        .is_empty();
+    natives::lazy::remember(&lua)?;
+    if direct_natives {
+        natives::oal::install(&lua)?;
+    }
+    natives::lazy::install(&lua, direct_natives)?;
+    system_files::NATIVES_LOADER.run(&lua)?;
+    system_files::run_scheduler(&lua)?;
+    system_files::run_graph(&lua)?;
+    let entered = script_host::enter(&lua);
     if name == "monitor"
         && let Some(connection) = &resources.txadmin
     {
@@ -493,11 +500,7 @@ fn start_resource(
     if let Some(host) = node {
         host.bind(&lua, &resources.state_bags.world)?;
     }
-    let direct_natives = !definition
-        .metadata
-        .entries(natives::oal::MANIFEST_KEY)
-        .is_empty();
-    natives::lazy::install(&lua, direct_natives)?;
+    drop(entered);
     if native_lua {
         return Ok(lua);
     }
@@ -653,13 +656,52 @@ fn new_vm() -> Result<Lua> {
 
 #[cfg(test)]
 fn test_vm() -> Result<Lua> {
+    test_vm_for("probe", 1, &Rc::default(), &Rc::default())
+}
+
+#[cfg(test)]
+fn test_vm_for(
+    name: &str,
+    instance: i32,
+    references: &Rc<References>,
+    events: &Rc<Events>,
+) -> Result<Lua> {
     let lua = new_vm()?;
-    lua.globals().raw_set("Citizen", lua.create_table()?)?;
+    let globals = lua.globals();
+    globals.raw_set("Citizen", lua.create_table()?)?;
+    globals.raw_set(
+        "GetInstanceId",
+        lua.create_function(move |_, ()| Ok(instance))?,
+    )?;
+    globals.raw_set("IsDuplicityVersion", lua.create_function(|_, ()| Ok(true))?)?;
+    globals.raw_set(
+        "GetNumResourceMetadata",
+        lua.create_function(|_, _: mlua::MultiValue| Ok(0))?,
+    )?;
+    let owner = name.to_owned();
+    globals.raw_set(
+        "GetCurrentResourceName",
+        lua.create_function(move |_, ()| Ok(owner.clone()))?,
+    )?;
+    let citizen: Table = globals.raw_get("Citizen")?;
+    citizen.raw_set(
+        "Trace",
+        lua.create_function(|_, text: String| {
+            eprint!("{text}");
+            Ok(())
+        })?,
+    )?;
+    let empty = lua.create_function(|_, ()| Ok(()))?;
+    for marker in ["InvokeNative", "ResultAsString"] {
+        citizen.raw_set(marker, &empty)?;
+    }
     msgpack::register(&lua)?;
+    natives::register_events(&lua, &globals, name, references, events)?;
     scheduler::register(&lua)?;
     natives::vectors::register(&lua)?;
     runtime_helpers::register(&lua)?;
-    natives::references::register_calls(&lua)?;
+    json::register(&lua)?;
+    system_files::run_scheduler(&lua)?;
     Ok(lua)
 }
 
@@ -771,7 +813,7 @@ fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>)
         Some(reference) => format!("@{reference}"),
         None => format!("@{}", path.display()),
     };
-    natives::stack_trace::reset(lua);
+    let _entered = script_host::enter(lua);
     let chunk = lua
         .load(source)
         .set_name(chunk_name)
@@ -779,7 +821,7 @@ fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>)
     if reference.is_some() {
         chunk
             .into_function()
-            .and_then(|function| scheduler::run_immediate(lua, function))
+            .and_then(|function| scheduler::run_immediate(lua, Value::Function(function)).map(drop))
     } else {
         chunk.exec()
     }

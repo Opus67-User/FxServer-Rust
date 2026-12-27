@@ -5,3 +5,4 @@ fog-of-war.bin.*.tmp
 /.fxserver-stream-index-v1/
 /.fxserver-node-flag-v1-*
 /server-data/
+/reference/

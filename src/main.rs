@@ -34,6 +34,8 @@ use anyhow::Result;
 use crate::config::ServerConfig;
 
 const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR | --cfx-init | --cfx-escrow] [CONFIG_PATH] [+exec server.cfg] [+set NAME VALUE]...\nWithout arguments, loads server.toml.\n--cfx-components loads verified Windows x64 component factories only.\n--cfx-init initializes the verified components beside the Rust executable through CoreRT.\nThese two modes leave licensing, anti-cheat and Asset Escrow inactive.\n--cfx-escrow uses the optional Windows bridge for licensing, signed admission and client assets on loopback.\nAll component modes run the Rust game host directly and skip portable setup and txAdmin.";
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SERVER_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn main() -> Result<()> {

@@ -1,44 +1,26 @@
-use mlua::{Error, Function, Lua, MultiValue, Result, Table, Value};
+use mlua::{Error, Lua, MultiValue, Result, Table, Value};
 
-use crate::scripting::messagepack;
+use crate::scripting::{library, messagepack};
 
 pub(super) fn register(lua: &Lua, module: &Table) -> Result<()> {
-    let wrap: Function = lua
-        .load(
-            "local raise = error
-             return function(decode)
-                 local function finish(ok, ...)
-                     if not ok then raise((...), 0) end
-                     return ...
-                 end
-                 return function(...) return finish(decode(...)) end
-             end",
-        )
-        .set_mode(mlua::chunk::ChunkMode::Text)
-        .eval()?;
     for (name, next) in [("unpack", false), ("next", true)] {
-        let decode = lua.create_function(move |lua, mut arguments: MultiValue| {
-            let input = arguments.pop_front();
-            let start = arguments.pop_front().unwrap_or(Value::Nil);
-            let limit = arguments.pop_front().unwrap_or(Value::Nil);
-            let end = arguments.pop_front().unwrap_or(Value::Nil);
-            match unpack(lua, input, start, limit, end, next) {
-                Ok(mut values) => {
-                    values.push_front(Value::Boolean(true));
-                    Ok(values)
-                }
-                Err(Error::RuntimeError(message)) => Ok(MultiValue::from_vec(vec![
-                    Value::Boolean(false),
-                    Value::String(lua.create_string(if next {
-                        message.replace("msgpack.unpack", "msgpack.next")
-                    } else {
-                        message
-                    })?),
-                ])),
-                Err(error) => Err(error),
-            }
-        })?;
-        module.raw_set(name, wrap.call::<Function>(decode)?)?;
+        module.raw_set(
+            name,
+            lua.create_function(move |lua, mut arguments: MultiValue| {
+                let input = arguments.pop_front();
+                let start = arguments.pop_front().unwrap_or(Value::Nil);
+                let limit = arguments.pop_front().unwrap_or(Value::Nil);
+                let end = arguments.pop_front().unwrap_or(Value::Nil);
+                unpack(lua, input, start, limit, end, next).map_err(|error| {
+                    let Error::RuntimeError(message) = error else {
+                        return error;
+                    };
+                    let shown = library::qualified_name(lua, name).unwrap_or_else(|| name.into());
+                    let message = message.replace("'msgpack.unpack'", &format!("'{shown}'"));
+                    library::located(lua, Error::RuntimeError(message))
+                })
+            })?,
+        )?;
     }
     Ok(())
 }
@@ -121,14 +103,14 @@ fn unpack(
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use mlua::Function;
+
     use super::*;
 
     #[test]
     fn matches_stock_unpack_errors() -> Result<()> {
-        let lua = Lua::new();
-        let module = lua.create_table()?;
-        register(&lua, &module)?;
-        lua.globals().raw_set("msgpack", module)?;
+        let lua = crate::scripting::test_vm().map_err(Error::external)?;
+        crate::scripting::stock_functions::install(&lua)?;
         let records = Rc::new(RefCell::new(Vec::new()));
         let captured = Rc::clone(&records);
         lua.globals().raw_set(

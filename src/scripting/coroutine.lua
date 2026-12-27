@@ -1,4 +1,4 @@
-local library, detached, finish, error_value, native_resume = ...
+local library, error_value, native_resume = ...
 local create, resume, status, close = library.create, library.resume, library.status, library.close
 local type, raise = type, error
 
@@ -7,16 +7,6 @@ local function start(callback, name)
         raise("bad argument #1 to '" .. name .. "' (function expected, got " .. type(callback) .. ")", 3)
     end
     return create(callback)
-end
-
-local function results(thread, ok, ...)
-    if detached[thread] and status(thread) == "dead" then
-        detached[thread] = nil
-        finish(thread, ok, ...)
-        return true
-    end
-    if ok then return true, ... end
-    return false, error_value((...))
 end
 
 local function unwrap(thread, ok, ...)
@@ -31,7 +21,7 @@ function library.create(callback)
     return thread
 end
 
-library.resume = native_resume(error_value, resume, detached, results)
+library.resume = native_resume(error_value, resume)
 
 function library.wrap(callback)
     local thread = start(callback, "wrap")

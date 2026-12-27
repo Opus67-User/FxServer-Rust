@@ -76,7 +76,7 @@ file = assert(io.open("@" .. owner .. "/owner.txt"))
         let lua = resource.test_lua();
         for (expression, source) in [
             ("AddEventHandler", "@citizen:/scripting/lua/scheduler.lua"),
-            ("io.lines", "Resource files"),
+            ("io.lines", "=Resource files"),
             ("GetCurrentResourceName", "@GetCurrentResourceName.lua"),
             ("StartResource", "@StartResource.lua"),
             ("Citizen.Await", "@citizen:/scripting/lua/scheduler.lua"),
@@ -537,5 +537,6 @@ fixture_verified = true
     }
     let catalog = ResourceCatalog::discover(root.path())?;
     let runtime = start_scripts(&catalog, &["plain", "oal", "other"])?;
+    assert_eq!(runtime.lifecycle.resources.borrow().len(), 3);
     verify_resource_assertions(&runtime)
 }

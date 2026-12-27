@@ -486,9 +486,6 @@ pub(super) fn register(
         };
         submit.call::<i32>(table)
     })?;
-    crate::scripting::builtin::REQUEST
-        .load(lua)?
-        .call::<()>(())?;
     Ok([(JSON_HASH, json), (OBJECT_HASH, object)])
 }
 

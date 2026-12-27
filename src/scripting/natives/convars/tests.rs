@@ -87,7 +87,7 @@ fn hex_float_rounds_once_to_the_stock_f32_bits() {
 fn special_float_values_match_stock_named_lua_results() -> mlua::Result<()> {
     let lua = Lua::new();
     let state = StartupState::new(&ServerConfig::default());
-    let writes = Writes::new(state, "convar_test", Rc::default(), Rc::default());
+    let writes = Writes::new(state, "convar_test", Rc::default());
     register(&lua, &lua.globals(), writes)?;
     lua.load(
         r#"
@@ -151,7 +151,7 @@ fn uses_stock_string_coercion_defaults_and_return_types() -> mlua::Result<()> {
     for (name, value) in values {
         StartupState::write(&state).set_convar(name.as_bytes(), value.as_bytes());
     }
-    let writes = Writes::new(state, "convar_test", Rc::default(), Rc::default());
+    let writes = Writes::new(state, "convar_test", Rc::default());
     register(&lua, &lua.globals(), writes)?;
     lua.load(
             r#"

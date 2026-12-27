@@ -59,19 +59,17 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `__gc` of a table | Runs when a script or `collectgarbage` triggers the collector, not when the resource stops. |
 | `os.remove`, `os.rename`, `os.createdir` | Work in the own resource and in resources with a write grant. Stock also lets `os.createdir` use other resources and the server folder. |
 | `os.microtime`, `os.nanotime` | Count from the server start. Stock counts from the computer start. |
-| `debug.getupvalue` of natives and scheduler functions | Shows the variables of this server. Only `AddEventHandler`, `RemoveEventHandler`, `RegisterNetEvent` and the functions on a call stack have the same variables as stock. |
 | `rawequal` of two equal matrices | False. Stock compares the values. |
 | JavaScript `print`, `read`, `readbuffer` | Missing. On stock `print` ends the server. |
 | `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | Missing. |
-| `Citizen.Graph` in Lua | Missing. On stock it formats data of a profiler that scripts cannot start. |
-| `Citizen.LoadNative` | Returns working code without the documentation comments and argument names. |
-| `Citizen.Set*Routine` and `Citizen.set*Function` | Do nothing. On stock the script runtime already uses them. |
+| `Citizen.LoadNative` | Returns the wrapper on the same lines with the same calls, but with empty lines in place of the documentation and `p0`, `p1` as argument names. |
 | Empty `SetStateBagValue` payload | Ignored. Stock stores a key that reads as `nil`. |
 | Whole numbers as JavaScript coordinates | Exact. Stock adds 0.0000001. |
 | `GetEntityCoords` of a missing entity | Zeros. Stock returns arbitrary numbers. |
-| Export errors after a `Wait` | Give the error text without the list of calls that stock adds. |
 | An empty `POST /client` | Answers with `missing method`. Stock never answers. |
-| Error text | Some bitwise and arithmetic errors omit the constant or variable name. |
+| Error text | Some bitwise and arithmetic errors omit the constant or variable name. The `msgpack` option functions omit the file and line. |
+| Function references sent by a client | Arrive as in stock, but calling one always fails. Stock would call a server function if the client guessed its number. |
+| Missing entity with OneSync off | `HasEntityBeenMarkedAsNoLongerNeeded` and `SetEntityOrphanMode` return `false`. Stock says `Tried to access invalid entity`. |
 | Node listener order | Runs the promise continuation before the immediate callback, as Node.js does. Stock does the reverse. |
 | Entity arguments with `use_experimental_fxv2_oal` | An invalid entity or a wrong type gives 0 or names the argument. Stock says `Native invocation failed.` |
 | JavaScript `process` | Reports its own identity: `pid` and `ppid` are 0, `title` is `node`, `argv` is empty, and the version is that of the bundled Node.js. `binding`, `getBuiltinModule` and `exit` are not available, `kill` and `dlopen` throw `ERR_ACCESS_DENIED`. |
@@ -92,7 +90,8 @@ Each row ran the same resources on Windows 38781 and on this server.
 | Node callback lifetime | 18 of 18 |
 | Node permissions | 15 of 15 rows |
 | Lua call stack | 176 of 176 lines of `debug.getinfo`, `debug.traceback` and `FormatStackTrace` in the main file, threads, timers, events, exports, callbacks and other coroutines |
-| Natives in `_G` (stock 38435) | Added on first use through the metatable of `_G`. `GetCurrentResourceName` and four others are there from the start. |
+| Lua runtime | 324 of 324 lines: every global, `Citizen`, `msgpack`, `json`, `promise`, `debug` and `coroutine` function with its source lines and upvalues, proxies, exports, function references, state bags, timers and error text |
+| Natives in `_G` | Added on first use by the original `natives_loader.lua`. |
 | Native results with `use_experimental_fxv2_oal` (stock 38435) | `true` in place of `1`, and no value from natives without a result. The line counts with any value. `use_fxv2_oal` and `lua54` change nothing. |
 | Coordinates and output pointers | 53 of 53 records (stock heading 59.9795, here 60) |
 | Lua HTTP header spelling (HTTP/1) | 4 of 4 |
@@ -109,6 +108,25 @@ Each row ran the same resources on Windows 38781 and on this server.
 cargo test --locked matches_stock
 cargo test --locked listing_and_ban_calls_match_stock_result_counts
 ```
+
+## Original Lua files
+
+Every Lua resource runs the original `scheduler.lua`, `deferred.lua`, `natives_loader.lua` and `graph.lua` of build 38781. The server supplies what these files expect from the C++ runtime: threads and timers, events, function references, stack boundaries and native calls. So the call stack, the upvalues and the error text come from the original code.
+
+The files belong to Cfx and are not part of this repository. The server checks their SHA-256 and takes them from the first place that has them:
+
+1. `citizen/scripting/lua` beside the server or in `txRuntime`. `FXServer.exe` installs it on the first start.
+2. The cache: `%LOCALAPPDATA%\FxServer-Rust\citizen-scripting-lua`, or `~/.cache/fxserver-rust/citizen-scripting-lua` on Linux.
+3. The [citizenfx repository](https://github.com/citizenfx/fivem/tree/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea/data/shared/citizen/scripting/lua), once, into the cache.
+
+Without them Lua resources do not start, and the error names the missing file.
+
+Things that follow from the original code:
+
+- `ClearTimeout` cancels a timer only until the current event, tick or file ends. Later it returns `false` and the timer runs.
+- After a `Wait`, `GetInvokingResource` no longer returns the caller.
+- An event for clients that was not registered prints `event NAME was not safe for net`.
+- Exports are events. A resource with `provide` does not answer exports under its other name by itself.
 
 ## Behaviour notes
 

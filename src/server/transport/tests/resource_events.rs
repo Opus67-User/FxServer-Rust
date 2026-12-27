@@ -248,7 +248,11 @@ end, false)
 RegisterNetEvent('probe:receive')
 AddEventHandler('probe:receive', function(...)
     local text, absent, value, trailing = ...
-    assert(source == 1 and select('#', ...) == 4)
+    if type(text) == 'table' then
+        assert(not pcall(text))
+        return
+    end
+    assert(source == 1 and select('#', ...) == 3)
     assert(text == 'a\0b' and absent == nil and trailing == nil and value.ready == true)
     local requesting = source
     Wait(0)

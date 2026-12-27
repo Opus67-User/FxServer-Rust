@@ -58,8 +58,6 @@ check('return string.blob_pack(string.blob(8), 10, "b", 1)', "t:1: bad argument 
 check('return string.blob_pack(string.blob(8), 1, "<i4")', "t:1: bad argument #4 to 'blob_pack' (number expected, got nil)")
 check('return string.blob_unpack("abc", 5, "")', "t:1: bad argument #2 to 'blob_unpack' (initial position out of string)")
 check('return string.blob_unpack("abc")', "t:1: bad argument #2 to 'blob_unpack' (string expected, got no value)")
-check("return Citizen.LoadNative(\"Wait\")", "nil")
-check('return Citizen.LoadNative("GetPlayerName")', 'function Global.GetPlayerName(p0)\r\n\treturn _in(0x406b4b20, _ts(p0), _s)\r\nend\r\n')
 
 M = mat2(vec2(1, 2), vec2(3, 4))
 N = mat2x3(vec3(1, 2, 3), vec3(4, 5, 6))

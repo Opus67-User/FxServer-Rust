@@ -10,6 +10,10 @@ mod setup;
 mod single;
 mod transfer;
 
+pub(crate) fn download_file(url: &str, path: &std::path::Path, name: &str) -> Result<()> {
+    transfer::transfer(url, path, name, None, |_| {})
+}
+
 pub(crate) enum Launch {
     Dashboard,
     Game(Option<PathBuf>),

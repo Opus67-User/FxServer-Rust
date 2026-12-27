@@ -244,7 +244,7 @@ local function invoke_general(hash, ...)
 end
 
 return {
-    InvokeNative = make_dispatch(invoke_general, fast, result_integer, result_float, result_string),
+    InvokeNative = make_dispatch(invoke_general, fast, result_integer, result_float, result_string, slots, entries, return_anyway, result_object, result_vector, result_long),
     ResultAsInteger = function() return result_integer end,
     ResultAsLong = function() return result_long end,
     ResultAsFloat = function() return result_float end,

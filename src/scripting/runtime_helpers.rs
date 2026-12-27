@@ -230,6 +230,10 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
     globals.raw_set("joaat", lua.create_function(joaat)?)?;
     let debug: Table = globals.raw_get("debug")?;
     super::library::add(lua, &debug, "getinfo", get_info)?;
+    let general = debug.raw_get::<Function>("getinfo")?;
+    lua.named_registry_value::<Table>("resource.traceback.wrappers")?
+        .raw_set(&general, "hidden")?;
+    debug.raw_set("getinfo", super::stock_functions::get_info(lua, general)?)?;
     let create = lua.create_function(|lua, (array, hash): (usize, usize)| {
         if array > super::MAX_LUA_MEMORY / 8 || hash > super::MAX_LUA_MEMORY / 8 {
             return Err(Error::runtime("table capacity exceeds Lua memory limit"));
@@ -237,7 +241,5 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         lua.create_table_with_capacity(array, hash)
     })?;
     super::builtin::COLLECTIONS.load(lua)?.call::<()>(create)?;
-    super::builtin::PROMISE.load(lua)?.call::<()>(())?;
-    super::scheduler::register_await(lua)?;
     super::library::register(lua)
 }

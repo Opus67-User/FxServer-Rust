@@ -33,7 +33,7 @@ struct Factory {
 
 struct BuildStep {
     factory: Rc<Factory>,
-    callback: Option<Function>,
+    callback: Option<RetainedReference>,
 }
 
 #[derive(Default)]
@@ -127,36 +127,45 @@ impl BuildTasks {
 }
 
 fn prepare_step(factory: Rc<Factory>, target: &str) -> mlua::Result<Option<BuildStep>> {
-    let Some((lua, callback)) = factory.callback.resolve()? else {
+    let (Some(lua), Some(references)) = (factory.callback.lua(), factory.references.upgrade())
+    else {
         return Ok(None);
     };
-    let Value::Table(provider) = callback.call::<Value>(())? else {
+    let first = |result: Option<Value>| match result {
+        Some(Value::Table(values)) => values.raw_get::<Value>(1),
+        _ => Ok(Value::Nil),
+    };
+    let Value::Table(provider) = first(factory.callback.call(MultiValue::new())?)? else {
         return Ok(None);
     };
-    let Some(check) = callable(&lua, &provider.raw_get::<Value>("shouldBuild")?)? else {
+    let check = callable(&provider.raw_get("shouldBuild")?)?;
+    let Some(check) = check
+        .map(|check| references.retain_value(&lua, &check))
+        .transpose()?
+        .flatten()
+    else {
         return Ok(None);
     };
-    if !matches!(check.call::<Value>(target)?, Value::Boolean(true)) {
+    let target = MultiValue::from_vec(vec![Value::String(lua.create_string(target)?)]);
+    if !matches!(first(check.call(target)?)?, Value::Boolean(true)) {
         return Ok(None);
     }
-    let callback = callable(&lua, &provider.raw_get::<Value>("build")?)?;
+    let callback = callable(&provider.raw_get("build")?)?
+        .map(|build| references.retain_value(&lua, &build))
+        .transpose()?
+        .flatten();
     Ok(Some(BuildStep { factory, callback }))
 }
 
 impl BuildStep {
     fn start(self, target: &str) -> Result<PendingStep> {
         let callback = self.callback.context("No build function was configured.")?;
-        let Some((lua, _)) = self.factory.callback.resolve()? else {
+        let Some(lua) = self.factory.callback.lua() else {
             bail!(
                 "Resource build task provider {:?} stopped",
                 self.factory.owner
             );
         };
-        let references = self
-            .factory
-            .references
-            .upgrade()
-            .context("Resource build task provider stopped")?;
         let pending = PendingStep {
             owner: Rc::clone(&self.factory.owner),
             done: Rc::default(),
@@ -175,23 +184,14 @@ impl BuildStep {
                 Ok(())
             })?;
         let done = Rc::clone(&pending.done);
-        let on_done = move |result: mlua::Result<MultiValue>| {
-            if let Err(error) = result {
-                let mut done = done.borrow_mut();
-                if done.is_none() {
-                    *done = Some(Err(error.to_string()));
-                }
-            }
-        };
         let args = MultiValue::from_vec(vec![
             Value::String(lua.create_string(target)?),
             Value::Function(completion),
         ]);
-        if let Some(result) =
-            references.start_callback(&lua, None, callback, args, on_done.clone())?
-        {
-            on_done(result);
-        }
+        callback.start(args, move |error| {
+            done.borrow_mut()
+                .get_or_insert_with(|| Err(error.to_owned()));
+        })?;
         Ok(pending)
     }
 }
@@ -241,18 +241,12 @@ mod tests {
     #[test]
     fn resumed_build_can_cancel_another_waiting_target() -> Result<()> {
         let references = Rc::new(References::default());
-        let lua = crate::scripting::test_vm()?;
+        let lua = crate::scripting::test_vm_for("provider", 1, &references, &Rc::default())?;
         let globals = lua.globals();
-        globals.raw_set("GetInstanceId", lua.create_function(|_, ()| Ok(1))?)?;
-        let helpers = super::super::references::register(
-            &lua,
-            &globals,
-            "provider",
-            &[],
-            Weak::new(),
-            &references,
-        )?;
-        register(&lua, &globals, "provider", &references, &helpers[0].1)?;
+        let make = lua.create_function(|lua, callback: Value| {
+            super::super::references::encode_callable(lua, &callback)
+        })?;
+        register(&lua, &globals, "provider", &references, &make)?;
         let registry = Rc::clone(&references);
         globals.raw_set(
             "CancelOther",

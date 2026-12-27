@@ -1,0 +1,8 @@
+exports('fail', function() local x = nil; x.y = 1 end)
+exports('many', function(...) return 1, nil, 3, nil end)
+exports('kind', function(f) return type(f), GetInvokingResource() end)
+exports('waitfail', function() Wait(10) error('later') end)
+exports('trace', function() return Citizen.InvokeNative(`FORMAT_STACK_TRACE` & 0xFFFFFFFF, nil, 0, Citizen.ResultAsString()) end)
+AddEventHandler('runtime_peer:fail', function() error('in event') end)
+AddEventHandler('runtime_peer:table', function() error({code=5}) end)
+RegisterNetEvent('runtime_peer:net')

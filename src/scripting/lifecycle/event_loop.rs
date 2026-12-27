@@ -187,7 +187,7 @@ impl ScriptRuntime {
                                     crate::console::error!("could not dispatch card submission: {error:#}");
                                 }
                             }
-                            IncomingEvent::Connecting(request) => self.registry.events.trigger_connecting(request),
+                            IncomingEvent::Connecting(request) => self.registry.events.trigger_connecting(request, &self.registry.references),
                             IncomingEvent::Resource(event) => self.registry.events.trigger_network(&event),
                             IncomingEvent::NucleusConnected(host) => self.nucleus_connected(&host),
                             IncomingEvent::ServerNotices(bytes) => self.server_notices(&bytes),
@@ -242,7 +242,7 @@ impl ScriptRuntime {
                     }
                 }
                 () = self.registry.http.body_ready.notified() => {
-                    self.registry.http.poll(&self.registry.references, Instant::now());
+                    self.registry.http.poll(Instant::now());
                     self.apply_commands(config);
                     tokio::task::yield_now().await;
                 }
@@ -263,7 +263,7 @@ impl ScriptRuntime {
                 () = wait_for_tick(deadline) => {
                     let started = Instant::now();
                     self.tick(&metrics);
-                    self.registry.http.poll(&self.registry.references, Instant::now());
+                    self.registry.http.poll(Instant::now());
                     self.apply_commands(config);
                     metrics.observe_loop(crate::metrics::Loop::Main, started.elapsed());
                     let finished = Instant::now();

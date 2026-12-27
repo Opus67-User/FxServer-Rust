@@ -1,4 +1,4 @@
-local dispatch, readBag, extraNatives, encodeBody, projectCallbacks, addNodeHandler, rawEvent, rawListeners, leaseCallback, releasedCallbacks = ...
+local dispatch, readBag, extraNatives, encodeBody, projectCallbacks, rawPayload, rawEvent, rawListeners, leaseCallback, releasedCallbacks = ...
 local decode, jsonEncode, unpack, null = json.decode, json.encode, table.unpack, json.null
 local options = {pretty = false, vectorarray = true, empty_table_as_array = true}
 local function encode(value)
@@ -224,6 +224,7 @@ end
 local function exportError(resource, name, message)
     message = tostring(message)
     local reason = message:match("\n%^5 An error occurred while calling export .-:\n  (.*)\n%^5 %-%-%-$") or message
+    reason = reason:gsub("^citizen:/scripting/lua/scheduler%.lua:%d+: ", ""):gsub("\n  ", "\n")
     if reason == "nil" then
         reason = ("An error occurred while calling export %s of resource %s - see above for details"):format(name, resource)
     end
@@ -299,7 +300,8 @@ request = function(input)
         if value then RegisterNetEvent(key) end
         if args[5] then rawListeners[key] = true end
         if args[4] then
-            listenerHandles[key] = addNodeHandler(key, function(payload, ...)
+            listenerHandles[key] = AddEventHandler(key, function(...)
+                local payload = rawPayload()
                 if emitting and emitting.event == key and source == "" then
                     local packet = emitting
                     emitting = nil

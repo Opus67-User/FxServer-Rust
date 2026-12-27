@@ -1,4 +1,5 @@
 pub(super) mod packer;
+pub(super) mod references;
 
 use std::io::{self, Write};
 
@@ -10,7 +11,7 @@ use super::msgpack::{
     options::{Arrays, Numbers, Options, Strings},
 };
 use super::natives::{
-    references,
+    references as function_references,
     vectors::{Vector, type_name},
 };
 
@@ -26,7 +27,6 @@ struct Writer<'a> {
     bytes: Vec<u8>,
     lua: Option<&'a Lua>,
     resource: Option<Options>,
-    state: bool,
     local: bool,
 }
 
@@ -82,19 +82,16 @@ impl Writer<'_> {
                 }
             }
         } else if let Some(lua) = self.lua
-            && let Some(reference) = references::encode_callable(lua, &value)?
+            && let Some(reference) = function_references::encode_callable(lua, &value)?
         {
             let tag = if self.local {
                 LOCAL_FUNCTION_REF
             } else {
                 FUNCTION_REF
             };
-            return self.extension(tag, reference.as_bytes());
+            return self.extension(tag, &reference.as_bytes());
         }
         match value {
-            Value::Function(_) if self.state && depth > 0 => {
-                encode::write_nil(self).map_err(|_| invalid_payload())
-            }
             Value::Nil => encode::write_nil(self).map_err(|_| invalid_payload()),
             Value::Boolean(value) => encode::write_bool(self, value).map_err(|_| invalid_payload()),
             Value::Integer(value) => {
@@ -272,6 +269,7 @@ pub(super) fn pack_resource(lua: &Lua, args: MultiValue, array: bool) -> mlua::R
         ));
     }
     let mut writer = Writer {
+        bytes: Vec::with_capacity(128),
         lua: Some(lua),
         resource: Some(Options::current(lua)),
         ..Writer::default()
@@ -469,7 +467,7 @@ impl<'a> Reader<'a> {
         let payload = &bytes[1..];
         match tag {
             FUNCTION_REF | LOCAL_FUNCTION_REF if self.mode == ReadMode::Transfer => {
-                references::decode_callable(lua, payload)
+                extensions::decode(lua, tag, payload)
             }
             20..=23 => {
                 let vector = Vector::from_bytes(tag, payload).ok_or_else(|| {
@@ -563,23 +561,10 @@ pub(super) fn unpack(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
     .value(lua, 0)
 }
 
-pub(super) fn pack_state(value: Value) -> mlua::Result<Vec<u8>> {
-    let mut writer = Writer {
-        state: true,
-        ..Writer::default()
-    };
-    writer.value(value, 0)?;
-    Ok(writer.bytes)
-}
-
 pub(super) fn read_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
-    let mut reader = Reader {
-        remaining: bytes,
-        mode: ReadMode::State,
-    };
-    match reader.value(lua, 0) {
+    match unpack_resource(lua, bytes, 1, None) {
         Err(error) if !matches!(error, Error::MemoryError(_)) => Ok(Value::Nil),
-        value => value,
+        values => values.map(|values| values.into_iter().next().unwrap_or(Value::Nil)),
     }
 }
 
@@ -619,32 +604,6 @@ pub(super) fn unpack_network(lua: &Lua, bytes: &[u8]) -> mlua::Result<(Table, us
         return Err(invalid_payload());
     }
     Ok((args, count))
-}
-
-pub(super) fn unpack_table(lua: &Lua, bytes: &[u8]) -> mlua::Result<Table> {
-    match unpack(lua, bytes)? {
-        Value::Table(values) => Ok(values),
-        _ => Err(Error::runtime("expected a MessagePack table")),
-    }
-}
-
-pub(super) fn unpack_values(lua: &Lua, bytes: &[u8]) -> mlua::Result<MultiValue> {
-    table_values(&unpack_table(lua, bytes)?)
-}
-
-pub(super) fn table_values(values: &Table) -> mlua::Result<MultiValue> {
-    (1..=values.raw_len())
-        .map(|index| values.raw_get::<Value>(index))
-        .collect()
-}
-
-pub(super) fn pack_results(lua: &Lua, entries: Table) -> mlua::Result<Vec<u8>> {
-    let mut writer = Writer {
-        lua: Some(lua),
-        ..Writer::default()
-    };
-    writer.value(Value::Table(entries), 0)?;
-    Ok(writer.bytes)
 }
 
 #[cfg(test)]

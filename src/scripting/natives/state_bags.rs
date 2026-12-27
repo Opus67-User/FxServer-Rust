@@ -96,19 +96,6 @@ pub(super) fn register(
         )?,
     )?;
 
-    let write = Rc::clone(bags);
-    let set_value = lua.create_function(
-        move |_, (name, key, value, replicate): (LuaString, LuaString, Value, Option<bool>)| {
-            let value = messagepack::pack_state(value)?;
-            write.write(
-                c_string(&name.as_bytes()),
-                c_string(&key.as_bytes()),
-                &value,
-                replicate.unwrap_or(false),
-            )?;
-            Ok(())
-        },
-    )?;
     let read = bags.world.clone();
     let slot = ScalarArgument::new(lua, 0x3bb7_8f05)?;
     let ensure = lua.create_function(move |_, handle: Value| {
@@ -164,17 +151,5 @@ pub(super) fn register(
         .call::<Function>((&add, get_reference))?;
     globals.raw_set("AddStateBagChangeHandler", named)?;
 
-    crate::scripting::builtin::STATE_BAGS
-        .load(lua)?
-        .call::<()>((
-            ensure,
-            globals.raw_get::<Function>("NetworkGetNetworkIdFromEntity")?,
-            globals.raw_get::<Function>("NetworkGetEntityFromNetworkId")?,
-            get_value,
-            set_value,
-            globals
-                .raw_get::<Table>("msgpack")?
-                .raw_get::<Function>("extend")?,
-        ))?;
     Ok(add)
 }

@@ -1,91 +1,13 @@
-use std::{
-    cell::{Cell, RefCell},
-    ffi::{CStr, c_char, c_int},
-    fmt,
-};
+use std::fmt;
 
-use mlua::{Error, Function, Lua, LuaString, Table, Thread, Value, ffi};
+use mlua::{Error, Function, Lua, LuaString, Table, Value};
 use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, MapAccess, Visitor, value::MapAccessDeserializer},
 };
 
 use super::arguments::c_string;
-use crate::scripting::MAX_BUFFER_BYTES;
-
-#[derive(Default)]
-struct Suppressed(Cell<bool>);
-
-thread_local! {
-    static CALLERS: RefCell<Vec<(Lua, Thread)>> = const { RefCell::new(Vec::new()) };
-}
-
-pub(super) struct ActiveCall;
-
-impl Drop for ActiveCall {
-    fn drop(&mut self) {
-        let caller = CALLERS.with_borrow_mut(Vec::pop);
-        drop(caller);
-    }
-}
-
-pub(super) fn enter_call(lua: &Lua) -> ActiveCall {
-    let caller = (lua.clone(), lua.current_thread());
-    CALLERS.with_borrow_mut(|callers| callers.push(caller));
-    ActiveCall
-}
-
-struct Line {
-    name: Vec<u8>,
-    file: Vec<u8>,
-    number: i32,
-}
-
-unsafe fn text(pointer: *const c_char) -> Option<Vec<u8>> {
-    (!pointer.is_null()).then(|| unsafe { CStr::from_ptr(pointer) }.to_bytes().to_vec())
-}
-
-fn script_lines(lua: &Lua, thread: &Thread) -> mlua::Result<Vec<Line>> {
-    let mut lines = Vec::new();
-    unsafe {
-        lua.exec_raw::<()>(thread, |state| {
-            let thread = ffi::lua_tothread(state, 1);
-            let mut frame: ffi::lua_Debug = std::mem::zeroed();
-            let mut level: c_int = 0;
-            while ffi::lua_getstack(thread, level, &mut frame) != 0 {
-                level += 1;
-                ffi::lua_getinfo(thread, c"nSl".as_ptr(), &mut frame);
-                let Some(source) = text(frame.source) else {
-                    continue;
-                };
-                if let Some(file) = source.strip_prefix(b"@")
-                    && !file.starts_with(b"citizen:/")
-                {
-                    lines.push(Line {
-                        name: text(frame.name).unwrap_or_else(|| b"[global chunk]".to_vec()),
-                        file: file.to_vec(),
-                        number: frame.currentline,
-                    });
-                }
-            }
-            ffi::lua_settop(state, 0);
-        })?;
-    }
-    Ok(lines)
-}
-
-pub(in crate::scripting) fn reset(lua: &Lua) {
-    if let Some(state) = lua.app_data_ref::<Suppressed>() {
-        state.0.set(false);
-    }
-}
-
-fn suppress(lua: &Lua) -> bool {
-    lua.app_data_ref::<Suppressed>()
-        .expect("script stack trace scope")
-        .0
-        .replace(true)
-}
+use crate::scripting::{MAX_BUFFER_BYTES, script_host};
 
 #[derive(Default)]
 struct Text(Vec<u8>);
@@ -183,97 +105,19 @@ impl Frame {
     }
 }
 
-fn format_trace(lua: &Lua, mut trace: Vec<u8>) -> mlua::Result<LuaString> {
-    for level in 0.. {
-        let Some(result) = lua.inspect_stack(level, |frame| {
-            let source = frame.source();
-            let Some(file) = source
-                .source
-                .as_deref()
-                .and_then(|path| path.strip_prefix('@'))
-            else {
-                return Ok(());
-            };
-            if file.starts_with("citizen:/") {
-                return Ok(());
-            }
-            let names = frame.names();
-            let name = names.name.as_deref().unwrap_or("[global chunk]");
-            let line = frame.current_line().map_or(-1, |line| line as i32);
-            append_frame(&mut trace, name.as_bytes(), file.as_bytes(), b"", line)
-        }) else {
-            break;
-        };
-        result?;
-    }
-    let mut seen = vec![lua.globals().to_pointer()];
-    let callers = CALLERS.with_borrow(Vec::clone);
-    for (caller, thread) in callers.iter().rev() {
-        let globals = caller.globals().to_pointer();
-        if seen.contains(&globals) {
-            continue;
-        }
-        seen.push(globals);
-        for line in script_lines(caller, thread)? {
-            append_frame(&mut trace, &line.name, &line.file, b"", line.number)?;
-        }
-    }
-    lua.create_string(c_string(&trace))
+fn append_running(trace: &mut Vec<u8>) -> mlua::Result<()> {
+    script_host::walk_stack(|frames| raw_frames(frames, trace))
+}
+
+pub(in crate::scripting) fn current() -> mlua::Result<String> {
+    script_host::recovering();
+    let mut trace = Vec::new();
+    append_running(&mut trace)?;
+    Ok(String::from_utf8_lossy(c_string(&trace)).into_owned())
 }
 
 fn invalid_frame() -> Error {
     Error::runtime("Execution of native 00000000d70c3bca in script host failed: bad cast")
-}
-
-fn lua_text(table: &Table, field: &str) -> mlua::Result<Text> {
-    match table.raw_get::<Value>(field)? {
-        Value::Nil => Ok(Text::default()),
-        Value::String(value) => Ok(Text(value.as_bytes().to_vec())),
-        _ => Err(invalid_frame()),
-    }
-}
-
-fn array_len(table: &Table) -> mlua::Result<Option<usize>> {
-    let len = table.raw_len();
-    let mut keys = 0;
-    for pair in table.pairs::<Value, Value>() {
-        if !matches!(pair?, (Value::Integer(index), _) if index > 0 && index as usize <= len) {
-            return Ok(None);
-        }
-        keys += 1;
-    }
-    Ok((keys == len).then_some(len))
-}
-
-fn named_frames(data: Value, trace: &mut Vec<u8>) -> mlua::Result<()> {
-    let Value::Table(frames) = data else {
-        return Ok(());
-    };
-    let Some(len) = array_len(&frames)? else {
-        return Ok(());
-    };
-    for index in 1..=len {
-        let frame = frames.raw_get::<Value>(index)?;
-        let Value::Table(frame) = frame else {
-            return Err(invalid_frame());
-        };
-        if array_len(&frame)?.is_some() {
-            return Err(invalid_frame());
-        }
-        let line = match frame.raw_get::<Value>("line")? {
-            Value::Nil => 0,
-            Value::Integer(value) => i32::try_from(value).map_err(|_| invalid_frame())?,
-            _ => return Err(invalid_frame()),
-        };
-        Frame {
-            name: lua_text(&frame, "name")?,
-            file: lua_text(&frame, "file")?,
-            sourcefile: lua_text(&frame, "sourcefile")?,
-            line,
-        }
-        .append(trace)?;
-    }
-    Ok(())
 }
 
 fn raw_frames(bytes: &[u8], trace: &mut Vec<u8>) -> mlua::Result<()> {
@@ -303,32 +147,9 @@ fn decode_error(error: rmp_serde::decode::Error) -> Error {
 }
 
 pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<Function> {
-    lua.set_app_data(Suppressed::default());
-    let named = lua.create_function(|lua, frames: Value| {
-        if suppress(lua) {
-            return Ok(None);
-        }
-        let mut trace = Vec::new();
-        named_frames(frames, &mut trace)?;
-        format_trace(lua, trace).map(Some)
-    })?;
-    let wrapper: Function = lua
-        .load(
-            r#"
-local native = ...
-return function(frames)
-    local trace = native(frames)
-    return trace
-end
-"#,
-        )
-        .set_name("@FormatStackTrace.lua")
-        .call(named)?;
-    globals.raw_set("FormatStackTrace", wrapper)?;
-
     let length_slot = super::arguments::scalar_argument(lua, 0xd70c_3bca)?;
-    lua.create_function(move |lua, (bytes, length): (Option<LuaString>, Value)| {
-        if suppress(lua) && bytes.is_some() {
+    let raw = lua.create_function(move |lua, (bytes, length): (Option<LuaString>, Value)| {
+        if script_host::recovering() && bytes.is_some() {
             return Ok(None);
         }
         let mut trace = Vec::new();
@@ -340,8 +161,22 @@ end
             })?;
             raw_frames(payload, &mut trace)?;
         }
-        format_trace(lua, trace).map(Some)
-    })
+        append_running(&mut trace)?;
+        lua.create_string(c_string(&trace)).map(Some)
+    })?;
+    let named: Function = crate::scripting::builtin::load!(
+        lua,
+        "Stack trace native",
+        "local raw, pack = ...; return function(frames) local data = pack(frames) return raw(data, #data) end"
+    )?
+    .call((
+        &raw,
+        globals
+            .raw_get::<Table>("msgpack")?
+            .raw_get::<Function>("pack")?,
+    ))?;
+    globals.raw_set("FormatStackTrace", named)?;
+    Ok(raw)
 }
 
 #[cfg(test)]

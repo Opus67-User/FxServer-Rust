@@ -56,12 +56,7 @@ impl Listeners {
             .retain(|_, entry| entry.owner.as_ref() != resource);
     }
 
-    pub(in crate::scripting) fn notify(
-        &self,
-        references: &Rc<References>,
-        caller: Option<&str>,
-        name: &[u8],
-    ) {
+    pub(in crate::scripting) fn notify(&self, name: &[u8]) {
         let depth = self.notification_depth.get();
         if depth >= MAX_NOTIFICATION_DEPTH {
             return;
@@ -79,25 +74,17 @@ impl Listeners {
             let Some(reference) = entry.as_ref().and_then(|entry| entry.callback.as_ref()) else {
                 continue;
             };
-            let report = |result: mlua::Result<MultiValue>| {
-                if let Err(error) = result {
-                    eprintln!("Convar listener failed: {error:#}");
-                }
-            };
             let result = (|| {
-                let Some((lua, callback)) = reference.resolve()? else {
-                    return Ok(None);
+                let Some(lua) = reference.lua() else {
+                    return Ok(());
                 };
-                let args = MultiValue::from_vec(vec![
+                reference.notify(MultiValue::from_vec(vec![
                     Value::String(lua.create_string(name)?),
                     Value::String(lua.create_string(b"")?),
-                ]);
-                references.start_callback(&lua, caller.map(Rc::from), callback, args, report)
+                ]))
             })();
-            match result {
-                Ok(Some(result)) => report(result),
-                Ok(None) => {}
-                Err(error) => report(Err(error)),
+            if let Err(error) = result {
+                eprintln!("Convar listener failed: {error:#}");
             }
         }
         self.notification_depth.set(depth);

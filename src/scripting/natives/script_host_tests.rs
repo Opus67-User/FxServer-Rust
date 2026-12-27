@@ -3,34 +3,32 @@ use std::{fs, rc::Rc};
 use anyhow::{Result, ensure};
 use mlua::Lua;
 
-use crate::scripting::{messagepack, scheduler, test_vm};
+use crate::scripting::{messagepack, scheduler, test_vm_for};
 
 use super::{
     build_tasks::{self, BuildState},
+    events::Events,
     references::{self, References},
-    vectors,
 };
 
+thread_local! {
+    static EVENTS: Rc<Events> = Rc::default();
+}
+
 fn resource(references: &Rc<References>, name: &str, instance: i32) -> Result<Lua> {
-    let lua = test_vm()?;
+    let events = EVENTS.with(Rc::clone);
+    let lua = test_vm_for(name, instance, references, &events)?;
     let globals = lua.globals();
-    globals.raw_set(
-        "GetInstanceId",
-        lua.create_function(move |_, ()| Ok(instance))?,
-    )?;
-    let citizen: mlua::Table = globals.raw_get("Citizen")?;
-    let helpers = references::register(&lua, &globals, name, &[], Default::default(), references)?;
-    build_tasks::register(&lua, &globals, name, references, &helpers[0].1)?;
-    for (name, helper) in helpers {
-        citizen.raw_set(name, helper)?;
-    }
-    vectors::register(&lua)?;
+    let make = lua.create_function(|lua, callback: mlua::Value| {
+        references::encode_callable(lua, &callback)
+    })?;
+    build_tasks::register(&lua, &globals, name, references, &make)?;
     Ok(lua)
 }
 
-fn tick(lua: &Lua, name: &str) {
+fn tick(lua: &Lua) {
     if let Some(deadline) = scheduler::next_deadline(lua) {
-        scheduler::tick(lua, name, deadline);
+        scheduler::tick(lua, deadline);
     }
 }
 
@@ -73,7 +71,7 @@ exports('later', function(payload, callback)
     assert(type(payload.location) == 'vector3')
     assert(payload.location == vec(1, 2, 3) and -payload.location == vec3(-1, -2, -3))
     Wait(0)
-    assert(GetInvokingResource() == 'caller')
+    assert(GetInvokingResource() == nil)
     local next_location = callback(payload.location * 2)
     assert(GetInvokingResource() == 'caller')
     return next_location, function()
@@ -90,21 +88,21 @@ CreateThread(function()
         assert(GetInvokingResource() == 'provider')
         assert(point.x == 2 and point.y == 4 and point.z == 6)
         Wait(0)
-        assert(GetInvokingResource() == 'provider')
+        assert(GetInvokingResource() == nil)
         return vector2(point.x, point.z)
     end)
     assert(location == vec2(2, vector(6)))
     local caller, rotation = describe()
     assert(caller == 'caller')
     assert(type(rotation) == 'quat' and rotation.w == 1 and rotation.z == 4)
-    assert(GetInvokingResource() == nil)
+    assert(GetInvokingResource() == 'provider')
     completed = true
 end)
 "#,
     ).exec()?;
     for _ in 0..16 {
-        tick(&caller, "caller");
-        tick(&provider, "provider");
+        tick(&caller);
+        tick(&provider);
     }
     ensure!(caller.globals().raw_get::<bool>("completed")?);
     Ok(())
@@ -143,12 +141,15 @@ assert(held_ref.hookId == 'probe' and version == 'first' and held_ref() == 7)
             .exec()
             .is_err()
     );
-    let replacement = resource(&references, "provider", 1)?;
+    caller
+        .load("TriggerEvent('onServerResourceStop', 'provider')")
+        .exec()?;
+    let replacement = resource(&references, "provider", 3)?;
     replacement
         .load("exports('version', function() return 'second' end)")
         .exec()?;
     caller
-        .load("assert(exports.provider:version() == 'second'); assert(DuplicateFunctionReference(raw_reference):match(':%-1$'))")
+        .load("assert(exports.provider:version() == 'second'); assert(DuplicateFunctionReference(raw_reference) == nil)")
         .exec()?;
     ensure!(caller.load("return held_ref()").exec().is_err());
     Ok(())
@@ -164,9 +165,9 @@ fn encodes_vector_extensions_in_reference_wire_format() -> Result<()> {
     ];
     let encoded = messagepack::pack_for(&lua, mlua::MultiValue::from_vec(vec![vector]))?;
     ensure!(encoded == bytes);
-    let decoded = messagepack::unpack_values(&lua, &bytes)?;
+    let decoded = messagepack::unpack(&lua, &bytes)?;
     let check = lua
-        .load("return function(v) return type(v) == 'vector3' and v.y == -2 end")
+        .load("return function(values) local v = values[1] return type(v) == 'vector3' and v.y == -2 end")
         .eval::<mlua::Function>()?;
     ensure!(check.call::<bool>(decoded)?);
     Ok(())
@@ -211,11 +212,11 @@ end)
     let tasks = references.build_tasks();
     ensure!(matches!(tasks.poll("target")?, BuildState::Pending));
     ensure!(!generated.exists());
-    tick(&provider, "provider");
+    tick(&provider);
     ensure!(matches!(tasks.poll("target")?, BuildState::Ready));
     ensure!(fs::read_to_string(&generated)? == "generated = 37");
     ensure!(matches!(tasks.poll("bad")?, BuildState::Pending));
-    tick(&provider, "provider");
+    tick(&provider);
     ensure!(
         tasks
             .poll("bad")

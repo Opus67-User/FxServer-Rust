@@ -31,8 +31,8 @@ pub(in crate::scripting) struct Handlers {
 
 #[derive(Default)]
 struct RequestCallbacks {
-    data: Option<Function>,
-    cancel: Option<Function>,
+    data: Option<Rc<RetainedReference>>,
+    cancel: Option<Rc<RetainedReference>>,
 }
 
 struct ActiveRequest {
@@ -147,12 +147,10 @@ impl Handlers {
             return Ok(());
         }
         let handler = self.registered.borrow().get(&request.resource).cloned();
-        let Some((lua, handler)) = handler
-            .as_ref()
-            .map(|reference| reference.resolve())
-            .transpose()?
-            .flatten()
-        else {
+        let Some((handler, lua)) = handler.and_then(|handler| {
+            let lua = handler.lua()?;
+            Some((handler, lua))
+        }) else {
             let response = started.then(|| {
                 let mut headers = HeaderMap::new();
                 headers.insert(
@@ -186,28 +184,28 @@ impl Handlers {
         input.raw_set("address", request.address.to_string())?;
         input.raw_set("path", request.path)?;
         let register = callbacks.clone();
+        let registry = Rc::clone(references);
         let ready = Arc::clone(&self.body_ready);
         input.raw_set(
             "setDataHandler",
-            lua.create_function(move |_, callback: Function| {
-                register.borrow_mut().data = Some(callback);
+            lua.create_function(move |lua, callback: Value| {
+                register.borrow_mut().data = registry.retain_value(lua, &callback)?.map(Rc::new);
                 ready.notify_one();
                 Ok(())
             })?,
         )?;
         let register = callbacks.clone();
+        let registry = Rc::clone(references);
         input.raw_set(
             "setCancelHandler",
-            lua.create_function(move |_, callback: Function| {
-                register.borrow_mut().cancel = Some(callback);
+            lua.create_function(move |lua, callback: Value| {
+                register.borrow_mut().cancel = registry.retain_value(lua, &callback)?.map(Rc::new);
                 Ok(())
             })?,
         )?;
         let output_table = response_table(&lua, &output)?;
         schedule(
-            &lua,
-            references,
-            handler,
+            &handler,
             MultiValue::from_vec(vec![Value::Table(input), Value::Table(output_table)]),
             &output,
         );
@@ -225,7 +223,7 @@ impl Handlers {
         Ok(())
     }
 
-    pub(in crate::scripting) fn poll(&self, references: &Rc<References>, now: Instant) {
+    pub(in crate::scripting) fn poll(&self, now: Instant) {
         let pending = self.requests.take();
         self.requests.replace(
             pending
@@ -255,13 +253,7 @@ impl Handlers {
                     {
                         let callback = request.callbacks.borrow_mut().cancel.take();
                         if let Some(callback) = callback {
-                            schedule(
-                                &lua,
-                                references,
-                                callback,
-                                MultiValue::new(),
-                                &request.response,
-                            );
+                            schedule(&callback, MultiValue::new(), &request.response);
                         }
                         request
                             .response
@@ -277,9 +269,7 @@ impl Handlers {
                         let body = request.data.take().expect("checked request body");
                         match lua.create_string(body) {
                             Ok(body) => schedule(
-                                &lua,
-                                references,
-                                callback,
+                                &callback,
                                 MultiValue::from_vec(vec![Value::String(body)]),
                                 &request.response,
                             ),
@@ -300,26 +290,17 @@ impl Handlers {
     }
 }
 
-fn schedule(
-    lua: &Lua,
-    references: &Rc<References>,
-    callback: Function,
-    args: MultiValue,
-    reply: &Rc<RefCell<Output>>,
-) {
+fn schedule(callback: &RetainedReference, args: MultiValue, reply: &Rc<RefCell<Output>>) {
     let response = reply.clone();
-    let finish = move |result: mlua::Result<MultiValue>| {
-        if let Err(error) = result {
-            eprintln!("Resource HTTP callback failed: {error:#}");
-            response
-                .borrow_mut()
-                .close(StatusCode::INTERNAL_SERVER_ERROR);
-        }
+    let close = move || {
+        response
+            .borrow_mut()
+            .close(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    match references.start_callback(lua, None, callback, args, finish.clone()) {
-        Ok(Some(result)) => finish(result),
-        Ok(None) => {}
-        Err(error) => finish(Err(error)),
+    let failed = close.clone();
+    if let Err(error) = callback.start(args, move |_| failed()) {
+        eprintln!("Resource HTTP callback failed: {error:#}");
+        close();
     }
 }
 

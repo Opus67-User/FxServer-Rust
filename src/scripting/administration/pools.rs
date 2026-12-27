@@ -98,7 +98,7 @@ impl Administration {
                 .filter(|name| state.can_read_convar(caller, name))
         };
         if let Some(name) = changed {
-            self.listeners.notify(&self.references, caller, &name);
+            self.listeners.notify(&name);
         }
     }
 }
@@ -155,13 +155,7 @@ mod tests {
     #[test]
     fn console_publishes_only_valid_changes_to_server_info() {
         let state = StartupState::new(&ServerConfig::default());
-        let admin = Administration::new(
-            state.clone(),
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-        );
+        let admin = Administration::new(state.clone(), None, None, Default::default());
         admin.pools.borrow_mut().limits = Some((
             FIVEM,
             Sizes::from([("Object".into(), 2), ("Building".into(), 10)]),

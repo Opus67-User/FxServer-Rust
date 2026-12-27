@@ -72,6 +72,7 @@ fn main() {
         println!("cargo:rustc-cfg=fxserver_bundle");
     }
     let sources = [
+        "src/scripting/msgpack/fast.c",
         "src/scripting/natives/invoke_fast.c",
         "src/scripting/natives/named_fast.c",
         "src/scripting/stock_functions.c",

@@ -6,7 +6,7 @@ use std::{
 
 use mlua::{Lua, LuaString, MultiValue, Value};
 
-use crate::scripting::natives::references::{References, RetainedReference};
+use crate::scripting::natives::references::RetainedReference;
 
 const RECORD_LIMIT: usize = 1500;
 const BYTE_LIMIT: usize = 1024 * 1024;
@@ -52,12 +52,7 @@ impl ConsoleOutput {
         lua.create_string(data)
     }
 
-    pub(in crate::scripting) fn record(
-        &self,
-        references: &Rc<References>,
-        channel: &str,
-        message: &[u8],
-    ) {
+    pub(in crate::scripting) fn record(&self, channel: &str, message: &[u8]) {
         let recent = &message[message.len().saturating_sub(BYTE_LIMIT)..];
         {
             let mut records = self.records.borrow_mut();
@@ -103,25 +98,17 @@ impl ConsoleOutput {
             .cloned()
             .collect::<Vec<_>>();
         for callback in callbacks {
-            let report = |result: mlua::Result<MultiValue>| {
-                if let Err(error) = result {
-                    crate::console::error!("Console listener failed: {error:#}");
-                }
-            };
             let result = (|| {
-                let Some((lua, function)) = callback.resolve()? else {
-                    return Ok(None);
+                let Some(lua) = callback.lua() else {
+                    return Ok(());
                 };
-                let args = MultiValue::from_vec(vec![
+                callback.notify(MultiValue::from_vec(vec![
                     Value::String(lua.create_string(channel)?),
                     Value::String(lua.create_string(message)?),
-                ]);
-                references.start_callback(&lua, None, function, args, report)
+                ]))
             })();
-            match result {
-                Ok(Some(result)) => report(result),
-                Ok(None) => {}
-                Err(error) => report(Err(error)),
+            if let Err(error) = result {
+                crate::console::error!("Console listener failed: {error:#}");
             }
         }
         self.delivering.set(false);
@@ -135,19 +122,18 @@ mod tests {
     #[test]
     fn keeps_the_latest_console_fragments_and_bytes() -> mlua::Result<()> {
         let console = ConsoleOutput::default();
-        let references = Rc::new(References::default());
         let lua = Lua::new();
-        console.record(&references, "test", b"evicted");
+        console.record("test", b"evicted");
         for _ in 0..RECORD_LIMIT {
-            console.record(&references, "test", b"x");
+            console.record("test", b"x");
         }
         assert_eq!(
             console.buffer(&lua)?.as_bytes().as_ref(),
             vec![b'x'; RECORD_LIMIT]
         );
 
-        console.record(&references, "test", &vec![b'y'; BYTE_LIMIT + 1]);
-        console.record(&references, "test", b"\n");
+        console.record("test", &vec![b'y'; BYTE_LIMIT + 1]);
+        console.record("test", b"\n");
         let buffer = console.buffer(&lua)?;
         let bytes = buffer.as_bytes();
         assert_eq!(bytes.len(), BYTE_LIMIT);
@@ -159,19 +145,18 @@ mod tests {
     #[test]
     fn trims_partial_utf8_then_evicts_the_remaining_record() -> mlua::Result<()> {
         let console = ConsoleOutput::default();
-        let references = Rc::new(References::default());
         let lua = Lua::new();
         let mut initial = vec![b'a'; BYTE_LIMIT];
         initial[1498..1501].copy_from_slice("€".as_bytes());
-        console.record(&references, "test", &initial);
+        console.record("test", &initial);
         let suffix = (0..1499).map(|i| i as u8).collect::<Vec<_>>();
         for byte in &suffix {
-            console.record(&references, "test", std::slice::from_ref(byte));
+            console.record("test", std::slice::from_ref(byte));
         }
         let expected = [&initial[1499..], &suffix].concat();
         assert_eq!(console.buffer(&lua)?.as_bytes().as_ref(), expected);
         assert_eq!(console.bytes.get(), BYTE_LIMIT);
-        console.record(&references, "test", b"");
+        console.record("test", b"");
         assert_eq!(console.buffer(&lua)?.as_bytes().as_ref(), suffix);
         assert_eq!(console.bytes.get(), suffix.len());
         assert_eq!(console.records.borrow().len(), RECORD_LIMIT);

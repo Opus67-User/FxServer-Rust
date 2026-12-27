@@ -242,7 +242,7 @@ mod tests {
         fs::write(root.join("cycle.cfg"), "exec ./cycle.cfg")?;
         let state = StartupState::new(&ServerConfig::default());
         StartupState::write(&state).server_root = root.clone();
-        let admin = Administration::new(state, None, None, Default::default(), Default::default());
+        let admin = Administration::new(state, None, None, Default::default());
         let run =
             |line| admin.capture_console(|| admin.terminal(ConsoleInput::single(line).unwrap()));
         let script = || admin.capture_console(|| admin.execute("probe", "exec child.cfg"));

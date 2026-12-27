@@ -4,15 +4,14 @@ use std::{
     io::{BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Stdio},
-    rc::{Rc, Weak},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use mlua::{Error, Function, IntoLuaMulti, Lua, LuaString, MultiValue, Table, Value, WeakLua};
+use mlua::{Error, Function, Lua, MultiValue, Table, Value, WeakLua};
 
 use super::{
-    builtin,
     manifest::Manifest,
     messagepack,
     natives::{
@@ -21,6 +20,7 @@ use super::{
         references::{ForeignReference, References},
         vectors::Vector,
     },
+    script_host,
 };
 use crate::escrow::{isolated, read_packet};
 
@@ -28,8 +28,6 @@ const TICK: Duration = Duration::from_millis(15);
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 const MISSING: u32 = u32::MAX;
 const REGISTER_EVENT: u64 = 0xd233_a168;
-const TRIGGER_EVENT: u64 = 0x9131_0870;
-const EXPORT_EVENT: &[u8] = b"__cfx_export_";
 const HOST_NATIVES: &[&str] = &[
     "DeleteFunctionReference",
     "DuplicateFunctionReference",
@@ -391,9 +389,9 @@ impl Host {
                 }
                 b'c' => {
                     let caller = reader.name()?;
-                    let result =
-                        self.references
-                            .invoke_raw(&caller, reader.bytes()?, reader.bytes()?);
+                    let _caller = (!script_host::is_active(&caller))
+                        .then(|| script_host::enter_name(&caller));
+                    let result = self.references.invoke_raw(reader.bytes()?, reader.bytes()?);
                     let result = result.unwrap_or_else(|error| {
                         crate::console::error!("C# function reference failed: {error:#}");
                         None
@@ -421,6 +419,8 @@ impl Host {
         let Some((vm, lua)) = vm.and_then(|vm| vm.lua.try_upgrade().map(|lua| (vm, lua))) else {
             return Ok(failure("The C# resource is not running"));
         };
+        let _caller =
+            (!script_host::is_active(&resource)).then(|| script_host::enter_name(&resource));
         Ok(self
             .invoke(&vm, &lua, &resource, hash, signature, reader)
             .unwrap_or_else(|error| failure(&native_error(&error))))
@@ -498,12 +498,6 @@ impl Host {
         let mut values = vm
             .invoke
             .call::<MultiValue>(MultiValue::from_vec(arguments))?;
-        if hash == TRIGGER_EVENT
-            && let [Some(event), Some(payload)] = first
-            && let Some(export) = event.strip_prefix(EXPORT_EVENT)
-        {
-            self.references.answer_export(export, payload)?;
-        }
         let result = values.pop_front().unwrap_or(Value::Nil);
         let mut reply = Message::new(b'r').raw(&[1]);
         reply = match signature.result {
@@ -568,22 +562,6 @@ impl Host {
             int_pointer: citizen.raw_get("PointerValueIntInitialized")?,
             float_pointer: citizen.raw_get("PointerValueFloatInitialized")?,
         };
-        let host = Rc::downgrade(self);
-        let resource: Rc<str> = Rc::from(name);
-        let deliver =
-            lua.create_function(move |lua, (event, callback): (LuaString, Function)| {
-                let payload = messagepack::pack_for(lua, callback.into_lua_multi(lua)?)?;
-                if let Some(host) = host.upgrade() {
-                    host.event(&resource, &event.as_bytes(), &payload, "")
-                        .map_err(Error::external)?;
-                }
-                Ok(())
-            })?;
-        let previous: Function = lua.named_registry_value("resolve_event_export")?;
-        let resolver: Function =
-            builtin::load!(lua, "C# exports", include_str!("csharp/exports.lua"))?
-                .call((previous, deliver))?;
-        lua.set_named_registry_value("resolve_event_export", resolver)?;
         let _watch = crate::watchdog::resource(name, || "C# start".into());
         if self.process.borrow().is_none() {
             let process = self.launch()?;
@@ -660,6 +638,7 @@ impl Host {
         if self.process.borrow().is_none() {
             return Ok(());
         }
+        let _entered = script_host::enter_name(&Rc::from(resource));
         let _watch = crate::watchdog::resource(resource, || {
             format!("event:{}", String::from_utf8_lossy(event))
         });
@@ -682,6 +661,7 @@ impl Host {
         reference: &ForeignReference,
         payload: &[u8],
     ) -> mlua::Result<Option<Vec<u8>>> {
+        let _entered = script_host::enter_name(&reference.resource);
         let reply = self
             .request(Message::new(b'C').reference(reference).bytes(payload))
             .map_err(Error::external)?;
@@ -693,47 +673,12 @@ impl Host {
         self.released.borrow_mut().push(reference);
     }
 
-    pub(super) fn callback(
-        self: &Rc<Self>,
-        lua: &Lua,
-        reference: ForeignReference,
-    ) -> mlua::Result<Function> {
+    pub(super) fn retain(&self, reference: &ForeignReference) -> mlua::Result<()> {
         if self.process.borrow().is_some() {
-            self.write(Message::new(b'D').reference(&reference))
+            self.write(Message::new(b'D').reference(reference))
                 .map_err(Error::external)?;
         }
-        let lease = Lease {
-            host: Rc::downgrade(self),
-            reference: Some(reference),
-        };
-        let call = lua.create_function(move |lua, arguments: MultiValue| {
-            let host = lease.host.upgrade();
-            let (Some(host), Some(reference)) = (host, &lease.reference) else {
-                return Err(super::natives::references::unknown_reference());
-            };
-            let payload = messagepack::pack_for(lua, arguments)?;
-            match host.call(reference, &payload)?.as_deref() {
-                None | Some([0xc0]) => Err(super::natives::references::unknown_reference()),
-                Some([]) => Ok(MultiValue::new()),
-                Some(result) => messagepack::unpack_values(lua, result),
-            }
-        })?;
-        builtin::load!(lua, "C# callback", include_str!("csharp/callback.lua"))?.call(call)
-    }
-}
-
-struct Lease {
-    host: Weak<Host>,
-    reference: Option<ForeignReference>,
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        if let Some(host) = self.host.upgrade()
-            && let Some(reference) = self.reference.take()
-        {
-            host.release(reference);
-        }
+        Ok(())
     }
 }
 

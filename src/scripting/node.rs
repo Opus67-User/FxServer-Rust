@@ -1052,8 +1052,10 @@ impl Pipe {
 
 impl Host {
     pub(super) fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
+        let _entered = super::script_host::enter(lua);
+        let natives: Table = lua.named_registry_value(super::natives::lazy::NAMED)?;
         for worker in &mut self.workers {
-            worker.bind(lua, world)?;
+            worker.bind(lua, world, &natives)?;
         }
         Ok(())
     }
@@ -1178,7 +1180,7 @@ fn project_callbacks(lua: &Lua, (values, null): (Value, Function)) -> mlua::Resu
 }
 
 impl Worker {
-    fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
+    fn bind(&mut self, lua: &Lua, world: &ScriptWorld, natives: &Table) -> Result<()> {
         let pipe = Rc::downgrade(&self.pipe);
         let initial = Cell::new(self.initial.take());
         let dispatch = lua.create_function(move |_, (message, request): (String, Function)| {
@@ -1204,6 +1206,9 @@ impl Worker {
         let lease = lua.create_function(move |lua, id: i64| {
             received.set(received.get().wrapping_add(1));
             if received.get().is_multiple_of(CALLBACK_COLLECT_INTERVAL) {
+                if let Some(host) = super::script_host::current(lua) {
+                    super::script_host::collect_references_to(&host.name)?;
+                }
                 lua.gc_collect()?;
             }
             let lease = CallbackLease {
@@ -1216,9 +1221,23 @@ impl Worker {
             let mut released = released.borrow_mut();
             Ok((released.len() >= CALLBACK_RELEASE_BATCH).then(|| std::mem::take(&mut *released)))
         })?;
+        let environment: Table = super::builtin::load!(
+            lua,
+            "Node environment",
+            "local natives, globals = ...
+            local environment = setmetatable({}, {__index = globals})
+            environment._G = setmetatable({}, {__index = function(_, name)
+                local native = natives[name]
+                if native ~= nil then return native end
+                return globals[name]
+            end})
+            return environment"
+        )?
+        .call((natives, lua.globals()))?;
         self.callbacks = Some(
             lua.load(include_str!("node.lua"))
-                .set_name("Node bridge")
+                .set_environment(environment)
+                .set_name("=Node bridge")
                 .call((
                     dispatch,
                     read_bag,
@@ -1230,7 +1249,7 @@ impl Worker {
                         Ok(STANDARD.encode(data.as_bytes()))
                     })?,
                     lua.create_function(project_callbacks)?,
-                    lua.named_registry_value::<Function>("add_node_event_handler")?,
+                    lua.named_registry_value::<Function>("raw_node_payload")?,
                     lua.create_function(raw_event)?,
                     lua.named_registry_value::<Table>("raw_node_events")?,
                     lease,
@@ -1253,6 +1272,8 @@ impl Worker {
         let pipe = Rc::clone(&self.pipe);
         let (handler, settle) = self.callbacks.clone()?;
         Some(move || {
+            let lua = handler.weak_lua().try_upgrade();
+            let _entered = lua.as_ref().and_then(super::script_host::enter);
             let completed = pipe.exchange(b"null".to_vec(), &handler)?;
             if completed != "[]"
                 && let Err(error) = settle.call::<()>(completed)
@@ -1273,10 +1294,12 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.pipe.failed.set(true);
         if let Some((_, settle)) = self.callbacks.take()
-            && let Some(_owner) = settle.weak_lua().try_upgrade()
-            && let Err(error) = settle.call::<()>(())
+            && let Some(owner) = settle.weak_lua().try_upgrade()
         {
-            crate::console::error!("Could not cancel pending Node exports: {error:#}");
+            let _entered = super::script_host::enter(&owner);
+            if let Err(error) = settle.call::<()>(()) {
+                crate::console::error!("Could not cancel pending Node exports: {error:#}");
+            }
         }
         if self.pipe.input.try_send(Vec::new()).is_ok() {
             let deadline = Instant::now() + Duration::from_millis(250);

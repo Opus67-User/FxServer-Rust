@@ -735,47 +735,43 @@ impl DispatchLayout {
     }
 }
 
+fn wrapper(name: &[u8]) -> Option<[&'static str; 5]> {
+    static WRAPPERS: LazyLock<HashMap<&str, [&str; 5]>> = LazyLock::new(|| {
+        include_str!("wrappers.txt")
+            .lines()
+            .filter_map(|row| {
+                let fields: Vec<_> = row.split(' ').collect();
+                let fields: [&str; 5] = fields.try_into().ok()?;
+                Some((fields[0], fields))
+            })
+            .collect()
+    });
+    WRAPPERS.get(std::str::from_utf8(name).ok()?).copied()
+}
+
 pub(in crate::scripting) fn wrapper_source(name: &[u8]) -> Option<String> {
-    let native = LAYOUT
-        .natives
-        .iter()
-        .find(|native| native.name.as_bytes() == name)?;
-    let (kinds, result) = LAYOUT.signatures[native.signature];
-    let mut names = Vec::new();
-    let mut call = vec![format!("{:#x}", native.hash)];
-    for (index, kind) in kinds.chars().enumerate() {
-        let name = format!("p{index}");
-        call.push(match kind {
-            's' => format!("_ts({name})"),
-            'p' => {
-                call.push("_f".into());
-                continue;
-            }
-            'P' => {
-                call.push("_i".into());
-                continue;
-            }
-            _ => name.clone(),
-        });
-        names.push(name);
-    }
-    let marker = match result {
-        "int32" => "_ri",
-        "int64" => "_rl",
-        "float" | "float_bits" => "_rf",
-        "string" => "_s",
-        "vector" => "_rv",
-        "object" => "_ro",
-        _ => "",
-    };
-    if !marker.is_empty() {
-        call.push(marker.into());
+    let [name, line, parameters, hash, call] = wrapper(name)?;
+    let line: usize = line.parse().ok()?;
+    let parameters: usize = parameters.parse().ok()?;
+    let parameters: Vec<_> = (0..parameters).map(|index| format!("p{index}")).collect();
+    let mut setup = String::new();
+    let mut arguments = vec![hash.to_owned()];
+    for argument in call.split(',').filter(|argument| *argument != "-") {
+        if let Some(object) = argument
+            .strip_prefix("_obj(")
+            .and_then(|object| object.strip_suffix(')'))
+        {
+            setup = format!("\tlocal {object}_bytes, {object}_len = _obj({object})\r\n");
+            arguments.push(format!("{object}_bytes, {object}_len"));
+        } else {
+            arguments.push(argument.to_owned());
+        }
     }
     Some(format!(
-        "function Global.{}({})\r\n\treturn _in({})\r\nend\r\n",
-        native.name,
-        names.join(", "),
-        call.join(", ")
+        "{}function Global.{name}({})\r\n{setup}\treturn _in({})\r\nend\r\n",
+        "\r\n".repeat(line - 1),
+        parameters.join(", "),
+        arguments.join(", ")
     ))
 }
 
@@ -860,7 +856,7 @@ pub(super) fn register(
             .map(|value| mlua::Value::Number(f64::from(value)))
             .collect())
     })?;
-    let citizen: Table = builtin::INVOKER.load(lua)?.call((
+    let functions: Table = builtin::INVOKER.load(lua)?.call((
         slots,
         markers,
         data_metafield(lua)?,
@@ -870,7 +866,12 @@ pub(super) fn register(
         vector_components,
         entries,
     ))?;
-    globals.raw_set("Citizen", citizen)
+    let citizen: Table = globals.raw_get("Citizen")?;
+    for entry in functions.pairs::<mlua::Value, mlua::Value>() {
+        let (name, function) = entry?;
+        citizen.raw_set(name, function)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1215,7 +1216,7 @@ assert(DoesPlayerOwnSkuExt('2', 42) == false)
         let probe = resources.first().context("alias probe did not start")?;
         let lua = probe.test_lua();
         if let Some(deadline) = crate::scripting::scheduler::next_deadline(lua) {
-            crate::scripting::scheduler::tick(lua, name, deadline);
+            crate::scripting::scheduler::tick(lua, deadline);
         }
         let records = lua.globals().get::<Vec<String>>("alias_records")?;
         let stock = include_str!("../../../tests/fixtures/native_bridge_aliases/stock-38781.txt");
