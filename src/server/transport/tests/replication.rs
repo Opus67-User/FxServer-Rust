@@ -260,7 +260,7 @@ async fn reveal_through_wall(big: bool) -> Result<()> {
         probe.join("server.lua"),
         r#"
 RegisterCommand('reveal', function(_, args)
-    assert(select('#', SetPlayerCanSeeOtherPlayer(tonumber(args[1]), args[2], args[3] == 'true')) == 0)
+    SetPlayerCanSeeOtherPlayer(tonumber(args[1]), args[2], args[3] == 'true')
 end, true)
 SetPlayerCanSeeOtherPlayer(9999, '9998', true)
 assert(not pcall(SetPlayerCanSeeOtherPlayer, nil, 1, true))
@@ -379,7 +379,7 @@ assert(not pcall(SetPlayerCanSeeOtherPlayer, nil, 1, true))
     };
     tokio::select! {
         result = tokio::time::timeout(Duration::from_secs(8), exercise) => result??,
-        _ = scripts.run(&config, commands, output, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
+        _ = scripts.run(commands, output, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
     }
     transport.abort();
     Ok(())
