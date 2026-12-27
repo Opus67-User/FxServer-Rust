@@ -88,6 +88,12 @@ impl Transport {
             {
                 let _ = socket.set_recv_buffer_size(target);
             }
+            if socket
+                .send_buffer_size()
+                .is_ok_and(|current| current < target)
+            {
+                let _ = socket.set_send_buffer_size(target);
+            }
         }
         let sockets: Arc<[UdpSocket]> = sockets.into();
         let metrics = self
