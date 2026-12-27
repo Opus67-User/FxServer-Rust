@@ -23,6 +23,42 @@ LOG = """
 """
 
 
+def prepare_catalog(server):
+    from resource_performance import MANIFEST
+
+    manifest = MANIFEST + "server_only 'yes'\nserver_scripts {'first.lua', 'last.lua'}\n"
+    for i in range(512):
+        folder = server / "resources" / f"probe{i:03}"
+        folder.mkdir(parents=True)
+        (folder / "fxmanifest.lua").write_text(manifest, encoding="utf-8")
+    probe = server / "resources/probe000"
+    (probe / "first.lua").write_text("seen = (seen or 0) + 1", encoding="utf-8")
+    (probe / "last.lua").write_text("""
+assert(seen == 1 and GetNumResources() >= 512)
+assert(GetNumResourceMetadata('probe511', 'server_script') == 2)
+assert(GetResourceMetadata('probe511', 'server_script', 0) == 'first.lua')
+assert(GetResourceMetadata('probe511', 'server_script', 1) == 'last.lua')
+SetResourceKvpIntNoSync('p_b', 1)
+SetResourceKvpIntNoSync('p_a', 2)
+local old = StartFindKvp('p_')
+SetResourceKvpIntNoSync('p_b', 3)
+assert(GetResourceKvpInt('p_b') == 3)
+local same = StartFindKvp('p_')
+DeleteResourceKvpNoSync('p_a')
+local current = StartFindKvp('p_')
+for _, handle in ipairs({old, same}) do
+    assert(FindKvp(handle) == 'p_a' and FindKvp(handle) == 'p_b' and FindKvp(handle) == nil)
+    EndFindKvp(handle)
+end
+assert(FindKvp(current) == 'p_b' and FindKvp(current) == nil)
+EndFindKvp(current)
+assert(SaveResourceFile(GetCurrentResourceName(), 'verified.txt', 'ok', 2) == 1)
+""", encoding="utf-8")
+    with (server / "server.cfg").open("a", encoding="utf-8") as config:
+        config.write("ensure probe000\n")
+    return probe / "verified.txt"
+
+
 @unittest.skipUnless(find_spec("psutil") and find_spec("bcrypt"), "requires psutil and bcrypt")
 class PortableInstallTests(unittest.TestCase):
     @classmethod
@@ -106,7 +142,6 @@ class PortableInstallTests(unittest.TestCase):
         binary = Path(os.environ["FXSERVER_RUST_BIN"]).resolve(strict=True)
         with tempfile.TemporaryDirectory() as work, patch.object(sys, "path", [str(directory), *sys.path]):
             from resource_performance import running
-            from txadmin_startup import prepare_catalog
 
             root = Path(work)
             marker = prepare_catalog(root)
