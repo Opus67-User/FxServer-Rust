@@ -4,7 +4,7 @@ Open bugs and missing features, most important first. Measured results are in [c
 
 ## Commands and settings
 
-- [ ] **`sv_pure_verify_client_settings`.** The value and its timeout are kept, but clients are not checked. Needs a capture of a real client on the original server.
+- [ ] **`sv_pure_verify_client_settings`.** The value and its timeout are kept, but clients are not checked. The original check runs inside the closed Cfx client and server components ([details](docs/native-compatibility.md#client-settings-check)). Needs a decision from Cfx or a supported way to use their component.
 
 ## Other games
 
