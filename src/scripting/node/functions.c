@@ -1,3 +1,6 @@
+#ifndef _WIN32
+#define _GNU_SOURCE
+#endif
 #include <stddef.h>
 #include <stdlib.h>
 
