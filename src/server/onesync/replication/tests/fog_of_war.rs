@@ -433,6 +433,52 @@ fn hidden_players_disappear_for_everyone_and_script_bypass_ignores_cover() {
 }
 
 #[test]
+fn damage_from_an_unseen_player_reaches_the_victim_and_nothing_else_does() {
+    let world = ScriptWorld::default();
+    let mut sync = wire_pair(Some(&world));
+    for (player, object) in [(1, 1), (2, 65)] {
+        sync.route(
+            player,
+            &clone_wire(&[create(object), position(object, 512)]),
+        )
+        .unwrap();
+    }
+    world.set_player_visibility(1, false, false);
+    received(&mut sync, 1);
+    received(&mut sync, 2);
+    let event = |name: &str, target: u16| {
+        let mut body = vec![1];
+        body.extend(target.to_le_bytes());
+        body.extend(crate::hash::rage_hash(name.bytes()).to_le_bytes());
+        body.extend([1, 0, 0, 192]);
+        body.extend([0; 32]);
+        body
+    };
+    let routed = |sync: &OneSync, sender: u16, name: &str, target: u16| {
+        let body = event(name, target);
+        let event = sync.read_game_event(sender, &body).unwrap();
+        sync.can_route_game_event(sender, target, &event, None)
+    };
+    assert!(!sync.game_event_in_scope(1, 2));
+    for name in ["WEAPON_DAMAGE_EVENT", "EXPLOSION_EVENT", "FIRE_EVENT"] {
+        assert!(routed(&sync, 1, name, 2), "{name}");
+    }
+    assert!(!routed(&sync, 1, "NETWORK_PLAY_SOUND_EVENT", 2));
+
+    world.set_player_bucket(1, 7);
+    assert!(!routed(&sync, 1, "WEAPON_DAMAGE_EVENT", 2));
+    world.set_player_bucket(1, 0);
+    world.set_player_visibility(1, true, false);
+    assert!(!routed(&sync, 1, "WEAPON_DAMAGE_EVENT", 2));
+
+    world.set_player_visibility(1, false, false);
+    sync.replication.big = true;
+    assert!(routed(&sync, 1, "WEAPON_DAMAGE_EVENT", 2));
+    sync.route(1, &clone_wire(&[position(1, 700)])).unwrap();
+    assert!(!routed(&sync, 1, "WEAPON_DAMAGE_EVENT", 2));
+}
+
+#[test]
 fn indexed_seats_use_live_vehicle_coordinates_for_driver_and_passenger() {
     let root = profile(&wall(27., 98., 1, 0));
     let (mut sync, world) = big_world(128);

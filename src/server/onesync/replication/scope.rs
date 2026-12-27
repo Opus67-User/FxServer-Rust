@@ -102,7 +102,7 @@ impl StreamScope<'_> {
             .is_none_or(|world| world.entity_in_scope(object, recipient.bucket))
     }
 
-    fn position_allows(
+    pub(super) fn position_allows(
         &self,
         recipient: &Recipient,
         object: u16,

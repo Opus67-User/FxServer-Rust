@@ -322,8 +322,9 @@ impl OneSync {
 
     pub(super) fn read_game_event<'a>(&self, sender: u16, body: &'a [u8]) -> Option<GameEvent<'a>> {
         let mut event = GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)?;
+        let harms = event.harms();
         event.resolve_targets(|id| {
-            if !self.game_event_in_scope(sender, id) {
+            if !self.game_event_reaches(sender, id, harms) {
                 return None;
             }
             self.replication.player_entity_id(id)
@@ -361,7 +362,7 @@ impl OneSync {
         config: Option<&crate::config::StartupState>,
     ) -> bool {
         event.targets(target)
-            && self.game_event_in_scope(sender, target)
+            && self.game_event_reaches(sender, target, event.harms())
             && event.vehicle.is_none_or(|id| {
                 let setting = |name| {
                     config.and_then(|config| {
@@ -382,6 +383,14 @@ impl OneSync {
                         .unwrap_or_default(),
                 )
             })
+    }
+
+    fn game_event_reaches(&self, sender: u16, target: u16, harms: bool) -> bool {
+        self.game_event_in_scope(sender, target)
+            || (harms
+                && sender != target
+                && self.replication.peers_share_bucket(sender, target)
+                && self.replication.unseen_player_in_range(sender, target))
     }
 
     pub(super) fn game_event_in_scope(&self, sender: u16, target: u16) -> bool {

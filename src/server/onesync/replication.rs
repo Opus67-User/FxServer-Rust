@@ -542,6 +542,42 @@ impl Replication {
             .is_some_and(|player| player.visible.contains_key(&entity_id))
     }
 
+    pub(in crate::server::onesync) fn unseen_player_in_range(
+        &self,
+        sender: u16,
+        target: u16,
+    ) -> bool {
+        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let concealed = self.settings.fog_of_war
+            || world
+                .as_deref()
+                .is_some_and(|world| world.player_hidden(sender));
+        if !concealed || !self.players.contains_key(&target) {
+            return false;
+        }
+        let Some((object, entity)) = self
+            .player_entity_id(sender)
+            .and_then(|id| Some((id, self.entities.get(&id)?)))
+        else {
+            return false;
+        };
+        let occupied = BTreeSet::new();
+        let scope = StreamScope {
+            entities: &self.entities,
+            big: self.big,
+            settings: self.settings,
+            collision: None,
+            world: world.as_deref(),
+            population: None,
+            occupied: &occupied,
+            index: None,
+        };
+        let recipient = self.recipient(target, world.as_deref());
+        !self.big
+            || !self.settings.distance_culling
+            || scope.position_allows(&recipient, object, scope.position(object, entity), true)
+    }
+
     pub(in crate::server::onesync) fn can_request_control(
         &self,
         sender: u16,
