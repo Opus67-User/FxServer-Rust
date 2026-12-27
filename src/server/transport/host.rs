@@ -338,12 +338,7 @@ impl GameHost {
                         continue;
                     };
                     if self.peers.contains_key(&peer) {
-                        self.remove(
-                            peer,
-                            "Disconnected.",
-                            CLIENT_DROP_RESOURCE,
-                            drop_reason::CLIENT,
-                        );
+                        self.connection_lost(peer);
                     }
                     self.peers.insert(
                         peer,
@@ -367,12 +362,7 @@ impl GameHost {
                         },
                     );
                 }
-                EventNoRef::Disconnect { peer, .. } => self.remove(
-                    peer,
-                    "Disconnected.",
-                    CLIENT_DROP_RESOURCE,
-                    drop_reason::CLIENT,
-                ),
+                EventNoRef::Disconnect { peer, .. } => self.connection_lost(peer),
                 EventNoRef::Receive {
                     peer,
                     channel_id,

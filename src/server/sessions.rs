@@ -14,7 +14,8 @@ use crate::{
 use super::voice::Voice;
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(120);
-const CONNECTED_TIMEOUT: Duration = Duration::from_secs(45);
+pub(super) const PEER_TIMEOUT: Duration = Duration::from_secs(60);
+const CONNECTED_TIMEOUT: Duration = Duration::from_secs(PEER_TIMEOUT.as_secs() + 15);
 
 #[derive(Clone)]
 pub(crate) struct Sessions {

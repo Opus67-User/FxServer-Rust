@@ -190,6 +190,24 @@ impl GameHost {
         self.remove(peer, reason, SERVER_DROP_RESOURCE, code);
     }
 
+    pub(super) fn timeout_reason(&self, peer: PeerID) -> String {
+        let elapsed = self
+            .peers
+            .get(&peer)
+            .map_or(0, |state| state.last_packet.elapsed().as_millis());
+        format!("Server->client connection timed out. Last seen {elapsed} msec ago.")
+    }
+
+    pub(super) fn connection_lost(&mut self, peer: PeerID) {
+        let reason = self.timeout_reason(peer);
+        self.remove(
+            peer,
+            &reason,
+            SERVER_DROP_RESOURCE,
+            drop_reason::CONNECTION_TIMED_OUT,
+        );
+    }
+
     fn send_error(&self, peer: PeerID, reason: &[u8]) {
         if let Some(state) = self.peers.get(&peer) {
             let mut error = OOB_PREFIX.to_vec();

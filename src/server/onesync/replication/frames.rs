@@ -374,7 +374,6 @@ impl FrameBuilder<'_> {
             lock_start.elapsed().as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
-        drop(scope);
         drop(world);
         const REMOTE_SLOTS: usize = u128::BITS as usize - 1;
         if slot_distances.len() > REMOTE_SLOTS {

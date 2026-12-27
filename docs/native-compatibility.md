@@ -133,7 +133,7 @@ December 27, 2026, against [7ed0acb0](https://github.com/citizenfx/fivem/tree/7e
 | --- | --- |
 | Unknown commands | `rconCommand` for everyone with the right to the command, `__cfx_internal:commandFallback` for players. The bundled chat shows unknown `/commands` through the second one. |
 | Joining again after a crash | The old session ends at once with `Reconnecting` |
-| `playerDropped` reason code | 4 reconnect, 5 timeout, 7 shutdown, 8 state bags, 9 events, 10 latent events, 11 commands, 13 game events |
+| `playerDropped` reason code | 4 reconnect, 5 timeout or lost connection, 7 shutdown, 8 state bags, 9 events, 10 latent events, 11 commands, 13 game events |
 | `rateLimiter_NAME_rate` and `_burst` | Also for `netCommand`, `netCommandFlood`, `netCommandSize`, `netGameEvent`, `arrayUpdate`, `getinfo`, `getstatus`, `rcon` and `http_info` |
 | `resource_advisories` | Warns about resources with known vulnerabilities. Critical ones are blocked 7 days and high ones 30 days after publication. |
 | Records for txAdmin | `bind_error`, `hitch`, `watchdog_bark`, `watchdog_bite`, `large_event_warning` |

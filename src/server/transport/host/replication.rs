@@ -30,7 +30,6 @@ pub(super) fn fog_status(enabled: bool) -> Packet {
     )
 }
 
-const PEER_TIMEOUT: Duration = Duration::from_secs(30);
 const HOST_WAIT_TIMEOUT: Duration = Duration::from_secs(90);
 const FRAME_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -167,7 +166,9 @@ impl GameHost {
                 .waiting
                 .as_ref()
                 .is_some_and(|waiting| waiting.started.elapsed() >= HOST_WAIT_TIMEOUT);
-            if waiting_timed_out || state.last_packet.elapsed() >= PEER_TIMEOUT {
+            if waiting_timed_out
+                || state.last_packet.elapsed() >= crate::server::sessions::PEER_TIMEOUT
+            {
                 expired.push((peer, waiting_timed_out));
             } else if state.player.is_some()
                 && (style_changed || state.last_frame.elapsed() >= FRAME_INTERVAL)
@@ -178,13 +179,9 @@ impl GameHost {
         for (peer, waiting_timed_out) in expired {
             if waiting_timed_out {
                 self.reject(peer, "Timed out waiting for the game host.");
-            } else if let Some(state) = self.peers.get(&peer) {
-                let elapsed = state.last_packet.elapsed().as_millis();
-                self.reject_with_reason(
-                    peer,
-                    &format!("Server->client connection timed out. Last seen {elapsed} msec ago."),
-                    drop_reason::CONNECTION_TIMED_OUT,
-                );
+            } else {
+                let reason = self.timeout_reason(peer);
+                self.reject_with_reason(peer, &reason, drop_reason::CONNECTION_TIMED_OUT);
             }
         }
         self.sessions

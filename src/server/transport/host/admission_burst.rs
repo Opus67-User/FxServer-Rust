@@ -190,3 +190,15 @@ async fn active_address_is_reserved_until_disconnect() {
     game.queue_connect(other, body.as_bytes());
     assert_eq!(game.waiting_order, [other]);
 }
+
+#[tokio::test]
+async fn silent_peers_are_dropped_after_a_minute() {
+    let mut game = fixture(2).await;
+    for (index, silence) in [(0, 59), (1, 61)] {
+        prepare(&mut game, index);
+        game.peers.get_mut(&PeerID(index)).unwrap().last_packet -= Duration::from_secs(silence);
+    }
+    game.update_peers(None);
+    assert!(game.peers.contains_key(&PeerID(0)));
+    assert!(!game.peers.contains_key(&PeerID(1)));
+}
