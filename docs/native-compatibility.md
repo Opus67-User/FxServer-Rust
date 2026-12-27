@@ -78,6 +78,9 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `PerformHttpRequestInternal` with invalid JSON | Raises an error with other words. |
 | `TriggerClientEventInternal`, `TriggerLatentClientEventInternal` for a player who is not there | Return a number in place of `false` and do not check that the player ID is a number. `TriggerClientEvent` hides the result. |
 | Outgoing HTTPS with a bad certificate | Fails. Stock accepts expired certificates and wrong host names. |
+| RCON over UDP | Answered only on loopback. Stock answers any address that knows `rcon_password`. |
+| Resource advisories | Downloaded only in Online mode. In Local mode the saved list is used, and `resource_advisories refresh` downloads it. Stock always downloads it. |
+| `mumble_adminPass`, `mumble_allowExternalConnections`, `mumble_logLevel`, `mumble_maxClientsPerIP`, `con_addChannelFilter`, `con_removeChannelFilter`, `con_channelFilters`, `force_enet_disconnect` | Not available. |
 | Outgoing HTTP limits | A silent connection ends after five minutes and a redirect loop after ten steps. `HEAD` answers at once. Stock waited at least 48 seconds in the test, stops a loop after 12 seconds and never answered `HEAD`. |
 
 ## Matched with stock
@@ -121,6 +124,23 @@ Each row ran the same resources on Windows 38781 and on this server.
 cargo test --locked matches_stock
 cargo test --locked listing_and_ban_calls_match_stock_result_counts
 ```
+
+## Checked against the source
+
+December 27, 2026, against [7ed0acb0](https://github.com/citizenfx/fivem/tree/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea). Read in the source and covered by tests here, but not run against the original server or a FiveM client.
+
+| Area | Result |
+| --- | --- |
+| Unknown commands | `rconCommand` for everyone with the right to the command, `__cfx_internal:commandFallback` for players. The bundled chat shows unknown `/commands` through the second one. |
+| Joining again after a crash | The old session ends at once with `Reconnecting` |
+| `playerDropped` reason code | 4 reconnect, 5 timeout, 7 shutdown, 8 state bags, 9 events, 10 latent events, 11 commands, 13 game events |
+| `rateLimiter_NAME_rate` and `_burst` | Also for `netCommand`, `netCommandFlood`, `netCommandSize`, `netGameEvent`, `arrayUpdate`, `getinfo`, `getstatus`, `rcon` and `http_info` |
+| `resource_advisories` | Warns about resources with known vulnerabilities. Critical ones are blocked 7 days and high ones 30 days after publication. |
+| Records for txAdmin | `bind_error`, `hitch`, `watchdog_bark`, `watchdog_bite`, `large_event_warning` |
+| `sv_httpHandlerConnectionTimeoutSeconds` | 300 seconds by default |
+| `mumble_disableServer` | Read at startup |
+| Player state while spectating, in a tutorial session or locked on to a target | Read with the layout of builds above 3717 |
+| Vehicle lights, locks and neon with attached vehicles or crew emblems | Read with the same field widths |
 
 ## Original Lua files
 

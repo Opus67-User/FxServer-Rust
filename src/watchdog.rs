@@ -230,6 +230,39 @@ fn lock(lanes: &Mutex<Lanes>) -> MutexGuard<'_, Lanes> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+pub(crate) struct Hitch {
+    thread: &'static str,
+    limit: Duration,
+    last: Instant,
+}
+
+impl Hitch {
+    pub(crate) fn new(thread: &'static str) -> Self {
+        Self {
+            thread,
+            limit: Duration::from_millis(150),
+            last: Instant::now(),
+        }
+    }
+
+    pub(crate) fn tick(&mut self, now: Instant) -> Option<String> {
+        let interval = now.duration_since(std::mem::replace(&mut self.last, now));
+        if interval <= self.limit {
+            return None;
+        }
+        crate::structured_trace::hitch(self.thread, interval);
+        let name = if self.thread == "svMain" {
+            "server"
+        } else {
+            "network"
+        };
+        Some(format!(
+            "{name} thread hitch warning: timer interval of {} milliseconds\n",
+            interval.as_millis()
+        ))
+    }
+}
+
 fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: bool) {
     let (loop_name, context) = match label {
         Some(Label::Tick(resource)) => (
@@ -243,6 +276,12 @@ fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: b
         ),
         None => (default_loop, "server loop work".to_owned()),
     };
+    if fatal {
+        crate::structured_trace::watchdog_bite(loop_name);
+    } else {
+        let stack = label.map_or_else(|| "root".to_owned(), |_| format!("{context} <- root"));
+        crate::structured_trace::watchdog_bark(loop_name, elapsed, &stack);
+    }
     let action = if fatal {
         "terminating process"
     } else {
@@ -262,6 +301,7 @@ fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: b
     if fatal {
         crate::diagnostics::report(loop_name, None);
         let _ = completion.recv_timeout(STDERR_GRACE);
+        crate::structured_trace::shutdown();
         std::process::exit(EXIT_STALLED);
     }
 }
@@ -315,6 +355,18 @@ mod tests {
             assert_eq!(lines.next(), None);
         }
         Ok(())
+    }
+
+    #[test]
+    fn hitches_are_reported_only_above_the_stock_limit() {
+        let mut hitch = Hitch::new("svMain");
+        let start = hitch.last;
+        assert_eq!(hitch.tick(start + Duration::from_millis(150)), None);
+        assert_eq!(
+            hitch.tick(start + Duration::from_millis(301)).as_deref(),
+            Some("server thread hitch warning: timer interval of 151 milliseconds\n")
+        );
+        assert_eq!(hitch.tick(start + Duration::from_millis(350)), None);
     }
 
     #[test]

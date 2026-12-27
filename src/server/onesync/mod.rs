@@ -263,6 +263,7 @@ impl OneSync {
         if let Some(bucket) = self.replication.player_bucket(player)
             && let Some(slot) = self.replication.player_slot(player)
         {
+            self.arrays.read_limit(&self.state);
             self.arrays
                 .receive(player, slot, bucket, control::clock_millis(), body);
         }

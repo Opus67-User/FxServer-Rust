@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 
+use crate::{config::StartupState, server::event_limits::Limit};
+
 const ELEMENTS: u16 = 50;
 const MAX_DATA: usize = 128;
-const RATE_PER_SECOND: u64 = 75;
-const BURST: u64 = 125_000;
-const REQUEST_COST: u64 = 1_000;
+const UPDATES: Limit = Limit {
+    rate: 75.0,
+    burst: 125.0,
+};
 
 #[derive(Default)]
 pub(super) struct Arrays {
@@ -12,6 +15,7 @@ pub(super) struct Arrays {
     budgets: HashMap<u16, Budget>,
     slots: HashMap<u16, Slot>,
     revision: u64,
+    limit: Option<Limit>,
 }
 
 struct Element {
@@ -27,23 +31,34 @@ struct Slot {
 }
 
 struct Budget {
-    credit: u64,
+    credit: f64,
     updated_at: u64,
 }
 
 impl Arrays {
+    pub(super) fn read_limit(&mut self, state: &crate::config::SharedStartupState) {
+        self.limit.get_or_insert_with(|| {
+            UPDATES.with_convars(
+                &StartupState::read(state),
+                b"ratelimiter_arrayupdate_rate",
+                b"ratelimiter_arrayupdate_burst",
+            )
+        });
+    }
+
     pub(super) fn receive(&mut self, player: u16, slot: u16, bucket: i32, now: u64, body: &[u8]) {
+        let limit = self.limit.unwrap_or(UPDATES);
         let budget = self.budgets.entry(player).or_insert(Budget {
-            credit: BURST,
+            credit: limit.burst,
             updated_at: now,
         });
-        let elapsed = now.saturating_sub(budget.updated_at).min(BURST);
-        budget.credit = (budget.credit + elapsed * RATE_PER_SECOND).min(BURST);
+        let elapsed = now.saturating_sub(budget.updated_at) as f64 / 1000.0;
+        budget.credit = (budget.credit + elapsed * limit.rate).min(limit.burst);
         budget.updated_at = now;
-        let Some(credit) = budget.credit.checked_sub(REQUEST_COST) else {
+        if budget.credit < 1.0 {
             return;
-        };
-        budget.credit = credit;
+        }
+        budget.credit -= 1.0;
 
         let Some((&[handler, low_index, high_index, low_size, high_size], data)) =
             body.split_first_chunk::<5>()

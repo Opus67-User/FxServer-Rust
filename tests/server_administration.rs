@@ -1854,6 +1854,141 @@ fn node_exports_route_replies_to_two_ticketed_peers_after_refresh() -> Result<()
     Ok(())
 }
 
+fn launch_probe(
+    root: &Path,
+    script: &str,
+    config: &str,
+) -> Result<(Server, SocketAddr, SocketAddr)> {
+    let resource = root.join("resources/probe");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'\n",
+    )?;
+    fs::write(resource.join("server.lua"), script)?;
+    fs::write(root.join("server.cfg"), format!("{config}\nensure probe\n"))?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nlocal_game = true\nresources_dir = 'resources'\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml", "+exec", "server.cfg"])?;
+    let log = server.wait_for(root, "UDP discovery listening on")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    Ok((server, tcp, udp))
+}
+
+#[test]
+fn unknown_commands_reach_rcon_and_chat_fallback_handlers() -> Result<()> {
+    const SCRIPT: &str = r#"
+AddEventHandler('rconCommand', function(name, args)
+    print(('RCON|%s|%s|%s'):format(tostring(source), name, table.concat(args, ',')))
+    if name == 'Handled' then CancelEvent() end
+end)
+RegisterNetEvent('__cfx_internal:commandFallback')
+AddEventHandler('__cfx_internal:commandFallback', function(command)
+    TriggerClientEvent('probe:fallback', source, tostring(source), command)
+    CancelEvent()
+end)
+"#;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut server, tcp, udp) = launch_probe(root, SCRIPT, "")?;
+    server.send("Missing one \"two words\"")?;
+    let log = server.wait_for(root, "No such command Missing.")?;
+    assert!(log.contains("RCON||Missing|one,two words"), "{log}");
+    server.send("Handled now")?;
+    server.wait_for(root, "RCON||Handled|now")?;
+
+    let mut player = PlayerPeer::connect(tcp, udp, 42)?;
+    player.send("Hello there \"my friend\"")?;
+    let (source, command): (String, String) =
+        player.wait_player_event(b"probe:fallback\0", |_| true)?;
+    assert_eq!(source, player.id.to_string());
+    assert_eq!(command, "Hello there \"my friend\"");
+
+    server.send("add_ace builtin.everyone command.handled allow")?;
+    server.send("test_ace builtin.everyone command.handled")?;
+    server.wait_for(root, "builtin.everyone -> command.handled = true")?;
+    player.send("Handled quietly")?;
+    assert_eq!(player.wait_command_print()?, "RCON||Handled|quietly\n");
+    player.send("last")?;
+    let (_, command): (String, String) = player.wait_player_event(b"probe:fallback\0", |_| true)?;
+    assert_eq!(command, "last");
+    let log = fs::read_to_string(root.join("server.log"))?;
+    assert!(!log.contains("No such command Handled"), "{log}");
+    assert!(!log.contains("No such command Hello"), "{log}");
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
+fn a_reconnecting_player_replaces_the_old_session_at_once() -> Result<()> {
+    const SCRIPT: &str = r#"
+AddEventHandler('playerDropped', function(reason, resource, code)
+    print(('DROP|%s|%s|%s|%s'):format(source, reason, resource, code))
+end)
+AddEventHandler('playerConnecting', function()
+    print('CONNECTING')
+end)
+"#;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut server, tcp, udp) = launch_probe(root, SCRIPT, "")?;
+    let first = PlayerPeer::connect(tcp, udp, 42)?;
+    let started = Instant::now();
+    let second = PlayerPeer::connect(tcp, udp, 42)?;
+    assert!(started.elapsed() < Duration::from_secs(3));
+    let log = server.wait_for(
+        root,
+        &format!("DROP|{}|Reconnecting|__cfx_internal:server|4", first.id),
+    )?;
+    assert_eq!(log.matches("CONNECTING").count(), 2, "{log}");
+    assert!(log.find("DROP|") < log.rfind("CONNECTING"), "{log}");
+    wait_player_status(tcp, |players| players.len() == 1)?;
+    drop(second);
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
+fn command_floods_drop_the_player_with_the_stock_reason_code() -> Result<()> {
+    const SCRIPT: &str = r#"
+AddEventHandler('playerDropped', function(reason, resource, code)
+    print(('DROP|%s|%s|%s'):format(reason, resource, code))
+end)
+"#;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut server, tcp, udp) = launch_probe(
+        root,
+        SCRIPT,
+        "set rateLimiter_netCommand_rate 0\nset rateLimiter_netCommand_burst 2\nset rateLimiter_netCommandFlood_rate 0\nset rateLimiter_netCommandFlood_burst 3\nset rateLimiter_netCommandSize_rate 0\nset rateLimiter_netCommandSize_burst 20",
+    )?;
+    let mut flooding = PlayerPeer::connect(tcp, udp, 42)?;
+    for _ in 0..5 {
+        flooding.send("spam")?;
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert!(!fs::read_to_string(root.join("server.log"))?.contains("DROP|"));
+    flooding.send("spam")?;
+    server.wait_for(
+        root,
+        "DROP|Reliable server command overflow.|__cfx_internal:server|11",
+    )?;
+    let mut large = PlayerPeer::connect(tcp, udp, 43)?;
+    large.send("a command of more than twenty bytes")?;
+    server.wait_for(
+        root,
+        "DROP|Reliable server command size overflow: a command of more than twenty bytes|__cfx_internal:server|11",
+    )?;
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
 #[test]
 fn gates_commands_from_an_admitted_peer_on_the_secondary_udp_endpoint() -> Result<()> {
     let dir = tempfile::tempdir()?;

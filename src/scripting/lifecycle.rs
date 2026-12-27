@@ -1,3 +1,4 @@
+mod advisories;
 pub(super) mod dashboard;
 mod event_loop;
 
@@ -78,6 +79,8 @@ pub(super) struct ResourceLifecycle {
     configured: Cell<bool>,
     sources: ResourceSources,
     stopping: RefCell<HashSet<String>>,
+    advisories: advisories::Checker,
+    online: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -158,6 +161,8 @@ impl ScriptRuntime {
             native_depth: Cell::default(),
             stopping: RefCell::default(),
             configured: Cell::default(),
+            advisories: advisories::Checker::new(&config.server_root),
+            online: config.online,
             sources: ResourceSources::new(config),
         });
         registry.lifecycle.replace(Rc::downgrade(&lifecycle));
@@ -205,6 +210,7 @@ impl ScriptRuntime {
         self.registry.state_bags.finish_startup();
         crate::config::StartupState::write(&self.state).finish_configuration();
         self.lifecycle.configured.set(true);
+        self.lifecycle.advisories.start(self.lifecycle.online);
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = String> {
@@ -335,6 +341,7 @@ impl ScriptRuntime {
         let now = Instant::now();
         self.dispatch_colshape_events(now);
         self.registry.resource_scans.deliver();
+        self.lifecycle.tick_advisories(now);
         let (resources, check_hosts) = if profiling {
             (self.lifecycle.resources.borrow().clone(), false)
         } else {
@@ -542,6 +549,10 @@ impl ResourceLifecycle {
         })
     }
 
+    pub(super) fn events(&self) -> &natives::events::Events {
+        &self.registry.events
+    }
+
     pub(super) fn run_from_script(&self, command: &ResourceCommand) -> bool {
         let deferred = match command {
             ResourceCommand::Start(_) => false,
@@ -745,6 +756,10 @@ impl ResourceLifecycle {
             None
         };
         ensure!(
+            !self.blocked_by_advisory(name, resource),
+            "blocked by a resource advisory"
+        );
+        ensure!(
             self.registry
                 .events
                 .trigger_resource(b"onResourceStarting", name)?,
@@ -914,6 +929,7 @@ impl ResourceLifecycle {
         if crate::console::styled() {
             crate::console::line("resources", format_args!("Started resource {name}"), false);
         }
+        self.report_started(name, resource);
         Ok(StartOutcome::Started)
     }
 

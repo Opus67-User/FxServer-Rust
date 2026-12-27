@@ -8,11 +8,11 @@ use crate::{
     server::{
         onesync::{OneSync, control},
         script_events::{IncomingEvent, PlayerDrop},
-        sessions::{ConnectedPlayer, PlayerUpdate},
+        sessions::{ConnectedPlayer, PlayerSnapshot, PlayerUpdate},
     },
 };
 
-use super::{GameHost, HostPlayer, Player, WaitingConnection, peer_statistics};
+use super::{GameHost, HostPlayer, Player, WaitingConnection, drop_reason, peer_statistics};
 use crate::server::transport::{
     packets::{
         GAME_CHANNEL, HANDSHAKE, client_event, connect_fields, convar_packet, host_change,
@@ -181,7 +181,7 @@ impl GameHost {
     }
 
     pub(super) fn reject(&mut self, peer: PeerID, reason: &str) {
-        self.reject_with_reason(peer, reason, 3);
+        self.reject_with_reason(peer, reason, drop_reason::SERVER);
     }
 
     pub(super) fn reject_with_reason(&mut self, peer: PeerID, reason: &str, code: u32) {
@@ -238,29 +238,37 @@ impl GameHost {
                     reason,
                     slot_index,
                 } => {
-                    let peer = self.peers.iter().find_map(|(&peer, state)| {
-                        state
-                            .player
-                            .as_ref()
-                            .is_some_and(|current| current.identity.same_session(&player))
-                            .then_some(peer)
-                    });
-                    if let Some(peer) = peer {
+                    if let Some(peer) = self.session_peer(&player) {
                         self.send_error(peer, &reason);
                         self.disconnect(peer);
                     }
                     self.sessions.release_dropped_slot(slot_index);
+                }
+                PlayerUpdate::Replaced(player) => {
+                    if let Some(peer) = self.session_peer(&player) {
+                        self.reject_with_reason(peer, "Reconnecting", drop_reason::CLIENT_REPLACED);
+                    }
                 }
             }
         }
         self.host.flush();
     }
 
+    fn session_peer(&self, player: &PlayerSnapshot) -> Option<PeerID> {
+        self.peers.iter().find_map(|(&peer, state)| {
+            state
+                .player
+                .as_ref()
+                .is_some_and(|current| current.identity.same_session(player))
+                .then_some(peer)
+        })
+    }
+
     pub(super) async fn shutdown(&mut self, reason: &str) {
         let reason = format!("Server shutting down: {reason}");
         let peers: Vec<_> = self.peers.keys().copied().collect();
         for peer in peers {
-            self.reject_with_reason(peer, &reason, 7);
+            self.reject_with_reason(peer, &reason, drop_reason::SERVER_SHUTDOWN);
         }
         self.host.flush();
         if let Some(events) = &self.script_events {
@@ -308,7 +316,7 @@ impl GameHost {
 
     pub(super) fn disconnect(&mut self, peer: PeerID) {
         self.host.peer_mut(peer).disconnect_now(0);
-        self.remove(peer, "Dropped.", SERVER_DROP_RESOURCE, 3);
+        self.remove(peer, "Dropped.", SERVER_DROP_RESOURCE, drop_reason::SERVER);
     }
 
     pub(super) fn remove(&mut self, peer: PeerID, reason: &str, resource: &'static str, code: u32) {

@@ -61,6 +61,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("refresh", 0),
     ("remove_ace", 3),
     ("remove_principal", 2),
+    ("resource_advisories", -1),
     ("restart", 1),
     ("set", 2),
     ("seta", 2),
@@ -573,7 +574,9 @@ impl Administration {
         }
 
         let args: Vec<_> = input.args.iter().map(String::as_str).collect();
-        let ConsoleInput { name, raw, .. } = &input;
+        let ConsoleInput {
+            name, typed, raw, ..
+        } = &input;
         let mut arities = BUILTINS
             .iter()
             .filter(|&&(builtin, _)| builtin.eq_ignore_ascii_case(name));
@@ -587,8 +590,8 @@ impl Administration {
             .convar(name.as_bytes())
             .is_some();
         if !builtin && handler.is_none() && !convar {
-            if source == 0 {
-                self.diagnostic(&format!("No such command {name}.\n"));
+            if !self.handled_by_script(&input, principals, source) && source == 0 {
+                self.diagnostic(&format!("No such command {typed}.\n"));
             }
             return;
         }
@@ -597,7 +600,8 @@ impl Administration {
             return;
         }
         if let Some(&(_, wanted)) = arities.clone().next()
-            && !arities.any(|&(_, arity)| usize::try_from(arity).ok() == Some(args.len()))
+            && !arities
+                .any(|&(_, arity)| arity == -1 || usize::try_from(arity).ok() == Some(args.len()))
         {
             self.diagnostic(&format!(
                 "Argument count mismatch (passed {}, wanted {wanted})\n",
@@ -653,6 +657,12 @@ impl Administration {
                 }
             }
             ("cmdlist", []) => self.list_commands(),
+            ("resource_advisories", arguments) => {
+                let lifecycle = self.lifecycle.borrow().upgrade();
+                if let Some(lifecycle) = lifecycle {
+                    lifecycle.advisory_command(arguments.first().copied());
+                }
+            }
             ("wait", [time]) => {
                 if let Some(time) = self.wait_time(time) {
                     self.resume.set(Some(Instant::now() + time));
@@ -848,6 +858,23 @@ impl Administration {
             }
             _ => {}
         }
+    }
+
+    fn handled_by_script(
+        &self,
+        input: &ConsoleInput,
+        principals: Vec<String>,
+        source: u16,
+    ) -> bool {
+        let Some(lifecycle) = self.lifecycle.borrow().upgrade() else {
+            return false;
+        };
+        let events = lifecycle.events();
+        let allowed = self.allowed(&principals, &format!("command.{}", input.name));
+        self.run_as(principals, || {
+            (allowed && events.trigger_rcon_command(&input.typed, &input.args))
+                || (source != 0 && events.trigger_command_fallback(&input.raw, source))
+        })
     }
 
     fn queue(&self, effect: Effect) {

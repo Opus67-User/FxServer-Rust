@@ -714,31 +714,31 @@ pub(super) struct GameEvents {
     pub(super) state: SharedStartupState,
 }
 
-pub(super) struct GameEventBudget {
-    last: Instant,
-    tokens: f64,
-}
+const GAME_EVENT: Limit = Limit {
+    rate: 200.0,
+    burst: 300.0,
+};
+const COMMAND: Limit = Limit {
+    rate: 7.0,
+    burst: 14.0,
+};
+const COMMAND_FLOOD: Limit = Limit {
+    rate: 25.0,
+    burst: 45.0,
+};
+const COMMAND_SIZE: Limit = Limit {
+    rate: 1024.0,
+    burst: 8.0 * 1024.0,
+};
 
-impl Default for GameEventBudget {
-    fn default() -> Self {
-        Self {
-            last: Instant::now(),
-            tokens: 300.0,
-        }
-    }
-}
-
-impl GameEventBudget {
-    pub(super) fn consume(&mut self, now: Instant) -> bool {
-        self.tokens =
-            (self.tokens + now.duration_since(self.last).as_secs_f64() * 200.0).min(300.0);
-        self.last = now;
-        if self.tokens < 1.0 {
-            return false;
-        }
-        self.tokens -= 1.0;
-        true
-    }
+pub(super) fn game_event_limit(state: Option<&StartupState>) -> Limit {
+    state.map_or(GAME_EVENT, |state| {
+        GAME_EVENT.with_convars(
+            state,
+            b"ratelimiter_netgameevent_rate",
+            b"ratelimiter_netgameevent_burst",
+        )
+    })
 }
 
 pub(super) fn split_client_event(body: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -806,6 +806,28 @@ impl EventLimits {
             EVENT_SIZE,
             b"ratelimiter_neteventsize_rate",
             b"ratelimiter_neteventsize_burst",
+        );
+        Self { count, flood, size }
+    }
+
+    pub(super) fn commands(state: Option<&StartupState>) -> Self {
+        let limit = |default: Limit, rate: &[u8], burst: &[u8]| {
+            state.map_or(default, |state| default.with_convars(state, rate, burst))
+        };
+        let count = limit(
+            COMMAND,
+            b"ratelimiter_netcommand_rate",
+            b"ratelimiter_netcommand_burst",
+        );
+        let flood = limit(
+            COMMAND_FLOOD,
+            b"ratelimiter_netcommandflood_rate",
+            b"ratelimiter_netcommandflood_burst",
+        );
+        let size = limit(
+            COMMAND_SIZE,
+            b"ratelimiter_netcommandsize_rate",
+            b"ratelimiter_netcommandsize_burst",
         );
         Self { count, flood, size }
     }

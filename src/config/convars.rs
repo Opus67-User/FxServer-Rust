@@ -53,11 +53,13 @@ const VALUE_ONLY_CONVARS: [(&str, bool); 5] = [
     ("sv_threadedclienthttp", true),
     ("sv_useaccuratesends", true),
 ];
-const STOCK_DEFAULTS: [(&str, &str); 11] = [
+const STOCK_DEFAULTS: [(&str, &str); 13] = [
+    ("mumble_disableServer", "false"),
     ("net_tcpConnLimit", "16"),
     ("sv_filterRequestControl", "0"),
     ("sv_filterRequestControlSettleTimer", "30000"),
     ("sv_forceIndirectListing", "false"),
+    ("sv_httpHandlerConnectionTimeoutSeconds", "300"),
     ("sv_listingHostOverride", ""),
     ("sv_listingIpOverride", ""),
     ("sv_master2", ""),

@@ -35,6 +35,7 @@ use super::{
     sessions::{ConnectingPlayerGuard, PlayerIdentity, Sessions},
 };
 
+const REPLACE_TIMEOUT: Duration = Duration::from_secs(5);
 const TOKEN_HEADER: &str = "x-citizenfx-token";
 const REAL_IP_HEADER: &str = "x-real-ip";
 const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
@@ -303,6 +304,7 @@ async fn init_connect(
         Ok(request) => request,
         Err(reason) => return connect_line(error(reason)).into_response(),
     };
+    drop_previous_session(&admission.sessions, admission.guid).await;
     let reservation = match admission.sessions.reserve_connecting(
         admission.address.ip(),
         admission.proxied,
@@ -394,6 +396,14 @@ async fn init_connect(
                 .complete(outcome, Some(&pending.reservation)),
         )
         .into_response(),
+    }
+}
+
+async fn drop_previous_session(sessions: &Sessions, guid: u64) {
+    sessions.replace(guid);
+    let deadline = Instant::now() + REPLACE_TIMEOUT;
+    while sessions.has_guid(guid) && Instant::now() < deadline {
+        sleep(Duration::from_millis(5)).await;
     }
 }
 

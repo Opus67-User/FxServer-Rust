@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-use super::GameHost;
+use super::{GameHost, drop_reason};
 use crate::server::transport::packets::{DATA_CHANNEL, GAME_CHANNEL, client_event, message};
 
 const MAX_DEFERRED_ENTITIES: usize = 1024;
@@ -143,14 +143,19 @@ impl GameHost {
             ResourceEventDecision::Accept => {}
             ResourceEventDecision::Throttle => return,
             ResourceEventDecision::Flood => {
-                self.reject(peer, "Reliable network event overflow.");
+                self.reject_with_reason(
+                    peer,
+                    "Reliable network event overflow.",
+                    drop_reason::NET_EVENT_RATE_LIMIT,
+                );
                 return;
             }
             ResourceEventDecision::ByteLimit => {
                 let name = String::from_utf8_lossy(name);
-                self.reject(
+                self.reject_with_reason(
                     peer,
                     &format!("Reliable network event size overflow: {name}"),
+                    drop_reason::NET_EVENT_RATE_LIMIT,
                 );
                 return;
             }
@@ -234,7 +239,7 @@ impl GameHost {
             LatentReceive::Ignored => {}
             LatentReceive::Overflow(reason) => {
                 drop(settings);
-                self.reject(peer, reason);
+                self.reject_with_reason(peer, reason, drop_reason::LATENT_NET_EVENT_RATE_LIMIT);
             }
             LatentReceive::Data { ack, complete } => {
                 let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &ack);
@@ -258,7 +263,11 @@ impl GameHost {
                             }));
                     }
                     ResourceEventDecision::Flood => {
-                        self.reject(peer, "Unreliable network event overflow.");
+                        self.reject_with_reason(
+                            peer,
+                            "Unreliable network event overflow.",
+                            drop_reason::LATENT_NET_EVENT_RATE_LIMIT,
+                        );
                     }
                     ResourceEventDecision::Throttle | ResourceEventDecision::ByteLimit => {}
                 }

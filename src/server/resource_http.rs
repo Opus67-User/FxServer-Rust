@@ -92,7 +92,17 @@ impl RequestLimits {
 }
 
 const BODY_LIMIT: usize = 8 * 1024 * 1024;
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_TIMEOUT_SECONDS: u16 = 300;
+
+fn handler_timeout(state: &StartupState) -> Duration {
+    let seconds = state
+        .convar(b"sv_httphandlerconnectiontimeoutseconds")
+        .and_then(crate::config::console_decimal)
+        .and_then(|seconds| u16::try_from(seconds).ok())
+        .filter(|seconds| *seconds != 0)
+        .unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+    Duration::from_secs(seconds.into())
+}
 
 struct ReadBody(tokio::task::JoinHandle<()>);
 
@@ -142,6 +152,7 @@ async fn dispatch(parts: &Parts, body: Body, resource: &str, path: &str) -> Opti
         .extensions
         .get::<std::sync::Arc<super::HttpEndpoint>>()?;
     let ConnectInfo(address) = *parts.extensions.get::<ConnectInfo<SocketAddr>>()?;
+    let limit = handler_timeout(&StartupState::read(&endpoint.state));
     let (body_sender, input) = oneshot::channel();
     let (head, output) = oneshot::channel();
     let (chunks, stream) = mpsc::unbounded_channel();
@@ -161,11 +172,11 @@ async fn dispatch(parts: &Parts, body: Body, resource: &str, path: &str) -> Opti
     let ready = std::sync::Arc::clone(&endpoint.body_ready);
     let reader = ReadBody(tokio::spawn(async move {
         let body = to_bytes(body, BODY_LIMIT);
-        let result = tokio::time::timeout(RESPONSE_TIMEOUT, body).await;
+        let result = tokio::time::timeout(limit, body).await;
         let _ = body_sender.send(result.ok().and_then(Result::ok));
         ready.notify_one();
     }));
-    match tokio::time::timeout(RESPONSE_TIMEOUT, output).await {
+    match tokio::time::timeout(limit, output).await {
         Ok(Ok(Some((status, headers)))) => {
             let body =
                 futures_util::stream::unfold((stream, reader), |(mut stream, reader)| async {
@@ -210,6 +221,23 @@ mod tests {
         state.set_convar(b"sv_proxyIPRanges", b"127.0.0.1/32");
         for _ in 0..40 {
             assert!(limits.allow("probe", peer, &state, later));
+        }
+    }
+
+    #[test]
+    fn handlers_wait_five_minutes_unless_the_setting_says_otherwise() {
+        let state = StartupState::new(&crate::config::ServerConfig::default());
+        for (value, seconds) in [
+            (None, 300),
+            (Some("7"), 7),
+            (Some("0"), 300),
+            (Some("x"), 300),
+        ] {
+            let mut settings = StartupState::write(&state);
+            if let Some(value) = value {
+                settings.set_convar(b"sv_httpHandlerConnectionTimeoutSeconds", value.as_bytes());
+            }
+            assert_eq!(handler_timeout(&settings), Duration::from_secs(seconds));
         }
     }
 }

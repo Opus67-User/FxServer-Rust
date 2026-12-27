@@ -178,6 +178,7 @@ pub(super) enum PlayerUpdate {
         reason: Vec<u8>,
         slot_index: usize,
     },
+    Replaced(PlayerSnapshot),
 }
 
 #[derive(Clone)]
@@ -346,6 +347,28 @@ impl Sessions {
 
     pub(super) fn capacity(&self) -> u16 {
         self.capacity
+    }
+
+    pub(super) fn replace(&self, guid: u64) {
+        let mut entries = self.live_entries();
+        let Some(&index) = entries.by_guid.get(&guid) else {
+            return;
+        };
+        let session = entries.slots[index]
+            .as_ref()
+            .expect("indexed GUID has a session");
+        let player = session.peer.and(session.id).map(|id| session.snapshot(id));
+        match player {
+            Some(_) if session.dropping => {}
+            Some(player) => entries
+                .player_updates
+                .push_back(PlayerUpdate::Replaced(player)),
+            None => entries.remove(index),
+        }
+    }
+
+    pub(super) fn has_guid(&self, guid: u64) -> bool {
+        self.live_entries().by_guid.contains_key(&guid)
     }
 
     pub(super) fn reserve_connecting(

@@ -5,6 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
 
 use mlua::{Error, Lua, LuaString, MultiValue, Table, Value};
@@ -30,6 +31,8 @@ const TRIGGER_LATENT_CLIENT: u32 = 0x70b3_5890;
 const REGISTER: u32 = 0xd233_a168;
 const VOID_RESULT_SENTINEL: i64 = 0x7fed_cafe;
 const MAX_DISPATCH_DEPTH: usize = 32;
+const LARGE_EVENT: usize = 1_000_000;
+const LARGE_EVENT_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 struct Route {
@@ -294,6 +297,32 @@ impl Events {
         }
     }
 
+    pub(in crate::scripting) fn trigger_rcon_command(&self, name: &str, args: &[String]) -> bool {
+        let payload =
+            rmp_serde::to_vec(&(name, args)).expect("command text serializes to MessagePack");
+        self.canceled(b"rconCommand", self.trigger(b"rconCommand", &payload))
+    }
+
+    pub(in crate::scripting) fn trigger_command_fallback(&self, line: &str, source: u16) -> bool {
+        const EVENT: &[u8] = b"__cfx_internal:commandFallback";
+        let payload = rmp_serde::to_vec(&(line,)).expect("command text serializes to MessagePack");
+        let result = self.dispatch_with(EVENT, true, None, |route| {
+            route.deliver_internal(EVENT, &payload, source.into())
+        });
+        self.canceled(EVENT, result)
+    }
+
+    fn canceled(&self, event: &[u8], result: mlua::Result<bool>) -> bool {
+        result.map_or_else(
+            |error| {
+                let event = String::from_utf8_lossy(event);
+                crate::console::error!("could not dispatch {event}: {error:#}");
+                false
+            },
+            |allowed| !allowed,
+        )
+    }
+
     pub(in crate::scripting) fn trigger_game(&self, name: &[u8], arguments: &[u8]) -> bool {
         match self.trigger(name, arguments) {
             Ok(allowed) => allowed,
@@ -465,6 +494,25 @@ fn replace_raw_payload(lua: &Lua, payload: Option<LuaString>) -> Option<LuaStrin
     receiver.raw_payload.replace(payload)
 }
 
+fn warn_large_event(name: &[u8], size: usize) {
+    thread_local! {
+        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    let now = Instant::now();
+    if LAST
+        .get()
+        .is_some_and(|last| now.duration_since(last) < LARGE_EVENT_INTERVAL)
+    {
+        return;
+    }
+    LAST.set(Some(now));
+    crate::structured_trace::large_event_warning(name, size);
+    crate::console::info!(
+        "Warning: sending large event {} ({size} bytes). This may cause performance issues. Consider using latent events instead.",
+        String::from_utf8_lossy(name)
+    );
+}
+
 fn trigger_result(allowed: bool) -> Value {
     if allowed {
         Value::Integer(VOID_RESULT_SENTINEL)
@@ -622,6 +670,9 @@ fn send_client_event(
             String::from_utf8_lossy(name),
             payload.len()
         )));
+    }
+    if latent_bps.is_none() && payload.len() >= LARGE_EVENT {
+        warn_large_event(name, payload.len());
     }
     let target = if target == b"-1" {
         None

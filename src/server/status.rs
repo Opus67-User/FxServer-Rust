@@ -86,60 +86,75 @@ impl PlayerViews {
     }
 }
 
-struct PlayerPeer {
+struct PeerUsage {
     updated: Instant,
     requests: Bucket,
     excess: Bucket,
     cooldown: Option<Instant>,
 }
 
-enum PlayerDecision {
+enum PeerDecision {
     Allow,
     Reject,
     Close,
 }
 
-#[derive(Default)]
-struct PlayerLimits(HashMap<IpAddr, PlayerPeer>);
+struct PeerLimits {
+    peers: HashMap<IpAddr, PeerUsage>,
+    rate: &'static [u8],
+    burst: &'static [u8],
+}
 
-impl PlayerLimits {
-    fn check(&mut self, peer: IpAddr, state: &StartupState, now: Instant) -> PlayerDecision {
+impl PeerLimits {
+    fn info() -> Self {
+        Self {
+            peers: HashMap::new(),
+            rate: b"ratelimiter_http_info_rate",
+            burst: b"ratelimiter_http_info_burst",
+        }
+    }
+
+    fn players() -> Self {
+        Self {
+            peers: HashMap::new(),
+            rate: b"ratelimiter_http_players_rate",
+            burst: b"ratelimiter_http_players_burst",
+        }
+    }
+
+    fn check(&mut self, peer: IpAddr, state: &StartupState, now: Instant) -> PeerDecision {
         let peer = peer.to_canonical();
         if state.is_status_proxy(peer) {
-            return PlayerDecision::Allow;
+            return PeerDecision::Allow;
         }
         let defaults = Limit {
             rate: 4.0,
             burst: 10.0,
         };
-        let limit = defaults.with_convars(
-            state,
-            b"ratelimiter_http_players_rate",
-            b"ratelimiter_http_players_burst",
-        );
+        let limit = defaults.with_convars(state, self.rate, self.burst);
         let limit = if limit.rate <= 0.01 || limit.burst <= 0.01 {
             defaults
         } else {
             limit
         };
-        if self.0.len() >= 4000
-            && !self.0.contains_key(&peer)
-            && let Some((&oldest, _)) = self.0.iter().min_by_key(|(_, entry)| entry.updated)
+        if self.peers.len() >= 4000
+            && !self.peers.contains_key(&peer)
+            && let Some((&oldest, _)) = self.peers.iter().min_by_key(|(_, entry)| entry.updated)
         {
-            self.0.remove(&oldest);
+            self.peers.remove(&oldest);
         }
-        let entry = self.0.entry(peer).or_insert_with(|| PlayerPeer {
+        let entry = self.peers.entry(peer).or_insert_with(|| PeerUsage {
             updated: now,
             requests: Bucket::default(),
             excess: Bucket::default(),
             cooldown: None,
         });
         if entry.cooldown.is_some_and(|until| now <= until) {
-            return PlayerDecision::Close;
+            return PeerDecision::Close;
         }
         entry.updated = now;
         if entry.requests.consume(limit, 1.0, now) {
-            return PlayerDecision::Allow;
+            return PeerDecision::Allow;
         }
         let excess = Limit {
             rate: limit.rate * 1.5,
@@ -148,12 +163,13 @@ impl PlayerLimits {
         if !entry.excess.consume(excess, 1.0, now) {
             entry.cooldown = Some(now + Duration::from_secs(15));
         }
-        PlayerDecision::Reject
+        PeerDecision::Reject
     }
 }
 
 struct StatusRoutes {
-    player_limits: Mutex<PlayerLimits>,
+    info_limits: Mutex<PeerLimits>,
+    player_limits: Mutex<PeerLimits>,
     startup: SharedStartupState,
     peer_blocks: PeerBlocks,
     responses: watch::Receiver<StatusResponses>,
@@ -432,7 +448,8 @@ pub(super) fn router(
             startup: state.clone(),
             peer_blocks,
             responses: receiver,
-            player_limits: Default::default(),
+            info_limits: Mutex::new(PeerLimits::info()),
+            player_limits: Mutex::new(PeerLimits::players()),
         }));
     let status_revision = StartupState::read(&state).status_revision();
     let publisher = ResourceStatusPublisher {
@@ -495,6 +512,38 @@ async fn stock_status(State(routes): State<Arc<StatusRoutes>>, request: Request)
             close = level >= 3 && route != StatusRoute::Dynamic;
             (StatusCode::FORBIDDEN, Bytes::from_static(b"Nope."))
         } else {
+            let limits = match route {
+                StatusRoute::Info => Some(&routes.info_limits),
+                StatusRoute::Players => Some(&routes.player_limits),
+                StatusRoute::Dynamic => None,
+            };
+            let decision = limits
+                .zip(parts.extensions.get::<ConnectInfo<SocketAddr>>())
+                .map_or(PeerDecision::Allow, |(limits, ConnectInfo(peer))| {
+                    let state = StartupState::read(&routes.startup);
+                    limits
+                        .lock()
+                        .unwrap()
+                        .check(peer.ip(), &state, Instant::now())
+                });
+            match decision {
+                PeerDecision::Allow => {}
+                PeerDecision::Reject => {
+                    return finish_status(
+                        &parts,
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Bytes::from_static(b"Rate limit exceeded."),
+                        false,
+                    );
+                }
+                PeerDecision::Close => {
+                    return (
+                        axum::Extension(crate::metrics::CloseConnection),
+                        StatusCode::TOO_MANY_REQUESTS,
+                    )
+                        .into_response();
+                }
+            }
             match route {
                 StatusRoute::Info => (StatusCode::OK, routes.responses.borrow().info.clone()),
                 StatusRoute::Dynamic => {
@@ -502,34 +551,8 @@ async fn stock_status(State(routes): State<Arc<StatusRoutes>>, request: Request)
                     (StatusCode::OK, responses.dynamic())
                 }
                 StatusRoute::Players => {
-                    let decision = parts.extensions.get::<ConnectInfo<SocketAddr>>().map_or(
-                        PlayerDecision::Allow,
-                        |ConnectInfo(peer)| {
-                            let state = StartupState::read(&routes.startup);
-                            routes.player_limits.lock().unwrap().check(
-                                peer.ip(),
-                                &state,
-                                Instant::now(),
-                            )
-                        },
-                    );
-                    match decision {
-                        PlayerDecision::Allow => {
-                            let responses = routes.responses.borrow().clone();
-                            (StatusCode::OK, responses.players(headers, uri))
-                        }
-                        PlayerDecision::Reject => (
-                            StatusCode::TOO_MANY_REQUESTS,
-                            Bytes::from_static(b"Rate limit exceeded."),
-                        ),
-                        PlayerDecision::Close => {
-                            return (
-                                axum::Extension(crate::metrics::CloseConnection),
-                                StatusCode::TOO_MANY_REQUESTS,
-                            )
-                                .into_response();
-                        }
-                    }
+                    let responses = routes.responses.borrow().clone();
+                    (StatusCode::OK, responses.players(headers, uri))
                 }
             }
         }
@@ -545,6 +568,16 @@ async fn stock_status(State(routes): State<Arc<StatusRoutes>>, request: Request)
             Bytes::from(format!("Route {target} not found.")),
         )
     };
+    finish_status(&parts, status, body, close)
+}
+
+fn finish_status(
+    parts: &axum::http::request::Parts,
+    status: StatusCode,
+    body: Bytes,
+    close: bool,
+) -> Response {
+    let headers = &parts.headers;
     let identity_transfer = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())

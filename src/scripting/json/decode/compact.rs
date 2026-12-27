@@ -46,7 +46,7 @@ impl<'de> Visitor<'de> for Reader {
     }
 
     fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(i64::try_from(value).map_or_else(|_| Document::Number(value as f64), Document::Integer))
+        Ok(i64::try_from(value).map_or(Document::Number(value as f64), Document::Integer))
     }
 
     fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {

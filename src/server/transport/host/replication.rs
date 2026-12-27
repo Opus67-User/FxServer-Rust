@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use rusty_enet::{Packet, PeerID};
 
 use crate::{
+    config::StartupState,
     metrics::Metrics,
     server::{
         latent_events::MAX_SEND_PER_TICK,
@@ -10,10 +11,11 @@ use crate::{
             ARRAY_UPDATE_MESSAGE, GAME_EVENT_MESSAGE, OneSync, control,
             state_bags::ingress as state_bag_ingress,
         },
+        script_events::game_event_limit,
     },
 };
 
-use super::{GameHost, peer_statistics};
+use super::{GameHost, drop_reason, peer_statistics};
 use crate::server::transport::{
     ReplicatedConvars,
     packets::{
@@ -54,14 +56,26 @@ impl GameHost {
                 let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &packet);
             }
         } else if kind == packet_type(GAME_EVENT_MESSAGE) {
+            let limit = *self.game_event_limit.get_or_insert_with(|| {
+                game_event_limit(
+                    self.script_events
+                        .as_ref()
+                        .map(|events| StartupState::read(&events.state))
+                        .as_deref(),
+                )
+            });
             if self
                 .peers
                 .get_mut(&peer)
-                .is_some_and(|state| state.game_event_budget.consume(Instant::now()))
+                .is_some_and(|state| state.game_event_budget.consume(limit, 1.0, Instant::now()))
             {
                 self.route_game_event(source, body);
             } else {
-                self.reject(peer, "Reliable netGameEvent overflow.");
+                self.reject_with_reason(
+                    peer,
+                    "Reliable netGameEvent overflow.",
+                    drop_reason::NET_GAME_EVENT_RATE_LIMIT,
+                );
             }
         } else if let Some(onesync) = &mut self.onesync {
             if kind == packet_type("msgRoute") {
@@ -101,7 +115,11 @@ impl GameHost {
                     body,
                 );
                 if decision == state_bag_ingress::PacketDecision::Disconnect {
-                    self.reject(peer, "Reliable state bag packet overflow.");
+                    self.reject_with_reason(
+                        peer,
+                        "Reliable state bag packet overflow.",
+                        drop_reason::STATE_BAG_RATE_LIMIT,
+                    );
                 }
             }
         }
@@ -165,7 +183,7 @@ impl GameHost {
                 self.reject_with_reason(
                     peer,
                     &format!("Server->client connection timed out. Last seen {elapsed} msec ago."),
-                    5,
+                    drop_reason::CONNECTION_TIMED_OUT,
                 );
             }
         }

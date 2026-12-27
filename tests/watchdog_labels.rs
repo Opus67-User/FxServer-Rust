@@ -37,6 +37,10 @@ unsafe impl GlobalAlloc for CountingAllocator {
 }
 
 #[allow(dead_code)]
+#[path = "../src/structured_trace.rs"]
+mod structured_trace;
+
+#[allow(dead_code)]
 mod watchdog {
     include!("../src/watchdog.rs");
 }

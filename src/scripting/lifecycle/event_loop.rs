@@ -94,6 +94,7 @@ impl ScriptRuntime {
             .clone();
         let mut next_tick = Instant::now();
         let mut idle_tick = next_tick + Duration::from_millis(50);
+        let mut hitch = crate::watchdog::Hitch::new("svMain");
         loop {
             crate::watchdog::check_in();
             if let Some(reason) = self.quit_reason.take() {
@@ -261,6 +262,9 @@ impl ScriptRuntime {
                 }
                 () = wait_for_tick(deadline) => {
                     let started = Instant::now();
+                    if let Some(warning) = hitch.tick(started) {
+                        self.registry.admin.server_notice(&warning);
+                    }
                     self.tick(&metrics);
                     self.registry.http.poll(Instant::now());
                     self.apply_commands();

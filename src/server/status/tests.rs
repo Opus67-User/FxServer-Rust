@@ -284,33 +284,33 @@ fn players_refill_one_request_per_quarter_second() {
     let startup = StartupState::new(&Default::default());
     let mut state = StartupState::write(&startup);
     state.set_convar(b"sv_proxyIPRanges", b"");
-    let mut limits = PlayerLimits::default();
+    let mut limits = PeerLimits::players();
     let peer = IpAddr::from([127, 0, 0, 1]);
     let now = Instant::now();
     for _ in 0..10 {
         assert!(matches!(
             limits.check(peer, &state, now),
-            PlayerDecision::Allow
+            PeerDecision::Allow
         ));
     }
     for ms in [0, 249] {
         assert!(matches!(
             limits.check(peer, &state, now + Duration::from_millis(ms)),
-            PlayerDecision::Reject
+            PeerDecision::Reject
         ));
     }
     let next = now + Duration::from_millis(250);
     assert!(matches!(
         limits.check(peer, &state, next),
-        PlayerDecision::Allow
+        PeerDecision::Allow
     ));
     assert!(matches!(
         limits.check(peer, &state, next),
-        PlayerDecision::Reject
+        PeerDecision::Reject
     ));
     assert!(matches!(
         limits.check(IpAddr::from([127, 0, 0, 2]), &state, next),
-        PlayerDecision::Allow
+        PeerDecision::Allow
     ));
 }
 
