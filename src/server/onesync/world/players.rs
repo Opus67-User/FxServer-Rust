@@ -32,9 +32,15 @@ impl ScriptWorld {
     }
 
     pub(crate) fn set_player_visibility(&self, id: u16, visible: bool, bypass_fow: bool) {
-        if let Some(player) = self.read().players.get_mut(&id) {
-            player.hidden = !visible;
-            player.script_bypass_fow = bypass_fow;
+        let mut world = self.read();
+        let Some(player) = world.players.get_mut(&id) else {
+            return;
+        };
+        player.script_bypass_fow = bypass_fow;
+        if visible {
+            world.hidden_players.remove(&id);
+        } else {
+            world.hidden_players.insert(id);
         }
     }
 
@@ -55,6 +61,7 @@ impl ScriptWorld {
     pub(in crate::server::onesync) fn remove_player(&self, id: u16) {
         let mut world = self.read();
         world.players.remove(&id);
+        world.hidden_players.remove(&id);
         for entity in world.entities.values_mut() {
             if entity.first_owner == Some(id) {
                 entity.first_owner = None;

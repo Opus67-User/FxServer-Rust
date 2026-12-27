@@ -367,12 +367,12 @@ impl Replication {
         let Some(world) = world else {
             return Vec::new();
         };
-        let own_vehicle = self.player_vehicle(observer);
         let mut objects = Vec::new();
-        for (&id, player) in &self.players {
-            if id == observer || !world.player_hidden(id) {
+        for id in world.hidden_players().filter(|&id| id != observer) {
+            let Some(player) = self.players.get(&id) else {
                 continue;
-            }
+            };
+            let own_vehicle = self.player_vehicle(observer);
             objects.extend(player.entity_id);
             let vehicle = self.player_vehicle(id).filter(|&vehicle| {
                 own_vehicle != Some(vehicle)

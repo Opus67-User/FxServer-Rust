@@ -17,6 +17,7 @@ ensure vMenu.Enhanced
 | Command | What it does | Default |
 | --- | --- | --- |
 | `set sv_enableFogOfWar true` | Turns on [Fog of War](fog-of-war.md). Needs OneSync. The first start downloads the map files, then restart once. | `false` |
+| `set sv_syncThreads 4` | The most processor cores that prepare player updates. A small server uses one, more join only when the work needs them. With Fog of War it is always one. Can be changed while the server runs. | `4`, at most the number of cores |
 | `add_ace group.admin bypassFOW allow` | The group sees players through cover. | Nobody |
 | `add_unsafe_csharp_permission RESOURCE` | Lets a [C# resource](csharp.md) run. | Not allowed |
 

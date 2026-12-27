@@ -86,6 +86,7 @@ pub(super) struct ReplicationSettings {
     radius_frequency: bool,
     force_migration: bool,
     protect_server_entities: bool,
+    pub(super) threads: usize,
 }
 
 impl Default for ReplicationSettings {
@@ -98,6 +99,7 @@ impl Default for ReplicationSettings {
             radius_frequency: true,
             force_migration: true,
             protect_server_entities: false,
+            threads: 1,
         }
     }
 }
@@ -113,8 +115,20 @@ impl ReplicationSettings {
             radius_frequency: enabled(b"onesync_radiusfrequency"),
             force_migration: enabled(b"onesync_forcemigration"),
             protect_server_entities: enabled(b"sv_protectserverentities"),
+            threads: sync_threads(state),
         }
     }
+}
+
+fn sync_threads(state: &StartupState) -> usize {
+    static AVAILABLE: std::sync::LazyLock<usize> =
+        std::sync::LazyLock::new(|| std::thread::available_parallelism().map_or(1, usize::from));
+    state
+        .convar(b"sv_syncthreads")
+        .and_then(crate::config::console_decimal)
+        .and_then(|threads| usize::try_from(threads).ok())
+        .unwrap_or(DEFAULT_SYNC_THREADS)
+        .clamp(1, *AVAILABLE)
 }
 
 #[derive(Default)]
@@ -130,6 +144,7 @@ pub(super) struct Replication {
     script_world: Option<ScriptWorld>,
     retired_server_ids: BTreeSet<u16>,
     extended_ids: bool,
+    frame_work: std::time::Duration,
 }
 
 pub(in crate::server) struct SlotEvent {
@@ -164,6 +179,8 @@ struct PreviousOwner {
     migrated_at: u64,
     last_update: Option<u32>,
 }
+
+const DEFAULT_SYNC_THREADS: usize = 4;
 
 #[derive(Clone, Copy)]
 enum OwnerFrame {

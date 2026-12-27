@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 
 #[test]
 fn distance_culling_settings_control_distant_occupied_vehicle_visibility() {
@@ -339,6 +340,94 @@ fn shared_frame_deltas_keep_per_recipient_node_masks() {
     let encode = |mask| entity.tree.encode_nodes(UPDATE, false, mask);
     assert_ne!(encode(sector), encode(offset));
     for mask in [sector, offset, sector | offset, 0, sector] {
-        assert_eq!(index.delta(1, entity, mask), encode(mask));
+        assert_eq!(
+            index.delta(1, entity, mask).as_deref(),
+            encode(mask).as_deref()
+        );
+    }
+}
+
+#[test]
+fn several_threads_build_the_same_frames_as_one() {
+    let (mut single, world) = big_world(200);
+    let (mut threaded, control) = big_world(200);
+    let players: Vec<u16> = (1..=200).chain([999]).collect();
+    for step in 1..=8 {
+        for (sync, state) in [(&mut single, &world), (&mut threaded, &control)] {
+            for (&id, entity) in &mut sync.entities {
+                let sector = 400 + usize::from(id / 8 + step) * 9;
+                set_position(&mut entity.tree, 28, 29, sector, true);
+                entity.revision += 1;
+            }
+            state.set_player_bucket(3, i32::from(step % 3));
+            state.set_player_visibility(5, step % 2 == 0, false);
+        }
+        let mut frames = [(&mut single, 1), (&mut threaded, 4)].map(|(sync, threads)| {
+            sync.frame_work = Duration::from_secs(1);
+            let index = sync.spatial_index();
+            let time = u64::from(step) * 100;
+            let occupied = BTreeSet::new();
+            sync.frames_for_tick(
+                &players,
+                time,
+                None,
+                &occupied,
+                index.as_ref(),
+                threads,
+                None,
+            )
+        });
+        assert_eq!(frames[0].len(), players.len());
+        assert!(frames[0][200].is_none());
+        assert_eq!(std::mem::take(&mut frames[0]), frames[1], "step {step}");
+        for player in 1..=200 {
+            assert_eq!(
+                slot_changes(&mut single, player),
+                slot_changes(&mut threaded, player)
+            );
+        }
+        let scope_events = |state: &ScriptWorld| {
+            state
+                .events()
+                .into_iter()
+                .filter_map(|event| match event {
+                    crate::server::WorldEvent::Scope {
+                        observer,
+                        player,
+                        entered,
+                        ..
+                    } => Some((observer, player, entered)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(scope_events(&world), scope_events(&control));
+    }
+}
+
+#[test]
+fn an_expired_deadline_leaves_only_the_end_of_the_order_for_later() {
+    for threads in [1, 4] {
+        let (mut sync, _) = big_world(160);
+        sync.frame_work = Duration::from_secs(1);
+        let players: Vec<u16> = (1..=160).collect();
+        let index = sync.spatial_index();
+        let occupied = BTreeSet::new();
+        let deadline = Some(std::time::Instant::now());
+        let frames = sync.frames_for_tick(
+            &players,
+            60,
+            None,
+            &occupied,
+            index.as_ref(),
+            threads,
+            deadline,
+        );
+        assert!((8..160).contains(&frames.len()), "{}", frames.len());
+        assert!(frames.iter().all(Option::is_some));
+        for player in players {
+            let sent = usize::from(player) <= frames.len();
+            assert_eq!(sync.players[&player].server_frame, u64::from(sent));
+        }
     }
 }

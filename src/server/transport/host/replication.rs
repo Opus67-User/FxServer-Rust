@@ -254,26 +254,23 @@ impl GameHost {
                     .filter_map(|(&peer, state)| state.player.as_ref().map(|_| peer)),
                 self.next_replica,
             );
-            let frame_start = Instant::now();
-            let mut deferred = false;
-            for (position, &peer) in order.enumerate() {
+            let order: Vec<_> = order.copied().collect();
+            let players: Vec<_> = order
+                .iter()
+                .map(|peer| self.peers[peer].player.as_ref().unwrap().id)
+                .collect();
+            let deadline = Instant::now() + super::SERVICE_INTERVAL / 3;
+            let mut frames = onesync
+                .frames_for_tick(&players, now, &occupied, index.as_ref(), deadline)
+                .into_iter();
+            if let Some(&peer) = order.get(frames.len()) {
+                self.next_replica = peer;
+            }
+            for peer in order {
                 let state = self.peers.get_mut(&peer).unwrap();
                 let player = state.player.as_ref().unwrap();
                 let connection = self.host.peer_mut(peer);
-                if !deferred
-                    && onesync.big()
-                    && position > 0
-                    && position % 8 == 0
-                    && frame_start.elapsed() >= super::SERVICE_INTERVAL / 3
-                {
-                    self.next_replica = peer;
-                    deferred = true;
-                }
-                let fragments = if deferred {
-                    None
-                } else {
-                    onesync.frame_for_tick(player.id, now, &occupied, index.as_ref())
-                };
+                let fragments = frames.next().flatten();
                 if onesync.big()
                     && onesync
                         .take_slot_events(player.id)

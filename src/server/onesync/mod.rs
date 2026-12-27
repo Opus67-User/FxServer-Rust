@@ -456,19 +456,23 @@ impl OneSync {
         self.replication.spatial_index()
     }
 
-    pub(super) fn frame_for_tick(
+    pub(super) fn frames_for_tick(
         &mut self,
-        player: u16,
+        players: &[u16],
         now_millis: u64,
         occupied: &BTreeSet<u16>,
         index: Option<&replication::SpatialIndex>,
-    ) -> Option<Vec<Vec<u8>>> {
-        self.replication.frame_for_tick(
-            player,
+        deadline: std::time::Instant,
+    ) -> Vec<Option<Vec<Vec<u8>>>> {
+        let deadline = self.big().then_some(deadline);
+        self.replication.frames_for_tick(
+            players,
             now_millis,
             self.population.as_ref(),
             occupied,
             index,
+            self.replication.settings.threads,
+            deadline,
         )
     }
 }

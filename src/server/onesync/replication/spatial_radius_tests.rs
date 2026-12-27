@@ -64,9 +64,11 @@ fn visibility(
             )
             .is_some()
     };
+    let ids: Vec<u16> = sync.entities.keys().copied().collect();
     match selected {
-        Some(ids) => ids
+        Some(slots) => slots
             .into_iter()
+            .map(|slot| ids[usize::from(slot)])
             .filter(|id| visible(*id, &sync.entities[id]))
             .collect(),
         None => sync
