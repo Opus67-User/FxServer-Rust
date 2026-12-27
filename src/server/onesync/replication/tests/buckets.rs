@@ -232,9 +232,11 @@ fn script_world_filters_clone_scope_and_replays_bag_state_on_bucket_entry() {
                     coordinates: Coordinates {
                         has_position: false,
                         position: [0.0; 3],
+                        parent: None,
                         seat: None,
                     },
                     exiting_vehicle: None,
+                    mount: None,
                     model: 0,
                     population: 0,
                     velocity: [0.0; 3],

@@ -1,6 +1,6 @@
 use super::{
     BOAT_TYPE, Bits, Coordinates, EntityData, NodeData, PLAYER_TYPE, SyncTree, TRAIN_TYPE,
-    VehicleSeat, aircraft, appearance, codec, health, is_vehicle, ped_state, ped_tasks,
+    VehicleSeat, aircraft, appearance, codec::WireFormat, health, is_vehicle, ped_state, ped_tasks,
     player_sync, player_wanted, train_state, vehicle_state,
 };
 
@@ -39,6 +39,9 @@ impl SectorPosition {
 
 impl SyncTree {
     pub(super) fn entity_data(&mut self, net_type: u8) -> EntityData {
+        if self.format == WireFormat::Rdr3 {
+            return self.rdr3_entity_data(net_type);
+        }
         self.update_flags(net_type);
         let vehicle = is_vehicle(net_type);
         if vehicle
@@ -49,9 +52,9 @@ impl SyncTree {
             self.appearance = decoded;
         }
         if net_type == TRAIN_TYPE
-            && let Some(decoded) = self.nodes[24].as_ref().and_then(|node| {
-                train_state::decode(node.reader(), codec::id_width(self.extended_ids))
-            })
+            && let Some(decoded) = self.nodes[24]
+                .as_ref()
+                .and_then(|node| train_state::decode(node.reader(), self.format.id_width()))
         {
             self.train = decoded;
         }
@@ -65,17 +68,9 @@ impl SyncTree {
             .and_then(|index| self.nodes[index].as_ref())
             .and_then(|node| {
                 if vehicle {
-                    health::vehicle(
-                        node.reader(),
-                        self.health,
-                        codec::id_width(self.extended_ids),
-                    )
+                    health::vehicle(node.reader(), self.health, self.format.id_width())
                 } else {
-                    health::ped(
-                        node.reader(),
-                        self.health,
-                        codec::id_width(self.extended_ids),
-                    )
+                    health::ped(node.reader(), self.health, self.format.id_width())
                 }
             });
         if let Some(value) = decoded {
@@ -149,9 +144,10 @@ impl SyncTree {
             {
                 self.player_sync.camera = camera;
             }
-            if let Some(state) = self.nodes[7].as_ref().and_then(|node| {
-                player_sync::game_state(node.reader(), codec::id_width(self.extended_ids))
-            }) {
+            if let Some(state) = self.nodes[7]
+                .as_ref()
+                .and_then(|node| player_sync::game_state(node.reader(), self.format.id_width()))
+            {
                 self.player_sync.voice = state.voice;
                 if let Some(protection) = state.protection {
                     self.player_sync.protection = protection;
@@ -165,9 +161,11 @@ impl SyncTree {
             coordinates: Coordinates {
                 has_position,
                 position,
+                parent: None,
                 seat,
             },
             exiting_vehicle,
+            mount: None,
             model,
             population,
             velocity,
@@ -198,7 +196,7 @@ impl SyncTree {
         };
         let attachment = reader(attachment_node).and_then(|mut bits| {
             let target = if bits.read(1)? != 0 {
-                let target = bits.read(codec::id_width(self.extended_ids))? as u16;
+                let target = bits.read(self.format.id_width())? as u16;
                 (target != 0).then_some(target)
             } else {
                 None
@@ -227,14 +225,14 @@ impl SyncTree {
             self.flags.script_hash = Some(hash.map_or(previous, |value| value as u32));
         }
         if let Some(bits) = vehicle.and_then(reader) {
-            vehicle_state::update(bits, &mut self.flags, codec::id_width(self.extended_ids));
+            vehicle_state::update(bits, &mut self.flags, self.format.id_width());
         }
         if let Some((game_state, movement)) = match net_type {
             PLAYER_TYPE => Some((4, 10)),
             6 => Some((5, 13)),
             _ => None,
         } {
-            let id_width = codec::id_width(self.extended_ids);
+            let id_width = self.format.id_width();
             if let Some(state) =
                 reader(game_state).and_then(|bits| ped_state::game_state(bits, id_width))
             {
@@ -296,8 +294,8 @@ impl SyncTree {
             self.flags.ped_script_task = task;
         }
         if net_type == 9
-            && let Some(lock_on) = reader(25)
-                .and_then(|bits| aircraft::plane_lock_on(bits, codec::id_width(self.extended_ids)))
+            && let Some(lock_on) =
+                reader(25).and_then(|bits| aircraft::plane_lock_on(bits, self.format.id_width()))
         {
             self.flags.aircraft_lock_on = lock_on;
         }
@@ -314,7 +312,7 @@ impl SyncTree {
         }
     }
 
-    fn ped_rotation(&self, index: usize) -> Option<([f32; 3], f32)> {
+    pub(super) fn ped_rotation(&self, index: usize) -> Option<([f32; 3], f32)> {
         let mut reader = self.nodes[index].as_ref()?.reader();
         let degrees = |value: i32| {
             let radians = (value as f32 / 127.0) * std::f32::consts::TAU;
@@ -415,6 +413,9 @@ impl SyncTree {
     }
 
     pub(super) fn decoded_position(&self, net_type: u8) -> Option<[f32; 3]> {
+        if self.format == WireFormat::Rdr3 {
+            return self.rdr3_position(net_type);
+        }
         if net_type == 3 {
             let (mut raw, [x, y]) = self.door_position_bits()?;
             let z = raw.read(19)? as f32 * (4416.0 / 524287.0) - 1700.0;
@@ -531,20 +532,23 @@ impl SyncTree {
         if player && offset.read(1)? != 0 {
             offset.read(2)?;
             if offset.read(1)? != 0 {
-                offset.read(codec::id_width(self.extended_ids) + 38)?;
+                offset.read(self.format.id_width() + 38)?;
             }
         }
         Some(offset)
     }
 
     pub(super) fn player_vehicle(&self) -> Option<u16> {
+        if self.format == WireFormat::Rdr3 {
+            return self.rdr3_vehicle();
+        }
         let (vehicle, seat) = self.ped_vehicle(4)?;
         seat.map(|_| vehicle)
     }
 
     fn ped_vehicle(&self, node: usize) -> Option<(u16, Option<u8>)> {
         let mut state = self.nodes[node].as_ref()?.reader();
-        ped_state::vehicle(&mut state, codec::id_width(self.extended_ids))?
+        ped_state::vehicle(&mut state, self.format.id_width())?
     }
 }
 

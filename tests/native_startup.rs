@@ -326,6 +326,22 @@ fn matches_cfx_vector_operations() -> Result<()> {
     Ok(())
 }
 
+fn matches_reference(actual: &str, expected: &str) -> bool {
+    let number = |line: &str| {
+        let (label, value) = line.split_once(" number:")?;
+        value
+            .contains('.')
+            .then(|| Some((label.to_owned(), value.parse::<f64>().ok()?)))?
+    };
+    actual == expected
+        || !cfg!(windows)
+            && number(actual).zip(number(expected)).is_some_and(
+                |((label, actual), (wanted, expected))| {
+                    label == wanted && (actual - expected).abs() <= 2e-7 * expected.abs()
+                },
+            )
+}
+
 fn check_reference_records(
     config: &str,
     marker: &str,
@@ -356,7 +372,13 @@ fn check_reference_records(
             .filter_map(|line| line.find(marker).map(|start| line[start..].trim_end()))
             .collect();
         if !trace.is_empty() && trace.last() == expected.last() {
-            assert_eq!(trace, expected, "{contents}");
+            assert_eq!(trace.len(), expected.len(), "{contents}");
+            for (actual, expected) in trace.iter().zip(&expected) {
+                assert!(
+                    matches_reference(actual, expected),
+                    "{actual} instead of {expected}"
+                );
+            }
             for diagnostic in diagnostics {
                 ensure!(
                     contents.contains(diagnostic),

@@ -389,6 +389,15 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
             Some(b"mysql://127.0.0.1/schema".as_slice())
         );
     }
+    let mut redm = ServerConfig::default();
+    redm.portable_profile(path, true, true)?;
+    configure(
+        &mut redm,
+        &["+set", "gamename", "rdr3", "+exec", "server.cfg"].map(OsString::from),
+        path,
+    )?;
+    let settings = redm.onesync_settings().unwrap();
+    assert!(settings.big && !settings.extended_ids);
     Ok(())
 }
 

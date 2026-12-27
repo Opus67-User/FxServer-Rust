@@ -1,10 +1,13 @@
-use super::{BitOutput, NODE_COUNT, NodeData, ServerSpawn, SpawnKind, SyncTree, entity_schema};
+use super::{
+    BitOutput, NODE_COUNT, NodeData, ServerSpawn, SpawnKind, SyncTree, codec::WireFormat,
+    entity_schema,
+};
 
 const MISSION_POPULATION_TYPE: usize = 7;
 
 impl SyncTree {
-    pub(super) fn server_spawn(spawn: &ServerSpawn, timestamp: u32, extended_ids: bool) -> Self {
-        let mut nodes = [const { None }; NODE_COUNT];
+    pub(super) fn server_spawn(spawn: &ServerSpawn, timestamp: u32, format: WireFormat) -> Self {
+        let mut nodes = vec![None; NODE_COUNT].into_boxed_slice();
         let [x, y, z, heading] = spawn.transform;
         let (sector_x, offset_x) = sector_axis(x, 512.0, 54.0);
         let (sector_y, offset_y) = sector_axis(y, 512.0, 54.0);
@@ -44,7 +47,7 @@ impl SyncTree {
                 (1, 0),
                 (32, 0x87bf_f09a),
                 (3, 0b010),
-                (super::codec::id_width(extended_ids), 200),
+                (format.id_width(), 200),
                 (1, 0),
             ]));
             let heading = (heading / 360.0 * 127.0).clamp(-127.0, 127.0) as i32;
@@ -101,8 +104,10 @@ impl SyncTree {
 
         Self {
             nodes,
-            extended_ids,
-            ..Self::empty(entity_schema(spawn.kind.wire_type()).expect("server spawn schema"))
+            format,
+            ..Self::empty(
+                entity_schema(spawn.kind.wire_type(), format).expect("server spawn schema"),
+            )
         }
     }
 }

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
-const ELEMENTS: u16 = 50;
+use super::codec::WireFormat;
+
 const MAX_DATA: usize = 128;
 const RATE_PER_SECOND: u64 = 75;
 const BURST: u64 = 125_000;
@@ -8,6 +9,7 @@ const REQUEST_COST: u64 = 1_000;
 
 #[derive(Default)]
 pub(super) struct Arrays {
+    format: WireFormat,
     buckets: HashMap<i32, BTreeMap<(u8, u16), Element>>,
     budgets: HashMap<u16, Budget>,
     slots: HashMap<u16, Slot>,
@@ -32,6 +34,21 @@ struct Budget {
 }
 
 impl Arrays {
+    pub(super) fn new(format: WireFormat) -> Self {
+        Self {
+            format,
+            ..Self::default()
+        }
+    }
+
+    fn elements(&self, handler: u8) -> u16 {
+        match (self.format, handler) {
+            (WireFormat::Rdr3, 16) => 400,
+            (WireFormat::Standard | WireFormat::Extended, 4 | 7) => 50,
+            _ => 0,
+        }
+    }
+
     pub(super) fn receive(&mut self, player: u16, slot: u16, bucket: i32, now: u64, body: &[u8]) {
         let budget = self.budgets.entry(player).or_insert(Budget {
             credit: BURST,
@@ -52,7 +69,7 @@ impl Arrays {
         };
         let index = u16::from_le_bytes([low_index, high_index]);
         let size = usize::from(u16::from_le_bytes([low_size, high_size]));
-        if !matches!(handler, 4 | 7) || index >= ELEMENTS || size != data.len() || size > MAX_DATA {
+        if index >= self.elements(handler) || size != data.len() || size > MAX_DATA {
             return;
         }
 
