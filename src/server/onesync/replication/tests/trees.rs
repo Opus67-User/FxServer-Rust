@@ -2,8 +2,7 @@ use super::*;
 
 #[test]
 fn player_tree_strips_leaf_lengths_and_keeps_sparse_updates() {
-    let mut tree =
-        SyncTree::new(&PLAYER_TREE, &client_create(), codec::WireFormat::Standard).unwrap();
+    let mut tree = SyncTree::new(&PLAYER_TREE, &client_create(), false).unwrap();
     let create = tree.encode(CREATE, false).unwrap();
     let mut read_create = BitReader::new(&create);
     assert_eq!(read_create.read(5), Some(0b11001));
@@ -46,7 +45,7 @@ fn decodes_entity_model_and_population_from_clone_leaves() {
 #[test]
 fn extended_ids_preserve_ped_armour_damage_source_and_cause() {
     let mut tree = SyncTree {
-        format: codec::WireFormat::Extended,
+        extended_ids: true,
         ..SyncTree::empty(&PED_TREE)
     };
     tree.nodes[12] = Some(ped_health_with_width(Some(200), 100, 8_194, 8_193, 16));
@@ -62,8 +61,7 @@ fn reads_extended_sync_tree_lengths_and_embedded_object_ids() {
     creation.write(16, 5);
     creation.write(5, 0b11001);
     creation.write(12, 0);
-    let mut tree =
-        SyncTree::new(&PLAYER_TREE, &creation.bytes, codec::WireFormat::Extended).unwrap();
+    let mut tree = SyncTree::new(&PLAYER_TREE, &creation.bytes, true).unwrap();
     set_position(&mut tree, 28, 29, 512, true);
 
     let mut state = BitOutput::default();

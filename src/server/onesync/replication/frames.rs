@@ -2,7 +2,7 @@ use super::{
     ARQ_HISTORY_FRAMES, ARQ_RETRY_MILLIS, CREATE, Entry, MAX_FRAME_PAYLOAD, MAX_PENDING_REMOVALS,
     MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE, PLAYER_TYPE, Population, REMOVAL_RETRY_FRAMES,
     RETRY_FRAMES, Replication, Reverse, ScriptWorld, SentEntity, ServerClone, SlotEvent,
-    StreamScope, UPDATE, Visibility, codec, control, is_vehicle, rdr3,
+    StreamScope, UPDATE, Visibility, codec, control, is_vehicle,
 };
 
 #[cfg(test)]
@@ -53,12 +53,6 @@ impl Replication {
             occupied,
             index,
         };
-        let player_slots = if self.format == codec::WireFormat::Rdr3 {
-            rdr3::PLAYER_SLOTS
-        } else {
-            !(1_u128 << control::RESERVED_SLOT)
-        };
-        let remote_slots = player_slots.count_ones() as usize;
         let player = self.players.get_mut(&net_id)?;
         let frame = player.server_frame + 1;
         let mut records = vec![ServerClone::Timestamp(now_millis)];
@@ -143,7 +137,7 @@ impl Replication {
             let distance_squared =
                 position.and_then(|position| recipient.distance_squared(position, 2));
             if self.big
-                && self.names.len() > remote_slots + 1
+                && self.names.len() > 128
                 && entity.entity_type == PLAYER_TYPE
                 && entity.owner != net_id
                 && self.names.contains_key(&entity.owner)
@@ -219,9 +213,10 @@ impl Replication {
             std::sync::atomic::Ordering::Relaxed,
         );
         drop(world);
-        if slot_distances.len() > remote_slots {
-            slot_distances.select_nth_unstable(remote_slots);
-            let (near, far) = slot_distances.split_at_mut(remote_slots);
+        const REMOTE_SLOTS: usize = u128::BITS as usize - 1;
+        if slot_distances.len() > REMOTE_SLOTS {
+            slot_distances.select_nth_unstable(REMOTE_SLOTS);
+            let (near, far) = slot_distances.split_at_mut(REMOTE_SLOTS);
             near.sort_unstable_by_key(|&(_, _, id)| id);
             for &(_, _, id) in far.iter().filter(|(_, unknown, _)| !unknown).take(8) {
                 if player.pending_removals.len() >= MAX_PENDING_REMOVALS {
@@ -274,7 +269,7 @@ impl Replication {
                 still_alive,
             });
         }
-        let mut free_slots = !player.assigned_slots & player_slots;
+        let mut free_slots = !player.assigned_slots & !(1_u128 << control::RESERVED_SLOT);
         if self.big && free_slots == 0 {
             candidates.retain(|&(_, _, id, entity, _)| {
                 entity.entity_type != PLAYER_TYPE || player.visible.contains_key(&id)
@@ -305,7 +300,7 @@ impl Replication {
             } else if let (Some((_, acknowledged)), Some(nodes)) =
                 (baseline, &entity.node_revisions)
             {
-                let mut selected = 0_u64;
+                let mut selected = 0;
                 for (index, &revision) in nodes.iter().enumerate() {
                     if revision > acknowledged {
                         selected |= 1 << index;
@@ -381,7 +376,7 @@ impl Replication {
             }
         }
 
-        let fragments = codec::encode_clones(frame, &records, self.format)?;
+        let fragments = codec::encode_clones(frame, &records, self.extended_ids)?;
         player.server_frame = frame;
         for (_, key, _) in removals {
             if let Some(pending) = player.pending_removals.get_mut(&key) {
@@ -469,7 +464,7 @@ fn removal_backlog_retries_in_full_sort_order_until_acknowledged() {
     use super::{Ack, ClientPacket};
     use std::time::{Duration, Instant};
 
-    let mut sync = Replication::new(codec::WireFormat::Standard);
+    let mut sync = Replication::new(false);
     sync.settings.arq = true;
     sync.add_peer(1);
     let mut elapsed = Duration::ZERO;
@@ -513,7 +508,7 @@ fn removal_backlog_retries_in_full_sort_order_until_acknowledged() {
         elapsed += start.elapsed();
         assert_eq!(
             packets,
-            codec::encode_clones(frame as u64, &records, codec::WireFormat::Standard).unwrap()
+            codec::encode_clones(frame as u64, &records, false).unwrap()
         );
         if !acks.is_empty() {
             acknowledged += acks.len();

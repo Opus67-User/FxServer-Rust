@@ -13,7 +13,7 @@ use crate::hash::rage_hash;
 
 use super::{
     RpcTarget, ScriptWorld,
-    codec::{self, Ack, ClientClone, ClientPacket, ServerClone, WireFormat},
+    codec::{self, Ack, ClientClone, ClientPacket, ServerClone},
     control::{self, SERVER_OBJECT_SLOT},
     population::Population,
     state_bags::{BagId, BagUpdate, SentBags, ingress::StateBagPacket},
@@ -45,7 +45,6 @@ mod ped_state;
 mod ped_tasks;
 mod player_sync;
 mod player_wanted;
-mod rdr3;
 mod reports;
 mod schemas;
 mod scope;
@@ -130,7 +129,7 @@ pub(super) struct Replication {
     trace_enabled: bool,
     script_world: Option<ScriptWorld>,
     retired_server_ids: BTreeSet<u16>,
-    format: WireFormat,
+    extended_ids: bool,
 }
 
 pub(in crate::server) struct SlotEvent {
@@ -181,7 +180,7 @@ struct Entity {
     token: u32,
     timestamp: u32,
     revision: u64,
-    node_revisions: Option<Box<[u64]>>,
+    node_revisions: Option<Box<[u64; NODE_COUNT]>>,
     awaiting_owner: bool,
     last_received: u64,
     server_slot: bool,
@@ -238,10 +237,6 @@ impl Entity {
     }
 
     fn position(&self) -> Option<[f32; 2]> {
-        if self.tree.format == WireFormat::Rdr3 {
-            let [x, y, _] = self.tree.rdr3_position(self.entity_type)?;
-            return Some([x, y]);
-        }
         match self.entity_type {
             3 => self.tree.door_position(),
             5 => self.tree.object_position(),
@@ -468,9 +463,9 @@ impl Replication {
         self.update_settings(settings);
     }
 
-    pub(in crate::server::onesync) fn new(format: WireFormat) -> Self {
+    pub(in crate::server::onesync) fn new(extended_ids: bool) -> Self {
         Self {
-            format,
+            extended_ids,
             ..Self::default()
         }
     }
@@ -765,13 +760,13 @@ fn is_newer(value: u32, previous: u32) -> bool {
 
 struct SyncTree {
     schema: &'static Node,
-    nodes: Box<[Option<NodeData>]>,
+    nodes: [Option<NodeData>; NODE_COUNT],
     health: Health,
     flags: EntityFlags,
     appearance: VehicleAppearance,
     player_sync: PlayerSync,
     train: TrainState,
-    format: WireFormat,
+    extended_ids: bool,
 }
 
 #[derive(Clone)]
@@ -819,10 +814,7 @@ const fn field(modes: u8, gate: u8, additional: bool, index: usize) -> Node {
 
 const BOTH: u8 = CREATE | UPDATE;
 
-fn entity_schema(entity_type: u8, format: WireFormat) -> Option<&'static Node> {
-    if format == WireFormat::Rdr3 {
-        return rdr3::schema(entity_type);
-    }
+fn entity_schema(entity_type: u8) -> Option<&'static Node> {
     match entity_type {
         0 | 12 => Some(&AUTOMOBILE_TREE),
         1 => Some(&BIKE_TREE),
@@ -914,4 +906,4 @@ const PLAYER_TREE: Node = group(
 );
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;

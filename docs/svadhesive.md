@@ -2,7 +2,7 @@
 
 For a packaged server use [Asset Escrow](asset-escrow.md). This is the development build.
 
-**Needs:** Rust x64 MSVC, Visual Studio C++ Build Tools, Windows SDK, Git, Python 3.12+, and one unmodified Windows Legacy artifact (38781 or 38790) outside `resources`. Keep `components.json`, the 99 DLLs and `citizen` together.
+**Needs:** Rust x64 MSVC, Visual Studio C++ Build Tools, Windows SDK, Git, Python 3.12+ with `six` (`python -m pip install six`), and one unmodified Windows Legacy artifact (38781 or 38790) outside `resources`. Keep `components.json`, the 99 DLLs and `citizen` together.
 
 ```powershell
 $artifact = 'C:\Cfx\38781'

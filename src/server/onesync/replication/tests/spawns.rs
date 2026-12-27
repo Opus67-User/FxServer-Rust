@@ -171,11 +171,7 @@ fn server_created_ped_uses_ped_clone_nodes_at_both_object_id_widths() {
     let heading = -45.0;
     for extended_ids in [false, true] {
         let world = ScriptWorld::default();
-        let mut sync = Replication::new(if extended_ids {
-            codec::WireFormat::Extended
-        } else {
-            codec::WireFormat::Standard
-        });
+        let mut sync = Replication::new(extended_ids);
         sync.set_script_world(world.clone());
         let handle = world
             .spawn(

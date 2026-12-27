@@ -187,57 +187,29 @@ Use a private startup CFG. The value is removed from script convars. Package loo
 - Requests to a subdomain of `.users.cfx.re` go to localhost on the game port.
 - `/perf` is rate limited per direct peer. `sv_proxyIPRanges` peers are exempt. Not compared with Windows stock.
 
-### Client settings check
-
-`sv_pure_verify_client_settings` and its timeout can be set and read, but do nothing. In the original server, the setting opens a connection between the closed `adhesive` client component and the `svadhesive` server component, which checks `sv_pureLevel`, script hook and other settings ([Cfx docs](https://docs.fivem.net/docs/developers/server-security/)). The messages are not public, so this server does not imitate them. A guess could kick regular players.
-
 ### Resource restarts
 
 Connected clients receive stop and start messages, so they get new client files without reconnecting. Not checked with a FiveM client.
 
-## RedM
+### Client settings check
+
+`sv_pure_verify_client_settings` and its timeout can be set and read, but do nothing. In the original server, the setting opens a connection between the closed `adhesive` client component and the `svadhesive` server component, which checks `sv_pureLevel`, script hook and other settings ([Cfx docs](https://docs.fivem.net/docs/developers/server-security/)). The messages are not public, so this server does not imitate them. A guess could kick regular players.
+
+## RedM admission
 
 ```toml
 local_game = true
-local_onesync = true
-local_onesync_big = true
-onesync_dictionary = "onesync-dictionary.bin"
+local_onesync = false
 
 [convars]
 gamename = "rdr3"
 ```
 
-With the portable server, `set gamename rdr3` in `server.cfg` is enough.
-
 - The default build is 1491. Bundled GTA V resources are excluded.
 - Resources declaring `rdr3` need FXv2 manifests and the exact `rdr3_warning` first.
-- All 30 RDR3 entity types are synchronized, including horses, animals and wagons. Object IDs stay below 8192, so `local_onesync_extended_ids` must be off.
-- Each player sees at most 30 other players at once.
-- `GetMount`, `IsPedOnMount` and `GetSeatPedIsUsing` follow the ridden horse. `GetNetTypeFromEntity` returns RDR3 type numbers.
-- Scripts receive these game events and can stop them with `CancelEvent()`: `weaponDamageEvent`, `explosionEvent`, `startProjectileEvent`, `lightningEvent`, `respawnPlayerPedEvent`, `clearPedTasksEvent`, `endLootEvent`, `pickupCarriableEvent`, `placeCarriableOntoParentEvent`, `sendCarriableUpdateCarryStateEvent`, `carriableVehicleStowStartEvent` and `carriableVehicleStowCompleteEvent`. `weaponDamageReply` and `respawnPlayerPedReply` carry the answers. Fields such as `f240` have no known meaning.
-- Other game events, such as lassos and fire, only reach players. `block_net_game_event` works for all of them.
-
-Same as the public Cfx source for RedM:
-
-- Health, armour, weapons, attachments and vehicle appearance reach other players, but server natives return default values, because the original does not decode them.
-- The original leaves out server-side creation. Here `CreateVehicleServerSetter` and similar natives return 0 with a message. Create entities from a client script.
-
-Known gaps:
-
-- Tested with simulated clients only. The layouts come from the public Cfx source, not from a stock comparison or a real RedM client.
-- A prop set attached to a missing entity or to another prop set reads as `0, 0, -1700`, as in the public Cfx source.
-- Most natives that the server forwards to a client do nothing on RedM. The original has the same limit: its RedM client accepts only the GTA V list. See [forwarded natives](#forwarded-natives-on-redm).
-- Fog of War and the Cfx bridge only support GTA V. Fog of War turns itself off with a message.
+- The Cfx bridge and OneSync need GTA V. No RedM gameplay was tested.
 
 Check with `cargo test --locked redm_`.
-
-### Forwarded natives on RedM
-
-The GTA V list in the public Cfx source was compared with the public [RDR3 native database](https://github.com/alloc8or/rdr3-nativedb-data). None of this was tried on a RedM client.
-
-- **Same hash and parameters:** `SetEntityCoords`, `SetEntityVelocity`, `SetPedIntoVehicle`, `SetPedRandomComponentVariation`, `SetPedCanRagdoll`, `SetPedConfigFlag`, `SetPedResetFlag`, `SetPedToRagdollWithFall`, `SetPedAmmo`, `TaskCombatPed`, `TaskDriveBy`, `TaskEnterVehicle`, `TaskWarpPedIntoVehicle`, `TaskHandsUp`, `ClearPedSecondaryTask`, `TaskLeaveAnyVehicle`, `TaskGoToCoordAnyMeans` and `TaskGoToEntity`.
-- **Same hash, other parameters, result unknown:** `RemoveWeaponFromPed`, `RemoveAllPedWeapons`, `SetCurrentPedWeapon`, `SetPedToRagdoll`, `TaskShootAtCoord`, `TaskShootAtEntity`, `TaskPlayAnim`, `TaskPlayAnimAdvanced`, `ClearPedTasks`, `ClearPedTasksImmediately`, `TaskLeaveVehicle` and `TaskGoStraightToCoord`.
-- **Other hash or missing in RDR3:** the rest, including `SetPlayerModel`, `SetEntityHeading`, `FreezeEntityPosition`, `GiveWeaponToPed` and all blip natives. Call them from a client script.
 
 ## Checks
 
