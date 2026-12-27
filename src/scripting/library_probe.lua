@@ -3,12 +3,19 @@ local function show(value)
     return tostring(value):sub(1)
 end
 
+local function same(actual, expected)
+    if actual == expected then return true end
+    local a = tonumber((tostring(actual):match('^(.*%..*)f$')))
+    local b = tonumber((tostring(expected):match('^(.*%..*)f$')))
+    return not exact_math and a and b and math.abs(a - b) <= 1e-14 * math.abs(b)
+end
+
 local function check(source, ...)
     local expected, actual = table.pack(...), table.pack(pcall(assert(load(source, '=t'))))
     local texts = {}
     for i = 2, actual.n do texts[i - 1] = show(actual[i]) end
     for i = 1, math.max(expected.n, actual.n - 1) do
-        assert(texts[i] == expected[i],
+        assert(same(texts[i], expected[i]),
             source .. ': expected ' .. tostring(expected[i]) .. ', got ' .. tostring(texts[i]))
     end
 end

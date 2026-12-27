@@ -1,10 +1,10 @@
 # Roadmap
 
-Open bugs and missing features, most important first. Measured results are in [compatibility](docs/native-compatibility.md#measured-match). Test cases for real clients are in [testing.md](testing.md).
+Open bugs and missing features, most important first. Measured results are in [compatibility](docs/native-compatibility.md#measured-match), and so are the smaller [known differences](docs/native-compatibility.md#known-differences-from-stock). All test cases for real clients are in [testing.md](testing.md). Finished items move to [DONE.md](DONE.md).
 
 ## Commands and settings
 
-- [ ] **`sv_pure_verify_client_settings`.** The value and its timeout are kept, but clients are not checked. Needs a capture of a real client on the original server.
+- [ ] **`sv_pure_verify_client_settings`.** The value and its timeout are kept, but clients are not checked. The original check runs inside the closed Cfx client and server components ([details](docs/native-compatibility.md#client-settings-check)). Needs a supported way to use them.
 
 ## Other games
 

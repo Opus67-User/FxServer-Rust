@@ -211,6 +211,10 @@ Use a private startup CFG. The value is removed from script convars. Package loo
 
 Connected clients receive stop and start messages, so they get new client files without reconnecting. Not checked with a FiveM client.
 
+### Client settings check
+
+`sv_pure_verify_client_settings` and its timeout can be set and read, but do nothing. In the original server, the setting opens a connection between the closed `adhesive` client component and the `svadhesive` server component, which checks `sv_pureLevel`, script hook and other settings ([Cfx docs](https://docs.fivem.net/docs/developers/server-security/)). The messages are not public, so this server does not imitate them. A guess could kick regular players.
+
 ## RedM admission
 
 ```toml

@@ -29,6 +29,8 @@ jobs:
           if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ne $hash) { throw 'Archive verification failed.' }
           7z x $archive "-o$runtime" -bso0
           if ($LASTEXITCODE) { throw 'Runtime extraction failed.' }
+          python -m pip install --only-binary=:all: six==1.17.0
+          if ($LASTEXITCODE) { throw 'Python dependency installation failed.' }
           python -B tools/packaging/build_escrow.py $runtime --cache C:/bridge --bridge-only
           if ($LASTEXITCODE) { throw 'Bridge build failed.' }
           $bridge = Get-ChildItem C:/bridge -Recurse -Filter escrow-38790.dll
