@@ -18,11 +18,9 @@ type Probe = (
 );
 
 fn probe(listener: &TcpListener) -> anyhow::Result<Probe> {
-    let lua = crate::scripting::new_vm()?;
+    let lua = crate::scripting::test_vm()?;
     let globals = lua.globals();
-    globals.raw_set("Citizen", lua.create_table()?)?;
     globals.raw_set("url", format!("http://{}/", listener.local_addr()?))?;
-    scheduler::register(&lua)?;
     let events = Rc::new(Events::new(None));
     super::super::events::register(
         &lua,

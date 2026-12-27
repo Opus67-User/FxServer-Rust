@@ -1,6 +1,6 @@
-use mlua::{Error, Function, Lua, MultiValue, Result, Table, Value};
+use std::ffi::{CStr, c_int};
 
-use super::scheduler::Awaited;
+use mlua::{Error, Function, Lua, MultiValue, Result, Table, Thread, Value, ffi};
 
 fn joaat(_: &Lua, args: MultiValue) -> Result<i64> {
     match args.front() {
@@ -70,10 +70,63 @@ fn is_public(lua: &Lua, function: &Function) -> Result<bool> {
     Ok(false)
 }
 
+fn thread_info(lua: &Lua, thread: &Thread, level: i64, options: &str) -> Result<Option<Table>> {
+    let Ok(level) = c_int::try_from(level) else {
+        return Ok(None);
+    };
+    let mut line = -1;
+    let mut tail_call = false;
+    let mut name = None;
+    let mut name_what = String::new();
+    let function: Option<Function> = unsafe {
+        lua.exec_raw(thread, |state| {
+            let thread = ffi::lua_tothread(state, 1);
+            let mut frame: ffi::lua_Debug = std::mem::zeroed();
+            if level < 0
+                || ffi::lua_getstack(thread, level, &mut frame) == 0
+                || ffi::lua_checkstack(thread, 1) == 0
+            {
+                ffi::lua_settop(state, 0);
+                ffi::lua_pushnil(state);
+                return;
+            }
+            ffi::lua_getinfo(thread, c"fnlt".as_ptr(), &mut frame);
+            ffi::lua_xmove(thread, state, 1);
+            line = frame.currentline;
+            tail_call = frame.istailcall != 0;
+            let text = |pointer| CStr::from_ptr(pointer).to_string_lossy().into_owned();
+            name = (!frame.name.is_null()).then(|| text(frame.name));
+            name_what = text(frame.namewhat);
+            ffi::lua_replace(state, 1);
+        })?
+    };
+    let Some(function) = function else {
+        return Ok(None);
+    };
+    let info = lua.create_table()?;
+    let native = describe(&info, &function, options)?;
+    if options.contains('l') {
+        info.raw_set("currentline", if native { -1 } else { line })?;
+    }
+    if options.contains('n') {
+        info.raw_set("name", name)?;
+        info.raw_set("namewhat", name_what)?;
+    }
+    if options.contains('t') {
+        info.raw_set("istailcall", tail_call)?;
+    }
+    if options.contains('f') && (!native || is_public(lua, &function)?) {
+        info.raw_set("func", function)?;
+    }
+    Ok(Some(info))
+}
+
 fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>> {
-    if matches!(args.front(), Some(Value::Thread(_)))
-        && matches!(args.get(1), Some(Value::Function(_)))
-    {
+    let thread = match args.front() {
+        Some(Value::Thread(thread)) => Some(thread.clone()),
+        _ => None,
+    };
+    if thread.is_some() {
         args.pop_front();
     }
     let options = match args.get(1) {
@@ -103,6 +156,9 @@ fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>
         return Ok(Some(info));
     }
     let level = super::library::integer(lua, name, 1, &args)?;
+    if let Some(thread) = thread.filter(|thread| *thread != lua.current_thread()) {
+        return thread_info(lua, &thread, level, &options);
+    }
     if !(0..=i32::MAX as i64).contains(&level) {
         return Ok(None);
     }
@@ -181,15 +237,7 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         lua.create_table_with_capacity(array, hash)
     })?;
     super::builtin::COLLECTIONS.load(lua)?.call::<()>(create)?;
-    let waiter = lua.create_function(|lua, ()| {
-        let pending = Awaited::default();
-        let token = lua.create_userdata(pending.clone())?;
-        let wake = lua.create_function(move |_, ()| {
-            pending.wake();
-            Ok(())
-        })?;
-        Ok((token, wake))
-    })?;
-    super::builtin::PROMISE.load(lua)?.call::<()>(waiter)?;
+    super::builtin::PROMISE.load(lua)?.call::<()>(())?;
+    super::scheduler::register_await(lua)?;
     super::library::register(lua)
 }

@@ -493,7 +493,11 @@ fn start_resource(
     if let Some(host) = node {
         host.bind(&lua, &resources.state_bags.world)?;
     }
-    natives::lazy::install(&lua)?;
+    let direct_natives = !definition
+        .metadata
+        .entries(natives::oal::MANIFEST_KEY)
+        .is_empty();
+    natives::lazy::install(&lua, direct_natives)?;
     if native_lua {
         return Ok(lua);
     }
@@ -647,6 +651,18 @@ fn new_vm() -> Result<Lua> {
     build_vm(false)
 }
 
+#[cfg(test)]
+fn test_vm() -> Result<Lua> {
+    let lua = new_vm()?;
+    lua.globals().raw_set("Citizen", lua.create_table()?)?;
+    msgpack::register(&lua)?;
+    scheduler::register(&lua)?;
+    natives::vectors::register(&lua)?;
+    runtime_helpers::register(&lua)?;
+    natives::references::register_calls(&lua)?;
+    Ok(lua)
+}
+
 fn new_limited_vm() -> Result<Lua> {
     let lua = build_vm(true)?;
     lua.set_memory_limit(MAX_MANIFEST_MEMORY)?;
@@ -676,7 +692,6 @@ fn build_vm(limited: bool) -> Result<Lua> {
         .transpose()?;
     let wrappers = lua.create_table()?;
     lua.set_named_registry_value("resource.traceback.wrappers", &wrappers)?;
-    lua.set_named_registry_value("resource.traceback.main", lua.current_thread())?;
     builtin::RESOURCE_BASE.load(&lua)?.call::<()>((
         charge_source,
         check_budget,

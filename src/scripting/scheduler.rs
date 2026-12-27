@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, VecDeque},
     rc::Rc,
     time::{Duration, Instant},
@@ -11,7 +11,6 @@ use mlua::{
 };
 
 const DETACHED: &str = "scheduler.detached";
-pub(super) const COROUTINES: &str = "scheduler.coroutines";
 
 #[derive(Default)]
 struct Pending {
@@ -20,6 +19,7 @@ struct Pending {
     registration: std::rc::Weak<super::tick_queue::Registration>,
     batching: bool,
     last_sequence: i64,
+    boundary: Option<Function>,
     entries: HashMap<i64, Scheduled>,
     deadlines: BTreeSet<(Instant, i64, i64)>,
     next_tick: VecDeque<(Instant, i64, i64)>,
@@ -27,7 +27,7 @@ struct Pending {
     detached: HashMap<usize, Scheduled>,
 }
 
-type Resume = Box<dyn Fn(&Thread) -> mlua::Result<MultiValue>>;
+type Resume = Box<dyn Fn(&Thread, MultiValue) -> mlua::Result<MultiValue>>;
 type Completion = Box<dyn FnOnce(mlua::Result<MultiValue>)>;
 
 struct Scheduled {
@@ -35,6 +35,7 @@ struct Scheduled {
     sequence: i64,
     deadline: Option<Instant>,
     thread: Thread,
+    start: Option<Function>,
     resume: Option<Resume>,
     complete: Option<Completion>,
 }
@@ -48,6 +49,10 @@ struct WaitingThread {
 }
 
 impl UserData for Awaited {}
+
+struct AwaitSentinel;
+
+impl UserData for AwaitSentinel {}
 
 impl Awaited {
     pub(super) fn wake(&self) {
@@ -203,8 +208,33 @@ impl Scheduled {
             sequence: 0,
             deadline,
             thread,
+            start: None,
             resume: None,
             complete: None,
+        }
+    }
+
+    fn begin(lua: &Lua, callback: Function, deadline: Option<Instant>) -> mlua::Result<Self> {
+        let (thread, id) = boundary_thread(lua)?;
+        let mut entry = Self::new(thread, deadline);
+        entry.id = id;
+        entry.start = Some(callback);
+        Ok(entry)
+    }
+
+    fn resume(&mut self, values: MultiValue) -> mlua::Result<MultiValue> {
+        if let Some(callback) = self.start.take() {
+            return self
+                .thread
+                .resume((callback, self.id))
+                .map_err(|error| without_runtime_frames(&error));
+        }
+        match &self.resume {
+            Some(resume) => resume(&self.thread, values),
+            None => self
+                .thread
+                .resume(values)
+                .map_err(|error| without_runtime_frames(&error)),
         }
     }
 
@@ -244,8 +274,34 @@ fn resume_deadline(now: Instant, value: Option<&Value>) -> mlua::Result<Option<I
         .ok_or_else(|| Error::runtime("scheduler deadline is out of range"))
 }
 
-pub(super) fn new_thread(lua: &Lua, callback: Function) -> mlua::Result<Thread> {
-    lua.create_thread(callback)
+pub(super) fn without_runtime_frames(error: &Error) -> Error {
+    let mut cause = error;
+    while let Error::CallbackError { cause: inner, .. } = cause {
+        cause = inner;
+    }
+    let Error::RuntimeError(message) = cause else {
+        return error.clone();
+    };
+    let mut hidden = false;
+    let lines: Vec<_> = message
+        .lines()
+        .filter(|line| {
+            hidden = line.starts_with("\tcitizen:/scripting/lua/")
+                || hidden && *line == "\t(...tail calls...)";
+            !hidden
+        })
+        .collect();
+    Error::runtime(lines.join("\n"))
+}
+
+pub(super) fn boundary_thread(lua: &Lua) -> mlua::Result<(Thread, i64)> {
+    let (boundary, id) = {
+        let pending = lua.app_data_ref::<RefCell<Pending>>().expect("scheduler");
+        let mut pending = pending.borrow_mut();
+        let id = pending.reserve_id()?;
+        (pending.boundary.clone().expect("thread boundary"), id)
+    };
+    Ok((lua.create_thread(boundary)?, id))
 }
 
 fn enqueue(lua: &Lua, entry: Scheduled, immediate: bool) -> mlua::Result<i64> {
@@ -258,14 +314,47 @@ fn enqueue(lua: &Lua, entry: Scheduled, immediate: bool) -> mlua::Result<i64> {
 fn schedule(lua: &Lua, callback: Function, delay: i32) -> mlua::Result<i64> {
     let deadline = wake_time(Instant::now(), i64::from(delay))
         .ok_or_else(|| Error::runtime("scheduler deadline is out of range"))?;
-    enqueue(
-        lua,
-        Scheduled::new(new_thread(lua, callback)?, Some(deadline)),
-        false,
-    )
+    enqueue(lua, Scheduled::begin(lua, callback, Some(deadline))?, false)
+}
+
+fn attach_waiter(
+    lua: &Lua,
+    entry: &mut Scheduled,
+    pending: &Awaited,
+    woken: &Rc<Cell<bool>>,
+) -> mlua::Result<MultiValue> {
+    let (pending, woken) = (pending.clone(), Rc::clone(woken));
+    let wake = lua.create_function(move |_, _: MultiValue| {
+        woken.set(true);
+        pending.wake();
+        Ok(())
+    })?;
+    entry.resume(MultiValue::from_iter([Value::Function(wake)]))
 }
 
 fn defer(lua: &Lua, mut entry: Scheduled, value: Option<&Value>, now: Instant) -> mlua::Result<()> {
+    if let Some(Value::UserData(sentinel)) = value
+        && sentinel.is::<AwaitSentinel>()
+    {
+        let (pending, woken) = (Awaited::default(), Rc::new(Cell::new(false)));
+        let result = attach_waiter(lua, &mut entry, &pending, &woken);
+        let values = match result {
+            Ok(values) if entry.thread.status() == ThreadStatus::Resumable => values,
+            result => return entry.finish(result),
+        };
+        if values.back().is_some_and(|value| !value.is_nil()) {
+            return defer(lua, entry, values.back(), now);
+        }
+        entry.deadline = woken.get().then_some(now);
+        let id = enqueue(lua, entry, false)?;
+        if !woken.get() {
+            *pending.0.borrow_mut() = Some(WaitingThread {
+                owner: lua.weak(),
+                id,
+            });
+        }
+        return Ok(());
+    }
     if let Some(Value::UserData(value)) = value
         && let Ok(awaited) = value.borrow::<Awaited>()
     {
@@ -312,7 +401,7 @@ pub(super) fn schedule_resume(
     lua: &Lua,
     thread: Thread,
     first_values: MultiValue,
-    on_resume: impl Fn(&Thread) -> mlua::Result<MultiValue> + 'static,
+    on_resume: impl Fn(&Thread, MultiValue) -> mlua::Result<MultiValue> + 'static,
     on_done: impl FnOnce(mlua::Result<MultiValue>) + 'static,
 ) -> mlua::Result<()> {
     let mut entry = Scheduled::new(thread, None);
@@ -322,27 +411,13 @@ pub(super) fn schedule_resume(
 }
 
 pub(super) fn run_immediate(lua: &Lua, callback: Function) -> mlua::Result<()> {
-    start_immediate(lua, callback, false).map(|_| ())
+    start_immediate(lua, callback).map(|_| ())
 }
 
-fn start_immediate(lua: &Lua, callback: Function, pass_id: bool) -> mlua::Result<bool> {
-    let thread = new_thread(lua, callback)?;
-    let id = if pass_id {
-        lua.app_data_ref::<RefCell<Pending>>()
-            .expect("scheduler")
-            .borrow_mut()
-            .reserve_id()?
-    } else {
-        0
-    };
-    let values: MultiValue = if pass_id {
-        thread.resume(id)?
-    } else {
-        thread.resume(())?
-    };
-    if thread.status() == ThreadStatus::Resumable {
-        let mut entry = Scheduled::new(thread, None);
-        entry.id = id;
+fn start_immediate(lua: &Lua, callback: Function) -> mlua::Result<bool> {
+    let mut entry = Scheduled::begin(lua, callback, None)?;
+    let values = entry.resume(MultiValue::new())?;
+    if entry.thread.status() == ThreadStatus::Resumable {
         defer(lua, entry, values.back(), Instant::now())?;
         return Ok(true);
     }
@@ -378,30 +453,23 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
             })
         },
     )?;
-    let coroutines = lua.create_table()?;
-    lua.set_named_registry_value(COROUTINES, &coroutines)?;
     crate::scripting::builtin::COROUTINE
         .load(lua)?
         .call::<()>((
             &coroutine,
-            coroutines,
             detached,
             finish,
             lua.create_function(super::error_value)?,
             lua.create_function(super::stock_functions::resume)?,
         ))?;
-    let yield_fn: Function = coroutine.raw_get("yield")?;
-    let wait: Function = crate::scripting::builtin::load!(
-        lua,
-        "Citizen.Wait",
-        r#"
-local yield = ...
-return function(milliseconds)
-    return yield(milliseconds)
-end
-"#
-    )?
-    .call(yield_fn)?;
+    let boundary: Function = crate::scripting::builtin::BOUNDARY
+        .load(lua)?
+        .call(super::stock_functions::noop(lua)?)?;
+    lua.app_data_ref::<RefCell<Pending>>()
+        .expect("scheduler")
+        .borrow_mut()
+        .boundary = Some(boundary);
+    let wait = super::stock_functions::wait(lua)?;
     let create_thread =
         lua.create_function(|lua, function: Function| schedule(lua, function, 0))?;
     let set_timeout = lua.create_function(|lua, (delay, function): (f64, Function)| {
@@ -419,15 +487,15 @@ end
     let citizen: Table = globals.raw_get("Citizen")?;
     citizen.raw_set(
         "CreateThreadNow",
-        lua.create_function(|lua, function: Function| {
-            match start_immediate(lua, function, true) {
+        lua.create_function(
+            |lua, function: Function| match start_immediate(lua, function) {
                 Ok(yielded) => Ok(yielded),
                 Err(error) => {
                     crate::console::error!("Lua thread failed during startup: {error:#}");
                     Ok(false)
                 }
-            }
-        })?,
+            },
+        )?,
     )?;
     for (name, function) in [
         ("Wait", wait),
@@ -439,6 +507,13 @@ end
         globals.raw_set(name, function)?;
     }
     Ok(())
+}
+
+pub(super) fn register_await(lua: &Lua) -> mlua::Result<()> {
+    let raise: Function = lua.globals().raw_get("error")?;
+    crate::scripting::builtin::AWAIT
+        .load(lua)?
+        .call((lua.create_userdata(AwaitSentinel)?, raise))
 }
 
 pub(super) fn attach(lua: &Lua, registration: Rc<super::tick_queue::Registration>) {
@@ -500,20 +575,11 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
     true
 }
 
-fn resume(lua: &Lua, entry: Scheduled, now: Instant) -> mlua::Result<()> {
+fn resume(lua: &Lua, mut entry: Scheduled, now: Instant) -> mlua::Result<()> {
     if entry.thread.status() != ThreadStatus::Resumable {
         return Ok(());
     }
-    let Some(resume) = &entry.resume else {
-        let values = entry.thread.resume::<MultiValue>(())?;
-        return if entry.thread.status() == ThreadStatus::Resumable {
-            defer(lua, entry, values.back(), Instant::now().max(now))
-        } else {
-            Ok(())
-        };
-    };
-    let result = resume(&entry.thread);
-    match result {
+    match entry.resume(MultiValue::new()) {
         Ok(values) if entry.thread.status() == ThreadStatus::Resumable => {
             defer(lua, entry, values.back(), Instant::now().max(now))
         }
@@ -763,14 +829,14 @@ end)
             .eval()?;
         let completed = std::rc::Rc::new(RefCell::new(Vec::new()));
         for cancel in [false, true] {
-            let task = new_thread(&lua, body.clone())?;
+            let task = lua.create_thread(body.clone())?;
             let first = task.resume(())?;
             let results = std::rc::Rc::clone(&completed);
             schedule_resume(
                 &lua,
                 task,
                 first,
-                |thread| thread.resume(()),
+                |thread, values| thread.resume(values),
                 move |result| results.borrow_mut().push(result),
             )?;
             if cancel {

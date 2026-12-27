@@ -185,6 +185,11 @@ pub(super) fn register(
     for (name, helper) in reference_helpers {
         citizen.raw_set(name, helper)?;
     }
+    let helper: mlua::Function = super::builtin::FUNCTION_REFERENCE
+        .load(lua)?
+        .call(citizen.raw_get::<mlua::Function>("GetFunctionReference")?)?;
+    citizen.raw_set("GetFunctionReference", helper)?;
+    references::register_calls(lua)?;
     Ok(())
 }
 
@@ -235,8 +240,8 @@ owner = GetCurrentResourceName()
             assert_eq!(globals.raw_get::<String>("owner")?, resource.name.as_ref());
             for name in ["GetPlayerPing", "GetPlayerGuid", "GetPlayerEndpoint"] {
                 let info = globals.get::<Function>(name)?.info();
-                assert_eq!(info.source.as_deref(), Some(name));
-                assert_eq!(info.line_defined, Some(4));
+                assert_eq!(info.source, Some(format!("@{name}.lua")));
+                assert_eq!(info.what, "Lua");
             }
         }
         Ok(())
@@ -306,14 +311,15 @@ owner = GetCurrentResourceName()
             hash_bindings.difference(&registered).collect::<Vec<_>>()
         );
         for (alias, name) in aliases {
-            let canonical: Function = globals
-                .get(name)
-                .with_context(|| format!("canonical binding {name} is missing"))?;
-            let exported: Function = globals
-                .get(alias)
-                .with_context(|| format!("native alias {alias} is missing"))?;
+            let wrapped = |name: &str| -> Result<_> {
+                let wrapper: Function = globals
+                    .get(name)
+                    .with_context(|| format!("native {name} is missing"))?;
+                let natives = wrapper.environment().context("native environment")?;
+                Ok(natives.raw_get::<Function>(name)?.to_pointer())
+            };
             ensure!(
-                exported.to_pointer() == canonical.to_pointer(),
+                wrapped(alias)? == wrapped(name)?,
                 "native alias {alias} does not resolve to {name}"
             );
         }

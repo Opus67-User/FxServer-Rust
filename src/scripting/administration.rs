@@ -955,7 +955,7 @@ mod tests {
         let state = StartupState::new(&ServerConfig::default());
         StartupState::write(&state).server_root = temp.path().to_owned();
         let admin = Administration::new(state, None, None, Rc::default(), Rc::default());
-        let lua = mlua::Lua::new();
+        let lua = crate::scripting::test_vm()?;
         let log = Rc::new(RefCell::new(Vec::new()));
         let seen = Rc::clone(&log);
         let record = lua.create_function(move |_, (_, args): (Value, Vec<String>)| {

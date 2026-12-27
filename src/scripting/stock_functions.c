@@ -77,6 +77,16 @@ int fxserver_resume(lua_State *state) {
     return count;
 }
 
+int fxserver_wait(lua_State *state) {
+    lua_settop(state, 1);
+    return lua_yield(state, 1);
+}
+
+int fxserver_noop(lua_State *state) {
+    (void)state;
+    return 0;
+}
+
 static void check_arguments(lua_State *state) {
     int index = 1;
     for (const char *kind = lua_tostring(state, lua_upvalueindex(2)); *kind; kind++, index++) {

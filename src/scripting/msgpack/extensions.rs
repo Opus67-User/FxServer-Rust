@@ -1,23 +1,27 @@
+use std::cell::Cell;
+
 use mlua::{Error, Function, Lua, MultiValue, Result, Table, Value};
 
 use crate::scripting::natives::references;
 
 const MAX_EXTENSION_DEPTH: usize = 8;
 
-struct ExtensionDepth(usize);
+#[derive(Default)]
+struct ExtensionDepth(Cell<usize>);
 
 fn guarded<T>(lua: &Lua, call: impl FnOnce() -> Result<T>) -> Result<T> {
-    let depth = lua
+    let state = lua
         .app_data_ref::<ExtensionDepth>()
-        .map_or(0, |depth| depth.0);
+        .expect("MessagePack extensions registered");
+    let depth = state.0.get();
     if depth >= MAX_EXTENSION_DEPTH {
         return Err(Error::runtime(
             "MessagePack extension nesting exceeds the limit",
         ));
     }
-    lua.set_app_data(ExtensionDepth(depth + 1));
+    state.0.set(depth + 1);
     let result = call();
-    lua.set_app_data(ExtensionDepth(depth));
+    state.0.set(depth);
     result
 }
 
@@ -59,6 +63,7 @@ fn check_kind(kind: &str) -> Result<()> {
 }
 
 pub(super) fn register(lua: &Lua, module: &Table) -> Result<()> {
+    lua.set_app_data(ExtensionDepth::default());
     let registry = lua.create_table()?;
     lua.set_named_registry_value(REGISTRY, &registry)?;
     for tag in [10, 11] {

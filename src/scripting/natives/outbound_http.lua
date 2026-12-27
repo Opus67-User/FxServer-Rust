@@ -1,35 +1,42 @@
-local callbacks = {}
-local pack, unpack = table.pack, table.unpack
-
-AddEventHandler('__cfx_internal:httpResponse', function(token, status, body, headers, failure)
-    local finish = callbacks[token]
-    if finish then
-        callbacks[token] = nil
-        finish(status, body, headers, failure)
+local httpDispatch = {}
+AddEventHandler('__cfx_internal:httpResponse', function(token, status, body, headers, errorData)
+    local userCallback = httpDispatch[token]
+    if userCallback then
+        httpDispatch[token] = nil
+        userCallback(status, body, headers, errorData)
     end
 end)
 
-function PerformHttpRequest(url, finish, method, data, headers, options)
+function PerformHttpRequest(url, cb, method, data, headers, options)
     local follow = options == nil or options.followLocation == nil or options.followLocation
-    local token = PerformHttpRequestInternalEx({
+
+    local id = PerformHttpRequestInternalEx({
         url = url,
         method = method or 'GET',
         data = data or '',
         headers = headers or {},
-        followLocation = follow,
+        followLocation = follow
     })
-    if token == -1 then
-        finish(0, nil, {}, 'Failure handling HTTP request')
+
+    if id ~= -1 then
+        httpDispatch[id] = cb
+
         return
     end
-    callbacks[token] = finish
+
+    cb(0, nil, {}, 'Failure handling HTTP request')
+
+
+
+
 end
 
 function PerformHttpRequestAwait(url, method, data, headers, options)
-    local result
-    PerformHttpRequest(url, function(...) result = pack(...) end, method, data, headers, options)
-    while result == nil do Wait(0) end
-    local count = result.n
-    while count > 0 and result[count] == nil do count = count - 1 end
-    return unpack(result, 1, count)
+    local p = promise.new()
+    PerformHttpRequest(url, function(...)
+        p:resolve({...})
+    end, method, data, headers, options)
+
+    Citizen.Await(p)
+    return table.unpack(p.value)
 end

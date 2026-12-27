@@ -9,13 +9,10 @@ use super::{MAX_BUFFER_BYTES, charge_instruction_budget};
 
 const FIRST: usize = 10;
 const LAST: usize = 11;
-const SCHEDULER: &str = "citizen:/scripting/lua/scheduler.lua";
 
 enum Frame {
     Script { level: usize, caller: usize },
     Native(LuaString),
-    Wrap,
-    Boundary,
 }
 
 unsafe extern "C-unwind" {
@@ -140,16 +137,6 @@ fn frames(lua: &Lua) -> Result<Vec<Frame>> {
             }),
         }
     }
-    let thread = lua.current_thread();
-    let coroutines: Option<Table> = lua.named_registry_value(super::scheduler::COROUTINES)?;
-    let own_coroutine = coroutines
-        .map(|threads| threads.raw_get::<Option<bool>>(&thread))
-        .transpose()?
-        .flatten()
-        .is_some();
-    if !own_coroutine && thread != lua.named_registry_value::<Thread>("resource.traceback.main")? {
-        frames.extend([Frame::Wrap, Frame::Boundary]);
-    }
     Ok(frames)
 }
 
@@ -182,21 +169,14 @@ fn global_names(lua: &Lua, stack: &[Frame]) -> Result<Names> {
     Ok(names)
 }
 
-fn describe(lua: &Lua, frame: &Frame, entry: bool, globals: &Names) -> String {
+fn describe(lua: &Lua, frame: &Frame, globals: &Names) -> String {
     let (level, caller) = match frame {
-        Frame::Wrap => return format!("{SCHEDULER}:67: in local 'wrap'"),
-        Frame::Boundary => {
-            return format!("{SCHEDULER}:71: in function <{SCHEDULER}:55>\n\t(...tail calls...)");
-        }
         Frame::Native(name) => return format!("[C]: in function '{}'", name.to_string_lossy()),
         Frame::Script { level, caller } => (*level, *caller),
     };
     lua.inspect_stack(level, |frame| {
         let source = frame.source();
         let file = source.short_src.as_deref().unwrap_or("?");
-        if file == "[string \"Local event handlers\"]" {
-            return format!("{SCHEDULER}:172: in upvalue 'fn'");
-        }
         let mut line = match frame.current_line() {
             Some(n) if n > 0 => format!("{file}:{n}: in "),
             _ => format!("{file}: in "),
@@ -213,8 +193,6 @@ fn describe(lua: &Lua, frame: &Frame, entry: bool, globals: &Names) -> String {
             .flatten();
         if let Some(Some(name)) = globals.get(&frame.function().to_pointer()) {
             line.push_str(&format!("function '{}'", name.to_string_lossy()));
-        } else if entry && !frame.is_tail_call() {
-            line.push_str("upvalue 'fn'");
         } else if let Some(name) = name {
             line.push_str(&name);
         } else {
@@ -295,8 +273,7 @@ pub(super) fn format(lua: &Lua, (first, second, third): (Value, Value, Value)) -
             bytes.extend_from_slice(format!("...\t(skipping {skipped} levels)").as_bytes());
             index += skipped + 1;
         } else {
-            let entry = matches!(stack.get(index + 1), Some(Frame::Wrap));
-            let line = describe(lua, &stack[index], entry, &globals);
+            let line = describe(lua, &stack[index], &globals);
             if bytes.len() + line.len() > MAX_BUFFER_BYTES {
                 return Err(Error::runtime("stack trace exceeds the Lua memory limit"));
             }
