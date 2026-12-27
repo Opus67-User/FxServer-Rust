@@ -192,10 +192,18 @@ Known gaps:
 - Health, armour, weapons, attachments and vehicle appearance reach other players, but server natives return default values. The public Cfx source does not decode them either.
 - `GetEntityCoords` on a prop set attached to an entity returns its offset, not its world position.
 - `CreateVehicleServerSetter` and other server-side creation return 0. Create entities from a client script.
-- Natives that the server forwards to a client use the GTA V list and were not checked on RedM.
+- Most natives that the server forwards to a client do nothing on RedM. The original has the same limit: its RedM client accepts only the GTA V list. See [forwarded natives](#forwarded-natives-on-redm).
 - Fog of War and the Cfx bridge only support GTA V. Fog of War turns itself off with a message.
 
 Check with `cargo test --locked redm_`.
+
+### Forwarded natives on RedM
+
+The GTA V list in the public Cfx source was compared with the public [RDR3 native database](https://github.com/alloc8or/rdr3-nativedb-data). None of this was tried on a RedM client.
+
+- **Same hash and parameters:** `SetEntityCoords`, `SetEntityVelocity`, `SetPedIntoVehicle`, `SetPedRandomComponentVariation`, `SetPedCanRagdoll`, `SetPedConfigFlag`, `SetPedResetFlag`, `SetPedToRagdollWithFall`, `SetPedAmmo`, `TaskCombatPed`, `TaskDriveBy`, `TaskEnterVehicle`, `TaskWarpPedIntoVehicle`, `TaskHandsUp`, `ClearPedSecondaryTask`, `TaskLeaveAnyVehicle`, `TaskGoToCoordAnyMeans` and `TaskGoToEntity`.
+- **Same hash, other parameters, result unknown:** `RemoveWeaponFromPed`, `RemoveAllPedWeapons`, `SetCurrentPedWeapon`, `SetPedToRagdoll`, `TaskShootAtCoord`, `TaskShootAtEntity`, `TaskPlayAnim`, `TaskPlayAnimAdvanced`, `ClearPedTasks`, `ClearPedTasksImmediately`, `TaskLeaveVehicle` and `TaskGoStraightToCoord`.
+- **Other hash or missing in RDR3:** the rest, including `SetPlayerModel`, `SetEntityHeading`, `FreezeEntityPosition`, `GiveWeaponToPed` and all blip natives. Call them from a client script.
 
 ## Checks
 
