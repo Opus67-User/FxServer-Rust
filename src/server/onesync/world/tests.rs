@@ -18,7 +18,6 @@ fn clear_area_preserves_players_and_excludes_upper_edges() {
             coordinates: Coordinates {
                 has_position: true,
                 position,
-                parent: None,
                 seat: None,
             },
             ..EntityData::default()
@@ -350,7 +349,6 @@ fn departing_ped_keeps_vehicle_position_across_removal_and_object_reuse() {
             coordinates: Coordinates {
                 has_position: true,
                 position,
-                parent: None,
                 seat,
             },
             ..Default::default()

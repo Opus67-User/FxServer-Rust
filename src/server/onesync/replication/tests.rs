@@ -6,7 +6,6 @@ mod lua_entities;
 mod migration;
 mod pickups;
 mod players;
-pub(in crate::server) mod rdr3;
 mod recovery;
 mod reordering;
 mod seat_conflict;

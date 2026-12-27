@@ -3,13 +3,10 @@ mod codec;
 pub(super) mod control;
 mod events;
 mod population;
-mod rdr3;
 mod replication;
 pub(super) mod state_bags;
 mod world;
 
-#[cfg(test)]
-pub(super) use replication::tests::rdr3::redm_player_packet;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -21,11 +18,7 @@ use anyhow::Result;
 
 use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 
-use self::{
-    codec::{Dictionary, WireFormat},
-    control::ObjectIds,
-    replication::Replication,
-};
+use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
 pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
@@ -61,7 +54,7 @@ pub(super) struct OneSync {
     player_capacity: u16,
     state_bag_ingress: StateBagIngress,
     state: SharedStartupState,
-    format: WireFormat,
+    extended_ids: bool,
     game_build: u16,
     last_scene_denial: Option<std::time::Instant>,
 }
@@ -74,16 +67,7 @@ impl OneSync {
         state: SharedStartupState,
     ) -> Result<Self> {
         let game_build = event_layout_build(&StartupState::read(&state));
-        let format = WireFormat::for_game(&state, settings.extended_ids);
-        if format == WireFormat::Rdr3
-            && StartupState::read(&state).convar(b"sv_enablefogofwar") == Some(b"true")
-        {
-            StartupState::write(&state).set_convar(b"sv_enableFogOfWar", b"false");
-            crate::console::error!(
-                "Fog of War only supports FiveM. It is off. Remove sv_enableFogOfWar from server.cfg."
-            );
-        }
-        let mut replication = Replication::new(format);
+        let mut replication = Replication::new(settings.extended_ids);
         replication.big = settings.big;
         let dictionary = Dictionary::load(dictionary_path)?;
         let root = StartupState::read(&state).server_root.clone();
@@ -101,15 +85,15 @@ impl OneSync {
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
         );
         Ok(Self {
-            arrays: arrays::Arrays::new(format),
+            arrays: arrays::Arrays::default(),
             dictionary,
-            objects: Arc::new(Mutex::new(ObjectIds::new(format.extended_ids()))),
+            objects: Arc::new(Mutex::new(ObjectIds::new(settings.extended_ids))),
             replication,
             population: settings.population.then(population::Population::default),
             player_capacity,
             state_bag_ingress: StateBagIngress::new(state.clone()),
             state,
-            format,
+            extended_ids: settings.extended_ids,
             game_build,
             last_scene_denial: None,
         })
@@ -157,17 +141,16 @@ impl OneSync {
         state: SharedStartupState,
     ) -> Self {
         let game_build = event_layout_build(&StartupState::read(&state));
-        let format = WireFormat::for_game(&state, extended_ids);
         Self {
-            arrays: arrays::Arrays::new(format),
+            arrays: arrays::Arrays::default(),
             dictionary: Dictionary::for_test(),
-            objects: Arc::new(Mutex::new(ObjectIds::new(format.extended_ids()))),
-            replication: Replication::new(format),
+            objects: Arc::new(Mutex::new(ObjectIds::new(extended_ids))),
+            replication: Replication::new(extended_ids),
             population: None,
             player_capacity,
             state_bag_ingress: StateBagIngress::new(state.clone()),
             state,
-            format,
+            extended_ids,
             game_build,
             last_scene_denial: None,
         }
@@ -234,14 +217,6 @@ impl OneSync {
 
     pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
         self.replication.rpc_target(handle)
-    }
-
-    pub(super) fn local_slot(&self, assigned: u16) -> u16 {
-        match (self.big(), self.format) {
-            (false, _) => assigned,
-            (true, WireFormat::Rdr3) => rdr3::LOCAL_SLOT.into(),
-            (true, _) => control::HIGHEST_SLOT.into(),
-        }
     }
 
     pub(super) fn big(&self) -> bool {
@@ -330,7 +305,7 @@ impl OneSync {
     }
 
     pub(super) fn route(&mut self, player: u16, payload: &[u8]) -> Option<Vec<u8>> {
-        let packet = codec::decode_client(payload, self.format, &self.dictionary)?;
+        let packet = codec::decode_client(payload, self.extended_ids, &self.dictionary)?;
         let batch = self.replication.handle(player, packet, |id| {
             self.objects
                 .lock()
@@ -341,11 +316,11 @@ impl OneSync {
         for (object, owner) in batch.transfers {
             objects.transfer(object, player, owner);
         }
-        codec::encode_acks(batch.frame, &batch.acks, self.format)
+        codec::encode_acks(batch.frame, &batch.acks, self.extended_ids)
     }
 
     pub(super) fn read_game_event<'a>(&self, sender: u16, body: &'a [u8]) -> Option<GameEvent<'a>> {
-        let mut event = GameEvent::read(body, self.format, self.game_build)?;
+        let mut event = GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)?;
         event.resolve_targets(|id| {
             if !self.game_event_in_scope(sender, id) {
                 return None;

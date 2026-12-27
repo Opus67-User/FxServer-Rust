@@ -31,18 +31,6 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Voice: `onesync_voice_transport`, near, far, whisper, pma-voice.
 - [ ] Props: map resource cover after a resource restart ([steps](docs/fog-of-war.md#props)).
 
-## RedM
-
-Use two RedM clients on build 1491 and [this setup](docs/native-compatibility.md#redm).
-
-- [ ] Join: both players see each other, late join and reconnect included.
-- [ ] Horses: mount, ride, dismount and second rider, seen by the other player.
-- [ ] Wagons, boats and trains: enter, drive, change seats, leave.
-- [ ] Ownership: animals and wagons continue after their owner leaves.
-- [ ] Natives: `GetMount`, `IsPedOnMount`, `GetSeatPedIsUsing` and `GetEntityCoords` while riding.
-- [ ] Events: gunshots, explosions, lassos and looting reach the other player.
-- [ ] Script events: `weaponDamageEvent`, `explosionEvent` and `pickupCarriableEvent` carry the right entities, and `CancelEvent()` stops them.
-
 ## Signed accounts and external services
 
 - [ ] 38790 upgrade: fresh and upgraded profile, `/tx`, restart.

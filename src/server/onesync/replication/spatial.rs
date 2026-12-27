@@ -13,7 +13,7 @@ const _: () = assert!(STREAM_IN_DISTANCE < SECTORS as f32 * 150.0);
 struct FrameEntity {
     position: Option<[f32; 3]>,
     sight: OnceCell<Option<Sight>>,
-    delta: OnceCell<(u64, Option<Vec<u8>>)>,
+    delta: OnceCell<(u32, Option<Vec<u8>>)>,
 }
 
 pub(in crate::server) struct SpatialIndex {
@@ -84,7 +84,7 @@ impl SpatialIndex {
         &self.entity(id).sight
     }
 
-    pub(super) fn delta(&self, id: u16, entity: &Entity, selected: u64) -> Option<Vec<u8>> {
+    pub(super) fn delta(&self, id: u16, entity: &Entity, selected: u32) -> Option<Vec<u8>> {
         let encode = || entity.tree.encode_nodes(UPDATE, false, selected);
         let (mask, payload) = self.entity(id).delta.get_or_init(|| (selected, encode()));
         if *mask == selected {

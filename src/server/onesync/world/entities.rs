@@ -4,13 +4,7 @@ use std::{
     time::Instant,
 };
 
-use crate::{
-    config::StartupState,
-    server::onesync::{
-        control::SERVER_OBJECT_SLOT,
-        rdr3::{WORLD_PROJECTILE_TYPE, is_animal},
-    },
-};
+use crate::{config::StartupState, server::onesync::control::SERVER_OBJECT_SLOT};
 
 use super::{
     BagId, CloneState, DisplacedPed, Entity, EntityAdmissionError, EntityData, EntityLockdown,
@@ -158,8 +152,7 @@ impl ScriptWorld {
         };
         let kind = match entity_type {
             6 | 11 => 1,
-            animal if is_animal(animal) => 1,
-            3 | 5 | 7 | WORLD_PROJECTILE_TYPE => 3,
+            3 | 5 | 7 => 3,
             vehicle if is_vehicle(vehicle) => 2,
             _ => 0,
         };
@@ -174,7 +167,6 @@ impl ScriptWorld {
                 first_owner: Some(owner),
                 kind,
                 net_type: entity_type,
-                wire_type: self.wire_format().wire_type(entity_type),
                 bucket,
                 model: data.model,
                 population: data.population,
@@ -200,7 +192,6 @@ impl ScriptWorld {
                 coordinates: data.coordinates,
                 player_sync: data.player_sync,
                 last_vehicle: data.exiting_vehicle,
-                mount: data.mount,
             },
         );
         world.handles.insert(handle, object_id);
@@ -230,7 +221,6 @@ impl ScriptWorld {
                 .or(entity.last_vehicle);
         }
         entity.coordinates = data.coordinates;
-        entity.mount = data.mount;
         entity.model = data.model;
         entity.population = data.population;
         entity.velocity = data.velocity;
@@ -308,7 +298,6 @@ impl ScriptWorld {
                 entity = world.freeze_ped(entity);
             } else {
                 entity.coordinates.position = world.entity_position(&entity);
-                entity.coordinates.parent = None;
             }
             if entity.kind == 2 {
                 world

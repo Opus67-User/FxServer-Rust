@@ -54,24 +54,13 @@ pub(super) fn register(
     )?;
 
     let read = world.clone();
-    let slot = ScalarArgument::new(lua, 0xdd31_ec4e)?;
-    globals.raw_set(
-        "GetMount",
-        lua.create_function(move |_, handle: Value| {
-            let handle = slot.word(handle)?;
-            Ok(entity(read.as_ref(), handle, &slot)?
-                .and_then(|ped| read.as_ref()?.mount(ped))
-                .unwrap_or_default())
-        })?,
-    )?;
-
-    let read = world.clone();
     let slot = ScalarArgument::new(lua, 0x57b7_8c17)?;
     globals.raw_set(
         "GetSeatPedIsUsing",
         lua.create_function(move |_, handle: Value| {
             let handle = slot.word(handle)?;
-            Ok(entity(read.as_ref(), handle, &slot)?.map_or(0, ScriptEntity::occupied_seat))
+            Ok(entity(read.as_ref(), handle, &slot)?
+                .map_or(0, |ped| ped.vehicle_seat().unwrap_or(-3)))
         })?,
     )?;
 

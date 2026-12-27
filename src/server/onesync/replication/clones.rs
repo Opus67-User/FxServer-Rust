@@ -1,8 +1,8 @@
 use super::{
     Ack, ClientClone, ClientPacket, CloneAckBatch, Entity, EntityAdmissionError,
-    MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, OwnerFrame, PLAYER_TYPE, PREVIOUS_OWNER_MILLIS,
-    Replication, SyncTree, UPDATE, control, entity_schema, is_newer, is_vehicle,
-    sync_tree::node_count,
+    MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, NODE_COUNT, OwnerFrame, PLAYER_TYPE,
+    PREVIOUS_OWNER_MILLIS, Replication, SyncTree, UPDATE, control, entity_schema, is_newer,
+    is_vehicle,
 };
 
 impl Replication {
@@ -112,7 +112,7 @@ impl Replication {
                     payload,
                 } => {
                     let player = self.players.get_mut(&net_id)?;
-                    let result = if !((1..=control::max_object_id(self.format.extended_ids()))
+                    let result = if !((1..=control::max_object_id(self.extended_ids))
                         .contains(&object_id)
                         && owns_id(object_id))
                     {
@@ -132,8 +132,8 @@ impl Replication {
                         Err("duplicate")
                     } else if player.owned.len() == MAX_OWNED_ENTITIES {
                         Err("entity limit")
-                    } else if let Some(schema) = entity_schema(entity_type, self.format) {
-                        SyncTree::new(schema, &payload, self.format).ok_or("invalid tree")
+                    } else if let Some(schema) = entity_schema(entity_type) {
+                        SyncTree::new(schema, &payload, self.extended_ids).ok_or("invalid tree")
                     } else {
                         Err("unsupported type")
                     };
@@ -172,7 +172,7 @@ impl Replication {
                                 revision: 1,
                                 node_revisions: (is_vehicle(entity_type)
                                     || entity_type == PLAYER_TYPE)
-                                    .then(|| vec![1; node_count(self.format)].into_boxed_slice()),
+                                    .then(|| Box::new([1; NODE_COUNT])),
                                 awaiting_owner: false,
                                 last_received: now,
                                 server_slot: false,

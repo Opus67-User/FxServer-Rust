@@ -67,10 +67,8 @@ impl ServerConfig {
 
     fn validate_game(&self) -> Result<()> {
         ensure!(
-            !self.is_redm()
-                || !self.local_onesync
-                || self.local_onesync_big && !self.local_onesync_extended_ids,
-            "RedM OneSync needs local_onesync_big = true and local_onesync_extended_ids = false"
+            !self.is_redm() || !self.local_onesync,
+            "RedM replication is unavailable, disable local_onesync"
         );
         ensure!(
             !self.local_onesync_population || self.local_onesync,
