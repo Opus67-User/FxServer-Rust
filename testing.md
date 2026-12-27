@@ -18,6 +18,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 ## Two clients and a late join
 
 - [ ] Kill and shot sync: kills, `IsPedShooting`, bullet impacts.
+- [ ] Fog of War reveal: `SetPlayerCanSeeOtherPlayer` and the `bypassFOW` ACE with a wall between the players, on foot and in a vehicle ([setup](docs/fog-of-war.md)).
 - [ ] Routing buckets: `onesync_culling_live`, stale clones and state bags.
 - [ ] Leaving scope: `drop_position`, scope and drop events.
 - [ ] Ownership: `onesync_handoff_live`, A to B to A while moving.
