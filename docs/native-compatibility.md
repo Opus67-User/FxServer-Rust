@@ -186,12 +186,15 @@ With the portable server, `set gamename rdr3` in `server.cfg` is enough.
 - Scripts receive these game events and can stop them with `CancelEvent()`: `weaponDamageEvent`, `explosionEvent`, `startProjectileEvent`, `lightningEvent`, `respawnPlayerPedEvent`, `clearPedTasksEvent`, `endLootEvent`, `pickupCarriableEvent`, `placeCarriableOntoParentEvent`, `sendCarriableUpdateCarryStateEvent`, `carriableVehicleStowStartEvent` and `carriableVehicleStowCompleteEvent`. `weaponDamageReply` and `respawnPlayerPedReply` carry the answers. Fields such as `f240` have no known meaning.
 - Other game events, such as lassos and fire, only reach players. `block_net_game_event` works for all of them.
 
+Same as the public Cfx source for RedM:
+
+- Health, armour, weapons, attachments and vehicle appearance reach other players, but server natives return default values, because the original does not decode them.
+- The original leaves out server-side creation. Here `CreateVehicleServerSetter` and similar natives return 0 with a message. Create entities from a client script.
+
 Known gaps:
 
 - Tested with simulated clients only. The layouts come from the public Cfx source, not from a stock comparison or a real RedM client.
-- Health, armour, weapons, attachments and vehicle appearance reach other players, but server natives return default values. The public Cfx source does not decode them either.
-- `GetEntityCoords` on a prop set attached to an entity returns its offset, not its world position.
-- `CreateVehicleServerSetter` and other server-side creation return 0. Create entities from a client script.
+- A prop set attached to a missing entity or to another prop set reads as `0, 0, -1700`, as in the public Cfx source.
 - Most natives that the server forwards to a client do nothing on RedM. The original has the same limit: its RedM client accepts only the GTA V list. See [forwarded natives](#forwarded-natives-on-redm).
 - Fog of War and the Cfx bridge only support GTA V. Fog of War turns itself off with a message.
 
