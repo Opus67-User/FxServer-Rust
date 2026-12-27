@@ -1,11 +1,11 @@
 local callbacks = {}
 local pack, unpack = table.pack, table.unpack
 
-AddEventHandler('__cfx_internal:httpResponse', function(token, ...)
+AddEventHandler('__cfx_internal:httpResponse', function(token, status, body, headers, failure)
     local finish = callbacks[token]
     if finish then
         callbacks[token] = nil
-        finish(...)
+        finish(status, body, headers, failure)
     end
 end)
 
@@ -29,5 +29,7 @@ function PerformHttpRequestAwait(url, method, data, headers, options)
     local result
     PerformHttpRequest(url, function(...) result = pack(...) end, method, data, headers, options)
     while result == nil do Wait(0) end
-    return unpack(result, 1, result.n)
+    local count = result.n
+    while count > 0 and result[count] == nil do count = count - 1 end
+    return unpack(result, 1, count)
 end

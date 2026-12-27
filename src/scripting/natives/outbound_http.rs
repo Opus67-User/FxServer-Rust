@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use curl::easy::{Easy2, Handler, List, WriteError};
+use curl::easy::{Easy2, Handler, HttpVersion, List, WriteError};
 use mlua::{Error, Function, Lua, LuaString, Table, Value, WeakLua};
 use serde::Deserialize;
 use tokio::{
@@ -27,6 +27,8 @@ const MAX_REQUESTS: usize = 1024;
 const MAX_TRANSFERS: usize = 100;
 const MAX_IDLE: usize = 32;
 const BYTE_LIMIT: usize = 8 * 1024 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(in crate::scripting) struct Requests {
     primary_port: Option<u16>,
@@ -353,7 +355,7 @@ impl Client {
         let outcome = configure(&mut easy, request).and_then(|()| easy.perform());
         let status = easy.response_code().unwrap_or_default();
         if let Err(error) = outcome {
-            return Response::error(status, error.to_string());
+            return Response::error(0, failure_text(&error));
         }
         let data = std::mem::take(easy.get_mut());
         if let Some(origin) = origin
@@ -382,11 +384,24 @@ impl Client {
     }
 }
 
-fn configure(easy: &mut Easy2<Receiver>, request: Request) -> Result<(), curl::Error> {
-    let Some((scheme, _)) = request.url.split_once("://") else {
-        return Err(curl::Error::new(1));
+fn failure_text(error: &curl::Error) -> String {
+    let description = match error.code() {
+        6 => "Couldn't resolve host name",
+        7 => "Couldn't connect to server",
+        _ => error.description(),
     };
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+    format!(
+        "{} - CURL error code {} ({description})",
+        error.extra_description().unwrap_or(description),
+        error.code()
+    )
+}
+
+fn configure(easy: &mut Easy2<Receiver>, request: Request) -> Result<(), curl::Error> {
+    if let Some((scheme, _)) = request.url.split_once("://")
+        && !scheme.eq_ignore_ascii_case("http")
+        && !scheme.eq_ignore_ascii_case("https")
+    {
         return Err(curl::Error::new(1));
     }
     easy.url(&request.url)?;
@@ -404,19 +419,19 @@ fn configure(easy: &mut Easy2<Receiver>, request: Request) -> Result<(), curl::E
     easy.useragent("FXServer/PerformHttpRequest")?;
     easy.max_connects(1)?;
     easy.progress(true)?;
-    easy.connect_timeout(Duration::from_secs(5))?;
+    easy.http_version(HttpVersion::V2TLS)?;
+    easy.connect_timeout(CONNECT_TIMEOUT)?;
     easy.low_speed_limit(1)?;
-    easy.low_speed_time(Duration::from_secs(5))?;
-    easy.timeout(Duration::from_secs(30))?;
+    easy.low_speed_time(SILENCE_TIMEOUT)?;
     easy.follow_location(request.follow_location)?;
     easy.max_redirections(10)?;
-    let method = request.method.to_ascii_uppercase();
-    if method == "HEAD" {
+    if request.method.eq_ignore_ascii_case("HEAD") {
         easy.nobody(true)?;
-    } else if method != "GET" && (method == "POST" || !request.data.is_empty()) {
-        easy.post_fields_copy(c_string(&request.data))?;
-    }
-    if method != "GET" && method != "POST" && method != "HEAD" {
+    } else {
+        let data = c_string(&request.data);
+        if !data.is_empty() {
+            easy.post_fields_copy(data)?;
+        }
         easy.custom_request(&request.method)?;
     }
     let mut headers = List::new();
@@ -572,6 +587,60 @@ mod tests {
             assert_eq!(response.headers.contains_key(&b"X-Once"[..]), index == 0);
         }
         server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn requests_keep_method_and_body_like_stock() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/start", listener.local_addr()?);
+        let server = std::thread::spawn(move || -> std::io::Result<Vec<String>> {
+            let mut seen = Vec::new();
+            for reply in ["200 OK", "200 OK", "200 OK", "302 Found", "200 OK"] {
+                let (stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut input = BufReader::new(stream);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    input.read_line(&mut head)?;
+                }
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .map_or(0, |length| length.parse().unwrap());
+                let mut body = vec![0; length];
+                std::io::Read::read_exact(&mut input, &mut body)?;
+                seen.push(format!(
+                    "{} {}",
+                    head.lines().next().unwrap(),
+                    String::from_utf8_lossy(&body)
+                ));
+                input.get_mut().write_all(
+                    format!("HTTP/1.1 {reply}\r\nLocation: /next\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                        .as_bytes(),
+                )?;
+            }
+            Ok(seen)
+        });
+        let client = Client::default();
+        for (method, data) in [("GET", "body"), ("post", "x"), ("POST", ""), ("POST", "x")] {
+            let mut request = Request::from(JsonRequest::default());
+            request.url = url.clone();
+            request.method = method.into();
+            request.data = data.into();
+            let response = client.transfer(request, Arc::new(AtomicBool::new(false)));
+            assert_eq!(response.status, 200);
+        }
+        assert_eq!(
+            server.join().unwrap()?,
+            [
+                "GET /start HTTP/1.1 body",
+                "post /start HTTP/1.1 x",
+                "POST /start HTTP/1.1 ",
+                "POST /start HTTP/1.1 x",
+                "POST /next HTTP/1.1 ",
+            ]
+        );
         Ok(())
     }
 
