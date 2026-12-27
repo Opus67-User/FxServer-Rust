@@ -31,6 +31,12 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | `set sv_enableFogOfWar false` | Turns Fog of War off while the server runs. `true` turns it back on if the server started with it. |
 | `remove_ace group.admin bypassFOW allow` | Takes the right away at once. |
 
+## Server natives
+
+| Native | What it does |
+| --- | --- |
+| `SetCanSeePlayer(player, visible, bypassFOW)` | Hides a player from everyone, or lets that player see through cover. [Details](fog-of-war.md#control-who-is-visible). |
+
 ## Starting FXServer.exe
 
 | Command | What it does |

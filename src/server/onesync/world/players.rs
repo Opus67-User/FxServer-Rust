@@ -31,6 +31,13 @@ impl ScriptWorld {
         }
     }
 
+    pub(crate) fn set_player_visibility(&self, id: u16, visible: bool, bypass_fow: bool) {
+        if let Some(player) = self.read().players.get_mut(&id) {
+            player.hidden = !visible;
+            player.script_bypass_fow = bypass_fow;
+        }
+    }
+
     pub(in crate::server::onesync) fn add_player(&self, id: u16) {
         let mut world = self.read();
         let generation = world.next_player_generation;

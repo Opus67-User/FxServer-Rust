@@ -278,6 +278,7 @@ RequestPlayerCommerceSession si
 SaveResourceFile sssi
 ScheduleResourceTick s
 SetBlipSprite ii
+SetCanSeePlayer sbb
 SetColshapeEntityType iib
 SetConvar ss
 SetConvarReplicated ss

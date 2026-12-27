@@ -200,6 +200,9 @@ impl StreamScope<'_> {
         position: Option<[f32; 3]>,
         known: bool,
     ) -> Option<bool> {
+        if recipient.id != entity.owner && recipient.hidden.contains(&object) {
+            return None;
+        }
         let player = entity.entity_type == PLAYER_TYPE;
         let distant = if !self.settings.distance_culling
             || self.position_allows(recipient, object, position, known)
@@ -353,10 +356,33 @@ impl Replication {
             camera_rotation: camera.map(|camera| camera.rotation),
             custom_radius: world.is_some_and(|world| world.custom_player_radius(id)),
             bypasses_fog: world.is_some_and(|world| world.bypasses_fog(id)),
+            hidden: self.hidden_objects(id, world),
             fog_cameras,
             fog_origin: OnceCell::new(),
             vehicle,
         }
+    }
+
+    fn hidden_objects(&self, observer: u16, world: Option<&World>) -> Vec<u16> {
+        let Some(world) = world else {
+            return Vec::new();
+        };
+        let own_vehicle = self.player_vehicle(observer);
+        let mut objects = Vec::new();
+        for (&id, player) in &self.players {
+            if id == observer || !world.player_hidden(id) {
+                continue;
+            }
+            objects.extend(player.entity_id);
+            let vehicle = self.player_vehicle(id).filter(|&vehicle| {
+                own_vehicle != Some(vehicle)
+                    && !self.players.keys().any(|&other| {
+                        self.player_vehicle(other) == Some(vehicle) && !world.player_hidden(other)
+                    })
+            });
+            objects.extend(vehicle);
+        }
+        objects
     }
 
     pub(super) fn occupied_vehicles(&self) -> BTreeSet<u16> {

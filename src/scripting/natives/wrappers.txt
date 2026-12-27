@@ -297,6 +297,7 @@ SaveResourceFile 8 4 0xa09e7e7b _ts(p0),_ts(p1),_ts(p2),p3,_r
 ScanResourceRoot 5 2 0x636f097f _ts(p0),_mfr(p1)
 ScheduleResourceTick 3 1 0xb88a73ad _ts(p0)
 SetBlipSprite 5 2 0x8dbbb0b9 p0,p1
+SetCanSeePlayer 5 3 0x933eea4f _ts(p0),p1,p2
 SetColshapeEntityType 44 3 0xb3a4d128 p0,p1,p2
 SetConvar 2 2 0x341b16d2 _ts(p0),_ts(p1)
 SetConvarReplicated 4 2 0xf292858c _ts(p0),_ts(p1)

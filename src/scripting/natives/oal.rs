@@ -68,7 +68,7 @@ const WITHOUT_RESULT: &str = "
     SetPedConfigFlag SetPedDefaultComponentVariation SetPedEyeColor SetPedFaceFeature
     SetPedHairTint SetPedHeadBlendData SetPedHeadOverlay SetPedHeadOverlayColor
     SetPedIntoVehicle SetPedPropIndex SetPedRandomComponentVariation SetPedRandomProps
-    SetPedResetFlag SetPedToRagdoll SetPedToRagdollWithFall SetPlayerControl
+    SetPedResetFlag SetPedToRagdoll SetPedToRagdollWithFall SetCanSeePlayer SetPlayerControl
     SetPlayerCullingRadius SetPlayerInvincible SetPlayerModel SetPlayerRoutingBucket
     SetPlayerWantedLevel SetResourceKvp SetResourceKvpFloat SetResourceKvpFloatNoSync
     SetResourceKvpInt SetResourceKvpIntNoSync SetResourceKvpNoSync
