@@ -1,7 +1,7 @@
 use super::{
     BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, OwnerFrame, PLAYER_TYPE, Population,
     PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS, ScriptWorld,
-    StreamScope, SyncTree, TRAIN_TYPE, Visibility, codec, control, is_vehicle, ped_state,
+    StreamScope, SyncTree, TRAIN_TYPE, Visibility, codec, control, is_vehicle, ped_state, rdr3,
 };
 
 #[cfg(test)]
@@ -9,17 +9,23 @@ mod tests;
 
 impl Entity {
     pub(super) fn detach_vehicle(&mut self, vehicle: u16) {
+        let rdr3 = self.tree.format == codec::WireFormat::Rdr3;
         let index = match self.entity_type {
+            PLAYER_TYPE | 6 if rdr3 => rdr3::PED_VEHICLE,
             PLAYER_TYPE => 4,
             6 => 5,
             _ => return,
         };
         let node = &mut self.tree.nodes[index];
-        let width = codec::id_width(self.tree.extended_ids);
-        if let Some(detached) = node
-            .as_ref()
-            .and_then(|state| ped_state::detach_vehicle(state, width, vehicle))
-        {
+        let width = self.tree.format.id_width();
+        let detached = node.as_ref().and_then(|state| {
+            if rdr3 {
+                rdr3::detach_vehicle(state, vehicle)
+            } else {
+                ped_state::detach_vehicle(state, width, vehicle)
+            }
+        });
+        if let Some(detached) = detached {
             *node = Some(detached);
             self.tree.player_sync.vehicle = None;
             self.revision += 1;
@@ -337,7 +343,7 @@ impl Replication {
                     awaiting_owner: false,
                     last_received: now,
                     server_slot: true,
-                    tree: SyncTree::server_spawn(&spawn, now as u32, self.extended_ids),
+                    tree: SyncTree::server_spawn(&spawn, now as u32, self.format),
                 },
             );
         }

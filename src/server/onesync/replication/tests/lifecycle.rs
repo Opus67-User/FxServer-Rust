@@ -155,7 +155,7 @@ async fn replicated_positions_drive_colshape_lua_events_and_owner_cleanup() -> a
         let mut offset = BitOutput::default();
         offset.write(24, 0);
         offset.write(12, z_offset);
-        let mut nodes = [const { None }; NODE_COUNT];
+        let mut nodes = vec![None; NODE_COUNT].into_boxed_slice();
         nodes[16] = Some(NodeData {
             bits: sector.bytes,
             len: sector.offset,

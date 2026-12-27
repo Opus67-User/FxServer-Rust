@@ -160,19 +160,35 @@ Use a private startup CFG. The value is removed from script convars. Package loo
 
 Connected clients receive stop and start messages, so they get new client files without reconnecting. Not checked with a FiveM client.
 
-## RedM admission
+## RedM
 
 ```toml
 local_game = true
-local_onesync = false
+local_onesync = true
+local_onesync_big = true
+onesync_dictionary = "onesync-dictionary.bin"
 
 [convars]
 gamename = "rdr3"
 ```
 
+With the portable server, `set gamename rdr3` in `server.cfg` is enough.
+
 - The default build is 1491. Bundled GTA V resources are excluded.
 - Resources declaring `rdr3` need FXv2 manifests and the exact `rdr3_warning` first.
-- The Cfx bridge and OneSync need GTA V. No RedM gameplay was tested.
+- All 30 RDR3 entity types are synchronized, including horses, animals and wagons. Object IDs stay below 8192, so `local_onesync_extended_ids` must be off.
+- Each player sees at most 30 other players at once.
+- `GetMount`, `IsPedOnMount` and `GetSeatPedIsUsing` follow the ridden horse. `GetNetTypeFromEntity` returns RDR3 type numbers.
+
+Known gaps:
+
+- Tested with simulated clients only. The layouts come from the public Cfx source, not from a stock comparison or a real RedM client.
+- Health, armour, weapons, attachments and vehicle appearance reach other players, but server natives return default values. The public Cfx source does not decode them either.
+- Game events are passed on without `explosionEvent`, `weaponDamageEvent` or other script callbacks. `block_net_game_event` still works.
+- `GetEntityCoords` on a prop set attached to an entity returns its offset, not its world position.
+- `CreateVehicleServerSetter` and other server-side creation return 0. Create entities from a client script.
+- Natives that the server forwards to a client use the GTA V list and were not checked on RedM.
+- Fog of War and the Cfx bridge only support GTA V. Fog of War turns itself off with a message.
 
 Check with `cargo test --locked redm_`.
 

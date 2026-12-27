@@ -1,5 +1,7 @@
 use std::time::Instant;
 
+use crate::server::onesync::codec::WireFormat;
+
 use super::{
     CREATION_TIMEOUT, CloneState, Coordinates, CreationKind, Entity, EntityFlags, Health,
     MAX_PENDING_CREATIONS, MAX_PENDING_EVENTS, OrphanMode, PendingCreation, PlayerSync,
@@ -99,6 +101,15 @@ impl ScriptWorld {
         transform: [f32; 4],
         resource: u32,
     ) -> Option<i32> {
+        if self.wire_format() == WireFormat::Rdr3 {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                crate::console::error!(
+                    "RedM entities cannot be created on the server. Create them from a client script."
+                );
+            });
+            return None;
+        }
         let [x, y, z, heading] = transform;
         if !(-27648.0..27648.0).contains(&x)
             || !(-27648.0..27648.0).contains(&y)
@@ -142,6 +153,7 @@ impl ScriptWorld {
                 first_owner_dropped: false,
                 server_created: true,
                 net_type: kind.wire_type(),
+                wire_type: kind.wire_type(),
                 model,
                 population: if matches!(kind, SpawnKind::Object { .. }) {
                     0
@@ -174,6 +186,7 @@ impl ScriptWorld {
                 },
                 player_sync: PlayerSync::default(),
                 last_vehicle: None,
+                mount: None,
                 creation,
                 culling_radius_squared: 0.0,
                 orphan_mode: OrphanMode::Default,

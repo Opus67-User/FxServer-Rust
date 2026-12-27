@@ -133,11 +133,10 @@ impl GameHost {
             .update_player_peer_statistics([(id, state.address, statistics)]);
         let response = match slot {
             Some(slot) => {
-                let local_slot = if big {
-                    u16::from(control::HIGHEST_SLOT)
-                } else {
-                    slot
-                };
+                let local_slot = self
+                    .onesync
+                    .as_ref()
+                    .map_or(slot, |onesync| onesync.local_slot(slot));
                 Packet::reliable(control::connect_ok(id, local_slot, control::clock_millis()))
             }
             None => connect_ok(id, self.host_player.as_ref()),
@@ -285,12 +284,12 @@ impl GameHost {
         else {
             return false;
         };
-        if self.onesync.as_ref().is_some_and(OneSync::big) {
+        if let Some(onesync) = self.onesync.as_ref().filter(|onesync| onesync.big()) {
             let packet = slot_event(
                 true,
                 joining.id,
                 &joining.name,
-                u32::from(control::HIGHEST_SLOT),
+                onesync.local_slot(joining.slot.unwrap_or_default()).into(),
             );
             return self.host.peer_mut(peer).send(GAME_CHANNEL, &packet).is_ok();
         }

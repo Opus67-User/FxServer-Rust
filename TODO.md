@@ -8,4 +8,5 @@ Open bugs and missing features, most important first. Measured results are in [c
 
 ## Other games
 
-- [ ] **RedM.** Players can be [admitted](docs/native-compatibility.md#redm-admission), but RDR3 entities and mounts are not synchronized.
+- [ ] **RedM with real clients.** Entities and mounts are [synchronized](docs/native-compatibility.md#redm), but only simulated clients were used. Needs the RedM cases in [testing.md](testing.md#redm).
+- [ ] **RedM game events in scripts.** Events reach other players, but scripts get no `explosionEvent`, `weaponDamageEvent` or similar and cannot cancel them.

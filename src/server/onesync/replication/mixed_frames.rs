@@ -41,7 +41,7 @@ fn position(sector: usize) -> ClientClone {
 fn mixed_frames_preserving_the_number_alone_accepts_both_timestamp_orders() {
     for unnumbered in [1005, 1015] {
         for preserve in [false, true] {
-            let mut sync = Replication::new(false);
+            let mut sync = Replication::new(super::super::codec::WireFormat::Standard);
             sync.add_peer(1);
             let send = |sync: &mut Replication, now, records| {
                 sync.handle_clones(1, records, |_| true, now).unwrap().frame

@@ -1,12 +1,13 @@
 mod gameplay;
 mod particles;
+mod rdr3;
 mod scene;
 
 use serde::{Serialize, Serializer};
 
 use crate::{config::StartupState, hash::rage_hash};
 
-use super::codec::BitReader;
+use super::codec::{BitReader, WireFormat};
 use scene::SceneEvent;
 
 pub(in crate::server) const MESSAGE: &str = "msgNetGameEventV2";
@@ -99,7 +100,8 @@ impl<'a> GameEvent<'a> {
         "BREAK_PROJECTILE_TARGET_LOCK_EVENT",
     ];
 
-    pub(super) fn read(body: &'a [u8], object_id_bits: usize, game_build: u16) -> Option<Self> {
+    pub(super) fn read(body: &'a [u8], format: WireFormat, game_build: u16) -> Option<Self> {
+        let object_id_bits = format.id_width();
         let (&count, body) = body.split_first()?;
         let (targets, event) = body.split_at_checked(usize::from(count) * 2)?;
         let (header, data) = event.split_first_chunk::<7>()?;
@@ -107,6 +109,25 @@ impl<'a> GameEvent<'a> {
         let is_reply = header[6];
         if is_reply > 1 || data.len() > 1025 {
             return None;
+        }
+        if format == WireFormat::Rdr3 {
+            static NAMES: std::sync::LazyLock<std::collections::HashMap<u32, &'static str>> =
+                std::sync::LazyLock::new(|| {
+                    rdr3::NAMES
+                        .iter()
+                        .map(|name| (rage_hash(name.bytes()), *name))
+                        .collect()
+                });
+            return Some(Self {
+                targets: targets.as_chunks::<2>().0,
+                event,
+                name: NAMES.get(&hash)?,
+                vehicle: None,
+                vehicle_control: None,
+                clear_ped_tasks: None,
+                extra: None,
+                scene: None,
+            });
         }
         static NAMES: std::sync::LazyLock<std::collections::HashMap<u32, &'static str>> =
             std::sync::LazyLock::new(|| {
@@ -252,7 +273,9 @@ impl<'a> GameEvent<'a> {
             return false;
         }
         let (convar, default) = match self.name {
-            "NETWORK_PLAY_SOUND_EVENT" => (b"sv_enablenetworkedsounds".as_slice(), true),
+            "NETWORK_PLAY_SOUND_EVENT" | "NETWORK_PLAY_SCRIPT_SOUND_EVENT" => {
+                (b"sv_enablenetworkedsounds".as_slice(), true)
+            }
             "REQUEST_PHONE_EXPLOSION_EVENT" => {
                 (b"sv_enablenetworkedphoneexplosions".as_slice(), false)
             }
@@ -504,7 +527,16 @@ mod tests {
                 wire.extend(rage_hash(PARTICLES.bytes()).to_le_bytes());
                 wire.extend([1, 0, 0]);
                 wire.extend([byte; 48]);
-                let event = GameEvent::read(&wire, width, 3889).unwrap();
+                let event = GameEvent::read(
+                    &wire,
+                    if width == 16 {
+                        WireFormat::Extended
+                    } else {
+                        WireFormat::Standard
+                    },
+                    3889,
+                )
+                .unwrap();
                 let (name, data) = event.lua_callback(42).unwrap();
                 assert_eq!(name, b"ptFxEvent");
                 let (_, values): (String, serde_json::Value) =
@@ -537,7 +569,16 @@ mod tests {
                 for payload in [vec![], vec![255], vec![255; 257]] {
                     let mut wire = wire.clone();
                     wire.extend(payload);
-                    let event = GameEvent::read(&wire, width, 3889).expect(name);
+                    let event = GameEvent::read(
+                        &wire,
+                        if width == 16 {
+                            WireFormat::Extended
+                        } else {
+                            WireFormat::Standard
+                        },
+                        3889,
+                    )
+                    .expect(name);
                     assert_eq!(event.event(), &wire[3..], "{name}");
                     assert!(event.lua_callback(42).is_some(), "{name}");
                 }
@@ -551,7 +592,7 @@ mod tests {
         wire.extend(rage_hash("WEAPON_DAMAGE_EVENT".bytes()).to_le_bytes());
         wire.extend([1, 0, 0, 0b11000000]);
         wire.extend([0; 16]);
-        let mut event = GameEvent::read(&wire, 16, 3889).unwrap();
+        let mut event = GameEvent::read(&wire, WireFormat::Extended, 3889).unwrap();
         assert_eq!(event.target_ids(), [4, 6, 7]);
         event.resolve_targets(|id| match id {
             4 => Some(60000),
@@ -570,10 +611,10 @@ mod tests {
         let mut bytes = vec![1, 7, 0];
         bytes.extend(rage_hash(RESPAWN.bytes()).to_le_bytes());
         bytes.extend([1, 0, 1]);
-        let reply = GameEvent::read(&bytes, 13, 3889).unwrap();
+        let reply = GameEvent::read(&bytes, WireFormat::Standard, 3889).unwrap();
         assert_eq!(reply.lua_callback(42).unwrap().0, b"respawnPlayerPedReply");
         bytes.push(128);
-        let reply = GameEvent::read(&bytes, 13, 3889).unwrap();
+        let reply = GameEvent::read(&bytes, WireFormat::Standard, 3889).unwrap();
         let (name, data) = reply.lua_callback(42).unwrap();
         assert_eq!(name, b"respawnPlayerPedReply");
         let (source, values): (String, std::collections::BTreeMap<String, bool>) =
@@ -582,10 +623,10 @@ mod tests {
         assert!(values["respawnFailedResult"]);
         bytes[9] = 0;
         bytes.resize(10 + 22, 255);
-        let event = GameEvent::read(&bytes, 16, 3889).unwrap();
+        let event = GameEvent::read(&bytes, WireFormat::Extended, 3889).unwrap();
         assert_eq!(event.lua_callback(42).unwrap().0, b"respawnPlayerPedEvent");
         bytes.resize(10 + 34, 255);
-        let event = GameEvent::read(&bytes, 16, 3889).unwrap();
+        let event = GameEvent::read(&bytes, WireFormat::Extended, 3889).unwrap();
         assert_eq!(event.lua_callback(42).unwrap().0, b"respawnPlayerPedEvent");
     }
 
@@ -594,15 +635,15 @@ mod tests {
         let mut bytes = vec![2, 20, 0, 20, 0];
         bytes.extend(rage_hash("REQUEST_CONTROL_EVENT".bytes()).to_le_bytes());
         bytes.extend([31, 0, 0, 0, 25 << 3]);
-        let request = GameEvent::read(&bytes, 13, 3889).unwrap();
+        let request = GameEvent::read(&bytes, WireFormat::Standard, 3889).unwrap();
         assert_eq!(request.vehicle, Some(25));
         assert!(request.targets(20));
         assert!(!request.targets(19));
         assert_eq!(request.event(), &bytes[5..]);
 
-        assert!(GameEvent::read(&bytes[..bytes.len() - 1], 13, 3889).is_none());
+        assert!(GameEvent::read(&bytes[..bytes.len() - 1], WireFormat::Standard, 3889).is_none());
         bytes[11] = 2;
-        assert!(GameEvent::read(&bytes, 13, 3889).is_none());
+        assert!(GameEvent::read(&bytes, WireFormat::Standard, 3889).is_none());
     }
 
     #[test]
@@ -674,7 +715,7 @@ mod tests {
             let mut wire = vec![0];
             wire.extend(rage_hash(name.bytes()).to_le_bytes());
             wire.extend([0, 0, 0]);
-            let event = GameEvent::read(&wire, 13, 3889).unwrap();
+            let event = GameEvent::read(&wire, WireFormat::Standard, 3889).unwrap();
             assert_eq!(event.enabled(None), default);
             assert_eq!(event.enabled(Some(&StartupState::read(&config))), default);
 
