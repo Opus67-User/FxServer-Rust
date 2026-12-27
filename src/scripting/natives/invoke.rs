@@ -4,6 +4,7 @@ use mlua::{Function, Lua, Table, UserData, ffi};
 
 unsafe extern "C-unwind" {
     fn fxserver_new_native_dispatch(state: *mut ffi::lua_State) -> std::ffi::c_int;
+    fn fxserver_bad_pointer_argument(state: *mut ffi::lua_State) -> std::ffi::c_int;
 }
 
 use super::{arguments::data_metafield, convars::FloatWordBindings};
@@ -865,6 +866,7 @@ pub(super) fn register(
         make_pointer,
         vector_components,
         entries,
+        unsafe { lua.create_c_function(fxserver_bad_pointer_argument)? },
     ))?;
     let citizen: Table = globals.raw_get("Citizen")?;
     for entry in functions.pairs::<mlua::Value, mlua::Value>() {
@@ -1006,6 +1008,8 @@ for _, init in ipairs({Citizen.PointerValueFloatInitialized, Citizen.PointerValu
     assert(not pcall(init, true) and not pcall(init, {}) and not pcall(init, 'abc'))
 end
 assert(not pcall(Citizen.PointerValueIntInitialized, 1.25))
+local _, named = pcall(load('local _ii = Citizen.PointerValueIntInitialized local result = _ii(vector3(1, 2, 3)) return result', '@probe.lua'))
+assert(named == "probe.lua:1: bad argument #1 to '_ii' (number expected, got vector)", named)
 "#,
         )
         .exec()?;

@@ -33,9 +33,8 @@ impl Listeners {
         pattern: Option<LuaString>,
         callback: Option<RetainedReference>,
     ) -> mlua::Result<i32> {
-        let cookie = self
-            .next_cookie
-            .get()
+        let cookie = self.next_cookie.get();
+        let next = cookie
             .checked_add(1)
             .ok_or_else(|| Error::runtime("convar listener limit reached"))?;
         self.entries.borrow_mut().insert(
@@ -46,7 +45,7 @@ impl Listeners {
                 callback,
             }),
         );
-        self.next_cookie.set(cookie);
+        self.next_cookie.set(next);
         Ok(cookie)
     }
 

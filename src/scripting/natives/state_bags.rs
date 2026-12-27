@@ -2,10 +2,10 @@ mod changes;
 
 use std::rc::Rc;
 
-use mlua::{Error, Function, Lua, LuaString, Table, Value};
+use mlua::{Function, Lua, LuaString, Table, Value};
 
 use super::arguments::{
-    ScalarArgument, c_string, convert_string, scalar_argument, string_argument,
+    ScalarArgument, c_string, convert_string, scalar_argument, sized_buffer, string_argument,
 };
 use crate::scripting::messagepack;
 
@@ -77,14 +77,8 @@ pub(super) fn register(
                 let name = convert_string(&convert, name, SET, 0)?;
                 let key = convert_string(&convert, key, SET, 1)?;
                 let data = convert_string(&convert, data, SET, 2)?;
-                let length = slot.call::<i32>(length)? as u32 as usize;
                 let data = data.as_bytes();
-                let data = data.get(..length).ok_or_else(|| {
-                    Error::runtime(format!(
-                        "native {SET:016x}: arg[2]: buffer length too large ({length} > {})",
-                        data.len()
-                    ))
-                })?;
+                let data = sized_buffer(&data, &length, &slot, SET, 2)?;
                 write.write(
                     c_string(&name.as_bytes()),
                     c_string(&key.as_bytes()),

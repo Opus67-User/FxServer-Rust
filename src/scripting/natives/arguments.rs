@@ -65,6 +65,28 @@ pub(super) fn convert_string(
     required_string(convert.call(value)?, i64::from(hash), index)
 }
 
+pub(super) fn sized_buffer<'a>(
+    data: &'a [u8],
+    length: &Value,
+    convert: &Function,
+    hash: u32,
+    index: usize,
+) -> mlua::Result<&'a [u8]> {
+    let length = match length {
+        Value::Integer(length) => *length as u64,
+        length => u64::from(convert.call::<i32>(length)? as u32),
+    };
+    usize::try_from(length)
+        .ok()
+        .and_then(|end| data.get(..end))
+        .ok_or_else(|| {
+            Error::runtime(format!(
+                "native {hash:016x}: arg[{index}]: buffer length too large ({length} > {})",
+                data.len()
+            ))
+        })
+}
+
 pub(super) fn c_string(bytes: &[u8]) -> &[u8] {
     bytes.split(|&byte| byte == 0).next().unwrap_or_default()
 }

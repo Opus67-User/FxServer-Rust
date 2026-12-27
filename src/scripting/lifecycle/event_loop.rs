@@ -6,7 +6,7 @@ use std::{
 use tokio::sync::mpsc;
 
 use crate::{
-    config::{ServerConfig, StartupState},
+    config::StartupState,
     scripting::{ResourceState, administration::CommandRequest},
     server::{
         IncomingEvent, PlayerDrop, PlayerSnapshot, ScriptWorld, ServerEvent, WorldEvent,
@@ -80,7 +80,6 @@ impl ScriptRuntime {
 
     pub(crate) async fn run(
         &mut self,
-        config: &ServerConfig,
         mut commands: mpsc::Receiver<CommandRequest>,
         command_output: mpsc::Sender<(PlayerSnapshot, String)>,
         client_events: &mut mpsc::Receiver<IncomingEvent>,
@@ -111,7 +110,7 @@ impl ScriptRuntime {
             let revision = self.lifecycle.resource_revision.get();
             let stream_revision = self.registry.client_packages.borrow().stream_revision();
             let status_revision = crate::config::StartupState::read(&self.state).status_revision();
-            self.run_waiting_commands(config);
+            self.run_waiting_commands();
             if let Some(reason) = self.quit_reason.take() {
                 return reason;
             }
@@ -159,17 +158,17 @@ impl ScriptRuntime {
                                 self.dashboard();
                                 self.lifecycle.monitor.set(None);
                             }
-                            _=>self.console_line(config,&line,true),
+                            _=>self.console_line(&line,true),
                         },
                         Some(CommandRequest::Rcon(line, reply)) => {
                             let admin = Rc::clone(&self.registry.admin);
-                            reply(admin.capture_console(|| self.console_line(config, &line, false)));
+                            reply(admin.capture_console(|| self.console_line(&line, false)));
                         }
                         Some(CommandRequest::Player(player, line)) => {
                             if let Some(output) = self.registry.admin.player(&player, &line) {
                                 let _ = command_output.try_send((player, output));
                             }
-                            self.apply_commands(config);
+                            self.apply_commands();
                         }
                         None => console_open = false,
                     }
@@ -208,7 +207,7 @@ impl ScriptRuntime {
                                 }
                             }
                         }
-                        self.apply_commands(config);
+                        self.apply_commands();
                     } else {
                         network_open = false;
                     }
@@ -228,7 +227,7 @@ impl ScriptRuntime {
                         if let Err(error) = self.registry.http.start(request, &self.registry.references, started, &self.state) {
                             crate::console::error!("Resource HTTP request could not be dispatched: {error:#}");
                         }
-                        self.apply_commands(config);
+                        self.apply_commands();
                     } else {
                         http_open = false;
                     }
@@ -238,17 +237,17 @@ impl ScriptRuntime {
                         if let Err(error) = self.registry.outbound_http.complete(reply, &self.registry.events) {
                             crate::console::error!("Outbound script HTTP response could not be delivered: {error:#}");
                         }
-                        self.apply_commands(config);
+                        self.apply_commands();
                     }
                 }
                 () = self.registry.http.body_ready.notified() => {
                     self.registry.http.poll(Instant::now());
-                    self.apply_commands(config);
+                    self.apply_commands();
                     tokio::task::yield_now().await;
                 }
                 () = wait_for_world(self.registry.world.as_ref()) => {
                     self.dispatch_world_events();
-                    self.apply_commands(config);
+                    self.apply_commands();
                     tokio::task::yield_now().await;
                 }
                 () = std::future::ready(()), if self.lifecycle.ticks.borrow().has_requests() => {
@@ -257,14 +256,14 @@ impl ScriptRuntime {
                     for resource in requested {
                         self.lifecycle.tick_resource(&resource, now, &metrics);
                     }
-                    self.apply_commands(config);
+                    self.apply_commands();
                     tokio::task::yield_now().await;
                 }
                 () = wait_for_tick(deadline) => {
                     let started = Instant::now();
                     self.tick(&metrics);
                     self.registry.http.poll(Instant::now());
-                    self.apply_commands(config);
+                    self.apply_commands();
                     metrics.observe_loop(crate::metrics::Loop::Main, started.elapsed());
                     let finished = Instant::now();
                     next_tick = finished + TICK;
@@ -273,7 +272,7 @@ impl ScriptRuntime {
                 }
             }
             if self.registry.events.dispatch_player_renames() {
-                self.apply_commands(config);
+                self.apply_commands();
             }
             if self.lifecycle.resource_revision.get() != revision
                 || self.registry.client_packages.borrow().stream_revision() != stream_revision
@@ -390,17 +389,17 @@ impl ScriptRuntime {
         }
     }
 
-    fn run_waiting_commands(&mut self, config: &ServerConfig) {
+    fn run_waiting_commands(&mut self) {
         if self.registry.admin.begin_frame(Instant::now()) {
-            self.run_batches(config);
+            self.run_batches();
         }
     }
 
-    fn console_line(&mut self, config: &ServerConfig, line: &str, terminal: bool) {
+    fn console_line(&mut self, line: &str, terminal: bool) {
         let admin = Rc::clone(&self.registry.admin);
         if terminal {
             admin.buffer_console(line);
-            self.run_waiting_commands(config);
+            self.run_waiting_commands();
             return;
         }
         let held = admin.set_aside();
@@ -409,7 +408,7 @@ impl ScriptRuntime {
             if self.quit_reason.is_some() || !admin.begin_frame(Instant::now()) {
                 break;
             }
-            self.run_batches(config);
+            self.run_batches();
         }
         admin.put_back(held);
     }

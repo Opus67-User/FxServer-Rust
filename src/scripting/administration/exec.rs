@@ -6,13 +6,8 @@ use std::{
     time::Instant,
 };
 
-use super::{
-    Administration, BufferedCommand, CONSOLE, ConsoleInput, Effect, StartupState, private_convar,
-};
-use crate::{
-    config::StartupCommand,
-    scripting::{CHILD_PROCESS_PERMISSION, CSHARP_PERMISSION, WORKER_PERMISSION},
-};
+use super::{Administration, BufferedCommand, CONSOLE, ConsoleInput, StartupState, private_convar};
+use crate::config::StartupCommand;
 
 const FILE_BYTES: u64 = 1024 * 1024;
 const TOTAL_BYTES: u64 = 8 * FILE_BYTES;
@@ -200,15 +195,8 @@ impl Administration {
                 return;
             }
             StartupCommand::FilePermission(grant) => {
-                self.queue(Effect::FilePermission(grant));
-                return;
-            }
-            StartupCommand::Assign(input)
-                if matches!(
-                    input.name.as_str(),
-                    CSHARP_PERMISSION | WORKER_PERMISSION | CHILD_PROCESS_PERMISSION
-                ) =>
-            {
+                let arguments: Vec<_> = grant.iter().map(String::as_str).collect();
+                self.grant("add_filesystem_permission", &arguments);
                 return;
             }
             StartupCommand::Assign(input) if self.handles(&input.name) => input,
@@ -242,7 +230,7 @@ mod tests {
         fs::write(root.join("cycle.cfg"), "exec ./cycle.cfg")?;
         let state = StartupState::new(&ServerConfig::default());
         StartupState::write(&state).server_root = root.clone();
-        let admin = Administration::new(state, None, None, Default::default());
+        let admin = Administration::new(state, None, None, Default::default(), Default::default());
         let run =
             |line| admin.capture_console(|| admin.terminal(ConsoleInput::single(line).unwrap()));
         let script = || admin.capture_console(|| admin.execute("probe", "exec child.cfg"));

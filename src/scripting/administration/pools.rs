@@ -155,7 +155,13 @@ mod tests {
     #[test]
     fn console_publishes_only_valid_changes_to_server_info() {
         let state = StartupState::new(&ServerConfig::default());
-        let admin = Administration::new(state.clone(), None, None, Default::default());
+        let admin = Administration::new(
+            state.clone(),
+            None,
+            None,
+            Default::default(),
+            Default::default(),
+        );
         admin.pools.borrow_mut().limits = Some((
             FIVEM,
             Sizes::from([("Object".into(), 2), ("Building".into(), 10)]),

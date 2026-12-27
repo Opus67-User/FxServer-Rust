@@ -146,26 +146,38 @@ impl From<JsonRequest> for Request {
 }
 
 impl Request {
-    fn decode(value: Table) -> mlua::Result<Self> {
-        let headers = match value.raw_get::<Value>("headers")? {
+    fn decode(value: &Table) -> Option<Self> {
+        let text = |value: Value| match value {
+            Value::String(text) => Some(text.as_bytes().to_vec()),
+            _ => None,
+        };
+        let field = |name: &str| value.raw_get::<Value>(name).ok();
+        let string = |name: &str, missing: &str| match field(name)? {
+            Value::Nil => Some(missing.as_bytes().to_vec()),
+            value => text(value),
+        };
+        let utf8 = |bytes: Vec<u8>| String::from_utf8(bytes).ok();
+        let headers = match field("headers")? {
             Value::Table(fields) if fields.raw_len() == 0 => fields
-                .pairs::<String, String>()
-                .collect::<mlua::Result<BTreeMap<_, _>>>(
-            )?,
+                .pairs::<Value, Value>()
+                .map(|pair| {
+                    let (name, value) = pair.ok()?;
+                    Some((utf8(text(name)?)?, utf8(text(value)?)?))
+                })
+                .collect::<Option<BTreeMap<_, _>>>()?,
             _ => BTreeMap::new(),
         };
-        Ok(Self {
-            url: value.raw_get::<Option<String>>("url")?.unwrap_or_default(),
-            method: value
-                .raw_get::<Option<String>>("method")?
-                .unwrap_or_else(|| "GET".to_owned()),
-            data: value
-                .raw_get::<Option<LuaString>>("data")?
-                .map_or_else(Vec::new, |data| data.as_bytes().to_vec()),
+        let follow_location = match field("followLocation")? {
+            Value::Nil => false,
+            Value::Boolean(follow) => follow,
+            _ => return None,
+        };
+        Some(Self {
+            url: utf8(string("url", "")?)?,
+            method: utf8(string("method", "GET")?)?,
+            data: string("data", "")?,
             headers,
-            follow_location: value
-                .raw_get::<Option<bool>>("followLocation")?
-                .unwrap_or_default(),
+            follow_location,
         })
     }
 }
@@ -320,7 +332,9 @@ impl Handler for Receiver {
         if let Some(index) = header.iter().position(|byte| *byte == b':') {
             let name = header[..index].trim_ascii().to_owned();
             let value = header[index + 1..].trim_ascii().to_owned();
-            self.headers.entry(name).or_default().push(value);
+            if !value.is_empty() {
+                self.headers.entry(name).or_default().push(value);
+            }
         }
         true
     }
@@ -352,10 +366,11 @@ impl Client {
             .and_then(|origin| self.take(origin))
             .unwrap_or_else(|| Easy2::new(Receiver::default()));
         easy.get_mut().canceled = canceled;
+        let url = request.url.clone();
         let outcome = configure(&mut easy, request).and_then(|()| easy.perform());
         let status = easy.response_code().unwrap_or_default();
         if let Err(error) = outcome {
-            return Response::error(0, failure_text(&error));
+            return Response::error(0, failure_text(&error, &url));
         }
         let data = std::mem::take(easy.get_mut());
         if let Some(origin) = origin
@@ -368,11 +383,8 @@ impl Client {
         }
         let body = data.body;
         if status >= 400 {
-            let mut message = format!("HTTP {status}").into_bytes();
-            if !body.is_empty() {
-                message.extend_from_slice(b": ");
-                message.extend_from_slice(&body);
-            }
+            let mut message = format!("HTTP {status}: ").into_bytes();
+            message.extend_from_slice(&body);
             return Response::error(status, message);
         }
         Response {
@@ -384,17 +396,39 @@ impl Client {
     }
 }
 
-fn failure_text(error: &curl::Error) -> String {
+fn failure_text(error: &curl::Error, url: &str) -> String {
     let description = match error.code() {
+        1 => "Unsupported protocol",
+        3 => "URL using bad/illegal format or missing URL",
         6 => "Couldn't resolve host name",
         7 => "Couldn't connect to server",
         _ => error.description(),
     };
+    let detail = error.extra_description().unwrap_or(description);
+    let detail = match error.code() {
+        1 => {
+            let scheme = url.split_once("://").map_or("", |(scheme, _)| scheme);
+            format!("Protocol \"{scheme}\" not supported or disabled in libcurl")
+        }
+        3 => String::new(),
+        7 => refused(detail).unwrap_or_else(|| detail.to_owned()),
+        _ => detail.to_owned(),
+    };
     format!(
-        "{} - CURL error code {} ({description})",
-        error.extra_description().unwrap_or(description),
+        "{detail} - CURL error code {} ({description})",
         error.code()
     )
+}
+
+fn refused(detail: &str) -> Option<String> {
+    let (target, rest) = detail
+        .strip_prefix("Failed to connect to ")?
+        .split_once(" after ")?;
+    let (host, port) = target.rsplit_once(':')?;
+    let (time, _) = rest.split_once(" ms: ")?;
+    Some(format!(
+        "Failed to connect to {host} port {port} after {time} ms: Connection refused"
+    ))
 }
 
 fn configure(easy: &mut Easy2<Receiver>, request: Request) -> Result<(), curl::Error> {
@@ -457,7 +491,8 @@ pub(super) fn register(
     let queue = requests.clone();
     let replies = sender.clone();
     let submit = lua.create_function(move |lua, table: Table| {
-        let request = Request::decode(table)?;
+        let request = Request::decode(&table)
+            .ok_or_else(|| Error::runtime("native 000000006b171e87: bad cast"))?;
         Ok(queue.submit(lua, &owner, request, Arc::clone(&table_client), &replies))
     })?;
     globals.raw_set("PerformHttpRequestInternalEx", submit.clone())?;
@@ -693,7 +728,7 @@ mod tests {
             else {
                 panic!("unexpected Lua values for empty HTTP 404");
             };
-            assert_eq!(error.as_bytes().as_ref(), b"HTTP 404");
+            assert_eq!(error.as_bytes().as_ref(), b"HTTP 404: ");
         }
         server.join().unwrap()?;
         Ok(())

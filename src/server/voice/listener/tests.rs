@@ -767,7 +767,7 @@ end, true)
     };
     tokio::select! {
         result = timeout(Duration::from_secs(10), exercise) => result??,
-        _ = scripts.run(&config, commands_rx, output_tx, &mut event_rx, mpsc::channel(1).1, |_| {}) => unreachable!(),
+        _ = scripts.run(commands_rx, output_tx, &mut event_rx, mpsc::channel(1).1, |_| {}) => unreachable!(),
     }
     server.abort();
     Ok(())

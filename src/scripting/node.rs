@@ -24,6 +24,7 @@ mod network;
 
 pub(super) struct Host {
     workers: Vec<Worker>,
+    scripts: Vec<Option<String>>,
     pub(super) after_lua: bool,
 }
 
@@ -44,6 +45,11 @@ struct Pipe {
     depth: Cell<usize>,
     modules: Option<ModuleTree>,
     resource: String,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BROKEN_SCRIPTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 const REPLY_MARKER: u8 = 1;
@@ -262,11 +268,9 @@ pub(super) fn start(
         if script.ends_with(".lua") || (!javascript(script) && !script.contains(['*', '?'])) {
             continue;
         }
-        let (root, paths) = plan.paths(resources, script)?;
-        ensure!(
-            !script.ends_with(".js") || !paths.is_empty(),
-            "no scripts matched {script}"
-        );
+        let Ok((root, paths)) = plan.paths(resources, script) else {
+            continue;
+        };
         for relative in paths.iter() {
             let filename = relative.to_string_lossy();
             if script.contains(['*', '?']) {
@@ -450,8 +454,14 @@ pub(super) fn start(
         None
     };
     let runtime = runtime.context("missing node_executable")?;
+    let ordered = !core && !library && !phone;
     let mut host = Host {
         workers: Vec::new(),
+        scripts: scripts
+            .iter()
+            .filter(|_| ordered)
+            .map(|(name, _)| Some(name.clone()))
+            .collect(),
         after_lua: core || library,
     };
     if let Some((filename, source)) = database {
@@ -1058,6 +1068,35 @@ impl Host {
             worker.bind(lua, world, &natives)?;
         }
         Ok(())
+    }
+
+    pub(super) fn load(&mut self, script: &str) -> Result<bool> {
+        let next = self
+            .scripts
+            .iter()
+            .position(|name| name.as_deref() == Some(script));
+        let Some(index) = next else {
+            return Ok(false);
+        };
+        self.scripts[index] = None;
+        let worker = self.workers.last().context("missing Node host")?;
+        let (handler, settle) = worker.callbacks.clone().context("Node host not bound")?;
+        let reply = worker
+            .pipe
+            .exchange(format!("{{\"load\":{index}}}").into_bytes(), &handler)?;
+        if reply.starts_with('[') {
+            settle.call::<()>(reply)?;
+            return Ok(true);
+        }
+        let reply: serde_json::Value = serde_json::from_str(&reply)?;
+        match reply["failed"].as_str() {
+            Some(error) => {
+                #[cfg(test)]
+                BROKEN_SCRIPTS.with_borrow_mut(|broken| broken.push(script.to_owned()));
+                anyhow::bail!("{error}")
+            }
+            None => Ok(true),
+        }
     }
 
     pub(super) fn attach(&self, cache: &Rc<super::tick_queue::HostDeadline>) {

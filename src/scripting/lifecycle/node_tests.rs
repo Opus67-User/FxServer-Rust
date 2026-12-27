@@ -1,4 +1,23 @@
 use super::*;
+use crate::scripting::node::BROKEN_SCRIPTS;
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_and_lua_files_run_in_manifest_order_past_broken_files() -> Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/script_order");
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["mixed".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(&root)?, &config)?;
+    let globals = runtime.lifecycle.resources.borrow()[0].test_lua().globals();
+    assert_eq!(
+        globals.get::<Vec<String>>("steps")?,
+        ["a", "throw", "throwlua", "mod", "c", "good:5", "e"]
+    );
+    assert_eq!(BROKEN_SCRIPTS.take(), ["throw.js", "syntax.js"]);
+    assert!(BROKEN_SCRIPTS.take().is_empty());
+    Ok(())
+}
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
@@ -57,6 +76,7 @@ fn node_timer_order_refresh_and_sleep() -> Result<()> {
     assert!(node.node.borrow().as_ref().unwrap().tick().is_none());
     assert!(node.sleeping_host(Instant::now()));
     assert_eq!(runtime.names().collect::<Vec<_>>(), ["timers"]);
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -103,6 +123,7 @@ fn node_stream_pipelines_preserve_bytes_and_report_errors() -> Result<()> {
     config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
     let runtime = ScriptRuntime::start(&ResourceCatalog::discover(dir.path())?, &config)?;
     runtime.lifecycle.start_one("streams", 0)?;
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -225,6 +246,7 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
     config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
     let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
     runtime.lifecycle.start_one("buffers", 0)?;
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -271,6 +293,7 @@ fn node_resource_accepts_portable_windows_paths_without_escaping_the_resource() 
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(resource.join("tmp").is_dir());
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -321,6 +344,7 @@ fn local_oxmysql_starts_an_unpinned_custom_version_offline() -> Result<()> {
     config.start_resources = vec!["oxmysql".into()];
     let runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
     assert_eq!(runtime.names().collect::<Vec<_>>(), ["oxmysql"]);
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -380,6 +404,7 @@ end)
     }
     assert_eq!(globals.raw_get::<String>("result")?, r#"[["ÿ"],["ÿ"]]"#);
     assert!(globals.raw_get::<bool>("unchanged")?);
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -515,6 +540,7 @@ fn node_resource_exports() -> Result<()> {
         .err()
         .expect("digest mismatch must fail");
     assert!(format!("{error:#}").contains("SHA-256 mismatch"));
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -728,7 +754,7 @@ fn node_resource_command() -> Result<()> {
     for input in ConsoleInput::line("muteply 7 1") {
         runtime.registry.admin.terminal(input);
     }
-    runtime.apply_commands(&config);
+    runtime.apply_commands();
     old.test_lua()
         .load("assert(received); assert(lastMute == true)")
         .exec()?;
@@ -798,7 +824,9 @@ fn node_resource_commonjs() -> Result<()> {
         "C:/private.json",
     ] {
         std::fs::write(&entry, format!("require('{invalid}');"))?;
-        assert!(runtime.lifecycle.start_one("packages", 0).is_err());
+        runtime.lifecycle.start_one("packages", 0)?;
+        assert_eq!(BROKEN_SCRIPTS.take(), ["server.js"]);
+        runtime.lifecycle.stop_one("packages")?;
     }
     std::fs::write(root.join("packages/loaded.json"), "42")?;
     std::fs::write(
@@ -808,7 +836,8 @@ fn node_resource_commonjs() -> Result<()> {
     runtime.lifecycle.start_one("packages", 0)?;
     runtime.lifecycle.stop_one("packages")?;
     std::fs::write(demo.join("server/main.js"), "require('../../private.json')")?;
-    assert!(runtime.lifecycle.start_one("demo", 0).is_err());
+    runtime.lifecycle.start_one("demo", 0)?;
+    assert_eq!(BROKEN_SCRIPTS.take(), ["server/main.js"]);
     Ok(())
 }
 
@@ -865,6 +894,7 @@ if (code !== 'MODULE_NOT_FOUND') throw Error('file with trailing slash: ' + code
     config.start_resources = vec!["paths".into()];
     let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
     assert_eq!(runtime.names().collect::<Vec<_>>(), ["paths"]);
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -960,7 +990,7 @@ fn node_resource_lifecycle() -> Result<()> {
         for input in ConsoleInput::line(command) {
             runtime.registry.admin.terminal(input);
         }
-        runtime.apply_commands(&config);
+        runtime.apply_commands();
         assert!(old.node.borrow().is_none());
     }
     assert_eq!(runtime.names().collect::<Vec<_>>(), ["provider"]);
@@ -989,8 +1019,9 @@ fn node_resource_lifecycle() -> Result<()> {
         .exec()?;
     runtime.lifecycle.stop_one("demo")?;
     std::fs::write(&server, "throw Error('failed')")?;
-    assert!(runtime.lifecycle.start_one("demo", 0).is_err());
-    assert_eq!(runtime.names().collect::<Vec<_>>(), ["provider"]);
+    runtime.lifecycle.start_one("demo", 0)?;
+    assert_eq!(BROKEN_SCRIPTS.take(), ["server/main.js"]);
+    runtime.lifecycle.stop_one("demo")?;
     std::fs::write(
         &server,
         r#"
@@ -1009,6 +1040,7 @@ fn node_resource_lifecycle() -> Result<()> {
              assert(#exports.demo:text() == 2 * 1024 * 1024)",
         )
         .exec()?;
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -1074,6 +1106,7 @@ exports('send', first => {
         send.call::<()>(round == 0)?;
         runtime.tick(&metrics);
     }
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -1183,6 +1216,7 @@ globalThis.fromModule = true;
     config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
     let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
     runtime.lifecycle.start_one("packages", 0)?;
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -1213,12 +1247,10 @@ assert.equal(await new Promise((resolve, reject) => worker.once('message', resol
     let mut config = ServerConfig::default();
     config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
     let catalog = ResourceCatalog::discover(directory.path())?;
-    assert!(
-        ScriptRuntime::start(&catalog, &config)?
-            .lifecycle
-            .start_one("trusted", 0)
-            .is_err()
-    );
+    ScriptRuntime::start(&catalog, &config)?
+        .lifecycle
+        .start_one("trusted", 0)?;
+    assert_eq!(BROKEN_SCRIPTS.take(), ["main.js"]);
     for name in [
         "add_unsafe_worker_permission",
         "add_unsafe_child_process_permission",
@@ -1230,6 +1262,7 @@ assert.equal(await new Promise((resolve, reject) => worker.once('message', resol
     ScriptRuntime::start(&catalog, &config)?
         .lifecycle
         .start_one("trusted", 0)?;
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -1286,6 +1319,7 @@ CreateThread(function() done = exports.tools:later(1).next() end)
     let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
     runtime.lifecycle.start_one("tools", 0)?;
     runtime.lifecycle.start_one("user", 0)?;
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
 
@@ -1375,5 +1409,6 @@ exports('number', () => 1766700000000);
         .globals()
         .get::<mlua::Function>("check")?
         .call::<()>(())?;
+    assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }

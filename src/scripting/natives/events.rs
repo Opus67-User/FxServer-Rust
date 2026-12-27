@@ -7,7 +7,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
+use mlua::{Error, Lua, LuaString, MultiValue, Table, Value};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
 };
 
 use super::{
-    arguments::{c_string, convert_string, scalar_argument, string_argument},
+    arguments::{c_string, convert_string, scalar_argument, sized_buffer, string_argument},
     references::References,
 };
 use crate::scripting::{
@@ -465,14 +465,6 @@ fn replace_raw_payload(lua: &Lua, payload: Option<LuaString>) -> Option<LuaStrin
     receiver.raw_payload.replace(payload)
 }
 
-fn payload_length(convert: &Function, length: Value) -> mlua::Result<usize> {
-    let length = match length {
-        Value::Integer(length) => length as i32,
-        length => convert.call::<i32>(length)?,
-    };
-    Ok(length as u32 as usize)
-}
-
 fn trigger_result(allowed: bool) -> Value {
     if allowed {
         Value::Integer(VOID_RESULT_SENTINEL)
@@ -528,14 +520,11 @@ pub(super) fn register(
             move |lua, (event, payload, length): (Value, Value, Value)| {
                 let event = convert_string(&stringify, event, TRIGGER, 0)?;
                 let payload = convert_string(&stringify, payload, TRIGGER, 1)?;
-                let length = payload_length(&length_slot, length)?;
                 let bytes = payload.as_bytes();
-                let data = bytes
-                    .get(..length)
-                    .filter(|data| data.len() <= messagepack::MAX_BYTES)
-                    .ok_or_else(|| {
-                        Error::runtime("local event payload length exceeds its input or limit")
-                    })?;
+                let data = sized_buffer(&bytes, &length, &length_slot, TRIGGER, 1)?;
+                if data.len() > messagepack::MAX_BYTES {
+                    return Err(Error::runtime("the event payload is too large"));
+                }
                 let event = event.as_bytes();
                 protected_exports::answer(lua, &protected, c_string(&event), data)?;
                 bus.trigger(c_string(&event), data).map(trigger_result)
@@ -554,13 +543,10 @@ pub(super) fn register(
                 let name = convert_string(&stringify, event, TRIGGER_CLIENT, 0)?;
                 let target = convert_string(&stringify, target, TRIGGER_CLIENT, 1)?;
                 let payload = convert_string(&stringify, payload, TRIGGER_CLIENT, 2)?;
-                let length = payload_length(&length_slot, length)?;
                 let name = name.as_bytes();
                 let target = target.as_bytes();
                 let payload = payload.as_bytes();
-                let payload = payload.get(..length).ok_or_else(|| {
-                    Error::runtime("client event payload length exceeds its input")
-                })?;
+                let payload = sized_buffer(&payload, &length, &length_slot, TRIGGER_CLIENT, 2)?;
                 send_client_event(
                     transmit.as_ref().filter(|_| bus.has_clients()),
                     c_string(&name),
@@ -584,12 +570,9 @@ pub(super) fn register(
             let name = convert_string(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
             let target = convert_string(&stringify, target, TRIGGER_LATENT_CLIENT, 1)?;
             let payload = convert_string(&stringify, payload, TRIGGER_LATENT_CLIENT, 2)?;
-            let length = scalar.call::<i32>(length)? as u32 as usize;
             let bps = scalar.call::<i32>(bps)?;
             let bytes = payload.as_bytes();
-            let data = bytes.get(..length).ok_or_else(|| {
-                Error::runtime("latent client event payload length exceeds its input")
-            })?;
+            let data = sized_buffer(&bytes, &length, &scalar, TRIGGER_LATENT_CLIENT, 2)?;
             send_client_event(
                 server_events.as_ref().filter(|_| bus.has_clients()),
                 c_string(&name.as_bytes()),

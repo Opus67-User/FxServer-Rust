@@ -69,14 +69,15 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | An empty `POST /client` | Answers with `missing method`. Stock never answers. |
 | Error text | Some bitwise and arithmetic errors omit the constant or variable name. The `msgpack` option functions omit the file and line. |
 | Function references sent by a client | Arrive as in stock, but calling one always fails. Stock would call a server function if the client guessed its number. |
-| Missing entity with OneSync off | `HasEntityBeenMarkedAsNoLongerNeeded` and `SetEntityOrphanMode` return `false`. Stock says `Tried to access invalid entity`. |
 | Node listener order | Runs the promise continuation before the immediate callback, as Node.js does. Stock does the reverse. |
 | Entity arguments with `use_experimental_fxv2_oal` | An invalid entity or a wrong type gives 0 or names the argument. Stock says `Native invocation failed.` |
 | JavaScript `process` | Reports its own identity: `pid` and `ppid` are 0, `title` is `node`, `argv` is empty, and the version is that of the bundled Node.js. `binding`, `getBuiltinModule` and `exit` are not available, `kill` and `dlopen` throw `ERR_ACCESS_DENIED`. |
 | JavaScript error stacks | Leave out the server's own frames. Stock lists its `main.js` and `timer.js`. |
+| A script that stops or restarts its own resource with `ExecuteCommand` | Happens after the call returns. Stock crashes. |
+| `PerformHttpRequestInternal` with invalid JSON | Raises an error with other words. |
+| `TriggerClientEventInternal`, `TriggerLatentClientEventInternal` for a player who is not there | Return a number in place of `false` and do not check that the player ID is a number. `TriggerClientEvent` hides the result. |
 | Outgoing HTTPS with a bad certificate | Fails. Stock accepts expired certificates and wrong host names. |
 | Outgoing HTTP limits | A silent connection ends after five minutes and a redirect loop after ten steps. `HEAD` answers at once. Stock waited at least 48 seconds in the test, stops a loop after 12 seconds and never answered `HEAD`. |
-| `add_ace` during startup | Needs the resource's own permission. Stock allows it with console authority before the first yield. |
 
 ## Matched with stock
 
@@ -91,6 +92,11 @@ Each row ran the same resources on Windows 38781 and on this server.
 | Node permissions | 15 of 15 rows |
 | Lua call stack | 176 of 176 lines of `debug.getinfo`, `debug.traceback` and `FormatStackTrace` in the main file, threads, timers, events, exports, callbacks and other coroutines |
 | Lua runtime | 324 of 324 lines: every global, `Citizen`, `msgpack`, `json`, `promise`, `debug` and `coroutine` function with its source lines and upvalues, proxies, exports, function references, state bags, timers and error text |
+| Rights while a resource loads | 9 of 9 records. Files and `onResourceStart` run with the rights of whoever started the resource, so `add_ace` works there after `ensure` in `server.cfg`. Threads, timers and `onServerResourceStart` have the resource's own rights. |
+| `ensure`, `start`, `stop`, `restart` and `refresh` with `ExecuteCommand` | 19 of 19 records. The command is done when the call returns. |
+| Script files | 7 of 7 steps. Lua and JavaScript files run in manifest order. A missing or broken file prints an error and the next one runs. |
+| Outgoing HTTP | 32 of 32 requests are the same byte for byte, and 47 of 50 answers and errors are equal. The others differ in a measured time or in the invalid JSON text. |
+| Natives with unusual arguments | About 340 natives with 13 argument sets each: numbers, strings, tables, functions, vectors and too few arguments. Results and error text are equal except for memory addresses, random values and the rows above. Not compared: natives that create entities or blips, and calls that crash stock. |
 | Natives in `_G` | Added on first use by the original `natives_loader.lua`. |
 | Native results with `use_experimental_fxv2_oal` (stock 38435) | `true` in place of `1`, and no value from natives without a result. The line counts with any value. `use_fxv2_oal` and `lua54` change nothing. |
 | Coordinates and output pointers | 53 of 53 records (stock heading 59.9795, here 60) |
@@ -145,7 +151,6 @@ Things that follow from the original code:
 ### Qbox resource startup
 
 - Multiline JSON arrays in CFG files keep their line breaks.
-- During startup, `add_ace` calls wait for a later explicit grant (1,024 requests of 1,024 bytes).
 - C-style block comments work in Lua. Arbitrary Lua package loading is not available.
 
 ### Network and game events

@@ -109,6 +109,10 @@ pub(super) fn is_active(name: &str) -> bool {
     })
 }
 
+pub(super) fn is_on_stack(name: &str) -> bool {
+    STACK.with_borrow(|stack| stack.iter().any(|frame| frame.name.as_ref() == name))
+}
+
 pub(super) fn is_running(lua: &Lua) -> bool {
     current(lua).is_some_and(|host| {
         STACK.with_borrow(|stack| {

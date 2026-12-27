@@ -350,7 +350,6 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         async |scripts, client_events| {
             scripts
                 .run(
-                    config,
                     commands,
                     output_tx,
                     client_events,

@@ -44,11 +44,9 @@ end)
         if attempt == 1 {
             runtime.lifecycle.start_one("target", 0)?;
         } else {
-            runtime.lifecycle.command_resource(
-                &ResourceCommand::Restart("target".into()),
-                "target",
-                false,
-            )?;
+            runtime
+                .lifecycle
+                .command_resource(&ResourceCommand::Restart("target".into()), "target")?;
         }
         assert!(!runtime.names().any(|name| name == "target"));
         let deadline = Instant::now() + Duration::from_secs(2);

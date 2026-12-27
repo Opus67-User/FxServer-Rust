@@ -258,3 +258,19 @@ int fxserver_new_native_dispatch(lua_State *state) {
     lua_pushcclosure(state, dispatch, 11);
     return 1;
 }
+
+int fxserver_bad_pointer_argument(lua_State *state) {
+    const char *reason = luaL_checkstring(state, 1);
+    lua_Debug called = {0}, caller = {0};
+    if (lua_getstack(state, 2, &called))
+        lua_getinfo(state, "n", &called);
+    if (lua_getstack(state, 3, &caller))
+        lua_getinfo(state, "Sl", &caller);
+    if (caller.currentline > 0)
+        lua_pushfstring(state, "%s:%d: ", caller.short_src, caller.currentline);
+    else
+        lua_pushliteral(state, "");
+    lua_pushfstring(state, "bad argument #1 to '%s' (%s)", called.name ? called.name : "?", reason);
+    lua_concat(state, 2);
+    return lua_error(state);
+}

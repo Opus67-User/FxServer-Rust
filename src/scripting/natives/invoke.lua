@@ -1,4 +1,4 @@
-local slots, markers, data_metafield, make_dispatch, fast, make_pointer, vector_components, entries = ...
+local slots, markers, data_metafield, make_dispatch, fast, make_pointer, vector_components, entries, bad_pointer_argument = ...
 local result_integer, result_long, result_float, result_string, result_vector, result_object, return_anyway =
     table.unpack(markers)
 local kind, number_kind, to_integer, raw_field, fail = type, math.type, math.tointeger, rawget, error
@@ -129,6 +129,10 @@ local function return_outputs(hash, result, result_type, requested_type, return_
     return unpack_args(outputs, 1, output_count)
 end
 
+local function bad_number(reason)
+    bad_pointer_argument(reason)
+end
+
 local function pointer_number(...)
     local value = ...
     local value_type = kind(value)
@@ -138,8 +142,10 @@ local function pointer_number(...)
         return 0
     elseif to_number(value) ~= nil then
         return value
+    elseif vector_type(value_type) then
+        value_type = "vector"
     end
-    fail("bad argument #1 to '?' (number expected, got " .. value_type .. ")", 0)
+    bad_pointer_argument("number expected, got " .. value_type)
 end
 
 local function invoke_general(hash, ...)
@@ -255,8 +261,8 @@ return {
     ReturnResultAnyway = function() return return_anyway end,
     PointerValueInt = function() return zero_int_pointer end,
     PointerValueIntInitialized = function(...)
-        local word = to_integer(pointer_number(...))
-        if word == nil then fail("bad argument #1 to '?' (number has no integer representation)", 0) end
+        local word = to_integer((pointer_number(...)))
+        if word == nil then bad_number("number has no integer representation") end
         local pointer = make_pointer()
         word = word & 0xffffffff
         pointers[pointer] = word >= 0x80000000 and word - 0x100000000 or word

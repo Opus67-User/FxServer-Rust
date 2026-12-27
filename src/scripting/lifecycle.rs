@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use crate::config::ConsoleInput;
 use crate::{
     config::{ResourceCommand, ServerConfig, SharedStartupState, StartupCommand},
-    resources::ResourceCatalog,
+    resources::{ResourceCatalog, ResourceSources},
     server::{CustomResources, ResourceChange, ScriptWorld, ServerEvent, Sessions},
 };
 
@@ -50,7 +50,6 @@ pub(crate) struct ScriptRuntime {
     state: SharedStartupState,
     outbound_replies: mpsc::UnboundedReceiver<natives::outbound_http::Completed>,
     quit_reason: Option<String>,
-    configured: bool,
     next_colshape_tick: Instant,
 }
 
@@ -76,6 +75,8 @@ pub(super) struct ResourceLifecycle {
     local_onesync: bool,
     shutting_down: Cell<bool>,
     native_depth: Cell<usize>,
+    configured: Cell<bool>,
+    sources: ResourceSources,
     stopping: RefCell<HashSet<String>>,
 }
 
@@ -156,53 +157,54 @@ impl ScriptRuntime {
             shutting_down: Cell::default(),
             native_depth: Cell::default(),
             stopping: RefCell::default(),
+            configured: Cell::default(),
+            sources: ResourceSources::new(config),
         });
         registry.lifecycle.replace(Rc::downgrade(&lifecycle));
+        registry.admin.attach(Rc::downgrade(&lifecycle));
         let mut runtime = Self {
             lifecycle,
             registry,
             state,
             outbound_replies,
             quit_reason: None,
-            configured: false,
             next_colshape_tick: Instant::now(),
         };
 
         for name in &config.start_resources {
             runtime.lifecycle.start_requested(name);
-            runtime.apply_commands(config);
+            runtime.apply_commands();
             if runtime.quit_reason.is_some() {
                 return Ok(runtime);
             }
         }
-        runtime.registry.admin.begin_startup_aces();
         for command in StartupCommand::flatten(&config.startup_commands) {
             if let StartupCommand::Assign(input) = command
                 && let [resource] = input.args.as_slice()
             {
-                runtime.registry.grant_permission(&input.name, resource);
+                runtime.registry.admin.grant(&input.name, &[resource]);
             }
         }
         runtime
             .registry
             .admin
             .begin_startup(&config.startup_commands);
-        runtime.run_batches(config);
-        runtime.registry.admin.finish_startup_aces();
+        runtime.run_batches();
+        runtime.registry.admin.finish_startup();
         runtime.on_initial_configuration();
         Ok(runtime)
     }
 
-    fn run_batches(&mut self, config: &ServerConfig) {
+    fn run_batches(&mut self) {
         while self.quit_reason.is_none() && self.registry.admin.step() {
-            self.apply_commands(config);
+            self.apply_commands();
         }
     }
 
     fn on_initial_configuration(&mut self) {
         self.registry.state_bags.finish_startup();
         crate::config::StartupState::write(&self.state).finish_configuration();
-        self.configured = true;
+        self.lifecycle.configured.set(true);
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = String> {
@@ -256,21 +258,21 @@ impl ScriptRuntime {
         self.registry.client_packages.borrow().clone()
     }
 
-    fn apply_commands(&mut self, config: &ServerConfig) {
+    fn apply_commands(&mut self) {
         for _ in 0..1024 {
             match self.registry.admin.take_effect() {
-                Some(Effect::Resource(command)) => {
-                    if let Err(error) = self.lifecycle.command(config, &command, self.configured) {
+                Some(Effect::Resource(command, principals)) => {
+                    let result = self
+                        .registry
+                        .admin
+                        .run_as(principals, || self.lifecycle.command(&command));
+                    if let Err(error) = result {
                         crate::console::error!("{error:#}");
                     }
                 }
                 Some(Effect::Quit(reason)) => {
                     self.quit_reason = Some(reason);
                     return;
-                }
-                Some(Effect::FilePermission([source, operation, target])) => {
-                    self.registry
-                        .set_file_permission(&source, &operation, &target);
                 }
                 None => return,
             }
@@ -521,14 +523,53 @@ impl ResourceLifecycle {
         }
     }
 
-    fn command(
-        &self,
-        config: &ServerConfig,
-        command: &ResourceCommand,
-        configured: bool,
-    ) -> Result<()> {
+    fn running_script(&self, name: &str) -> bool {
+        super::script_host::is_on_stack(name)
+            || self.stopping.borrow().contains(name)
+            || self
+                .registry
+                .exact(name)
+                .is_some_and(|resource| resource.status.state.get() == ResourceState::Starting)
+    }
+
+    fn stops_running_script(&self, name: &str) -> bool {
+        self.registry.find(name).is_some_and(|(name, _)| {
+            self.running_script(&name)
+                || self
+                    .dependencies
+                    .borrow()
+                    .any_dependant(&name, |dependant| self.running_script(dependant))
+        })
+    }
+
+    pub(super) fn run_from_script(&self, command: &ResourceCommand) -> bool {
+        let deferred = match command {
+            ResourceCommand::Start(_) => false,
+            ResourceCommand::Refresh => match self.refresh(true) {
+                Ok(done) => return done,
+                Err(error) => {
+                    crate::console::error!("{error:#}");
+                    return true;
+                }
+            },
+            ResourceCommand::Ensure(name)
+            | ResourceCommand::Stop(name)
+            | ResourceCommand::Restart(name) => {
+                name.starts_with('[') || self.stops_running_script(name)
+            }
+        };
+        if deferred || self.shutting_down.get() {
+            return false;
+        }
+        if let Err(error) = self.command(command) {
+            crate::console::error!("{error:#}");
+        }
+        true
+    }
+
+    fn command(&self, command: &ResourceCommand) -> Result<()> {
         let name = match command {
-            ResourceCommand::Refresh => return self.refresh(config),
+            ResourceCommand::Refresh => return self.refresh(false).map(drop),
             ResourceCommand::Start(name)
             | ResourceCommand::Ensure(name)
             | ResourceCommand::Stop(name)
@@ -566,21 +607,16 @@ impl ResourceLifecycle {
                 "Couldn't find resource category {name}."
             );
             for resource in resources {
-                if let Err(error) = self.command_resource(command, &resource, configured) {
+                if let Err(error) = self.command_resource(command, &resource) {
                     crate::console::error!("{error:#}");
                 }
             }
             return Ok(());
         }
-        self.command_resource(command, name, configured)
+        self.command_resource(command, name)
     }
 
-    fn command_resource(
-        &self,
-        command: &ResourceCommand,
-        requested: &str,
-        configured: bool,
-    ) -> Result<()> {
+    fn command_resource(&self, command: &ResourceCommand, requested: &str) -> Result<()> {
         let (name, resource) = self
             .registry
             .find(requested)
@@ -594,7 +630,7 @@ impl ResourceLifecycle {
                 self.start_requested(requested);
                 Ok(())
             }
-            ResourceCommand::Ensure(_) if configured && running => {
+            ResourceCommand::Ensure(_) if self.configured.get() && running => {
                 self.stop_one(&name)?;
                 self.start_requested(requested);
                 Ok(())
@@ -983,8 +1019,8 @@ impl ResourceLifecycle {
         self.registry.references.remove_resource(name);
     }
 
-    fn refresh(&self, config: &ServerConfig) -> Result<()> {
-        let catalog = ResourceCatalog::refreshed(config, |name| {
+    fn refresh(&self, from_script: bool) -> Result<bool> {
+        let catalog = ResourceCatalog::refreshed(&self.sources, |name| {
             self.registry.exact(name).map(|r| Rc::clone(&r.definition))
         })?;
         let moved: Vec<_> = catalog
@@ -1000,6 +1036,9 @@ impl ResourceLifecycle {
             })
             .map(str::to_owned)
             .collect();
+        if from_script && moved.iter().any(|name| self.stops_running_script(name)) {
+            return Ok(false);
+        }
         for name in moved {
             self.stop_one(&name)?;
             self.registry.client_packages.borrow_mut().stop(&name);
@@ -1010,7 +1049,7 @@ impl ResourceLifecycle {
             .events
             .trigger_empty(b"onResourceListRefresh")?;
         crate::console::info!("Refreshed resources.");
-        Ok(())
+        Ok(true)
     }
 
     fn notify(&self, event: &[u8], name: &str) {

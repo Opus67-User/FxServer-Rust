@@ -73,9 +73,8 @@ impl StateBags {
         if handlers.len() >= MAX_HANDLERS {
             return Err(Error::runtime("state bag change handler limit exceeded"));
         }
-        let cookie = self
-            .next_cookie
-            .get()
+        let cookie = self.next_cookie.get();
+        let next = cookie
             .checked_add(1)
             .ok_or_else(|| Error::runtime("state bag change handler cookies exhausted"))?;
         handlers.insert(
@@ -87,7 +86,7 @@ impl StateBags {
                 callback,
             },
         );
-        self.next_cookie.set(cookie);
+        self.next_cookie.set(next);
         Ok(cookie)
     }
 

@@ -701,6 +701,10 @@ async function main() {
                     active = true;
                     return stringify(['ready', registered, timerDelay(), this.flush()]);
                 },
+                failed(error) {
+                    if (response.tick) response = {};
+                    return stringify(['ready', { failed: error }, timerDelay(), this.flush()]);
+                },
                 nested(input) {
                     const previous = response;
                     response = {};
@@ -859,32 +863,50 @@ async function main() {
         if (standard) runScript = (source, filename) => esModules.runScript(source, filename.replaceAll('\\', '/'));
     }
     if (standard) matchNodeGlobals(context, run);
-    let failure;
+    let failure, loadError;
+    async function loadScript(index) {
+        const [filename, source] = scripts[index];
+        scripts[index] = undefined;
+        try {
+            await settle(Promise.resolve(runScript(source, filename)), filename);
+            await new Promise(resolve => setImmediate(resolve));
+        } catch (error) {
+            const parsing = error?.unparsed;
+            const text = parsing
+                ? `Error parsing script @${name}/${filename.replaceAll('\\', '/')} in resource ${name}: ${parsing}`
+                : `Error loading script ${filename.replaceAll('\\', '/')} in resource ${name}: ${error}\nstack:\n${error?.stack ?? error}`;
+            loadError = text.slice(0, 65536);
+        }
+        if (!scripts.some(Boolean)) globalThis.gc();
+    }
     try {
         const prepare = core && initOx(context, connection, bridge);
         if (library) await initLibrary(context, sources, run);
-        else for (const [filename, source] of scripts) {
+        else if (!standard) for (const [filename, source] of scripts) {
             try {
                 await settle(Promise.resolve(runScript(source, filename)), filename);
-                if (standard) await new Promise(resolve => setImmediate(resolve));
             } catch (error) {
                 if (core) throw error;
                 failure = ['failed', filename, String(error).split(/[\r\n]/, 1)[0].slice(0, 1024)];
                 return;
             }
         }
-        scripts.length = 0;
+        if (!standard) scripts.length = 0;
         if (core) await prepare();
         await new Promise(resolve => setImmediate(resolve));
-        if (standard) globalThis.gc();
         run('host.start()');
         for (;;) {
             await new Promise(resolve => setImmediate(resolve));
-            const ready = run('host.ready()');
+            const ready = run(loadError === undefined ? 'host.ready()' : `host.failed(${JSON.stringify(loadError)})`);
+            loadError = undefined;
             if (typeof ready !== 'string') throw Error('Invalid response');
             write(ready);
             const input = read();
             if (input === null) break;
+            if (standard && input.startsWith('{')) {
+                await loadScript(JSON.parse(input).load);
+                continue;
+            }
             context.input = input;
             run(input.trim() === 'null' ? 'host.tick()' : 'host.command(input)');
         }
