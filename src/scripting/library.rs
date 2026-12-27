@@ -493,6 +493,7 @@ mod tests {
         let lua = crate::scripting::test_vm().unwrap();
         crate::scripting::natives::vectors::register(&lua)?;
         crate::scripting::runtime_helpers::register(&lua)?;
+        lua.globals().raw_set("exact_math", cfg!(windows))?;
         lua.load(include_str!("library_probe.lua"))
             .set_name("=t")
             .exec()
