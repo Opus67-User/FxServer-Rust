@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use crate::{config::StartupState, server::onesync::codec::WireFormat};
+
 use super::{CloneState, Entity, ScriptWorld, VehicleSeat};
 
 impl ScriptWorld {
@@ -53,11 +55,12 @@ impl ScriptWorld {
     }
 
     pub(crate) fn colshape_samples(&self) -> Vec<(i32, u8, [f32; 3])> {
-        self.read()
+        let world = self.read();
+        world
             .entities
             .values()
             .filter(|entity| entity.state == CloneState::Visible && entity.coordinates.has_position)
-            .map(|entity| (entity.handle, entity.net_type, entity.coordinates.position))
+            .map(|entity| (entity.handle, entity.net_type, world.own_position(entity)))
             .collect()
     }
 
@@ -87,6 +90,18 @@ impl ScriptWorld {
 
     pub(crate) fn script_entity(&self, handle: i32) -> Option<Entity> {
         self.read().script_entity(handle).copied()
+    }
+
+    pub(in crate::server::onesync) fn wire_format(&self) -> WireFormat {
+        match &self.0.config {
+            Some(config) if StartupState::read(config).game_name() == "rdr3" => WireFormat::Rdr3,
+            _ => WireFormat::Standard,
+        }
+    }
+
+    pub(crate) fn mount(&self, ped: Entity) -> Option<i32> {
+        self.entity_for_object(ped.mount?.horse)
+            .map(|horse| horse.handle)
     }
 
     pub(crate) fn ped_vehicle(&self, ped: Entity, last: bool) -> Option<i32> {

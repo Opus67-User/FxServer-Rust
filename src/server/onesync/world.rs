@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 
 use super::{
     control::ObjectIds,
+    rdr3::{DRAFT_VEHICLE_TYPE, ORIGIN, PROP_SET_TYPE},
     state_bags::{BagId, BagUpdate, Bags, SentBags},
 };
 
@@ -260,7 +261,10 @@ impl SpawnKind {
 }
 
 pub(super) fn is_vehicle(entity_type: u8) -> bool {
-    matches!(entity_type, 0..=2 | 4 | 9 | 10 | 12 | 13)
+    matches!(
+        entity_type,
+        0..=2 | 4 | 9 | 10 | 12 | 13 | DRAFT_VEHICLE_TYPE
+    )
 }
 
 pub(super) struct ServerSpawn {
@@ -299,6 +303,7 @@ pub(crate) struct Entity {
     pub(crate) first_owner: Option<u16>,
     pub(crate) kind: u8,
     pub(crate) net_type: u8,
+    pub(crate) wire_type: u8,
     pub(crate) bucket: i32,
     pub(crate) model: u32,
     pub(crate) population: u8,
@@ -324,11 +329,25 @@ pub(crate) struct Entity {
     coordinates: Coordinates,
     player_sync: PlayerSync,
     last_vehicle: Option<u16>,
+    mount: Option<Mount>,
 }
 
 impl Entity {
     pub(crate) fn vehicle_seat(self) -> Option<i32> {
         self.coordinates.seat.map(|seat| i32::from(seat.index) - 2)
+    }
+
+    pub(crate) fn occupied_seat(self) -> i32 {
+        self.vehicle_seat()
+            .or_else(|| {
+                let seat = self.mount?.seat;
+                (seat != 0).then(|| i32::from(seat) - 2)
+            })
+            .unwrap_or(-3)
+    }
+
+    pub(crate) fn mounted(self) -> bool {
+        self.mount.is_some()
     }
 
     pub(crate) fn boat_condition(&self) -> Option<BoatCondition> {
@@ -340,7 +359,14 @@ impl Entity {
 pub(super) struct Coordinates {
     pub(super) has_position: bool,
     pub(super) position: [f32; 3],
+    pub(super) parent: Option<u16>,
     pub(super) seat: Option<VehicleSeat>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Mount {
+    pub(super) horse: u16,
+    pub(super) seat: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -365,6 +391,7 @@ pub(super) struct DisplacedPed {
 pub(super) struct EntityData {
     pub(super) coordinates: Coordinates,
     pub(super) exiting_vehicle: Option<u16>,
+    pub(super) mount: Option<Mount>,
     pub(super) model: u32,
     pub(super) population: u8,
     pub(super) velocity: [f32; 3],
@@ -809,8 +836,25 @@ impl World {
             .seat
             .and_then(|seat| self.entities.get(&seat.vehicle))
             .filter(|vehicle| vehicle.kind == 2 && vehicle.state != CloneState::Removed)
-            .map_or(entity.coordinates.position, |vehicle| {
-                vehicle.coordinates.position
+            .map_or_else(
+                || self.own_position(entity),
+                |vehicle| vehicle.coordinates.position,
+            )
+    }
+
+    fn own_position(&self, entity: &Entity) -> [f32; 3] {
+        let offset = entity.coordinates.position;
+        let Some(parent) = entity.coordinates.parent else {
+            return offset;
+        };
+        self.entities
+            .get(&parent)
+            .filter(|parent| {
+                parent.net_type != PROP_SET_TYPE && parent.state != CloneState::Removed
+            })
+            .map_or(ORIGIN, |parent| {
+                let position = parent.coordinates.position;
+                std::array::from_fn(|axis| position[axis] + offset[axis])
             })
     }
 

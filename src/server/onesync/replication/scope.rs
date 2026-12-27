@@ -4,9 +4,12 @@ use std::{
 };
 
 use super::{
+    super::rdr3::{ANIMAL_TYPE, HORSE_TYPE, ORIGIN, PROP_SET_TYPE},
     BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, OBJECT_TYPE, Ordering, PLAYER_TYPE,
     Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope, World,
-    collision::CollisionMap, is_vehicle, player_sync,
+    codec::WireFormat,
+    collision::CollisionMap,
+    is_vehicle, player_sync, rdr3,
 };
 
 #[derive(Clone, Copy)]
@@ -48,6 +51,19 @@ impl Entity {
             && let Some(vehicle) = self.seated_in(entities)
         {
             return entities.get(&vehicle)?.position_3d();
+        }
+        if self.entity_type == PROP_SET_TYPE
+            && let Some((parent, offset)) = self.tree.parent_offset()
+        {
+            return Some(
+                entities
+                    .get(&parent)
+                    .filter(|parent| parent.entity_type != PROP_SET_TYPE)
+                    .and_then(Entity::position_3d)
+                    .map_or(ORIGIN, |position| {
+                        std::array::from_fn(|axis| position[axis] + offset[axis])
+                    }),
+            );
         }
         self.position_3d()
     }
@@ -249,7 +265,7 @@ impl StreamScope<'_> {
         let distance = recipient.distance_squared(position, 3);
         if !player_or_vehicle && self.settings.radius_frequency {
             let radius = match entity.entity_type {
-                6 | PLAYER_TYPE => 2.5,
+                6 | PLAYER_TYPE | ANIMAL_TYPE | HORSE_TYPE => 2.5,
                 BOAT_TYPE | 4 | 9 => 15.0,
                 _ => 5.0,
             };
@@ -329,8 +345,11 @@ impl Replication {
             .and_then(Entity::position_3d)
             .or_else(|| player.and_then(Entity::position_3d));
         let camera = player.and_then(|entity| {
-            let node = entity.tree.nodes[30].as_ref()?;
-            player_sync::camera(node.reader())
+            let node = match entity.tree.format {
+                WireFormat::Rdr3 => rdr3::CAMERA,
+                _ => 30,
+            };
+            player_sync::camera(entity.tree.nodes[node].as_ref()?.reader())
         });
         let camera_position = camera.and_then(|camera| match camera.focus {
             CameraFocus::Player => focus,

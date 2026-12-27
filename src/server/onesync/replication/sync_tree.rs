@@ -1,24 +1,37 @@
 use super::{
     BitOutput, Bits, CREATE, EntityFlags, Health, MAX_TREE_BITS, NODE_COUNT, Node, NodeData,
-    NodeKind, PlayerSync, SyncTree, TrainState, UPDATE, VehicleAppearance, codec,
+    NodeKind, PlayerSync, SyncTree, TrainState, UPDATE, VehicleAppearance, codec::WireFormat, rdr3,
 };
 
+pub(super) fn node_count(format: WireFormat) -> usize {
+    if format == WireFormat::Rdr3 {
+        rdr3::NODE_COUNT
+    } else {
+        NODE_COUNT
+    }
+}
+
 impl SyncTree {
-    pub(super) fn new(schema: &'static Node, payload: &[u8], extended_ids: bool) -> Option<Self> {
+    pub(super) fn new(schema: &'static Node, payload: &[u8], format: WireFormat) -> Option<Self> {
         let mut tree = Self {
-            extended_ids,
+            format,
+            nodes: vec![None; node_count(format)].into_boxed_slice(),
             ..Self::empty(schema)
         };
         tree.apply(CREATE, payload)?;
-        tree.nodes[0].as_ref().filter(|data| data.len != 0)?;
+        if format == WireFormat::Rdr3 {
+            tree.nodes.iter().flatten().next()?;
+        } else {
+            tree.nodes[0].as_ref().filter(|data| data.len != 0)?;
+        }
         Some(tree)
     }
 
     pub(super) fn empty(schema: &'static Node) -> Self {
         Self {
             schema,
-            nodes: [const { None }; NODE_COUNT],
-            extended_ids: false,
+            nodes: vec![None; NODE_COUNT].into_boxed_slice(),
+            format: WireFormat::Standard,
             health: Health::default(),
             flags: EntityFlags::default(),
             appearance: VehicleAppearance::default(),
@@ -27,7 +40,7 @@ impl SyncTree {
         }
     }
 
-    pub(super) fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<u32> {
+    pub(super) fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<u64> {
         if payload.is_empty() {
             return Some(0);
         }
@@ -38,7 +51,7 @@ impl SyncTree {
             &mut reader,
             mode,
             additional,
-            codec::id_width(self.extended_ids),
+            self.format.id_width(),
             &mut next,
         )?;
         if next.iter().flatten().map(|node| node.len).sum::<usize>() > MAX_TREE_BITS {
@@ -49,10 +62,10 @@ impl SyncTree {
     }
 
     pub(super) fn encode(&self, mode: u8, first: bool) -> Option<Vec<u8>> {
-        self.encode_nodes(mode, first, u32::MAX)
+        self.encode_nodes(mode, first, u64::MAX)
     }
 
-    pub(super) fn encode_nodes(&self, mode: u8, first: bool, selected: u32) -> Option<Vec<u8>> {
+    pub(super) fn encode_nodes(&self, mode: u8, first: bool, selected: u64) -> Option<Vec<u8>> {
         let mut writer = BitOutput::default();
         if mode == UPDATE {
             writer.write(1, 1);
@@ -72,7 +85,7 @@ impl Node {
         additional: bool,
         node_length_bits: usize,
         nodes: &mut [Option<NodeData>],
-    ) -> Option<u32> {
+    ) -> Option<u64> {
         if self.modes & mode == 0 || (self.additional && !additional) {
             return Some(0);
         }
@@ -87,7 +100,7 @@ impl Node {
                 }
             }
             NodeKind::Data(index) => {
-                changed |= 1 << index;
+                changed |= 1_u64 << index;
                 let len = reader.read(node_length_bits)?;
                 let mut output = BitOutput::default();
                 output.copy_from(reader, len)?;
@@ -106,7 +119,7 @@ impl Node {
         mode: u8,
         first: bool,
         nodes: &[Option<NodeData>],
-        selected: u32,
+        selected: u64,
     ) -> bool {
         if self.modes & mode == 0 || (self.additional && mode == CREATE) {
             return false;

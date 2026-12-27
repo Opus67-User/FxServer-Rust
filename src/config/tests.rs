@@ -175,3 +175,22 @@ fn rejects_invalid_settings() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn redm_onesync_needs_big_mode_and_short_object_ids() -> Result<()> {
+    for (big, extended, valid) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let config: ServerConfig = toml::from_str(&format!(
+            "local_game = true\nlocal_onesync = true\nlocal_onesync_big = {big}\nlocal_onesync_extended_ids = {extended}\nonesync_dictionary = 'dictionary.bin'\n[convars]\ngamename = 'rdr3'"
+        ))?;
+        let result = config.validate();
+        assert_eq!(result.is_ok(), valid, "{result:?}");
+        if let Err(error) = result {
+            assert!(error.to_string().contains("RedM OneSync needs"));
+        }
+    }
+    Ok(())
+}

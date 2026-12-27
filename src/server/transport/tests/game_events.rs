@@ -192,3 +192,133 @@ end)
     transport.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn redm_scripts_can_cancel_an_explosion_before_other_players_get_it() -> Result<()> {
+    use crate::{
+        config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime,
+        server::onesync::redm_player_packet,
+    };
+    use std::fs;
+
+    let directory = tempfile::tempdir()?;
+    let probe = directory.path().join("redm_event_probe");
+    fs::create_dir(&probe)?;
+    fs::write(
+        probe.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'common'\nserver_script 'probe.lua'",
+    )?;
+    fs::write(
+        probe.join("probe.lua"),
+        r#"
+AddEventHandler('explosionEvent', function(sender, data)
+    assert(sender == '1' and data.posZ == -1700)
+    if data.f218 == 1 then
+        CancelEvent()
+    end
+    TriggerClientEvent('probe:explosion', 1, data.f218)
+end)
+"#,
+    )?;
+    let mut config: ServerConfig = toml::from_str("[convars]\ngamename = 'rdr3'")?;
+    config.server_root = directory.path().to_path_buf();
+    config.start_resources.push("redm_event_probe".into());
+    let state = StartupState::new(&config);
+
+    let local = Ipv4Addr::LOCALHOST;
+    let server = UdpSocket::bind((local, 0)).await?;
+    let address = server.local_addr()?;
+    let sessions = Sessions::new(2);
+    let tokens = (1..=2)
+        .map(|guid| sessions.admit(local.into(), guid, format!("Client {guid}")))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(anyhow::Error::msg)?;
+    let mut onesync = OneSync::for_test_with_state(2, false, state.clone());
+    onesync.enable_big_for_test();
+    let world = onesync.create_script_world();
+    let (incoming, mut client_events) = mpsc::channel(16);
+    let (server_events, outgoing) = mpsc::channel(16);
+    let (_command_tx, commands) = mpsc::channel(1);
+    let (output_tx, _output_rx) = mpsc::channel(1);
+    let mut scripts = ScriptRuntime::start_with_state(
+        &ResourceCatalog::discover(directory.path())?,
+        &config,
+        state.clone(),
+        Some(sessions.clone()),
+        Some(server_events),
+        Some(world),
+    )?;
+    let transport = tokio::spawn(
+        Transport::new(sessions)
+            .with_onesync(Some(onesync))
+            .with_script_events(Some(GameEvents {
+                incoming,
+                outgoing,
+                state,
+            }))
+            .run(server, Discovery::new("OneSync", "", "", "2".into(), 0)),
+    );
+
+    let exercise = async {
+        let (mut first, first_peer) = connect_client(address, &tokens[0], 1).await;
+        let (_, response) = next_kind(&mut first, HANDSHAKE).await;
+        assert!(
+            read_message(response.data())
+                .unwrap()
+                .1
+                .starts_with(b" 1 -1 -1 16 ")
+        );
+        let (mut second, second_peer) = connect_client(address, &tokens[1], 2).await;
+        next_kind(&mut second, HANDSHAKE).await;
+        for (client, peer) in [(&mut first, first_peer), (&mut second, second_peer)] {
+            let (_, grant) = next_kind(client, packet_type("msgObjectIds")).await;
+            let (_, grant) = read_message(grant.data()).unwrap();
+            let clone = redm_player_packet(u16::from_le_bytes([grant[2], grant[3]]) + 1);
+            let packet = message(
+                "msgRoute",
+                &[
+                    &u16::MAX.to_le_bytes(),
+                    &(clone.len() as u16).to_le_bytes(),
+                    &clone,
+                ],
+            );
+            client.peer_mut(peer).send(DATA_CHANNEL, &packet)?;
+            client.flush();
+        }
+        loop {
+            let (_, packet) = next_kind(&mut second, packet_type("msgNetEvent")).await;
+            if packet.data().windows(8).any(|name| name == b"Client 1") {
+                assert_slot_event(&packet, b"onPlayerJoining\0", 1, "Client 1", 30);
+                break;
+            }
+        }
+
+        let kind = packet_type(GAME_EVENT_MESSAGE);
+        for (id, forwarded) in [(1, false), (2, true)] {
+            let mut data = [0; 64];
+            data[1] = id;
+            let explosion = game_datagram(&[1, 2, 0], "EXPLOSION_EVENT", id.into(), false, &data);
+            first.peer_mut(first_peer).send(DATA_CHANNEL, &explosion)?;
+            first.flush();
+            assert_eq!(
+                next_probe_event(&mut first).await,
+                (b"probe:explosion".to_vec(), vec![0x91, id])
+            );
+            let received =
+                tokio::time::timeout(Duration::from_millis(200), next_kind(&mut second, kind))
+                    .await;
+            assert_eq!(received.is_ok(), forwarded);
+            if let Ok((_, packet)) = received {
+                assert_eq!(&packet.data()[4..6], &1_u16.to_le_bytes());
+                assert_eq!(&packet.data()[6..], &explosion.data()[7..]);
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(8), exercise) => result??,
+        _ = scripts.run(commands, output_tx, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
+    }
+    transport.abort();
+    Ok(())
+}
