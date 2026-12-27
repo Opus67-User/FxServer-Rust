@@ -335,6 +335,7 @@ SetPedRandomProps 3 1
 SetPedResetFlag 3 3
 SetPedToRagdoll 10 7
 SetPedToRagdollWithFall 32 14
+SetPlayerCanSeeOtherPlayer 5 3
 SetPlayerControl 15 3
 SetPlayerCullingRadius 6 2
 SetPlayerInvincible 3 2
