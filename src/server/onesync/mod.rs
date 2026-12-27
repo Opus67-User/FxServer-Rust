@@ -41,6 +41,17 @@ pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
 pub(super) use codec::encode_test_clone_bits;
 pub(super) use world::RpcTarget;
 
+const MANDATED_DEFAULT_GAME_BUILD: u16 = 3889;
+
+fn event_layout_build(state: &StartupState) -> u16 {
+    state
+        .convar(b"sv_enforceGameBuild")
+        .and_then(|value| std::str::from_utf8(value).ok()?.parse::<u16>().ok())
+        .map_or(MANDATED_DEFAULT_GAME_BUILD, |build| {
+            build.max(MANDATED_DEFAULT_GAME_BUILD)
+        })
+}
+
 pub(super) struct OneSync {
     arrays: arrays::Arrays,
     dictionary: Dictionary,
@@ -62,10 +73,7 @@ impl OneSync {
         player_capacity: u16,
         state: SharedStartupState,
     ) -> Result<Self> {
-        let game_build = StartupState::read(&state)
-            .convar(b"sv_enforceGameBuild")
-            .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
-            .unwrap_or(3889);
+        let game_build = event_layout_build(&StartupState::read(&state));
         let format = WireFormat::for_game(&state, settings.extended_ids);
         if format == WireFormat::Rdr3
             && StartupState::read(&state).convar(b"sv_enablefogofwar") == Some(b"true")
@@ -148,6 +156,7 @@ impl OneSync {
         extended_ids: bool,
         state: SharedStartupState,
     ) -> Self {
+        let game_build = event_layout_build(&StartupState::read(&state));
         let format = WireFormat::for_game(&state, extended_ids);
         Self {
             arrays: arrays::Arrays::new(format),
@@ -159,7 +168,7 @@ impl OneSync {
             state_bag_ingress: StateBagIngress::new(state.clone()),
             state,
             format,
-            game_build: 3889,
+            game_build,
             last_scene_denial: None,
         }
     }

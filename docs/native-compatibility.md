@@ -164,6 +164,7 @@ Things that follow from the original code:
 
 - Game events reach players in the sender's routing bucket with the sender's ped in scope.
 - Up to 4,096 game events wait when the script queue is full. Drops are reported.
+- Event layouts follow the higher of `sv_enforceGameBuild` and 3889. A server that enforces 3095 reads weapon damage with 25-bit flags, checked with two captured headshots.
 - Seat queries return nothing while ped and vehicle are in different buckets.
 - Inactive latent transfers expire after 120 seconds.
 - During vehicle handoff, the previous owner's updates are accepted for up to one second.
