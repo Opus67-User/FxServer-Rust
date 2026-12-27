@@ -85,13 +85,20 @@ pub(crate) struct Preparation<'a> {
 pub(crate) struct Prepared {
     resource: Resource,
     streams: Streams,
+    index: Option<IndexUpdate>,
     remaining: usize,
     revision: u64,
 }
 
+struct IndexUpdate {
+    location: index::Location,
+    snapshot: index::Snapshot,
+    assets: Vec<index::SavedAsset>,
+}
+
 impl Preparation<'_> {
     pub(crate) fn build(self) -> Result<Prepared> {
-        let (resource, streams) = build(
+        let (resource, streams, index) = build(
             self.name,
             self.definition,
             self.streams,
@@ -102,6 +109,7 @@ impl Preparation<'_> {
         Ok(Prepared {
             resource,
             streams,
+            index,
             remaining: self.remaining,
             revision: self.revision,
         })
@@ -157,8 +165,20 @@ impl CustomResources {
 
     pub(crate) fn publish(&mut self, name: &str, prepared: Prepared) {
         let Prepared {
-            resource, streams, ..
+            resource,
+            streams,
+            index,
+            ..
         } = prepared;
+        if let Some(IndexUpdate {
+            location,
+            snapshot,
+            assets,
+        }) = index
+        {
+            let _timer = crate::startup_profile::Stage::Streams.start(name);
+            location.save(snapshot, assets).ok();
+        }
         self.responses = Arc::default();
         self.packages.push((name.to_owned(), Arc::new(resource)));
         if !streams.entries.is_empty() {
@@ -276,7 +296,7 @@ fn build(
     mut streams: Streams,
     budget: usize,
     index_root: Option<&Path>,
-) -> Result<(Resource, Streams)> {
+) -> Result<(Resource, Streams, Option<IndexUpdate>)> {
     let root = &definition.root;
     let mut remaining = budget;
     let stream_timer = crate::startup_profile::Stage::Streams.start(name);
@@ -441,10 +461,14 @@ fn build(
     }
     let archive = read_archive(root, files)?;
     let archive_hash = sha1_hex(&archive);
-    if let Some(((location, snapshot), assets)) = index.zip(snapshot).zip(index_update) {
-        let _timer = crate::startup_profile::Stage::Streams.start(name);
-        location.save(snapshot, assets).ok();
-    }
+    let index = index
+        .zip(snapshot)
+        .zip(index_update)
+        .map(|((location, snapshot), assets)| IndexUpdate {
+            location,
+            snapshot,
+            assets,
+        });
 
     Ok((
         Resource {
@@ -460,6 +484,7 @@ fn build(
             file_bytes: archive_budget - remaining,
         },
         streams,
+        index,
     ))
 }
 
@@ -1200,7 +1225,7 @@ mod tests {
         let (archive, hash) = super::super::package(expected);
         let package = |limit| build("assets", definition, Streams::default(), limit, None);
         assert!(package(budget - 1).is_err());
-        let (resource, _) = package(budget)?;
+        let (resource, _, _) = package(budget)?;
         assert_eq!(resource.file_bytes, budget);
         assert_eq!(resource.archive.bytes(), archive);
         assert_eq!(resource.configuration.files[ARCHIVE_NAME], hash);

@@ -1059,7 +1059,7 @@ mod tests {
         let budget = PACK_FILE_THRESHOLD - 1 + MANIFEST.len();
         for _ in 0..2 {
             assert!(build(budget - 1).is_err());
-            let (archive, streams) = build(budget)?;
+            let (archive, streams, _) = build(budget)?;
             assert_eq!(archive.file_bytes, MANIFEST.len());
             assert_eq!(
                 streams.file_bytes,
@@ -1070,7 +1070,7 @@ mod tests {
                 sha1_hex(b"startup")
             );
         }
-        let (_, disk) = build(MANIFEST.len())?;
+        let (_, disk, _) = build(MANIFEST.len())?;
         assert_eq!(disk.file_bytes, b"startup".len());
         Ok(())
     }

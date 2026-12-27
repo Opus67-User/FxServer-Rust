@@ -104,6 +104,23 @@ Repeat with `resource_startup.py memory.json before.exe update.exe --cases lua12
 
 A first Node start did not improve. Node 26 went from 658.1 to 675.7 ms.
 
+### December 27, 2026
+
+Windows 11, 12 logical processors, release builds, one PC. 150 Lua resources in 8 categories, each with 6 client scripts, a page with 4 files of 60 KB, a config file and one library shared by all. Time from launch to the open UDP port, median of 7 runs, two rounds. No players and no txAdmin.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| 150 resources, `cache` folder kept | 1,621 to 1,630 ms | **1,023 to 1,041 ms** |
+| 150 resources, `cache` folder removed (5 runs) | 1,673 ms | **1,012 ms** |
+| txAdmin panel ready, Node 22.23.3 without the Rust launcher (5 runs, two rounds) | 976 to 977 ms | **759 to 799 ms** |
+
+- Client and script files are opened once instead of three times.
+- The client package is built while the server scripts of the same resource start. If a script writes a file, calls Node.js or C#, or registers an asset, it is built again afterwards.
+- A Lua file that several resources load is compiled once.
+- Large packages move to temporary files in the background.
+- txAdmin checks every 15 ms instead of 150 ms whether it is ready. Its compiled code is kept in `txRuntime/node-cache`, which can be deleted at any time.
+- The `onResourceStart` handlers of all running resources took about 240 ms of the total. They run in the original scheduler and did not change.
+
 ## HTTP and downloads
 
 | Workload (Rust before → after) | Result | Host |
