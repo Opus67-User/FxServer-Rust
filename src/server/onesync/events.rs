@@ -566,6 +566,44 @@ mod tests {
     }
 
     #[test]
+    fn enforced_older_builds_keep_the_mandated_default_damage_layout() {
+        let state = StartupState::new(&crate::config::ServerConfig::default());
+        StartupState::write(&state).set_convar(b"sv_enforceGameBuild", b"3095");
+        let onesync = super::super::OneSync::for_test_with_state(2, false, state);
+        for (payload, weapon, damage) in [
+            (
+                [
+                    0xef, 0xf8, 0x95, 0xb5, 0x20, 0x00, 0x04, 0x02, 0x00, 0xe4, 0xb0, 0x00, 0xe0,
+                    0x03, 0xa0, 0x1c, 0xe5, 0x2b, 0xcc, 0x8b, 0x10, 0x05, 0xa4,
+                ],
+                0xbfe2_56d4_u32,
+                457,
+            ),
+            (
+                [
+                    0xc6, 0xc1, 0xb5, 0x5c, 0x60, 0x00, 0x04, 0x02, 0x00, 0xb3, 0x20, 0x04, 0x40,
+                    0x01, 0x80, 0x19, 0x45, 0x2b, 0xd1, 0x75, 0x70, 0x07, 0xa0,
+                ],
+                0x1b06_d571,
+                358,
+            ),
+        ] {
+            let mut wire = vec![1, 2, 0];
+            wire.extend(rage_hash("WEAPON_DAMAGE_EVENT".bytes()).to_le_bytes());
+            wire.extend([1, 0, 0]);
+            wire.extend(payload);
+            let event = onesync.read_game_event(1, &wire).unwrap();
+            let (_, args) = event.lua_callback(1).unwrap();
+            let (_, values): (String, serde_json::Value) = rmp_serde::from_slice(&args).unwrap();
+            assert_eq!(values["damageType"], 3);
+            assert_eq!(values["weaponType"], weapon);
+            assert_eq!(values["damageFlags"], 513);
+            assert_eq!(values["weaponDamage"], damage);
+            assert_eq!(values["hitComponent"], 20);
+        }
+    }
+
+    #[test]
     fn respawn_callbacks_preserve_reply_flags_and_accept_short_payloads() {
         let mut bytes = vec![1, 7, 0];
         bytes.extend(rage_hash(RESPAWN.bytes()).to_le_bytes());
