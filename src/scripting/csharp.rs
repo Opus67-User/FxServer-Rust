@@ -332,6 +332,7 @@ impl Host {
     }
 
     fn write(&self, mut message: Message) -> Result<()> {
+        crate::contained_file::changed();
         let size = (message.0.len() - 4) as u32;
         message.0[..4].copy_from_slice(&size.to_le_bytes());
         let mut process = self.process.borrow_mut();

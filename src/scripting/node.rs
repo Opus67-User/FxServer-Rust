@@ -944,6 +944,7 @@ impl Pipe {
     }
 
     fn exchange(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
+        crate::contained_file::changed();
         let depth = self.depth.get();
         ensure!(!self.failed.get(), "Node host unavailable");
         ensure!(depth < 16, "Node callback nesting limit exceeded");

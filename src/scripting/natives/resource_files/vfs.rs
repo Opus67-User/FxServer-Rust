@@ -83,6 +83,7 @@ impl MountedFile {
         bytes: &[u8],
     ) -> Option<u64> {
         self.writer.as_ref()?;
+        crate::contained_file::changed();
         let mut file = OpenOptions::new()
             .write(true)
             .open(self.path(resources)?)
@@ -206,6 +207,7 @@ fn open_file(
         if !writable {
             return None;
         }
+        crate::contained_file::changed();
         File::create_new(&path).ok()?;
     }
     let path = path.canonicalize().ok()?;
@@ -246,6 +248,7 @@ fn change_file(
     to: Option<&str>,
     caller: &str,
 ) -> Option<()> {
+    crate::contained_file::changed();
     match (operation, to) {
         ("remove", None) => fs::remove_file(removable(resources, from, caller)?).ok(),
         ("rename", Some(to)) => {

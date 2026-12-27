@@ -5,6 +5,7 @@
 mod components;
 mod config;
 mod console;
+mod contained_file;
 mod diagnostics;
 mod escrow;
 mod hash;

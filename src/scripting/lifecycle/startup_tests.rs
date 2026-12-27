@@ -678,3 +678,48 @@ fn stopping_a_script_that_is_still_running_waits_until_it_returns() -> Result<()
     assert_eq!(runtime.names().collect::<Vec<_>>(), ["helper"]);
     Ok(())
 }
+
+#[test]
+fn client_files_written_while_a_script_loads_reach_the_package() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resources = directory.path().join("resources");
+    for (name, script) in [
+        (
+            "writer",
+            "SaveResourceFile('writer', 'client.lua', 'NEW CONTENT', -1)",
+        ),
+        (
+            "opener",
+            "local file = io.open('@opener/client.lua', 'w') file:write('NEW CONTENT') file:close()",
+        ),
+        ("quiet", "local value = 1"),
+    ] {
+        let root = resources.join(name);
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nclient_script 'client.lua'\nserver_script 'server.lua'\n",
+        )?;
+        std::fs::write(root.join("client.lua"), "OLD CONTENT")?;
+        std::fs::write(root.join("server.lua"), script)?;
+    }
+    let mut config = ServerConfig::default();
+    config.server_root = directory.path().to_path_buf();
+    config.local_game = true;
+    config.start_resources = ["writer", "opener", "quiet"].map(str::to_owned).to_vec();
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(&resources)?, &config)?;
+    let packages = runtime.client_packages();
+    for (name, expected) in [
+        ("writer", "NEW CONTENT"),
+        ("opener", "NEW CONTENT"),
+        ("quiet", "OLD CONTENT"),
+    ] {
+        let archive = packages
+            .archive(name)
+            .with_context(|| format!("no package for {name}"))?;
+        let archive = String::from_utf8_lossy(&archive);
+        assert!(archive.contains(expected), "{name}");
+        assert_eq!(archive.contains("OLD CONTENT"), name == "quiet", "{name}");
+    }
+    Ok(())
+}

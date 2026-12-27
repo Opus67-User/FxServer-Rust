@@ -176,6 +176,7 @@ impl ScriptRuntime {
             next_colshape_tick: Instant::now(),
         };
 
+        let shared = super::shared_scripts::Session::start();
         for name in &config.start_resources {
             runtime.lifecycle.start_requested(name);
             runtime.apply_commands();
@@ -195,6 +196,7 @@ impl ScriptRuntime {
             .admin
             .begin_startup(&config.startup_commands);
         runtime.run_batches();
+        drop(shared);
         runtime.registry.admin.finish_startup();
         runtime.on_initial_configuration();
         Ok(runtime)
@@ -864,6 +866,7 @@ impl ResourceLifecycle {
         if node.is_some() {
             scripts.invalidate();
         }
+        let mut prepared = None;
         let lua = if native_lua && node.is_none() {
             None
         } else if metadata.scripts().next().is_some()
@@ -872,15 +875,35 @@ impl ResourceLifecycle {
             || node.is_some()
             || !assemblies.is_empty()
         {
-            let lua = start_resource(
-                name,
-                &mut scripts,
-                Rc::clone(&self.registry),
-                Arc::clone(&self.state),
-                Rc::clone(&self.kvp_store),
-                node.as_mut().filter(|host| !host.after_lua),
-                native_lua,
-            )?;
+            let concurrent =
+                self.local_game && protected.is_none() && node.is_none() && assemblies.is_empty();
+            let preparation = concurrent
+                .then(|| {
+                    let packages = self.registry.client_packages.borrow();
+                    packages.prepare(name, &resource.definition)
+                })
+                .flatten();
+            let changes = crate::contained_file::changes();
+            let lua = std::thread::scope(|scope| {
+                let builder = preparation.and_then(|preparation| {
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, || preparation.build())
+                        .ok()
+                });
+                let lua = start_resource(
+                    name,
+                    &mut scripts,
+                    Rc::clone(&self.registry),
+                    Arc::clone(&self.state),
+                    Rc::clone(&self.kvp_store),
+                    node.as_mut().filter(|host| !host.after_lua),
+                    native_lua,
+                );
+                prepared = builder
+                    .and_then(|builder| builder.join().ok()?.ok())
+                    .filter(|_| crate::contained_file::changes() == changes);
+                lua
+            })?;
             if let Some(host) = node.as_mut().filter(|host| host.after_lua) {
                 host.bind(&lua, &self.registry.state_bags.world)?;
             }
@@ -896,10 +919,11 @@ impl ResourceLifecycle {
                 .start(name, &resource.definition.root, &metadata, lua)?;
         }
         if self.local_game && protected.is_none() {
-            self.registry
-                .client_packages
-                .borrow_mut()
-                .start(name, &resource.definition)?;
+            let mut packages = self.registry.client_packages.borrow_mut();
+            match prepared.filter(|prepared| packages.accepts(prepared)) {
+                Some(prepared) => packages.publish(name, prepared),
+                None => packages.start(name, &resource.definition)?,
+            }
         }
         let started = Rc::new(StartedResource {
             sample: Cell::default(),

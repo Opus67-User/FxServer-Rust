@@ -251,6 +251,48 @@ pub(in crate::server::client_resources) fn snapshot_bytes(bytes: Bytes) -> Bytes
     snapshot_large(bytes, DOWNLOAD_CHUNK_BYTES)
 }
 
+pub(super) struct Archive(Arc<Mutex<Bytes>>);
+
+impl Archive {
+    pub(super) fn new(bytes: Bytes, threshold: usize) -> Self {
+        type Pending = std::sync::Weak<Mutex<Bytes>>;
+        static WRITER: std::sync::LazyLock<Option<std::sync::mpsc::Sender<Pending>>> =
+            std::sync::LazyLock::new(|| {
+                let (sender, receiver) = std::sync::mpsc::channel::<Pending>();
+                std::thread::Builder::new()
+                    .name("archive-snapshots".into())
+                    .spawn(move || {
+                        for archive in receiver {
+                            let Some(archive) = archive.upgrade() else {
+                                continue;
+                            };
+                            let bytes = lock(&archive).clone();
+                            let mapped = snapshot_large(bytes, 0);
+                            *lock(&archive) = mapped;
+                        }
+                    })
+                    .ok()?;
+                Some(sender)
+            });
+        let large = bytes.len() >= threshold;
+        let archive = Self(Arc::new(Mutex::new(bytes)));
+        if large && let Some(writer) = WRITER.as_ref() {
+            let _ = writer.send(Arc::downgrade(&archive.0));
+        }
+        archive
+    }
+
+    pub(super) fn bytes(&self) -> Bytes {
+        lock(&self.0).clone()
+    }
+}
+
+fn lock(bytes: &Mutex<Bytes>) -> std::sync::MutexGuard<'_, Bytes> {
+    bytes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(super) fn snapshot_large(bytes: Bytes, threshold: usize) -> Bytes {
     if bytes.len() >= threshold
         && let Ok(mut file) = tempfile::tempfile()

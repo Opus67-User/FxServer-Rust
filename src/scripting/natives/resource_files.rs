@@ -157,6 +157,7 @@ return named, raw
                     .and_then(|length| bytes.get(..length)),
             };
             let saved = selected.is_some_and(|bytes| {
+                crate::contained_file::changed();
                 let mut options = OpenOptions::new();
                 options.write(true);
                 if create {
