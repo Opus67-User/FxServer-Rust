@@ -40,8 +40,9 @@ pub(in crate::scripting) fn install(lua: &Lua, direct: bool) -> Result<()> {
         }
     }
     let citizen: Table = globals.raw_get("Citizen")?;
-    crate::scripting::library::add(lua, &citizen, "LoadNative", move |lua, name, arguments| {
-        let native = crate::scripting::library::string(lua, name, 1, &arguments)?;
+    crate::scripting::library::add(lua, &citizen, "LoadNative", move |lua, _, arguments| {
+        let name = crate::scripting::library::called_name(lua);
+        let native = crate::scripting::library::string(lua, &name, 1, &arguments)?;
         let wrapped = ALWAYS_WRAPPED
             .split_whitespace()
             .any(|name| name.as_bytes() == native.as_bytes().as_ref());

@@ -6,7 +6,7 @@ mod unpack;
 
 use mlua::{Function, Lua, Result};
 
-const SENTINEL: &str = "msgpack.null";
+pub(super) const SENTINEL: &str = "msgpack.null";
 
 pub(super) fn null(lua: &Lua) -> Result<Function> {
     lua.named_registry_value(SENTINEL)

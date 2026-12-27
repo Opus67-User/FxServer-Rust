@@ -21,6 +21,52 @@ fn node_and_lua_files_run_in_manifest_order_past_broken_files() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn citizen_functions_are_native_and_add_ons_stay_locked() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("probe");
+    std::fs::create_dir(&root)?;
+    std::fs::write(
+        root.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'test.js', 'test.lua'}",
+    )?;
+    std::fs::write(
+        root.join("test.js"),
+        r#"
+const assert = require('assert');
+for (const [name, value] of Object.entries(Citizen)) {
+    if (name === 'makeRefFunction' || name === 'getRefFunction') continue;
+    assert.equal(String(value), `function ${name}() { [native code] }`);
+    assert(value instanceof Function && value.length === 0);
+}
+assert.equal(Object.keys(Citizen).length, 34);
+assert.equal(Citizen.invokeNative('0x7ebb9929', 'command.x'), false);
+assert.equal(Citizen.invokeNative(null), false);
+assert.throws(() => Citizen.invokeNative(), /needs at least a hash string/);
+assert.equal(Object.getPrototypeOf(Citizen.resultAsString()), null);
+assert.equal(Object.getPrototypeOf(Citizen.trace.prototype), Object.prototype);
+const reference = Citizen.makeRefFunction((a, b) => [a + b]);
+assert.deepEqual(msgpack_unpack(Citizen.makeFunctionReference(reference)(msgpack_pack([2, 3]))), [[5]]);
+const host = 1, input = 2;
+assert.equal(host + input, 3);
+assert.throws(() => process.dlopen({ exports: {} }, 'x.node'), { code: 'ERR_ACCESS_DENIED' });
+"#,
+    )?;
+    std::fs::write(
+        root.join("test.lua"),
+        "present = {} for _, name in ipairs({'DropPlayer', 'GetResourceState', 'ApplyPedOverlay'}) do present[#present + 1] = tostring(rawget(_G, name)) end",
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["probe".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    let globals = runtime.lifecycle.resources.borrow()[0].test_lua().globals();
+    assert_eq!(globals.get::<Vec<String>>("present")?, ["nil"; 3]);
+    assert!(BROKEN_SCRIPTS.take().is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_timer_order_refresh_and_sleep() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let dir = directory.path().join("timers");
@@ -713,8 +759,9 @@ fn node_resource_command() -> Result<()> {
                     const mute = !MumbleIsPlayerMuted(id);
                     Player(id).state.muted = mute;
                     MumbleSetPlayerMuted(id, mute);
+                    emit('muted', mute);
                     emit('pma-voice:playerMuted', id, source, mute, Number(args[1]));
-                    setTimeout(() => { MumbleSetPlayerMuted(id, false); }, 1);
+                    setTimeout(() => { MumbleSetPlayerMuted(id, false); emit('muted', false); }, 1);
                     GlobalState.muteProbe = [id, mute];
                     const current = GlobalState.muteProbe;
                     if (current[0] !== id || current[1] !== mute) throw Error('shared state round trip');
@@ -729,11 +776,7 @@ fn node_resource_command() -> Result<()> {
     std::fs::write(
         resource.join("probe.lua"),
         r#"
-            local set_mute = MumbleSetPlayerMuted
-            function MumbleSetPlayerMuted(id, value)
-                if id == 7 then lastMute = value end
-                return set_mute(id, value)
-            end
+            AddEventHandler('muted', function(value) lastMute = value end)
             exports('isValidPlayer', function(id)
                 if id == 7 then return {radio = 1} end
             end)

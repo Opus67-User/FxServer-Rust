@@ -24,7 +24,16 @@ fn joaat(_: &Lua, args: MultiValue) -> Result<i64> {
     }
 }
 
-fn describe(info: &Table, function: &Function, options: &str) -> Result<bool> {
+fn active_lines(lua: &Lua, function: &Function) -> Result<Value> {
+    unsafe {
+        lua.exec_raw(function, |state| {
+            let mut info: ffi::lua_Debug = std::mem::zeroed();
+            ffi::lua_getinfo(state, c">L".as_ptr(), &mut info);
+        })
+    }
+}
+
+fn describe(lua: &Lua, info: &Table, function: &Function, options: &str) -> Result<bool> {
     let details = function.info();
     let builtin = details
         .source
@@ -47,8 +56,23 @@ fn describe(info: &Table, function: &Function, options: &str) -> Result<bool> {
     }
     if options.contains('u') {
         info.raw_set("nparams", if native { 0 } else { details.num_params })?;
-        info.raw_set("nups", if native { 0 } else { details.num_upvalues })?;
+        let library = super::native_functions::library_upvalues(lua, function)?;
+        info.raw_set(
+            "nups",
+            if native {
+                library as u8
+            } else {
+                details.num_upvalues
+            },
+        )?;
         info.raw_set("isvararg", native || details.is_vararg)?;
+    }
+    if options.contains('L') && !native {
+        info.raw_set("activelines", active_lines(lua, function)?)?;
+    }
+    if options.contains('r') {
+        info.raw_set("ftransfer", 0)?;
+        info.raw_set("ntransfer", 0)?;
     }
     Ok(native)
 }
@@ -104,7 +128,7 @@ fn thread_info(lua: &Lua, thread: &Thread, level: i64, options: &str) -> Result<
         return Ok(None);
     };
     let info = lua.create_table()?;
-    let native = describe(&info, &function, options)?;
+    let native = describe(lua, &info, &function, options)?;
     if options.contains('l') {
         info.raw_set("currentline", if native { -1 } else { line })?;
     }
@@ -130,17 +154,20 @@ fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>
         args.pop_front();
     }
     let options = match args.get(1) {
-        None | Some(Value::Nil) => "Slnutf".to_owned(),
+        None | Some(Value::Nil) => "Slnrutf".to_owned(),
         Some(_) => super::library::string(lua, name, 2, &args)?.to_string_lossy(),
     };
-    if !options.bytes().all(|byte| b"Slnutf".contains(&byte)) {
-        return Err(Error::runtime(
-            "bad argument #2 to 'getinfo' (invalid option)",
-        ));
+    if !options.bytes().all(|byte| b"SlnrutLf".contains(&byte)) {
+        let detail = if options.starts_with('>') {
+            "invalid option '>'"
+        } else {
+            "invalid option"
+        };
+        return Err(super::library::detail_error(lua, name, 2, detail));
     }
     if let Some(Value::Function(function)) = args.front() {
         let info = lua.create_table()?;
-        describe(&info, function, &options)?;
+        describe(lua, &info, function, &options)?;
         if options.contains('l') {
             info.raw_set("currentline", -1)?;
         }
@@ -175,7 +202,7 @@ fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>
     let info = lua.create_table()?;
     lua.inspect_stack(visible.level, |frame| -> Result<_> {
         let function = wrapped.clone().unwrap_or_else(|| frame.function());
-        let native = describe(&info, &function, &options)?;
+        let native = describe(lua, &info, &function, &options)?;
         if options.contains('l') {
             let line = frame.current_line().filter(|_| !native);
             info.raw_set("currentline", line.map_or(-1, |line| line as i64))?;

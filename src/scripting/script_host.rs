@@ -6,8 +6,8 @@ use std::{
 };
 
 use mlua::{
-    Error, Function, IntoLuaMulti, Lua, LuaString, MultiValue, Result, Table, Thread, Value,
-    WeakLua, ffi, thread::ThreadStatus,
+    Error, Function, IntoLuaMulti, Lua, LuaString, Result, Table, Thread, Value, WeakLua, ffi,
+    thread::ThreadStatus,
 };
 
 use super::{error_text, scheduler};
@@ -426,10 +426,7 @@ pub(super) fn register(lua: &Lua, name: &str, instance: i32, generation: u64) ->
             })?,
         )?;
     }
-    citizen.raw_set(
-        "SetTickRoutine",
-        lua.create_function(|_, _: MultiValue| Ok(()))?,
-    )?;
+    citizen.raw_set("SetTickRoutine", super::native_functions::noop(lua)?)?;
     for (name, start) in [("SubmitBoundaryStart", true), ("SubmitBoundaryEnd", false)] {
         citizen.raw_set(name, super::stock_functions::submit(lua, start)?)?;
     }

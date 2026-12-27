@@ -1,10 +1,11 @@
 use std::{collections::HashMap, sync::LazyLock};
 
-use mlua::{Function, Lua, Table, UserData, ffi};
+use mlua::{Function, Lua, Table, ffi};
 
 unsafe extern "C-unwind" {
     fn fxserver_new_native_dispatch(state: *mut ffi::lua_State) -> std::ffi::c_int;
-    fn fxserver_bad_pointer_argument(state: *mut ffi::lua_State) -> std::ffi::c_int;
+    fn fxserver_read_marker(state: *mut ffi::lua_State) -> std::ffi::c_int;
+    fn fxserver_set_markers(state: *mut ffi::lua_State) -> std::ffi::c_int;
 }
 
 use super::{arguments::data_metafield, convars::FloatWordBindings};
@@ -776,10 +777,6 @@ pub(in crate::scripting) fn wrapper_source(name: &[u8]) -> Option<String> {
     ))
 }
 
-struct ResultMarker;
-
-impl UserData for ResultMarker {}
-
 fn dispatch_tables(
     lua: &Lua,
     globals: &Table,
@@ -841,13 +838,7 @@ pub(super) fn register(
 ) -> mlua::Result<()> {
     let (slots, entries, fast) =
         dispatch_tables(lua, globals, direct_bindings, float_word, raw_bindings)?;
-    let markers = lua.create_sequence_from(
-        (0..7)
-            .map(|_| lua.create_userdata(ResultMarker))
-            .collect::<mlua::Result<Vec<_>>>()?,
-    )?;
     let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
-    let make_pointer = lua.create_function(|lua, ()| lua.create_userdata(ResultMarker))?;
     let vector_components = lua.create_function(|_, data: mlua::AnyUserData| {
         let Ok(vector) = data.borrow::<super::vectors::Vector>() else {
             return Ok(mlua::MultiValue::new());
@@ -857,21 +848,22 @@ pub(super) fn register(
             .map(|value| mlua::Value::Number(f64::from(value)))
             .collect())
     })?;
-    let functions: Table = builtin::INVOKER.load(lua)?.call((
+    let invoke: Function = builtin::INVOKER.load(lua)?.call((
         slots,
-        markers,
         data_metafield(lua)?,
         make_dispatch,
         fast,
-        make_pointer,
+        unsafe { lua.create_c_function(fxserver_read_marker)? },
         vector_components,
         entries,
-        unsafe { lua.create_c_function(fxserver_bad_pointer_argument)? },
     ))?;
     let citizen: Table = globals.raw_get("Citizen")?;
-    for entry in functions.pairs::<mlua::Value, mlua::Value>() {
-        let (name, function) = entry?;
-        citizen.raw_set(name, function)?;
+    citizen.raw_set("InvokeNative", invoke)?;
+    unsafe {
+        lua.exec_raw::<()>(citizen, |state| {
+            fxserver_set_markers(state);
+            ffi::lua_settop(state, 0);
+        })?;
     }
     Ok(())
 }

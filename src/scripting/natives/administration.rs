@@ -61,7 +61,7 @@ pub(super) fn register(
             let name = lua
                 .inspect_stack(0, |frame| frame.names().name.map(|name| name.into_owned()))
                 .flatten();
-            let name = name.as_deref().unwrap_or("Trace");
+            let name = name.as_deref().unwrap_or("RconPrint");
             return Err(crate::scripting::library::argument_error(
                 lua, name, 1, "string", &values,
             ));

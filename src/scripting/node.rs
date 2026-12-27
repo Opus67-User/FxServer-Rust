@@ -20,6 +20,7 @@ use crate::{
 use mlua::{Function, Lua, Table, Value};
 use sha2::{Digest, Sha256};
 
+mod functions;
 mod network;
 
 pub(super) struct Host {
@@ -566,6 +567,7 @@ pub(super) fn start(
         command.arg(format!("--allow-fs-read={path}"));
         command.arg(format!("--allow-fs-write={path}"));
         network::allow(&mut command, runtime.server_root)?;
+        functions::allow(&mut command, executable, permissions);
         if permissions.worker {
             command.arg("--allow-worker");
         }
@@ -1264,13 +1266,16 @@ impl Worker {
             lua,
             "Node environment",
             "local natives, globals = ...
-            local environment = setmetatable({}, {__index = globals})
-            environment._G = setmetatable({}, {__index = function(_, name)
+            local lookup = {__index = function(_, name)
                 local native = natives[name]
                 if native ~= nil then return native end
-                return globals[name]
-            end})
-            return environment"
+                local known = rawget(globals, name)
+                if known ~= nil then return known end
+                local loaded = globals[name]
+                globals[name] = nil
+                return loaded
+            end}
+            return setmetatable({_G = setmetatable({}, lookup)}, lookup)"
         )?
         .call((natives, lua.globals()))?;
         self.callbacks = Some(

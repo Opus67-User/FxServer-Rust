@@ -4,6 +4,7 @@
 
 void fxserver_submit_start(int present, lua_Integer boundary);
 void fxserver_submit_end(lua_Integer boundary);
+int fxserver_library_upvalues(lua_State *state, int index);
 
 static void convert_error(lua_State *state, int converter) {
     if (lua_type(state, -1) != LUA_TUSERDATA)
@@ -159,18 +160,20 @@ int fxserver_getinfo(lua_State *state) {
         lua_getinfo(state, ">Su", &info);
         const int native = *info.what == 'C';
         if (*info.source != '=' || native) {
-            lua_createtable(state, 0, 12);
+            lua_createtable(state, 0, 14);
             set_string(state, "source", info.source);
             set_string(state, "short_src", info.short_src);
             set_string(state, "what", info.what);
             set_integer(state, "linedefined", info.linedefined);
             set_integer(state, "lastlinedefined", info.lastlinedefined);
             set_integer(state, "currentline", -1);
-            set_integer(state, "nups", native ? 0 : info.nups);
+            set_integer(state, "nups", native ? fxserver_library_upvalues(state, 1) : info.nups);
             set_integer(state, "nparams", info.nparams);
             set_boolean(state, "isvararg", info.isvararg);
             set_boolean(state, "istailcall", 0);
             set_string(state, "namewhat", "");
+            set_integer(state, "ftransfer", 0);
+            set_integer(state, "ntransfer", 0);
             lua_pushvalue(state, 1);
             lua_setfield(state, -2, "func");
             return 1;
@@ -315,9 +318,12 @@ int fxserver_checked(lua_State *state) {
 static int finish_boolean(lua_State *state, int status, lua_KContext context) {
     (void)status;
     (void)context;
-    if (lua_gettop(state) > 0 && lua_type(state, 1) == LUA_TNUMBER) {
-        lua_pushboolean(state, lua_tonumber(state, 1) != 0);
-        lua_replace(state, 1);
+    const int converted = lua_toboolean(state, lua_upvalueindex(2)) ? lua_gettop(state) : 1;
+    for (int index = 1; index <= converted && index <= lua_gettop(state); index++) {
+        if (lua_type(state, index) == LUA_TNUMBER) {
+            lua_pushboolean(state, lua_tonumber(state, index) != 0);
+            lua_replace(state, index);
+        }
     }
     return lua_gettop(state);
 }
@@ -341,39 +347,4 @@ int fxserver_oal_void(lua_State *state) {
     lua_insert(state, 1);
     lua_callk(state, lua_gettop(state) - 1, 0, 0, finish_void);
     return 0;
-}
-
-static int finish_checked(lua_State *state, int status, lua_KContext context) {
-    (void)context;
-    if (status != LUA_OK && status != LUA_YIELD) {
-        const char *text = luaL_tolstring(state, -1, NULL);
-        if (strstr(text, "native 0") && strstr(text, " was null."))
-            lua_pushliteral(state, "Native invocation failed.");
-        else
-            lua_pop(state, 1);
-        return lua_error(state);
-    }
-    return lua_gettop(state);
-}
-
-int fxserver_oal_checked(lua_State *state) {
-    const char *kinds = lua_tostring(state, lua_upvalueindex(2));
-    const int count = lua_gettop(state);
-    for (int index = 1; index <= count && kinds[index - 1]; index++) {
-        const int type = lua_type(state, index);
-        int plain = type == LUA_TBOOLEAN;
-        if (type == LUA_TTABLE) {
-            plain = !lua_getmetatable(state, index);
-            if (!plain)
-                lua_pop(state, 1);
-        }
-        if (kinds[index - 1] == 's' && plain) {
-            lua_pushliteral(state, "Native invocation failed.");
-            return lua_error(state);
-        }
-    }
-    lua_pushvalue(state, lua_upvalueindex(1));
-    lua_insert(state, 1);
-    const int status = lua_pcallk(state, count, LUA_MULTRET, 0, 0, finish_checked);
-    return finish_checked(state, status, 0);
 }

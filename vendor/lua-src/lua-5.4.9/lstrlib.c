@@ -1348,9 +1348,14 @@ static int str_format (lua_State *L) {
         case 'p': {
           const void *p = lua_topointer(L, arg);
           checkformat(L, form, L_FMTFLAGSC, 0);
-          if (p == NULL) {  /* avoid calling 'printf' with argument NULL */
-            p = "(null)";  /* result */
-            form[strlen(form) - 1] = 's';  /* format it as a string */
+          char address[17];
+          form[strlen(form) - 1] = 's';  /* format it as a string */
+          if (p == NULL || (lua_type(L, arg) == LUA_TUSERDATA &&
+              luaL_getmetafield(L, arg, "__unm") != LUA_TNIL))
+            p = "0000000000000000";  /* result */
+          else {
+            lua_hashaddress(p, address);
+            p = address;
           }
           nb = l_sprintf(buff, maxitem, form, p);
           break;

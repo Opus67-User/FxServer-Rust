@@ -1,19 +1,12 @@
-local slots, markers, data_metafield, make_dispatch, fast, make_pointer, vector_components, entries, bad_pointer_argument = ...
-local result_integer, result_long, result_float, result_string, result_vector, result_object, return_anyway =
-    table.unpack(markers)
+local slots, data_metafield, make_dispatch, fast, read_marker, vector_components, entries = ...
+local pointer_vector, return_anyway = 2, 3
+local result_integer, result_long, result_float, result_string, result_vector, result_object = 4, 5, 6, 7, 8, 9
 local kind, number_kind, to_integer, raw_field, fail = type, math.type, math.tointeger, rawget, error
 local pack_args, unpack_args = table.pack, table.unpack
 local pack_bytes, unpack_bytes, format, sub = string.pack, string.unpack, string.format, string.sub
-local pointers = setmetatable({}, {__mode = "k"})
-local zero_float_pointer = make_pointer()
-local zero_int_pointer = make_pointer()
-pointers[zero_float_pointer] = 0.0
-pointers[zero_int_pointer] = 0
-local zero_vector_pointer = make_pointer()
+local zero_vector = vector3(0, 0, 0)
 local make_vector = vector3
-local zero_vector = make_vector(0, 0, 0)
-pointers[zero_vector_pointer] = zero_vector
-local to_number, iterate, select_args = tonumber, ipairs, select
+local iterate, select_args = ipairs, select
 
 local function native_error(hash, message)
     fail(format("native %016x: %s", hash, message), 0)
@@ -129,25 +122,6 @@ local function return_outputs(hash, result, result_type, requested_type, return_
     return unpack_args(outputs, 1, output_count)
 end
 
-local function bad_number(reason)
-    bad_pointer_argument(reason)
-end
-
-local function pointer_number(...)
-    local value = ...
-    local value_type = kind(value)
-    if select_args("#", ...) == 0 then
-        value_type = "no value"
-    elseif value == nil or value_type == "userdata" then
-        return 0
-    elseif to_number(value) ~= nil then
-        return value
-    elseif vector_type(value_type) then
-        value_type = "vector"
-    end
-    bad_pointer_argument("number expected, got " .. value_type)
-end
-
 local function invoke_general(hash, ...)
     hash = to_integer(hash) or 0
     local slot = slots[hash]
@@ -157,20 +131,24 @@ local function invoke_general(hash, ...)
     local outputs
     for index = 1, select_args("#", ...) do
         local value = raw[index]
-        if value == result_integer or value == result_long or value == result_float or
-            value == result_string or value == result_vector or value == result_object then
-            requested_type = value
-        elseif value == return_anyway then
+        local value_type = kind(value)
+        local marker, pointer
+        if value_type == "userdata" then
+            marker, pointer = read_marker(value)
+            if marker < 0 then native_error(hash, "unknown userdata pointer") end
+            if marker == pointer_vector then pointer = zero_vector end
+        end
+        if marker == return_anyway then
             return_result = true
+        elseif marker and marker >= result_integer then
+            requested_type = marker
         else
             count = count + 1
             if count > 32 then native_error(hash, "too many arguments") end
-            local pointer = pointers[value]
             if pointer ~= nil then
                 outputs = outputs or {}
                 outputs[#outputs + 1] = {count, pointer}
             else
-                local value_type = kind(value)
                 if value_type == "table" then
                     value = table_argument(value, hash)
                     value_type = kind(value)
@@ -249,31 +227,4 @@ local function invoke_general(hash, ...)
     return return_outputs(hash, result, result_type, requested_type, return_result, outputs)
 end
 
-return {
-    InvokeNative = make_dispatch(invoke_general, fast, result_integer, result_float, result_string, slots, entries, return_anyway, result_object, result_vector, result_long),
-    ResultAsInteger = function() return result_integer end,
-    ResultAsLong = function() return result_long end,
-    ResultAsFloat = function() return result_float end,
-    ResultAsString = function() return result_string end,
-    ResultAsVector = function() return result_vector end,
-    ResultAsObject = function() end,
-    ResultAsObject2 = function() return result_object end,
-    ReturnResultAnyway = function() return return_anyway end,
-    PointerValueInt = function() return zero_int_pointer end,
-    PointerValueIntInitialized = function(...)
-        local word = to_integer((pointer_number(...)))
-        if word == nil then bad_number("number has no integer representation") end
-        local pointer = make_pointer()
-        word = word & 0xffffffff
-        pointers[pointer] = word >= 0x80000000 and word - 0x100000000 or word
-        return pointer
-    end,
-    PointerValueFloat = function() return zero_float_pointer end,
-    PointerValueVector = function() return zero_vector_pointer end,
-    PointerValueFloatInitialized = function(...)
-        pointer_number(...)
-        local pointer = make_pointer()
-        pointers[pointer] = 0.0
-        return pointer
-    end,
-}
+return make_dispatch(invoke_general, fast, slots, entries)

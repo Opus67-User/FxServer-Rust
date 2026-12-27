@@ -332,7 +332,7 @@ pub(super) fn register(
     citizen.raw_set(
         "CanonicalizeRef",
         lua.create_function(move |lua, arguments: MultiValue| {
-            let id = library::integer(lua, "CanonicalizeRef", 1, &arguments)?;
+            let id = library::integer(lua, &library::called_name(lua), 1, &arguments)?;
             Ok(current.identity(id as i32))
         })?,
     )?;
@@ -340,9 +340,9 @@ pub(super) fn register(
     citizen.raw_set(
         "InvokeFunctionReference",
         lua.create_function(move |lua, arguments: MultiValue| {
-            let name = "InvokeFunctionReference";
-            let body = library::string(lua, name, 2, &arguments)?;
-            let reference = library::string(lua, name, 1, &arguments)?;
+            let name = library::called_name(lua);
+            let body = library::string(lua, &name, 2, &arguments)?;
+            let reference = library::string(lua, &name, 1, &arguments)?;
             if let Some(Target::Script(host, id)) = registry.target(&reference.as_bytes()) {
                 return host
                     .call_reference(id, &body.as_bytes())?

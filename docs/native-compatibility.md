@@ -61,16 +61,17 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `os.microtime`, `os.nanotime` | Count from the server start. Stock counts from the computer start. |
 | `rawequal` of two equal matrices | False. Stock compares the values. |
 | JavaScript `print`, `read`, `readbuffer` | Missing. On stock `print` ends the server. |
-| `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | Missing. |
+| `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | `snap` writes `snap.heapsnapshot` into the resource, stock writes it into the server folder. The two profiling functions do nothing. |
+| `Citizen` in JavaScript with a worker permission alone, or with a Node.js version without `process.permission.drop` | The functions are ordinary JavaScript and not native. |
 | `Citizen.LoadNative` | Returns the wrapper on the same lines with the same calls, but with empty lines in place of the documentation and `p0`, `p1` as argument names. |
 | Empty `SetStateBagValue` payload | Ignored. Stock stores a key that reads as `nil`. |
 | Whole numbers as JavaScript coordinates | Exact. Stock adds 0.0000001. |
 | `GetEntityCoords` of a missing entity | Zeros. Stock returns arbitrary numbers. |
 | An empty `POST /client` | Answers with `missing method`. Stock never answers. |
-| Error text | Some bitwise and arithmetic errors omit the constant or variable name. The `msgpack` option functions omit the file and line. |
+| Error text | Some bitwise and arithmetic errors omit the constant or variable name. The `msgpack` option and packer functions omit the file, the line or the expected type. |
 | Function references sent by a client | Arrive as in stock, but calling one always fails. Stock would call a server function if the client guessed its number. |
 | Node listener order | Runs the promise continuation before the immediate callback, as Node.js does. Stock does the reverse. |
-| Entity arguments with `use_experimental_fxv2_oal` | An invalid entity or a wrong type gives 0 or names the argument. Stock says `Native invocation failed.` |
+| Commerce natives with `use_experimental_fxv2_oal` for a player who is not there | Return `false`. Stock returns `true` for any text. |
 | JavaScript `process` | Reports its own identity: `pid` and `ppid` are 0, `title` is `node`, `argv` is empty, and the version is that of the bundled Node.js. `binding`, `getBuiltinModule` and `exit` are not available, `kill` and `dlopen` throw `ERR_ACCESS_DENIED`. |
 | JavaScript error stacks | Leave out the server's own frames. Stock lists its `main.js` and `timer.js`. |
 | A script that stops or restarts its own resource with `ExecuteCommand` | Happens after the call returns. Stock crashes. |
@@ -96,7 +97,13 @@ Each row ran the same resources on Windows 38781 and on this server.
 | `ensure`, `start`, `stop`, `restart` and `refresh` with `ExecuteCommand` | 19 of 19 records. The command is done when the call returns. |
 | Script files | 7 of 7 steps. Lua and JavaScript files run in manifest order. A missing or broken file prints an error and the next one runs. |
 | Outgoing HTTP | 32 of 32 requests are the same byte for byte, and 47 of 50 answers and errors are equal. The others differ in a measured time or in the invalid JSON text. |
+| The same with `use_experimental_fxv2_oal` | 338 natives, 4,319 of 4,395 answers. Arguments are converted by their declared type and every error is `Native invocation failed.`, as in stock. The other 76 are resource names, values that stock leaves uninitialized and the commerce natives above. |
 | Natives with unusual arguments | About 340 natives with 13 argument sets each: numbers, strings, tables, functions, vectors and too few arguments. Results and error text are equal except for memory addresses, random values and the rows above. Not compared: natives that create entities or blips, and calls that crash stock. |
+| `debug` functions | 102 of 102 records: every option of `debug.getinfo`, its default fields, coroutines, levels, `debug.traceback`, `debug.getupvalue` and their errors |
+| Native functions in Lua | 1,368 of 1,368 records. Every function that `debug.getinfo` reports as `C` is one: `string.dump` rejects it, in both native modes. The `Citizen` markers are light userdata. |
+| Lua files | 84 of 84 records: methods, metatable, results and error text of `io` handles |
+| `Citizen` in JavaScript | Same 34 entries in the same order. All but `makeRefFunction` and `getRefFunction` are native functions, as in stock. |
+| JavaScript globals | 611 of 616 names. The rest are `print`, `read`, `readbuffer` and what Node.js 26 changed. |
 | Natives in `_G` | Added on first use by the original `natives_loader.lua`. |
 | Native results with `use_experimental_fxv2_oal` (stock 38435) | `true` in place of `1`, and no value from natives without a result. The line counts with any value. `use_fxv2_oal` and `lua54` change nothing. |
 | Coordinates and output pointers | 53 of 53 records (stock heading 59.9795, here 60) |

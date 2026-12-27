@@ -59,15 +59,18 @@ fn installed_folders() -> Vec<PathBuf> {
 }
 
 fn cache_folder() -> Option<PathBuf> {
+    Some(server_cache()?.join("citizen-scripting-lua"))
+}
+
+pub(super) fn server_cache() -> Option<PathBuf> {
     let variable = |name| std::env::var_os(name).map(PathBuf::from);
-    let base = if cfg!(windows) {
+    Some(if cfg!(windows) {
         variable("LOCALAPPDATA")?.join("FxServer-Rust")
     } else {
         variable("XDG_CACHE_HOME")
             .or_else(|| Some(variable("HOME")?.join(".cache")))?
             .join("fxserver-rust")
-    };
-    Some(base.join("citizen-scripting-lua"))
+    })
 }
 
 impl SystemFile {

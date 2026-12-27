@@ -68,6 +68,12 @@ pub(super) fn argument_error(
     )
 }
 
+pub(super) fn called_name(lua: &Lua) -> String {
+    lua.inspect_stack(0, |frame| frame.names().name.map(|name| name.into_owned()))
+        .flatten()
+        .unwrap_or_else(|| "?".to_owned())
+}
+
 pub(super) fn qualified_name(lua: &Lua, name: &str) -> Option<String> {
     let function = lua
         .inspect_stack(usize::from(is_wrapped(lua)), |frame| {
@@ -455,31 +461,10 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
             })
             .collect::<MultiValue>())
     })?;
+    let strings: Table = globals.raw_get("string")?;
     let table: Table = globals.raw_get("table")?;
     table.raw_set("new", table.raw_get::<Function>("create")?)?;
-    super::builtin::load!(
-        lua,
-        "Resource library",
-        r##"
-        local type, select, setmetatable, raise = type, select, setmetatable, error
-        function defer(...)
-            local callback = ...
-            if type(callback) ~= "function" then
-                local got = select("#", ...) == 0 and "no value" or type(callback)
-                raise("bad argument #1 to 'defer' (function expected, got " .. got .. ")", 2)
-            end
-            return setmetatable({}, {__close = callback})
-        end
-        function string.strconcat(...)
-            local count, parts = select("#", ...), {...}
-            if count == 0 then return "" end
-            local result = parts[count]
-            for i = count - 1, 1, -1 do result = parts[i] .. result end
-            return result
-        end
-        "##
-    )?
-    .call(())
+    super::native_functions::register(lua, &globals, &strings)
 }
 
 #[cfg(test)]

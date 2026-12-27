@@ -8,6 +8,7 @@ mod lifecycle;
 pub(crate) mod manifest;
 mod messagepack;
 mod msgpack;
+mod native_functions;
 mod natives;
 mod node;
 mod runtime_helpers;
@@ -443,6 +444,7 @@ fn start_resource(
     if direct_natives {
         natives::oal::install(&lua)?;
     }
+    native_functions::install(&lua)?;
     natives::lazy::install(&lua, direct_natives)?;
     system_files::NATIVES_LOADER.run(&lua)?;
     system_files::run_scheduler(&lua)?;

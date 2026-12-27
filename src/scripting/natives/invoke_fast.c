@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <string.h>
 
+int fxserver_marker(const void *value);
+
 enum result_mode {
     INTEGER_RESULT = 0,
     FLOAT_RESULT = 8,
@@ -154,14 +156,14 @@ static int dispatch_scalars(lua_State *state, int count, int parameters, int req
     if (!lua_isinteger(state, 1) || count > MAX_ARGUMENTS)
         return 0;
     lua_pushvalue(state, 1);
-    if (lua_rawget(state, lua_upvalueindex(6)) != LUA_TNUMBER) {
+    if (lua_rawget(state, lua_upvalueindex(3)) != LUA_TNUMBER) {
         lua_settop(state, count);
         return 0;
     }
     const uint64_t slot = (uint64_t)lua_tointeger(state, -1);
     const lua_Integer signature = (lua_Integer)(slot >> 32);
-    lua_rawgeti(state, lua_upvalueindex(7), signature);
-    lua_rawgeti(state, lua_upvalueindex(7), signature + 1);
+    lua_rawgeti(state, lua_upvalueindex(4), signature);
+    lua_rawgeti(state, lua_upvalueindex(4), signature + 1);
     const char *types = lua_tostring(state, count + 2);
     const char *declared = lua_tostring(state, count + 3);
     const int unchanged = returns_unchanged(declared, requested);
@@ -173,7 +175,7 @@ static int dispatch_scalars(lua_State *state, int count, int parameters, int req
         supported = lua_type(state, index + 1) <= LUA_TSTRING &&
             lua_type(state, index + 1) != LUA_TLIGHTUSERDATA;
     if (supported) {
-        lua_rawgeti(state, lua_upvalueindex(7), (lua_Integer)(slot & 0xffffffffu));
+        lua_rawgeti(state, lua_upvalueindex(4), (lua_Integer)(slot & 0xffffffffu));
         for (int index = 0; supported && index < expected; index++) {
             const int type = index < parameters ? lua_type(state, index + 2) : LUA_TNONE;
             supported = push_argument(state, index + 2, type, types[index]);
@@ -197,22 +199,14 @@ static int dispatch(lua_State *state) {
         const lua_Integer hash = lua_tointeger(state, 1);
         int result = IMPLICIT_RESULT;
         int marker = 0;
-        if (lua_type(state, count) == LUA_TUSERDATA) {
+        if (lua_type(state, count) == LUA_TLIGHTUSERDATA) {
+            static const signed char modes[] = {
+                -1, -1, -1, IMPLICIT_RESULT, INTEGER_RESULT, LONG_RESULT,
+                FLOAT_RESULT, STRING_RESULT, VECTOR_RESULT, OBJECT_RESULT
+            };
+            const int type = fxserver_marker(lua_touserdata(state, count));
             marker = 1;
-            if (lua_rawequal(state, count, lua_upvalueindex(3)))
-                result = INTEGER_RESULT;
-            else if (lua_rawequal(state, count, lua_upvalueindex(4)))
-                result = FLOAT_RESULT;
-            else if (lua_rawequal(state, count, lua_upvalueindex(5)))
-                result = STRING_RESULT;
-            else if (lua_rawequal(state, count, lua_upvalueindex(9)))
-                result = OBJECT_RESULT;
-            else if (lua_rawequal(state, count, lua_upvalueindex(10)))
-                result = VECTOR_RESULT;
-            else if (lua_rawequal(state, count, lua_upvalueindex(11)))
-                result = LONG_RESULT;
-            else if (!lua_rawequal(state, count, lua_upvalueindex(8)))
-                result = -1;
+            result = type < 0 ? -1 : modes[type];
         }
         const int parameters = count - 1 - marker;
         const int last_type = parameters == 2 ? lua_type(state, 3) : LUA_TNONE;
@@ -254,23 +248,7 @@ static int dispatch(lua_State *state) {
 }
 
 int fxserver_new_native_dispatch(lua_State *state) {
-    lua_settop(state, 11);
-    lua_pushcclosure(state, dispatch, 11);
+    lua_settop(state, 4);
+    lua_pushcclosure(state, dispatch, 4);
     return 1;
-}
-
-int fxserver_bad_pointer_argument(lua_State *state) {
-    const char *reason = luaL_checkstring(state, 1);
-    lua_Debug called = {0}, caller = {0};
-    if (lua_getstack(state, 2, &called))
-        lua_getinfo(state, "n", &called);
-    if (lua_getstack(state, 3, &caller))
-        lua_getinfo(state, "Sl", &caller);
-    if (caller.currentline > 0)
-        lua_pushfstring(state, "%s:%d: ", caller.short_src, caller.currentline);
-    else
-        lua_pushliteral(state, "");
-    lua_pushfstring(state, "bad argument #1 to '%s' (%s)", called.name ? called.name : "?", reason);
-    lua_concat(state, 2);
-    return lua_error(state);
 }

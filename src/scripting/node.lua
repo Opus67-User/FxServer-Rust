@@ -1,5 +1,6 @@
 local dispatch, readBag, extraNatives, encodeBody, projectCallbacks, rawPayload, rawEvent, rawListeners, leaseCallback, releasedCallbacks = ...
 local decode, jsonEncode, unpack, null = json.decode, json.encode, table.unpack, json.null
+local packArguments = msgpack.pack_args
 local options = {pretty = false, vectorarray = true, empty_table_as_array = true}
 local function encode(value)
     return jsonEncode(value, options)
@@ -435,7 +436,8 @@ request = function(input)
     elseif op == "addExport" then
         addExport(key)
     elseif op == "emit" then
-        TriggerEvent(key, incoming(value))
+        local payload = packArguments(incoming(value))
+        TriggerEventInternal(key, payload, #payload)
     else
         error("Unsupported Node request")
     end

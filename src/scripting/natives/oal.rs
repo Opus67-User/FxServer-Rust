@@ -5,10 +5,24 @@ use mlua::{Function, Lua, Result, ffi};
 unsafe extern "C-unwind" {
     fn fxserver_oal_boolean(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_oal_void(state: *mut ffi::lua_State) -> c_int;
-    fn fxserver_oal_checked(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_typed_native(state: *mut ffi::lua_State) -> c_int;
 }
 
 pub(in crate::scripting) const MANIFEST_KEY: &[u8] = b"use_experimental_fxv2_oal";
+
+const ARGUMENT_TYPES: &str = include_str!("argument_types.txt");
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fxserver_native_error(text: *const std::ffi::c_char) {
+    let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy();
+    if text.starts_with("native ") {
+        crate::console::line(
+            "c-scripting-core",
+            format_args!("script error in {text}"),
+            true,
+        );
+    }
+}
 
 const BOOLEANS: &str = "
     CanPlayerStartCommerceSession DoesBoatSinkWhenWrecked DoesColshapeExist DoesEntityExist
@@ -71,19 +85,15 @@ const WITHOUT_RESULT: &str = "
 
 pub(in crate::scripting) fn install(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
-    for (_, name, arguments, _) in super::native_signatures() {
-        if !arguments.contains('s')
-            || matches!(name, "RegisterCommand" | "PerformHttpRequestInternalEx")
-        {
-            continue;
-        }
+    for row in ARGUMENT_TYPES.lines() {
+        let (name, types) = row.split_once(' ').unwrap_or((row, ""));
         let native: Function = globals.raw_get(name)?;
-        let checked: Function = unsafe {
-            lua.exec_raw((native, arguments), |state| {
-                ffi::lua_pushcclosure(state, fxserver_oal_checked, 2);
+        let typed: Function = unsafe {
+            lua.exec_raw((native, types), |state| {
+                ffi::lua_pushcclosure(state, fxserver_typed_native, 2);
             })?
         };
-        globals.raw_set(name, checked)?;
+        globals.raw_set(name, typed)?;
     }
     let kinds: [(&str, unsafe extern "C-unwind" fn(_) -> _); 2] = [
         (BOOLEANS, fxserver_oal_boolean),
@@ -92,8 +102,12 @@ pub(in crate::scripting) fn install(lua: &Lua) -> Result<()> {
     for (names, wrapper) in kinds {
         for name in names.split_whitespace() {
             let native: Function = globals.raw_get(name)?;
-            let typed: Function =
-                unsafe { lua.exec_raw(native, |state| ffi::lua_pushcclosure(state, wrapper, 1))? };
+            let typed: Function = unsafe {
+                let boolean_outputs = name == "GetVehicleLightsState";
+                lua.exec_raw((native, boolean_outputs), |state| {
+                    ffi::lua_pushcclosure(state, wrapper, 2);
+                })?
+            };
             globals.raw_set(name, typed)?;
         }
     }
