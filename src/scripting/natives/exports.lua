@@ -1,48 +1,76 @@
 local resolve, add, generation = ...
-local kind, stringify, fail, set_mt = type, tostring, error, setmetatable
-local cached = {}
+local type, tostring, error, setmetatable = type, tostring, error, setmetatable
+local exportsCallbackCache = {}
+local lookup
 
-return set_mt({}, {
-    __index = function(_, resource)
-        return set_mt({}, {
-            __index = function(_, name)
-                if kind(name) ~= "string" then
-                    fail("Invalid export name: " .. stringify(name), 2)
+local exports = setmetatable({}, {
+    __index = function(t, k)
+        local resource = k
+
+        return setmetatable({}, {
+            __index = function(t2, k2)
+                if not k2 or type(k2) ~= 'string' then
+                    error('Invalid export name: ' .. tostring(k2), 2)
                 end
-                local by_name = cached[resource]
-                if resource == nil or resource ~= resource then
-                    cached[resource] = nil
+
+                local entry = lookup(resource, k2)
+
+                if not entry then
+                    error('No such export ' .. k2 .. ' in resource ' .. tostring(resource), 2)
                 end
-                local owner = stringify(resource)
-                local entry = by_name and by_name[name]
-                if not entry or entry.generation ~= generation(owner) then
-                    local callback, current_generation = resolve(owner, name)
-                    if not callback then
-                        if by_name then
-                            by_name[name] = nil
-                        end
-                        fail("No such export " .. name .. " in resource " .. stringify(resource), 2)
-                    end
-                    entry = { callback = callback, generation = current_generation }
-                    if not by_name then
-                        by_name = cached[resource] or {}
-                        cached[resource] = by_name
-                    end
-                    by_name[name] = entry
-                end
+
                 return function(self, ...)
                     return entry.callback(self, ...)
                 end
+
+
+
+
+
+
+
+
+
+
             end,
-            __newindex = function()
-                fail("cannot set values on an export resource", 2)
+
+            __newindex = function(t, k, v)
+                error('cannot set values on an export resource', 2)
             end
         })
     end,
-    __newindex = function()
-        fail("cannot set values on exports", 2)
+
+    __newindex = function(t, k, v)
+        error('cannot set values on exports', 2)
     end,
-    __call = function(_, name, callback)
-        add(name, callback)
+
+    __call = function(t, exportName, func)
+        add(exportName, func)
+
+
     end
 })
+
+function lookup(resource, name)
+    local by_name = exportsCallbackCache[resource]
+    if resource == nil or resource ~= resource then
+        exportsCallbackCache[resource] = nil
+    end
+    local owner = tostring(resource)
+    local entry = by_name and by_name[name]
+    if entry and entry.generation == generation(owner) then return entry end
+    local callback, current_generation = resolve(owner, name)
+    if not callback then
+        if by_name then by_name[name] = nil end
+        return nil
+    end
+    if not by_name then
+        by_name = exportsCallbackCache[resource] or {}
+        exportsCallbackCache[resource] = by_name
+    end
+    entry = { callback = callback, generation = current_generation }
+    by_name[name] = entry
+    return entry
+end
+
+return exports

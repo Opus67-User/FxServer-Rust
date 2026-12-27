@@ -564,3 +564,40 @@ end)
     }
     anyhow::bail!("the export error did not arrive")
 }
+
+#[test]
+fn call_stacks_match_stock_in_every_kind_of_callback() -> Result<()> {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lua_stack");
+    let catalog = ResourceCatalog::discover(&fixture)?;
+    let mut config = ServerConfig::default();
+    config
+        .start_resources
+        .extend(["stack_peer".into(), "stack_probe".into()]);
+    let mut runtime = ScriptRuntime::start(&catalog, &config)?;
+    let lifecycle = Rc::clone(&runtime.lifecycle);
+    let metrics = crate::metrics::Metrics::default();
+    let records = || -> Result<Vec<String>> {
+        let resources = lifecycle.resources.borrow();
+        let probe = resources
+            .iter()
+            .find(|resource| resource.name.as_ref() == "stack_probe")
+            .context("probe did not start")?;
+        Ok(probe.test_lua().globals().get("records")?)
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !records()?
+        .iter()
+        .any(|line| line.starts_with("CHECK|DONE|"))
+    {
+        ensure!(Instant::now() < deadline, "probe did not finish");
+        runtime.tick(&metrics);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut records = records()?;
+    records.sort();
+    let stock: Vec<_> = include_str!("../../../tests/fixtures/lua_stack/stock.txt")
+        .lines()
+        .collect();
+    assert_eq!(records, stock);
+    Ok(())
+}

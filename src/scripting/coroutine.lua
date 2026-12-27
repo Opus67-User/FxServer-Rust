@@ -1,15 +1,12 @@
-local library, coroutines, detached, finish, error_value, native_resume = ...
+local library, detached, finish, error_value, native_resume = ...
 local create, resume, status, close = library.create, library.resume, library.status, library.close
 local type, raise = type, error
-setmetatable(coroutines, {__mode = "k"})
 
 local function start(callback, name)
     if type(callback) ~= "function" then
         raise("bad argument #1 to '" .. name .. "' (function expected, got " .. type(callback) .. ")", 3)
     end
-    local thread = create(callback)
-    coroutines[thread] = true
-    return thread
+    return create(callback)
 end
 
 local function results(thread, ok, ...)

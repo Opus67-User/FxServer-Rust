@@ -7,16 +7,31 @@ use mlua::{Function, Lua, LuaOptions, LuaString, Result, StdLib, Table, chunk::C
 
 pub(super) static RESOURCE_BASE: Builtin =
     Builtin::new("Resource base library", include_str!("resource_base.lua"));
-pub(super) static EVENTS: Builtin =
-    Builtin::new("Local event handlers", include_str!("natives/events.lua"));
+const SCHEDULER: &str = "@citizen:/scripting/lua/scheduler.lua";
+pub(super) static BOUNDARY: Builtin = Builtin::stock(SCHEDULER, 46, include_str!("boundary.lua"));
+pub(super) static AWAIT: Builtin = Builtin::stock(SCHEDULER, 82, include_str!("await.lua"));
+pub(super) static EVENT_DISPATCH: Builtin =
+    Builtin::stock(SCHEDULER, 142, include_str!("natives/event_dispatch.lua"));
+pub(super) static EVENT_HANDLERS: Builtin =
+    Builtin::stock(SCHEDULER, 246, include_str!("natives/event_handlers.lua"));
+pub(super) static FUNCTION_REFERENCE: Builtin = Builtin::stock(
+    SCHEDULER,
+    439,
+    include_str!("natives/function_reference.lua"),
+);
+pub(super) static REFERENCE_CALL: Builtin =
+    Builtin::stock(SCHEDULER, 470, include_str!("natives/reference_call.lua"));
 pub(super) static VFS: Builtin = Builtin::new(
     "Resource files",
     include_str!("natives/resource_files/vfs.lua"),
 );
 pub(super) static INVOKER: Builtin =
     Builtin::new("Startup native invoker", include_str!("natives/invoke.lua"));
-pub(super) static LAZY_NATIVES: Builtin =
-    Builtin::new("Native loader", include_str!("natives/lazy.lua"));
+pub(super) static LAZY_NATIVES: Builtin = Builtin::stock(
+    "@citizen:/scripting/lua/natives_loader.lua",
+    73,
+    include_str!("natives/lazy.lua"),
+);
 pub(super) static COORDINATES: Builtin = Builtin::new(
     "Coordinate natives",
     include_str!("natives/coordinates.lua"),
@@ -28,23 +43,25 @@ pub(super) static MANIFEST: Builtin = Builtin::new(
 pub(super) static COROUTINE: Builtin = Builtin::new("coroutine", include_str!("coroutine.lua"));
 pub(super) static COLLECTIONS: Builtin =
     Builtin::new("Resource collections", include_str!("collections.lua"));
-pub(super) static PROMISE: Builtin = Builtin::new("Citizen.Await", include_str!("promise.lua"));
+pub(super) static PROMISE: Builtin = Builtin::stock(
+    "@citizen:/scripting/lua/deferred.lua",
+    75,
+    include_str!("promise.lua"),
+);
 pub(super) static ITERATION: Builtin = Builtin::new(
     "Vector iteration",
     include_str!("natives/vectors/iteration.lua"),
 );
 pub(super) static EXPORTS: Builtin =
-    Builtin::new("Resource exports", include_str!("natives/exports.lua"));
-pub(super) static REFERENCE_WAIT: Builtin = Builtin::new(
-    "Await function reference",
-    include_str!("natives/reference_wait.lua"),
-);
+    Builtin::stock(SCHEDULER, 686, include_str!("natives/exports.lua"));
+pub(super) static REFERENCE_WAIT: Builtin =
+    Builtin::stock(SCHEDULER, 545, include_str!("natives/reference_wait.lua"));
 pub(super) static STATE_BAGS: Builtin =
-    Builtin::new("State bag helpers", include_str!("natives/state_bags.lua"));
+    Builtin::stock(SCHEDULER, 812, include_str!("natives/state_bags.lua"));
 pub(super) static REQUEST: Builtin =
-    Builtin::new("Outbound HTTP", include_str!("natives/outbound_http.lua"));
+    Builtin::stock(SCHEDULER, 369, include_str!("natives/outbound_http.lua"));
 pub(super) static PLAYERS: Builtin =
-    Builtin::new("Server player helpers", include_str!("natives/players.lua"));
+    Builtin::stock(SCHEDULER, 332, include_str!("natives/players.lua"));
 
 static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -65,14 +82,20 @@ pub(super) use load;
 
 pub(super) struct Builtin {
     name: &'static str,
+    line: usize,
     source: &'static str,
     bytecode: OnceLock<Result<Box<[u8]>>>,
 }
 
 impl Builtin {
     pub(super) const fn new(name: &'static str, source: &'static str) -> Self {
+        Self::stock(name, 0, source)
+    }
+
+    pub(super) const fn stock(name: &'static str, line: usize, source: &'static str) -> Self {
         Self {
             name,
+            line,
             source,
             bytecode: OnceLock::new(),
         }
@@ -84,13 +107,15 @@ impl Builtin {
         }
         COMPILER.with(|compiler| {
             let compiler = compiler.as_ref().map_err(Clone::clone)?;
-            NAMES
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get_or_insert_default()
-                .insert(self.name);
+            if self.line == 0 {
+                NAMES
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .get_or_insert_default()
+                    .insert(self.name);
+            }
             let chunk = compiler
-                .load(self.source)
+                .load("\n".repeat(self.line.saturating_sub(1)) + self.source)
                 .set_mode(ChunkMode::Text)
                 .set_name(self.name)
                 .into_function()?;

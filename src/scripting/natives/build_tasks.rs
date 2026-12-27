@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn resumed_build_can_cancel_another_waiting_target() -> Result<()> {
         let references = Rc::new(References::default());
-        let lua = crate::scripting::new_vm()?;
+        let lua = crate::scripting::test_vm()?;
         let globals = lua.globals();
         globals.raw_set("GetInstanceId", lua.create_function(|_, ()| Ok(1))?)?;
         let helpers = super::super::references::register(

@@ -621,20 +621,24 @@ pub(super) fn unpack_network(lua: &Lua, bytes: &[u8]) -> mlua::Result<(Table, us
     Ok((args, count))
 }
 
+pub(super) fn unpack_table(lua: &Lua, bytes: &[u8]) -> mlua::Result<Table> {
+    match unpack(lua, bytes)? {
+        Value::Table(values) => Ok(values),
+        _ => Err(Error::runtime("expected a MessagePack table")),
+    }
+}
+
 pub(super) fn unpack_values(lua: &Lua, bytes: &[u8]) -> mlua::Result<MultiValue> {
-    let Value::Table(values) = unpack(lua, bytes)? else {
-        return Err(Error::runtime("expected a MessagePack table"));
-    };
+    table_values(&unpack_table(lua, bytes)?)
+}
+
+pub(super) fn table_values(values: &Table) -> mlua::Result<MultiValue> {
     (1..=values.raw_len())
         .map(|index| values.raw_get::<Value>(index))
         .collect()
 }
 
-pub(super) fn pack_results(lua: &Lua, values: MultiValue) -> mlua::Result<Vec<u8>> {
-    let entries = lua.create_table_with_capacity(values.len(), 0)?;
-    for (index, value) in values.into_iter().enumerate() {
-        entries.raw_set(index + 1, value)?;
-    }
+pub(super) fn pack_results(lua: &Lua, entries: Table) -> mlua::Result<Vec<u8>> {
     let mut writer = Writer {
         lua: Some(lua),
         ..Writer::default()

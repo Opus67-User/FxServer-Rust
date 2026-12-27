@@ -3,7 +3,7 @@ use std::{fs, rc::Rc};
 use anyhow::{Result, ensure};
 use mlua::Lua;
 
-use crate::scripting::{messagepack, new_vm, scheduler};
+use crate::scripting::{messagepack, scheduler, test_vm};
 
 use super::{
     build_tasks::{self, BuildState},
@@ -12,21 +12,19 @@ use super::{
 };
 
 fn resource(references: &Rc<References>, name: &str, instance: i32) -> Result<Lua> {
-    let lua = new_vm()?;
+    let lua = test_vm()?;
     let globals = lua.globals();
     globals.raw_set(
         "GetInstanceId",
         lua.create_function(move |_, ()| Ok(instance))?,
     )?;
-    let citizen = lua.create_table()?;
+    let citizen: mlua::Table = globals.raw_get("Citizen")?;
     let helpers = references::register(&lua, &globals, name, &[], Default::default(), references)?;
     build_tasks::register(&lua, &globals, name, references, &helpers[0].1)?;
     for (name, helper) in helpers {
         citizen.raw_set(name, helper)?;
     }
-    globals.raw_set("Citizen", citizen)?;
     vectors::register(&lua)?;
-    scheduler::register(&lua)?;
     Ok(lua)
 }
 

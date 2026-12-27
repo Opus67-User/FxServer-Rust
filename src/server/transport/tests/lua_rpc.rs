@@ -279,10 +279,6 @@ assert(SetVehicleAlarm(wrapper, {__data = true}) == false)
     fs::write(
         &script,
         r#"
-assert(rawequal(ApplyPedOverlay, AddPedDecorationFromHashes))
-assert(rawequal(SetPedDecoration, AddPedDecorationFromHashes))
-assert(rawequal(SetPedHairColor, SetPedHairTint))
-assert(rawequal(N_0xce5d0e5e315db238, AddBlipForArea))
 assert(select('#', ApplyPedOverlay(1, 'collection', 55)) == 1)
 assert(SetPedDecoration(1, 0x87654321, -1) == false)
 assert(SetPedHairColor(1, 5, 6) == false)

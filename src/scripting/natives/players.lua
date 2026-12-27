@@ -1,27 +1,36 @@
-local append = table.insert
-
+local table_insert = table.insert
 GetPlayerEP = GetPlayerEndpoint
-
-function GetPlayers()
-    local players = {}
-    for index = 0, GetNumPlayerIndices() - 1 do
-        append(players, GetPlayerFromIndex(index))
-    end
-    return players
-end
+RconLog = function() end
 
 function GetPlayerIdentifiers(player)
-    local identifiers = {}
-    for index = 0, GetNumPlayerIdentifiers(player) - 1 do
-        append(identifiers, GetPlayerIdentifier(player, index))
+    local numIds = GetNumPlayerIdentifiers(player)
+    local t = {}
+
+    for i = 0, numIds - 1 do
+        table_insert(t, GetPlayerIdentifier(player, i))
     end
-    return identifiers
+
+    return t
 end
 
 function GetPlayerTokens(player)
-    local tokens = {}
-    for index = 0, GetNumPlayerTokens(player) - 1 do
-        append(tokens, GetPlayerToken(player, index))
+    local numIds = GetNumPlayerTokens(player)
+    local t = {}
+
+    for i = 0, numIds - 1 do
+        table_insert(t, GetPlayerToken(player, i))
     end
-    return tokens
+
+    return t
+end
+
+function GetPlayers()
+    local num = GetNumPlayerIndices()
+    local t = {}
+
+    for i = 0, num - 1 do
+        table_insert(t, GetPlayerFromIndex(i))
+    end
+
+    return t
 end

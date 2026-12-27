@@ -75,11 +75,11 @@ file = assert(io.open("@" .. owner .. "/owner.txt"))
     for resource in resources.iter() {
         let lua = resource.test_lua();
         for (expression, source) in [
-            ("AddEventHandler", "Local event handlers"),
+            ("AddEventHandler", "@citizen:/scripting/lua/scheduler.lua"),
             ("io.lines", "Resource files"),
-            ("GetCurrentResourceName", "Resource natives"),
-            ("StartResource", "Resource lifecycle native"),
-            ("Citizen.Wait", "Citizen.Wait"),
+            ("GetCurrentResourceName", "@GetCurrentResourceName.lua"),
+            ("StartResource", "@StartResource.lua"),
+            ("Citizen.Await", "@citizen:/scripting/lua/scheduler.lua"),
         ] {
             let info = lua.load(expression).eval::<Function>()?.info();
             assert_eq!(info.source.as_deref(), Some(source));

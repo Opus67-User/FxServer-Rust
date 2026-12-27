@@ -164,8 +164,9 @@ pub(super) fn register(
         .call::<Function>((&add, get_reference))?;
     globals.raw_set("AddStateBagChangeHandler", named)?;
 
-    let (entity, player, global): (Function, Function, Table) =
-        crate::scripting::builtin::STATE_BAGS.load(lua)?.call((
+    crate::scripting::builtin::STATE_BAGS
+        .load(lua)?
+        .call::<()>((
             ensure,
             globals.raw_get::<Function>("NetworkGetNetworkIdFromEntity")?,
             globals.raw_get::<Function>("NetworkGetEntityFromNetworkId")?,
@@ -175,8 +176,5 @@ pub(super) fn register(
                 .raw_get::<Table>("msgpack")?
                 .raw_get::<Function>("extend")?,
         ))?;
-    globals.raw_set("Entity", entity)?;
-    globals.raw_set("Player", player)?;
-    globals.raw_set("GlobalState", global)?;
     Ok(add)
 }
