@@ -59,26 +59,26 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `__gc` of a table | Runs when a script or `collectgarbage` triggers the collector, not when the resource stops. |
 | `os.remove`, `os.rename`, `os.createdir` | Work in the own resource and in resources with a write grant. Stock also lets `os.createdir` use other resources and the server folder. |
 | `os.microtime`, `os.nanotime` | Count from the server start. Stock counts from the computer start. |
-| `debug.getupvalue` of natives and scheduler functions | Shows the variables of this server. Only `AddEventHandler`, `RemoveEventHandler`, `RegisterNetEvent` and the functions on a call stack have the same variables as stock. |
 | `rawequal` of two equal matrices | False. Stock compares the values. |
 | JavaScript `print`, `read`, `readbuffer` | Missing. On stock `print` ends the server. |
-| `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | Missing. |
-| `Citizen.Graph` in Lua | Missing. On stock it formats data of a profiler that scripts cannot start. |
-| `Citizen.LoadNative` | Returns working code without the documentation comments and argument names. |
-| `Citizen.Set*Routine` and `Citizen.set*Function` | Do nothing. On stock the script runtime already uses them. |
+| `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | `snap` writes `snap.heapsnapshot` into the resource, stock writes it into the server folder. The two profiling functions do nothing. |
+| `Citizen` in JavaScript with a worker permission alone, or with a Node.js version without `process.permission.drop` | The functions are ordinary JavaScript and not native. |
+| `Citizen.LoadNative` | Returns the wrapper on the same lines with the same calls, but with empty lines in place of the documentation and `p0`, `p1` as argument names. |
 | Empty `SetStateBagValue` payload | Ignored. Stock stores a key that reads as `nil`. |
 | Whole numbers as JavaScript coordinates | Exact. Stock adds 0.0000001. |
 | `GetEntityCoords` of a missing entity | Zeros. Stock returns arbitrary numbers. |
-| Export errors after a `Wait` | Give the error text without the list of calls that stock adds. |
 | An empty `POST /client` | Answers with `missing method`. Stock never answers. |
-| Error text | Some bitwise and arithmetic errors omit the constant or variable name. |
+| Error text | Some bitwise and arithmetic errors omit the constant or variable name. The `msgpack` option and packer functions omit the file, the line or the expected type. |
+| Function references sent by a client | Arrive as in stock, but calling one always fails. Stock would call a server function if the client guessed its number. |
 | Node listener order | Runs the promise continuation before the immediate callback, as Node.js does. Stock does the reverse. |
-| Entity arguments with `use_experimental_fxv2_oal` | An invalid entity or a wrong type gives 0 or names the argument. Stock says `Native invocation failed.` |
+| Commerce natives with `use_experimental_fxv2_oal` for a player who is not there | Return `false`. Stock returns `true` for any text. |
 | JavaScript `process` | Reports its own identity: `pid` and `ppid` are 0, `title` is `node`, `argv` is empty, and the version is that of the bundled Node.js. `binding`, `getBuiltinModule` and `exit` are not available, `kill` and `dlopen` throw `ERR_ACCESS_DENIED`. |
 | JavaScript error stacks | Leave out the server's own frames. Stock lists its `main.js` and `timer.js`. |
+| A script that stops or restarts its own resource with `ExecuteCommand` | Happens after the call returns. Stock crashes. |
+| `PerformHttpRequestInternal` with invalid JSON | Raises an error with other words. |
+| `TriggerClientEventInternal`, `TriggerLatentClientEventInternal` for a player who is not there | Return a number in place of `false` and do not check that the player ID is a number. `TriggerClientEvent` hides the result. |
 | Outgoing HTTPS with a bad certificate | Fails. Stock accepts expired certificates and wrong host names. |
 | Outgoing HTTP limits | A silent connection ends after five minutes and a redirect loop after ten steps. `HEAD` answers at once. Stock waited at least 48 seconds in the test, stops a loop after 12 seconds and never answered `HEAD`. |
-| `add_ace` during startup | Needs the resource's own permission. Stock allows it with console authority before the first yield. |
 
 ## Matched with stock
 
@@ -92,7 +92,19 @@ Each row ran the same resources on Windows 38781 and on this server.
 | Node callback lifetime | 18 of 18 |
 | Node permissions | 15 of 15 rows |
 | Lua call stack | 176 of 176 lines of `debug.getinfo`, `debug.traceback` and `FormatStackTrace` in the main file, threads, timers, events, exports, callbacks and other coroutines |
-| Natives in `_G` (stock 38435) | Added on first use through the metatable of `_G`. `GetCurrentResourceName` and four others are there from the start. |
+| Lua runtime | 324 of 324 lines: every global, `Citizen`, `msgpack`, `json`, `promise`, `debug` and `coroutine` function with its source lines and upvalues, proxies, exports, function references, state bags, timers and error text |
+| Rights while a resource loads | 9 of 9 records. Files and `onResourceStart` run with the rights of whoever started the resource, so `add_ace` works there after `ensure` in `server.cfg`. Threads, timers and `onServerResourceStart` have the resource's own rights. |
+| `ensure`, `start`, `stop`, `restart` and `refresh` with `ExecuteCommand` | 19 of 19 records. The command is done when the call returns. |
+| Script files | 7 of 7 steps. Lua and JavaScript files run in manifest order. A missing or broken file prints an error and the next one runs. |
+| Outgoing HTTP | 32 of 32 requests are the same byte for byte, and 47 of 50 answers and errors are equal. The others differ in a measured time or in the invalid JSON text. |
+| The same with `use_experimental_fxv2_oal` | 338 natives, 4,319 of 4,395 answers. Arguments are converted by their declared type and every error is `Native invocation failed.`, as in stock. The other 76 are resource names, values that stock leaves uninitialized and the commerce natives above. |
+| Natives with unusual arguments | About 340 natives with 13 argument sets each: numbers, strings, tables, functions, vectors and too few arguments. Results and error text are equal except for memory addresses, random values and the rows above. Not compared: natives that create entities or blips, and calls that crash stock. |
+| `debug` functions | 102 of 102 records: every option of `debug.getinfo`, its default fields, coroutines, levels, `debug.traceback`, `debug.getupvalue` and their errors |
+| Native functions in Lua | 1,368 of 1,368 records. Every function that `debug.getinfo` reports as `C` is one: `string.dump` rejects it, in both native modes. The `Citizen` markers are light userdata. |
+| Lua files | 84 of 84 records: methods, metatable, results and error text of `io` handles |
+| `Citizen` in JavaScript | Same 34 entries in the same order. All but `makeRefFunction` and `getRefFunction` are native functions, as in stock. |
+| JavaScript globals | 611 of 616 names. The rest are `print`, `read`, `readbuffer` and what Node.js 26 changed. |
+| Natives in `_G` | Added on first use by the original `natives_loader.lua`. |
 | Native results with `use_experimental_fxv2_oal` (stock 38435) | `true` in place of `1`, and no value from natives without a result. The line counts with any value. `use_fxv2_oal` and `lua54` change nothing. |
 | Coordinates and output pointers | 53 of 53 records (stock heading 59.9795, here 60) |
 | Lua HTTP header spelling (HTTP/1) | 4 of 4 |
@@ -109,6 +121,25 @@ Each row ran the same resources on Windows 38781 and on this server.
 cargo test --locked matches_stock
 cargo test --locked listing_and_ban_calls_match_stock_result_counts
 ```
+
+## Original Lua files
+
+Every Lua resource runs the original `scheduler.lua`, `deferred.lua`, `natives_loader.lua` and `graph.lua` of build 38781. The server supplies what these files expect from the C++ runtime: threads and timers, events, function references, stack boundaries and native calls. So the call stack, the upvalues and the error text come from the original code.
+
+The files belong to Cfx and are not part of this repository. The server checks their SHA-256 and takes them from the first place that has them:
+
+1. `citizen/scripting/lua` beside the server or in `txRuntime`. `FXServer.exe` installs it on the first start.
+2. The cache: `%LOCALAPPDATA%\FxServer-Rust\citizen-scripting-lua`, or `~/.cache/fxserver-rust/citizen-scripting-lua` on Linux.
+3. The [citizenfx repository](https://github.com/citizenfx/fivem/tree/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea/data/shared/citizen/scripting/lua), once, into the cache.
+
+Without them Lua resources do not start, and the error names the missing file.
+
+Things that follow from the original code:
+
+- `ClearTimeout` cancels a timer only until the current event, tick or file ends. Later it returns `false` and the timer runs.
+- After a `Wait`, `GetInvokingResource` no longer returns the caller.
+- An event for clients that was not registered prints `event NAME was not safe for net`.
+- Exports are events. A resource with `provide` does not answer exports under its other name by itself.
 
 ## Behaviour notes
 
@@ -127,7 +158,6 @@ cargo test --locked listing_and_ban_calls_match_stock_result_counts
 ### Qbox resource startup
 
 - Multiline JSON arrays in CFG files keep their line breaks.
-- During startup, `add_ace` calls wait for a later explicit grant (1,024 requests of 1,024 bytes).
 - C-style block comments work in Lua. Arbitrary Lua package loading is not available.
 
 ### Network and game events

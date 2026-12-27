@@ -45,6 +45,19 @@ pub(super) use invoke::{
     bindings as native_signatures, node_bindings, supports_hash, wrapper_source,
 };
 
+#[cfg(test)]
+pub(super) fn register_events(
+    lua: &Lua,
+    globals: &Table,
+    resource: &str,
+    refs: &Rc<references::References>,
+    bus: &Rc<events::Events>,
+) -> mlua::Result<()> {
+    references::register(lua, globals, resource, refs)?;
+    let state = crate::config::StartupState::new(&crate::config::ServerConfig::default());
+    events::register(lua, globals, bus, None, state)
+}
+
 pub(super) fn register(
     lua: &Lua,
     resource: &str,
@@ -53,13 +66,13 @@ pub(super) fn register(
     kvp_store: Rc<kvp::KvpStore>,
 ) -> mlua::Result<()> {
     let globals = lua.globals();
+    globals.raw_set("Citizen", lua.create_table()?)?;
     let hash_text = runtime::register(lua, &globals)?;
     profiler::register(lua, &globals, resource, &state)?;
     let writes = convars::Writes::new(
         state.clone(),
         resource,
         Rc::clone(&resources.convar_listeners),
-        Rc::clone(&resources.references),
     );
     let (mut direct, float_word) = convars::register(lua, &globals, writes)?;
     passwords::register(lua, &globals)?;
@@ -68,9 +81,7 @@ pub(super) fn register(
     events::register(
         lua,
         &globals,
-        resource,
         &resources.events,
-        &resources.references,
         resources.server_events.clone(),
         state.clone(),
     )?;
@@ -104,17 +115,7 @@ pub(super) fn register(
     let stack_trace_raw = stack_trace::register(lua, &globals)?;
     let structured_trace_raw = structured_trace::register(lua, &globals, resource)?;
     direct.extend([(0x98ef_f6f1, hash_text), (0x4039_b485, resource_state)]);
-    let definition = resources.exact(resource).expect("registered resource");
-    let manifest = &definition.definition.metadata;
-    let reference_helpers = references::register(
-        lua,
-        &globals,
-        resource,
-        manifest.entries(b"server_export"),
-        Rc::downgrade(&resources),
-        &resources.references,
-    )?;
-    let [(_, get_reference), ..] = &reference_helpers;
+    let get_reference = &references::register(lua, &globals, resource, &resources.references)?;
     let scan_raw = resource_scan::register(
         lua,
         &globals,
@@ -182,14 +183,6 @@ pub(super) fn register(
     entity_rpc::register_plate_wrapper(lua, &globals, &citizen)?;
     entity_rpc::register_animation_wrappers(lua, &globals, &citizen)?;
     entity_rpc::register_hash_argument_wrappers(lua, &globals, &citizen)?;
-    for (name, helper) in reference_helpers {
-        citizen.raw_set(name, helper)?;
-    }
-    let helper: mlua::Function = super::builtin::FUNCTION_REFERENCE
-        .load(lua)?
-        .call(citizen.raw_get::<mlua::Function>("GetFunctionReference")?)?;
-    citizen.raw_set("GetFunctionReference", helper)?;
-    references::register_calls(lua)?;
     Ok(())
 }
 
@@ -242,6 +235,7 @@ owner = GetCurrentResourceName()
                 let info = globals.get::<Function>(name)?.info();
                 assert_eq!(info.source, Some(format!("@{name}.lua")));
                 assert_eq!(info.what, "Lua");
+                assert_eq!(info.num_upvalues, 1);
             }
         }
         Ok(())
@@ -315,12 +309,12 @@ owner = GetCurrentResourceName()
                 let wrapper: Function = globals
                     .get(name)
                     .with_context(|| format!("native {name} is missing"))?;
-                let natives = wrapper.environment().context("native environment")?;
-                Ok(natives.raw_get::<Function>(name)?.to_pointer())
+                ensure!(wrapper.info().source == Some(format!("@{name}.lua")));
+                super::wrapper_source(name.as_bytes()).context("native source")
             };
             ensure!(
-                wrapped(alias)? == wrapped(name)?,
-                "native alias {alias} does not resolve to {name}"
+                wrapped(alias)? != wrapped(name)?,
+                "native alias {alias} replaces {name}"
             );
         }
         Ok(())

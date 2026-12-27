@@ -16,12 +16,11 @@ pub(super) fn register(
         "HasEntityBeenMarkedAsNoLongerNeeded",
         lua.create_function(move |_, handle: Value| {
             let handle = slot.word(handle)?;
-            let marked = match (read.as_ref(), handle) {
-                (Some(world), handle) if handle != 0 => world
-                    .entity_marked_as_no_longer_needed(handle)
-                    .ok_or_else(|| slot.invalid_entity(handle))?,
-                _ => false,
-            };
+            let marked = handle != 0
+                && read
+                    .as_ref()
+                    .and_then(|world| world.entity_marked_as_no_longer_needed(handle))
+                    .ok_or_else(|| slot.invalid_entity(handle))?;
             Ok(if marked {
                 int(1)
             } else {
@@ -66,8 +65,9 @@ pub(super) fn register(
         lua.create_function(move |_, (handle, mode): (Value, Value)| {
             let handle = slot.word(handle)?;
             let mode = slot.word(mode)?;
-            if handle != 0 && let Some(world) = &write {
-                entity(Some(world), handle, &slot)?;
+            if entity(write.as_ref(), handle, &slot)?.is_some()
+                && let Some(world) = &write
+            {
                 let policy = OrphanMode::from_raw(mode).ok_or_else(|| {
                     Error::runtime(format!(
                         "native 00000000489e9162: Tried to set entities ({handle}) orphan mode to an invalid orphan mode: {mode}"
@@ -107,11 +107,13 @@ pub(super) fn register(
         lua.create_function(move |_, (handle, allow): (Value, Value)| {
             let handle = slot.word(handle)?;
             let permission = slot.word(allow)? as u8;
-            let Some(world) = &write else { return Ok(0) };
             if handle == 0 {
                 return Ok(0);
             }
-            if !world.set_remote_scene_permission(handle, permission) {
+            let known = write
+                .as_ref()
+                .is_some_and(|world| world.set_remote_scene_permission(handle, permission));
+            if !known {
                 return Err(slot.invalid_entity(handle));
             }
             Ok(1)

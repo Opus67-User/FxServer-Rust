@@ -236,7 +236,7 @@ async fn fog_camera_events_change_only_the_senders_view_over_enet() -> Result<()
 }
 
 #[tokio::test]
-async fn bypass_ace_and_reveal_native_show_players_behind_walls_over_enet() -> Result<()> {
+async fn bypass_ace_and_can_see_native_control_visibility_over_enet() -> Result<()> {
     tokio::try_join!(reveal_through_wall(false), reveal_through_wall(true))?;
     Ok(())
 }
@@ -259,11 +259,11 @@ async fn reveal_through_wall(big: bool) -> Result<()> {
     std::fs::write(
         probe.join("server.lua"),
         r#"
-RegisterCommand('reveal', function(_, args)
-    assert(select('#', SetPlayerCanSeeOtherPlayer(tonumber(args[1]), args[2], args[3] == 'true')) == 0)
+RegisterCommand('see', function(_, args)
+    SetCanSeePlayer(args[1], args[2] == 'true', args[3] == 'true')
 end, true)
-SetPlayerCanSeeOtherPlayer(9999, '9998', true)
-assert(not pcall(SetPlayerCanSeeOtherPlayer, nil, 1, true))
+SetCanSeePlayer(9999, false)
+assert(not pcall(SetCanSeePlayer, nil, true))
 "#,
     )?;
     let mut sync = OneSync::for_test(2);
@@ -360,7 +360,7 @@ assert(not pcall(SetPlayerCanSeeOtherPlayer, nil, 1, true))
             .await?;
         culled(&mut admin, target_ped).await?;
         console
-            .send(CommandRequest::Terminal("reveal 1 2 true".into()))
+            .send(CommandRequest::Terminal("see 2 true true".into()))
             .await?;
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(2), create(&mut target)).await?,
@@ -372,14 +372,14 @@ assert(not pcall(SetPlayerCanSeeOtherPlayer, nil, 1, true))
                 .is_err()
         );
         console
-            .send(CommandRequest::Terminal("reveal 1 2 false".into()))
+            .send(CommandRequest::Terminal("see 1 false".into()))
             .await?;
         culled(&mut target, 1).await?;
         Ok::<(), anyhow::Error>(())
     };
     tokio::select! {
         result = tokio::time::timeout(Duration::from_secs(8), exercise) => result??,
-        _ = scripts.run(&config, commands, output, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
+        _ = scripts.run(commands, output, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
     }
     transport.abort();
     Ok(())

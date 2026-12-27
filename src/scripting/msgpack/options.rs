@@ -23,7 +23,7 @@ pub(in crate::scripting) enum Arrays {
     Map,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::scripting) struct Options {
     pub unsigned: bool,
     pub strings: Strings,
@@ -59,6 +59,7 @@ impl Options {
         lua.app_data_ref::<Cell<Self>>()
             .expect("MessagePack options registered")
             .set(self);
+        super::fast::update(lua);
     }
 
     fn get(self, name: &str) -> Result<bool> {

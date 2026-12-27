@@ -150,6 +150,12 @@ static int tmove (lua_State *L) {
 
 static void addfield (lua_State *L, luaL_Buffer *b, lua_Integer i) {
   lua_geti(L, 1, i);
+  if (lua_type(L, -1) == LUA_TUSERDATA &&
+      luaL_getmetafield(L, -1, "__unm") != LUA_TNIL) {
+    lua_pop(L, 1);
+    luaL_tolstring(L, -1, NULL);
+    lua_remove(L, -2);
+  }
   if (l_unlikely(!lua_isstring(L, -1)))
     luaL_error(L, "invalid value (%s) at index %I in table for 'concat'",
                   luaL_typename(L, -1), (LUAI_UACINT)i);

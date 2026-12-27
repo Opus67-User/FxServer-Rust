@@ -11,4 +11,4 @@ Finished roadmap items, newest first. Open work is in [TODO.md](TODO.md). An ite
 - [x] **Forwarded natives on RedM.** The ones that can work are [listed](docs/native-compatibility.md#forwarded-natives-on-redm).
 - [x] **RedM script events.** Scripts receive 12 game events, such as `explosionEvent` and `weaponDamageEvent`, and can stop them with `CancelEvent()`.
 - [x] **RedM OneSync.** All 30 RDR3 entity types and mounts are [synchronized](docs/native-compatibility.md#redm). Tested with simulated clients.
-- [x] **`SetPlayerCanSeeOtherPlayer`.** Reveals one player to another while [Fog of War](docs/fog-of-war.md) stays on for everyone else. Tested with simulated players.
+- [x] **`SetCanSeePlayer`.** Hides a player, or turns [Fog of War](docs/fog-of-war.md#control-who-is-visible) off for what one player sees. It replaces `SetPlayerCanSeeOtherPlayer`. Tested with simulated players.

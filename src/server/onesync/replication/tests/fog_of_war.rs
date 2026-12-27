@@ -368,7 +368,7 @@ fn car_and_occupants_follow_the_vehicle_across_cover_and_use_its_camera() {
 }
 
 #[test]
-fn revealed_players_are_visible_with_their_car_only_to_the_chosen_observer() {
+fn hidden_players_disappear_for_everyone_and_script_bypass_ignores_cover() {
     let root = profile(&wall(27., 98., 1, 0));
     let (mut sync, world) = big_world(8);
     sync.settings.fog_of_war = true;
@@ -399,25 +399,37 @@ fn revealed_players_are_visible_with_their_car_only_to_the_chosen_observer() {
                 .unwrap();
         }
     };
-    world.set_player_revealed(1, 3, true);
+    world.set_player_visibility(3, true, true);
     tick(&mut sync);
-    assert!(sync.player_relevant_to(1, 3));
+    assert!(sync.player_relevant_to(1, 3) && sync.player_relevant_to(2, 3));
     assert!(sync.players[&3].visible.contains_key(&130));
-    assert!(!sync.player_relevant_to(2, 3));
-    assert!(!sync.player_relevant_to(1, 4));
-    assert!(!sync.player_relevant_to(3, 1));
+    assert!(!sync.player_relevant_to(1, 4) && !sync.player_relevant_to(3, 1));
 
-    world.set_player_revealed(1, 3, false);
+    world.set_player_visibility(1, false, false);
     tick(&mut sync);
     assert!(!sync.player_relevant_to(1, 3));
+    assert!(sync.player_relevant_to(2, 3));
+    assert!(sync.players[&3].visible.contains_key(&130));
+
+    world.set_player_visibility(2, false, false);
+    tick(&mut sync);
+    assert!(!sync.player_relevant_to(2, 3));
     assert!(!sync.players[&3].visible.contains_key(&130));
 
-    world.set_player_revealed(1, 4, true);
-    world.set_player_bucket(1, 7);
+    sync.settings.fog_of_war = false;
     tick(&mut sync);
-    assert!(!sync.player_relevant_to(1, 4));
+    assert!(!sync.player_relevant_to(1, 3) && !sync.player_relevant_to(1, 4));
+    assert!(sync.player_relevant_to(3, 1) && sync.player_relevant_to(3, 4));
+
+    for player in sync.players.values_mut() {
+        player.pending_removals.clear();
+    }
+    world.set_player_visibility(1, true, false);
+    tick(&mut sync);
+    assert!(sync.player_relevant_to(1, 3) && sync.player_relevant_to(1, 4));
+    world.set_player_visibility(1, false, true);
     world.remove_player(1);
-    assert_eq!(world.read().revealed_players(4).count(), 0);
+    assert!(!world.read().player_hidden(1) && !world.read().bypasses_fog(1));
 }
 
 #[test]

@@ -1,0 +1,324 @@
+CHECK|Citizen.Await|Lua @citizen:/scripting/lua/scheduler.lua 85-100 p1 u5 false
+CHECK|Citizen.CanonicalizeRef|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.ClearTimeout|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.CreateThreadNow|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.CreateThread|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.GetFunctionReference|Lua @citizen:/scripting/lua/scheduler.lua 442-452 p1 u3 false
+CHECK|Citizen.Graph|table
+CHECK|Citizen.InvokeFunctionReference|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.InvokeNative|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.LoadNative|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.PointerValueFloatInitialized|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.PointerValueFloat|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.PointerValueIntInitialized|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.PointerValueInt|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.PointerValueVector|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.ResultAsFloat|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.ResultAsInteger|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.ResultAsLong|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.ResultAsObject2|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.ResultAsObject|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.ResultAsString|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.ResultAsVector|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.ReturnResultAnyway|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.SetBoundaryRoutine|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.SetCallRefRoutine|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.SetDeleteRefRoutine|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.SetDuplicateRefRoutine|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.SetEventRoutine|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.SetStackTraceRoutine|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.SetTickRoutine|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.SetTimeout|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.SubmitBoundaryEnd|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.SubmitBoundaryStart|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.Trace|C =[C] -1--1 p0 u0 true
+CHECK|Citizen.Wait|C =[C] -1--1 p0 u0 true
+CHECK|G.AddEventHandler|Lua @citizen:/scripting/lua/scheduler.lua 255-277 p2 u3 false
+CHECK|G.Citizen|table
+CHECK|G.ClearTimeout|C =[C] -1--1 p0 u0 true
+CHECK|G.CreateThread|C =[C] -1--1 p0 u0 true
+CHECK|G.Entity|Lua @citizen:/scripting/lua/scheduler.lua 925-933 p1 u3 false
+CHECK|G.GetCurrentResourceName|Lua @GetCurrentResourceName.lua 3-5 p0 u1 false
+CHECK|G.GetNumResourceMetadata|Lua @GetNumResourceMetadata.lua 5-7 p2 u1 false
+CHECK|G.GetPlayerEP|Lua @GetPlayerEndpoint.lua 2-4 p1 u1 false
+CHECK|G.GetPlayerEndpoint|Lua @GetPlayerEndpoint.lua 2-4 p1 u1 false
+CHECK|G.GetPlayerIdentifiers|Lua @citizen:/scripting/lua/scheduler.lua 336-345 p1 u2 false
+CHECK|G.GetPlayerTokens|Lua @citizen:/scripting/lua/scheduler.lua 347-356 p1 u2 false
+CHECK|G.GetPlayers|Lua @citizen:/scripting/lua/scheduler.lua 358-367 p0 u2 false
+CHECK|G.GetResourceMetadata|Lua @GetResourceMetadata.lua 6-8 p3 u1 false
+CHECK|G.GlobalState|table
+CHECK|G.IsDuplicityVersion|Lua @IsDuplicityVersion.lua 3-5 p0 u1 false
+CHECK|G.PerformHttpRequestAwait|Lua @citizen:/scripting/lua/scheduler.lua 402-410 p5 u2 false
+CHECK|G.PerformHttpRequest|Lua @citizen:/scripting/lua/scheduler.lua 378-400 p6 u2 false
+CHECK|G.Player|Lua @citizen:/scripting/lua/scheduler.lua 935-943 p1 u4 false
+CHECK|G.RconLog|Lua @citizen:/scripting/lua/scheduler.lua 334-334 p0 u0 false
+CHECK|G.RconPrint|C =[C] -1--1 p0 u0 true
+CHECK|G.RegisterNetEvent|Lua @citizen:/scripting/lua/scheduler.lua 292-308 p2 u3 false
+CHECK|G.RegisterResourceAsEventHandler|Lua @RegisterResourceAsEventHandler.lua 3-5 p1 u1 false
+CHECK|G.RegisterServerEvent|Lua @citizen:/scripting/lua/scheduler.lua 292-308 p2 u3 false
+CHECK|G.RemoveEventHandler|Lua @citizen:/scripting/lua/scheduler.lua 279-286 p1 u2 false
+CHECK|G.SetTimeout|C =[C] -1--1 p0 u0 true
+CHECK|G.TriggerClientEvent|Lua @citizen:/scripting/lua/scheduler.lua 319-323 p2 u2 true
+CHECK|G.TriggerEvent|Lua @citizen:/scripting/lua/scheduler.lua 310-316 p1 u3 true
+CHECK|G.TriggerLatentClientEvent|Lua @citizen:/scripting/lua/scheduler.lua 325-329 p3 u3 true
+CHECK|G.Wait|C =[C] -1--1 p0 u0 true
+CHECK|G._G|table
+CHECK|G._VERSION|string ; LuaGLM 5.4
+CHECK|G.assert|C =[C] -1--1 p0 u0 true
+CHECK|G.bvec1|C =[C] -1--1 p0 u0 true
+CHECK|G.bvec2|C =[C] -1--1 p0 u0 true
+CHECK|G.bvec3|C =[C] -1--1 p0 u0 true
+CHECK|G.bvec4|C =[C] -1--1 p0 u0 true
+CHECK|G.bvec|C =[C] -1--1 p0 u0 true
+CHECK|G.collectgarbage|C =[C] -1--1 p0 u0 true
+CHECK|G.coroutine|table
+CHECK|G.cross|C =[C] -1--1 p0 u0 true
+CHECK|G.debug|table
+CHECK|G.defer|C =[C] -1--1 p0 u0 true
+CHECK|G.dot|C =[C] -1--1 p0 u0 true
+CHECK|G.each|C =[C] -1--1 p0 u0 true
+CHECK|G.error|C =[C] -1--1 p0 u0 true
+CHECK|G.exports|table
+CHECK|G.getmetatable|C =[C] -1--1 p0 u0 true
+CHECK|G.inv|C =[C] -1--1 p0 u0 true
+CHECK|G.io|table
+CHECK|G.ipairs|C =[C] -1--1 p0 u0 true
+CHECK|G.ivec1|C =[C] -1--1 p0 u0 true
+CHECK|G.ivec2|C =[C] -1--1 p0 u0 true
+CHECK|G.ivec3|C =[C] -1--1 p0 u0 true
+CHECK|G.ivec4|C =[C] -1--1 p0 u0 true
+CHECK|G.ivec|C =[C] -1--1 p0 u0 true
+CHECK|G.joaat|C =[C] -1--1 p0 u0 true
+CHECK|G.json|table
+CHECK|G.load|C =[C] -1--1 p0 u0 true
+CHECK|G.mat2x2|C =[C] -1--1 p0 u0 true
+CHECK|G.mat2x3|C =[C] -1--1 p0 u0 true
+CHECK|G.mat2x4|C =[C] -1--1 p0 u0 true
+CHECK|G.mat2|C =[C] -1--1 p0 u0 true
+CHECK|G.mat3x2|C =[C] -1--1 p0 u0 true
+CHECK|G.mat3x3|C =[C] -1--1 p0 u0 true
+CHECK|G.mat3x4|C =[C] -1--1 p0 u0 true
+CHECK|G.mat3|C =[C] -1--1 p0 u0 true
+CHECK|G.mat4x2|C =[C] -1--1 p0 u0 true
+CHECK|G.mat4x3|C =[C] -1--1 p0 u0 true
+CHECK|G.mat4x4|C =[C] -1--1 p0 u0 true
+CHECK|G.mat4|C =[C] -1--1 p0 u0 true
+CHECK|G.math|table
+CHECK|G.mat|C =[C] -1--1 p0 u0 true
+CHECK|G.msgpack|table
+CHECK|G.next|C =[C] -1--1 p0 u0 true
+CHECK|G.norm|C =[C] -1--1 p0 u0 true
+CHECK|G.os|table
+CHECK|G.pairs|C =[C] -1--1 p0 u0 true
+CHECK|G.pcall|C =[C] -1--1 p0 u0 true
+CHECK|G.print|C =[C] -1--1 p0 u0 true
+CHECK|G.promise|table
+CHECK|G.quat|C =[C] -1--1 p0 u0 true
+CHECK|G.qua|C =[C] -1--1 p0 u0 true
+CHECK|G.rawequal|C =[C] -1--1 p0 u0 true
+CHECK|G.rawget|C =[C] -1--1 p0 u0 true
+CHECK|G.rawlen|C =[C] -1--1 p0 u0 true
+CHECK|G.rawset|C =[C] -1--1 p0 u0 true
+CHECK|G.records|table
+CHECK|G.require|C =[C] -1--1 p0 u0 true
+CHECK|G.scrub|C =[C] -1--1 p0 u0 true
+CHECK|G.select|C =[C] -1--1 p0 u0 true
+CHECK|G.setmetatable|C =[C] -1--1 p0 u0 true
+CHECK|G.slerp|C =[C] -1--1 p0 u0 true
+CHECK|G.string|table
+CHECK|G.table|table
+CHECK|G.tonumber|C =[C] -1--1 p0 u0 true
+CHECK|G.tostring|C =[C] -1--1 p0 u0 true
+CHECK|G.type|C =[C] -1--1 p0 u0 true
+CHECK|G.utf8|table
+CHECK|G.vec1|C =[C] -1--1 p0 u0 true
+CHECK|G.vec2|C =[C] -1--1 p0 u0 true
+CHECK|G.vec3|C =[C] -1--1 p0 u0 true
+CHECK|G.vec4|C =[C] -1--1 p0 u0 true
+CHECK|G.vector1|C =[C] -1--1 p0 u0 true
+CHECK|G.vector2|C =[C] -1--1 p0 u0 true
+CHECK|G.vector3|C =[C] -1--1 p0 u0 true
+CHECK|G.vector4|C =[C] -1--1 p0 u0 true
+CHECK|G.vector|C =[C] -1--1 p0 u0 true
+CHECK|G.vec|C =[C] -1--1 p0 u0 true
+CHECK|G.warn|C =[C] -1--1 p0 u0 true
+CHECK|G.xpcall|C =[C] -1--1 p0 u0 true
+CHECK|alias|false ; @runtime_probe/behaviour.lua:18: No such export many in resource aliased
+CHECK|all|3
+CHECK|await|false ; why
+CHECK|badref2|false ; Execution of function reference in script host failed: 
+CHECK|badref|false ; Execution of function reference in script host failed: 
+CHECK|bag|global ; w ; 7 ; 0 ; true
+CHECK|cancel|false ; 1 ; 2146290430 ; false
+CHECK|canon|runtime_probe:I:77
+CHECK|cb|3 ; 1 ; nil ; 3
+CHECK|clear.err|false ; bad argument #1 to 'ClearTimeout' (number expected, got string)
+CHECK|clear.later|false ; false ; false
+CHECK|clear.same|true
+CHECK|cmd|0 ; 2 ; zz 1 "2 3" ; runtime_probe
+CHECK|coroutine.close|C =[C] -1--1 p0 u0 true
+CHECK|coroutine.create|C =[C] -1--1 p0 u0 true
+CHECK|coroutine.isyieldable|C =[C] -1--1 p0 u0 true
+CHECK|coroutine.resume|C =[C] -1--1 p0 u0 true
+CHECK|coroutine.running|C =[C] -1--1 p0 u0 true
+CHECK|coroutine.status|C =[C] -1--1 p0 u0 true
+CHECK|coroutine.wrap|C =[C] -1--1 p0 u0 true
+CHECK|coroutine.yield|C =[C] -1--1 p0 u0 true
+CHECK|ct.err|true
+CHECK|ct.now|true ; false
+CHECK|debug.getinfo|C =[C] -1--1 p0 u0 true
+CHECK|debug.getmetatable|C =[C] -1--1 p0 u0 true
+CHECK|debug.getupvalue|C =[C] -1--1 p0 u0 true
+CHECK|debug.setmetatable|C =[C] -1--1 p0 u0 true
+CHECK|debug.traceback|C =[C] -1--1 p0 u0 true
+CHECK|dup|nil ; nil
+CHECK|entity.__ext|number ; 41
+CHECK|entity.__index|Lua @citizen:/scripting/lua/scheduler.lua 851-863 p2 u4 false
+CHECK|entity.__newindex|Lua @citizen:/scripting/lua/scheduler.lua 865-867 p0 u1 false
+CHECK|entity.__pack|Lua @citizen:/scripting/lua/scheduler.lua 871-873 p2 u1 false
+CHECK|entity.__unpack|Lua @citizen:/scripting/lua/scheduler.lua 875-881 p2 u4 false
+CHECK|evcb|5 ;  ; runtime_probe
+CHECK|ev|2146290430
+CHECK|expidx|false ; @runtime_probe/environment.lua:32: Invalid export name: 1
+CHECK|exports.__call|Lua @citizen:/scripting/lua/scheduler.lua 732-736 p3 u2 false
+CHECK|exports.__index|Lua @citizen:/scripting/lua/scheduler.lua 692-726 p2 u8 false
+CHECK|exports.__newindex|Lua @citizen:/scripting/lua/scheduler.lua 728-730 p3 u1 false
+CHECK|expset2|false ; @runtime_probe/environment.lua:32: cannot set values on exports
+CHECK|expset|false ; @runtime_probe/environment.lua:32: cannot set values on an export resource
+CHECK|ext10.__call|Lua @citizen:/scripting/lua/scheduler.lua 557-588 p1 u11 true
+CHECK|ext10.__ext|number ; 10
+CHECK|ext10.__gc|Lua @citizen:/scripting/lua/scheduler.lua 545-547 p1 u2 false
+CHECK|ext10.__index|Lua @citizen:/scripting/lua/scheduler.lua 549-551 p2 u1 false
+CHECK|ext10.__newindex|Lua @citizen:/scripting/lua/scheduler.lua 553-555 p3 u1 false
+CHECK|ext10.__pack|Lua @citizen:/scripting/lua/scheduler.lua 592-599 p2 u3 false
+CHECK|ext10.__unpack|Lua @citizen:/scripting/lua/scheduler.lua 601-614 p2 u3 false
+CHECK|ext11.__ext|number ; 11
+CHECK|ext11.__pack|Lua @citizen:/scripting/lua/scheduler.lua 592-599 p2 u3 false
+CHECK|ext11.__unpack|Lua @citizen:/scripting/lua/scheduler.lua 601-614 p2 u3 false
+CHECK|fail|false ; ~ An error occurred while calling export `fail` in resource `runtime_peer`:~  nil~ ---
+CHECK|fnindex|false ; @runtime_probe/environment.lua:31: Cannot index a funcref
+CHECK|fnmeta.__call|Lua @citizen:/scripting/lua/scheduler.lua 557-588 p1 u11 true
+CHECK|fnmeta.__ext|number ; 10
+CHECK|fnmeta.__gc|Lua @citizen:/scripting/lua/scheduler.lua 545-547 p1 u2 false
+CHECK|fnmeta.__index|Lua @citizen:/scripting/lua/scheduler.lua 549-551 p2 u1 false
+CHECK|fnmeta.__newindex|Lua @citizen:/scripting/lua/scheduler.lua 553-555 p3 u1 false
+CHECK|fnmeta.__pack|Lua @citizen:/scripting/lua/scheduler.lua 592-599 p2 u3 false
+CHECK|fnmeta.__unpack|Lua @citizen:/scripting/lua/scheduler.lua 601-614 p2 u3 false
+CHECK|fnnew|false ; @runtime_probe/environment.lua:31: Cannot set indexes on a funcref
+CHECK|fn|table ; 8 ; runtime_peer:N:N ; 2
+CHECK|gi|nil
+CHECK|gmeta.__index|Lua @citizen:/scripting/lua/natives_loader.lua 75-101 p2 u7 false
+CHECK|graph.Callgrind|Lua @citizen:/scripting/lua/graph.lua 922-1000 p3 u3 false
+CHECK|graph.CreateByteUnits|Lua @citizen:/scripting/lua/graph.lua 524-530 p4 u2 false
+CHECK|graph.CreateTimeUnits|Lua @citizen:/scripting/lua/graph.lua 499-521 p4 u1 false
+CHECK|graph.Flat|Lua @citizen:/scripting/lua/graph.lua 596-718 p3 u8 false
+CHECK|graph.New|Lua @citizen:/scripting/lua/graph.lua 376-496 p2 u3 false
+CHECK|graph.Pepperfish|Lua @citizen:/scripting/lua/graph.lua 721-916 p3 u7 false
+CHECK|graph.Sorting|table
+CHECK|graph.StdOut|table
+CHECK|graph.Verbose|Lua @citizen:/scripting/lua/graph.lua 533-577 p3 u5 false
+CHECK|graph.__index|table
+CHECK|gs2|5 ; nil
+CHECK|gs|table ; 1 ; table ; true ; 9
+CHECK|handle|13 ; runtime_probe:x
+CHECK|ids|integer ; integer
+CHECK|json._COMPAT|boolean ; false
+CHECK|json._COPYRIGHT|string ; Copyright (C) 2015 Xpol Wan; 2020, Gottfried Leibniz
+CHECK|json._DESCRIPTION|string ; rapidjson bindings for Lua
+CHECK|json._NAME|string ; lua-rapidjson
+CHECK|json._VERSION|string ; lua-rapidjson 1.2.0
+CHECK|json.array|C =[C] -1--1 p0 u0 true
+CHECK|json.decode|C =[C] -1--1 p0 u0 true
+CHECK|json.encode|C =[C] -1--1 p0 u0 true
+CHECK|json.getoption|C =[C] -1--1 p0 u0 true
+CHECK|json.isarray|C =[C] -1--1 p0 u0 true
+CHECK|json.isobject|C =[C] -1--1 p0 u0 true
+CHECK|json.object|C =[C] -1--1 p0 u0 true
+CHECK|json.setoption|C =[C] -1--1 p0 u0 true
+CHECK|json.use_lpeg|C =[C] -1--1 p0 u0 true
+CHECK|json.using_lpeg|boolean ; false
+CHECK|json.version|string ; lua-rapidjson 1.2.0
+CHECK|json|lua-rapidjson 1.2.0 ; true ; true ; true
+CHECK|kind|table ; runtime_probe
+CHECK|late|fired
+CHECK|locals|nil,nil,nil,nil,nil
+CHECK|lower|nil ; nil
+CHECK|many|1
+CHECK|man|3 ; 1 ; nil ; x
+CHECK|missing|false ; @runtime_probe/behaviour.lua:22: No such export nothing in resource runtime_peer
+CHECK|msgpack._COPYRIGHT|string ; Copyright (C) 2021, Gottfried Leibniz
+CHECK|msgpack._DESCRIPTION|string ; msgpack-c bindings for Lua
+CHECK|msgpack._NAME|string ; luamsgpack-c
+CHECK|msgpack._VERSION|string ; luamsgpack-c 1.2.5
+CHECK|msgpack.extend_clear|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.extend_get|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.extend|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.getoption|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.gettype|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.new|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.next|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.null|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.pack_args|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.packers|table
+CHECK|msgpack.pack|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.safe|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.sentinel|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.set_array|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.set_integer|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.set_number|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.set_string|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.setoption|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.settype|C =[C] -1--1 p0 u0 true
+CHECK|msgpack.unpack|C =[C] -1--1 p0 u0 true
+CHECK|native.FormatStackTrace|string ; 5 ; Global.FormatStackTrace ; PTR
+CHECK|native.GetPlayerPing|string ; 5 ; Global.GetPlayerPing ; PTR
+CHECK|native.GetVehicleColours|string ; 4 ; Global.GetVehicleColours ; PTR
+CHECK|native.RegisterCommand|string ; 11 ; Global.RegisterCommand ; PTR
+CHECK|native.SetHttpHandler|string ; 36 ; Global.SetHttpHandler ; PTR
+CHECK|native.getplayerping|nil ; nil ; nil ; nil
+CHECK|native.nope|nil ; nil ; nil ; nil
+CHECK|nores|false ; @runtime_probe/behaviour.lua:23: No such export nothing in resource zzz
+CHECK|order|c1,c2,c3,t,w1,w2,w3
+CHECK|pack|true ; 212 ; 42 ; 51
+CHECK|player.__ext|number ; 42
+CHECK|player.__index|Lua @citizen:/scripting/lua/scheduler.lua 888-902 p2 u2 false
+CHECK|player.__newindex|Lua @citizen:/scripting/lua/scheduler.lua 904-906 p0 u1 false
+CHECK|player.__pack|Lua @citizen:/scripting/lua/scheduler.lua 910-912 p2 u1 false
+CHECK|player.__unpack|Lua @citizen:/scripting/lua/scheduler.lua 914-920 p2 u3 false
+CHECK|player|true ; false ; @runtime_probe/environment.lua:38: Setting values on Player is not supported at this time.
+CHECK|promise.all|Lua @citizen:/scripting/lua/deferred.lua 162-189 p1 u1 false
+CHECK|promise.first|Lua @citizen:/scripting/lua/deferred.lua 210-220 p1 u2 false
+CHECK|promise.map|Lua @citizen:/scripting/lua/deferred.lua 191-208 p2 u2 false
+CHECK|promise.new|Lua @citizen:/scripting/lua/deferred.lua 127-160 p1 u6 false
+CHECK|promise|3 ; 4
+CHECK|ref|runtime_probe:I:0 ; nil
+CHECK|req|false ; module 'x' not found
+CHECK|rm|false ; Invalid event data passed to RemoveEventHandler()
+CHECK|sleeper|ran
+CHECK|src|
+CHECK|st.err|false ; bad argument #1 to 'SetTimeout' (number expected, got string)
+CHECK|tab|[1,2,{"a":1}]
+CHECK|thread|running ; true
+CHECK|trace|> ref (@runtime_peer/behaviour.lua:5)~> fn (@runtime_probe/behaviour.lua:24)~
+CHECK|up.AddEventHandler|eventHandlers=table,eventKey=number,_ENV=table
+CHECK|up.Await|coroutine_running=function,_ENV=table,coroutine_yield=function,AwaitSentinel=userdata,error=function
+CHECK|up.CreateThread|bad argument #1 to 'debug.getupvalue' (Lua function expected)
+CHECK|up.Entity|type=function,setmetatable=function,entityMT=table
+CHECK|up.G.index|rg=function,nilCache=table,_ln=function,type=function,rs=function,load=function,nativeEnv=table
+CHECK|up.GetPlayerPing|_ENV=table
+CHECK|up.GetPlayers|_ENV=table,table_insert=function
+CHECK|up.PerformHttpRequest|_ENV=table,httpDispatch=table
+CHECK|up.Player|type=function,setmetatable=function,tonumber=function,playerMT=table
+CHECK|up.Ref|type=function,MakeFunctionReference=function,rawget=function
+CHECK|up.RegisterCommand|_ENV=table
+CHECK|up.RegisterNetEvent|ignoreNetEvent=table,eventHandlers=table,_ENV=table
+CHECK|up.RemoveEventHandler|error=function,eventHandlers=table
+CHECK|up.TriggerClientEvent|msgpack_pack_args=function,_ENV=table
+CHECK|up.TriggerEvent|msgpack_pack_args=function,runWithBoundaryEnd=function,_ENV=table
+CHECK|up.Wait|bad argument #1 to 'debug.getupvalue' (Lua function expected)
+CHECK|up.exports.call|_ENV=table,getExportEventName=function
+CHECK|up.exports|setmetatable=function,lazyEventHandler=function,type=function,error=function,_ENV=table,exportsCallbackCache=table,getExportEventName=function,exportProcessResult=function
+CHECK|up.new|isfunction=function,M=table,_ENV=table,RESOLVED=number,REJECTED=number,deferred=table
+CHECK|up.state|msgpack_pack=function,_ENV=table,es=string
+CHECK|waitfail|false ; ~ An error occurred while calling export `waitfail` in resource `runtime_peer`:~  citizen:/scripting/lua/scheduler.lua:580: SCRIPT ERROR: @runtime_peer/behaviour.lua:4: later~  > ref (@runtime_peer/behaviour.lua:4)~~ ---
+CHECK|x|DONE

@@ -8,6 +8,7 @@ use decode::decode;
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
+const NULL: &str = "json.null";
 
 pub(super) fn register(lua: &Lua) -> Result<()> {
     let json = lua.create_table()?;
@@ -91,10 +92,8 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         )?;
     }
 
-    let return_null: Function = lua
-        .load("local function null() return null end return null")
-        .set_mode(mlua::chunk::ChunkMode::Text)
-        .eval()?;
+    let return_null = lua.create_function(|lua, ()| lua.named_registry_value::<Function>(NULL))?;
+    lua.set_named_registry_value(NULL, &return_null)?;
     json.raw_set("null", return_null.clone())?;
     let decode_settings = settings.clone();
     let null_sentinel = return_null.clone();

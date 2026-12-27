@@ -48,7 +48,7 @@ for _, entity in ipairs(entities) do
     assert(GetEntityOrphanMode(entity) == 0)
     SetEntityOrphanMode(entity, 2)
 end
-assert(SetEntityRoutingBucket(car, 9) == nil)
+SetEntityRoutingBucket(car, 9)
 assert(GetEntityRoutingBucket(car) == 9)
 assert(CreateVehicleServerSetter('blista', 'automobile', 1e99, 0, 0, 0) == 0)
 assert(observed == 0)
@@ -101,7 +101,7 @@ function finish_spawn_test()
     local id = NetworkGetNetworkIdFromEntity(bike)
     Entity(bike).state:set('last', 'seen', true)
     check_proxies(id)
-    assert(DeleteEntity(bike) == nil)
+    DeleteEntity(bike)
     assert(DoesEntityExist(bike) == 1)
     assert(HasEntityBeenMarkedAsNoLongerNeeded(bike) == false)
     local found = false

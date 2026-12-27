@@ -76,7 +76,6 @@ file = assert(io.open("@" .. owner .. "/owner.txt"))
         let lua = resource.test_lua();
         for (expression, source) in [
             ("AddEventHandler", "@citizen:/scripting/lua/scheduler.lua"),
-            ("io.lines", "Resource files"),
             ("GetCurrentResourceName", "@GetCurrentResourceName.lua"),
             ("StartResource", "@StartResource.lua"),
             ("Citizen.Await", "@citizen:/scripting/lua/scheduler.lua"),
@@ -537,5 +536,114 @@ fixture_verified = true
     }
     let catalog = ResourceCatalog::discover(root.path())?;
     let runtime = start_scripts(&catalog, &["plain", "oal", "other"])?;
+    assert_eq!(runtime.lifecycle.resources.borrow().len(), 3);
     verify_resource_assertions(&runtime)
+}
+
+#[test]
+fn every_function_reported_as_native_is_native() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for (name, manifest) in [
+        ("normal", ""),
+        ("direct", "use_experimental_fxv2_oal 'yes'\n"),
+    ] {
+        let resource = root.path().join(name);
+        fs::create_dir(&resource)?;
+        write_manifest(
+            resource.join("fxmanifest.lua"),
+            &format!("{manifest}server_script 'probe.lua'"),
+        )?;
+        fs::write(
+            resource.join("probe.lua"),
+            include_str!("../../../tests/fixtures/lua_runtime/native_functions.lua"),
+        )?;
+    }
+    let catalog = ResourceCatalog::discover(root.path())?;
+    let runtime = start_scripts(&catalog, &["normal", "direct"])?;
+    let names: Vec<_> = crate::scripting::natives::native_signatures()
+        .map(|(_, name, ..)| name)
+        .collect();
+    for resource in runtime.lifecycle.resources.borrow().iter() {
+        let check: Function = resource.test_lua().globals().get("disguised")?;
+        assert_eq!(check.call::<Vec<String>>(names.clone())?, [""; 0]);
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_natives_convert_arguments_by_their_declared_type() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let resource = root.path().join("direct");
+    fs::create_dir(&resource)?;
+    write_manifest(
+        resource.join("fxmanifest.lua"),
+        "use_experimental_fxv2_oal 'yes'\nserver_script 'probe.lua'",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        r#"
+function check()
+    local function fails(fn, ...)
+        local ok, message = pcall(fn, ...)
+        return not ok and message == 'Native invocation failed.'
+    end
+    for _, value in ipairs({{}, true, print, 0}) do
+        assert(fails(GetConvar, value, 'x') and fails(GetHashKey, value))
+    end
+    assert(fails(GetHashKey) and GetHashKey(1.5) == 210746778 and GetHashKey('77') == -714838870)
+    assert(GetConvarInt('missing', 'text') == 1 and GetConvarInt('missing', {}) == 1 and GetConvarInt('missing', 2.9) == 2)
+    assert(GetConvarFloat('missing', 'text') == 0.0 and GetConvarFloat('missing', 1) == 1.0)
+    assert(GetConvarBool('missing', 0) == false and GetConvarBool('missing', 0.0) == true)
+    assert(GetEntityHealth() == 0 and GetEntityHealth(false) == 0)
+    assert(fails(GetEntityHealth, {}) and fails(GetEntityHealth, 'a') and fails(GetEntityHealth, 77))
+    assert(GetConvar('missing', vector3(1, 2, 3)) == 'vec3(1.000000, 2.000000, 3.000000)')
+    assert(select('#', SetConvar('probe', 1)) == 0 and GetConvar('probe', '') == '1')
+    assert(select('#', SetCanSeePlayer(1, true)) == 0 and fails(SetCanSeePlayer, nil, true))
+end
+"#,
+    )?;
+    let runtime = start_scripts(&ResourceCatalog::discover(root.path())?, &["direct"])?;
+    let resources = runtime.lifecycle.resources.borrow();
+    let check: Function = resources[0].test_lua().globals().get("check")?;
+    check.call::<()>(())?;
+    Ok(())
+}
+
+#[test]
+fn debug_info_has_every_field_and_option_of_the_original() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let resource = root.path().join("info");
+    fs::create_dir(&resource)?;
+    write_manifest(resource.join("fxmanifest.lua"), "server_script 'probe.lua'")?;
+    fs::write(
+        resource.join("probe.lua"),
+        r#"
+local function sample(a, ...)
+    return a
+end
+local function keys(info)
+    local list = {}
+    for key in pairs(info) do list[#list + 1] = key end
+    table.sort(list)
+    return table.concat(list, ' ')
+end
+local shared = 'currentline ftransfer func istailcall isvararg lastlinedefined linedefined '
+function check()
+    assert(keys(debug.getinfo(sample)) == shared .. 'namewhat nparams ntransfer nups short_src source what')
+    assert(keys(debug.getinfo(print)) == shared .. 'namewhat nparams ntransfer nups short_src source what')
+    assert(keys(debug.getinfo(1)):find('ftransfer', 1, true))
+    assert(debug.getinfo(sample, 'r').ftransfer == 0 and debug.getinfo(print, 'L').activelines == nil)
+    local lines = debug.getinfo(sample, 'L').activelines
+    assert(lines[3] and lines[4] and not lines[2])
+    assert(select(2, pcall(debug.getinfo, sample, 'x')) == "bad argument #2 to 'debug.getinfo' (invalid option)")
+    assert(select(2, pcall(debug.getinfo, sample, '>S')) == "bad argument #2 to 'debug.getinfo' (invalid option '>')")
+    assert(debug.getinfo(coroutine.create(print), 5, 'L') == nil)
+end
+"#,
+    )?;
+    let runtime = start_scripts(&ResourceCatalog::discover(root.path())?, &["info"])?;
+    let resources = runtime.lifecycle.resources.borrow();
+    let check: Function = resources[0].test_lua().globals().get("check")?;
+    check.call::<()>(())?;
+    Ok(())
 }

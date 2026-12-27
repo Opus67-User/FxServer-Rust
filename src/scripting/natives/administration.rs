@@ -30,7 +30,6 @@ pub(super) fn register(
     let admin = Rc::clone(&resources.admin);
     let tostring: Function = globals.raw_get("tostring")?;
     let channel = format!("script:{resource}");
-    let references = Rc::clone(&resources.references);
     let output = Rc::new(move |parts: Vec<Vec<u8>>| {
         if admin.capturing_print() {
             for part in parts {
@@ -40,7 +39,7 @@ pub(super) fn register(
             crate::console::write(&channel, &parts.concat(), false)
                 .map_err(mlua::Error::external)?;
             for part in parts {
-                admin.console.record(&references, &channel, c_string(&part));
+                admin.console.record(&channel, c_string(&part));
             }
         }
         mlua::Result::Ok(())
@@ -62,7 +61,7 @@ pub(super) fn register(
             let name = lua
                 .inspect_stack(0, |frame| frame.names().name.map(|name| name.into_owned()))
                 .flatten();
-            let name = name.as_deref().unwrap_or("Trace");
+            let name = name.as_deref().unwrap_or("RconPrint");
             return Err(crate::scripting::library::argument_error(
                 lua, name, 1, "string", &values,
             ));
@@ -121,14 +120,12 @@ pub(super) fn register(
             let name = convert_string(&convert, name, REGISTER as u32, 0)?;
             let identity = convert_string(&convert, identity, REGISTER as u32, 1)?;
             let restricted = restriction.call::<i32>(restricted)? != 0;
-            if let Some(reference) = refs.retain(c_string(&identity.as_bytes()))?
-                && let Some((_, handler)) = reference.resolve()?
-            {
+            if let Some(reference) = refs.retain(c_string(&identity.as_bytes()))? {
                 admin.register(
                     &owner,
                     &String::from_utf8_lossy(c_string(&name.as_bytes())),
                     restricted,
-                    handler,
+                    reference,
                 );
             }
             Ok(false)

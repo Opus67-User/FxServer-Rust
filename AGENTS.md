@@ -9,6 +9,9 @@ FxServer-Rust is a FiveM server written in Rust. The goal is to behave like the 
 - Match the effort to the task. A docs fix needs no test run, a network change does.
 - Prefer the simplest solution that works. Reuse what exists before adding files, dependencies or abstractions.
 - Say plainly what was tested, what failed and what was not checked.
+- Do the work yourself. Start subagents only when the user asks for them.
+- FiveM comes first. Add RedM code only when the user asks for it.
+- From a pull request, take only the parts the user names and keep their author.
 
 ## Talking to the user
 
@@ -20,6 +23,7 @@ FxServer-Rust is a FiveM server written in Rust. The goal is to behave like the 
 
 - Work on `dev`. Start with `git fetch` and `git status`, and keep changes you did not make.
 - Commit only the files you changed. Write commit messages that say what changed for the user.
+- The checkout often holds the user's own uncommitted edits. Work in a separate worktree, push from there, then update the checkout and check that the edits are still the same.
 - Do not add AI co-author or "generated with" lines to commits, pull requests or releases.
 - Ask before pushing to `main`, publishing a release or rewriting pushed history. A clear request in the chat is enough.
 
@@ -36,9 +40,13 @@ FxServer-Rust is a FiveM server written in Rust. The goal is to behave like the 
 | Start and arguments | `src/main.rs`, `src/portable/` |
 | Settings and `server.cfg` | `src/config.rs`, `src/config/` |
 | Resources and script loop | `src/resources.rs`, `src/scripting/lifecycle.rs`, `src/scripting/lifecycle/` |
+| Original Lua files and what they call | `src/scripting/system_files.rs`, `src/scripting/script_host.rs`, `src/scripting/scheduler.rs` |
 | Natives | `src/scripting/natives.rs`, `src/scripting/natives/` |
+| Real C functions for Lua, such as the `Citizen` markers | `src/scripting/native_functions.c`, `src/scripting/native_functions.rs` |
+| Natives with `use_experimental_fxv2_oal` | `src/scripting/natives/oal.rs`, `src/scripting/natives/argument_types.txt` |
 | Console commands and permissions | `src/scripting/administration.rs` |
 | JavaScript | `src/scripting/node.rs`, `src/scripting/node.js` |
+| Native functions for JavaScript | `src/scripting/node/functions.c`, `src/scripting/node/functions.rs` |
 | C# | `src/scripting/csharp.rs`, `src/components/csharp.cpp` |
 | Players and packets | `src/server/transport/` |
 | OneSync and Fog of War | `src/server/onesync/` |
@@ -53,6 +61,19 @@ Lua values stay in the VM that created them. Resource state changes go through t
 - For script-visible behavior, run the same small resource on both servers and compare the output. Real players and entities need a FiveM client.
 - Call something identical only after comparing it. Write known differences in `docs/native-compatibility.md`.
 - Register a native only when it does something real.
+- Do not imitate. If the original runs its own Lua file or a C function, do the same. Never let a function report something it is not.
+- Do not check our server with a function we wrote ourselves. `debug.getinfo` once hid Lua code as C, and `string.dump` showed it.
+- Compare defaults, all options and wrong arguments, not only what we already support.
+- Repeat a comparison in every mode scripts use: with and without `use_experimental_fxv2_oal`, and with a JavaScript file in the same resource.
+- The source in `reference/` explains the rules, the running original decides. It crashes on some calls, so print the name before each call.
+- Many license checks in a short time end in HTTP 429. Wait a few minutes.
+- A new native needs its binding, a line in `wrappers.txt` and `argument_types.txt`, the list in `oal.rs` if it returns nothing, a test and docs.
+
+## Anticheats and protected scripts
+
+- Do not read, trace or work around their protection or license checks. Fix general differences from the original and test them with our own scripts.
+- They can overwrite their own files and block the server after repeated failures. Start them only when the user asks, from a fresh copy.
+- Ask their owner which function or value is wrong. That finds the cause faster than guessing.
 
 ## Checks
 
@@ -76,6 +97,16 @@ Add these when they apply:
 
 Run independent slow checks in parallel when the computer can take it.
 
+A network test can time out when several test groups run at once. Repeat it alone before you call it broken or fine.
+
+## Release
+
+1. Push `dev` with all checks green.
+2. Build from a clean worktree with `CFX_ESCROW_BRIDGE` set: `tools/packaging/package-windows.ps1 -SingleFile -Destination <new folder>`. Do not redirect its output inside PowerShell, that stops the build.
+3. Run the C# check and the comparisons with the release build, and start `FXServer.exe` on a copy of a server folder.
+4. Point the README links to the new tag, push `dev`, and create the pre-release `v0.1.0-beta.N` on that commit with `FXServer.exe`, its SHA-256 and what was not tested.
+5. Merge `dev` into `main` with a merge commit when the user asks for it.
+
 ## Docs
 
 - `README.md`: setup, features and main benchmark results. Keep it short.
@@ -89,3 +120,6 @@ Run independent slow checks in parallel when the computer can take it.
 - Treat resource paths as untrusted. Check that the resolved path stays inside the resource.
 - Keep test servers on localhost unless the user asks for a public one.
 - Stop only programs you started. Look before deleting something you did not create.
+- Never stop the user's running server. A running `FXServer.exe` can be renamed, so keep it as a backup and put the new one in place. It works after a full restart.
+- Do not test inside the user's server folder. `FXServer.exe` creates files next to itself and can listen on all addresses.
+- Rights that go beyond the original, such as full C# access, come only from `server.cfg`, never from a script.

@@ -98,7 +98,7 @@ impl Administration {
                 .filter(|name| state.can_read_convar(caller, name))
         };
         if let Some(name) = changed {
-            self.listeners.notify(&self.references, caller, &name);
+            self.listeners.notify(&name);
         }
     }
 }

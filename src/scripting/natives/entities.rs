@@ -20,7 +20,7 @@ pub(super) const ENTITIES_IN_RADIUS: u32 = 0xdffb_a12f;
 pub(super) const VEHICLE_LIGHTS: u32 = 0x7c27_8621;
 pub(super) const VEHICLE_EXTRA: u32 = 0x0420_98b5;
 pub(super) const VEHICLE_NEON: u32 = 0x684b_dbf2;
-pub(super) const SET_PLAYER_CAN_SEE_HASH: u32 = 0xfb35_048b;
+pub(super) const SET_CAN_SEE_PLAYER: u32 = 0x933e_ea4f;
 
 type ColourQuery = fn(ScriptEntity) -> [i32; 3];
 
@@ -84,6 +84,7 @@ fn entity(
             .script_entity(handle)
             .map(Some)
             .ok_or_else(|| native.invalid_entity(handle)),
+        (None, handle) if handle != 0 => Err(native.invalid_entity(handle)),
         _ => Ok(None),
     }
 }

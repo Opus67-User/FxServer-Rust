@@ -35,7 +35,7 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 
 | Native | What it does |
 | --- | --- |
-| `SetPlayerCanSeeOtherPlayer(victim, who, visible)` | Lets `who` see `victim` through cover. [Details](fog-of-war.md#reveal-one-player-to-another). |
+| `SetCanSeePlayer(player, visible, bypassFOW)` | Hides a player from everyone, or lets that player see through cover. [Details](fog-of-war.md#control-who-is-visible). |
 
 ## Starting FXServer.exe
 

@@ -1,6 +1,8 @@
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use mlua::{FromLuaMulti, Function, Lua, LuaString, MultiValue, Table, Value};
+
+use super::super::references::{References, RetainedReference};
 use serde_json::{Map, Value as Json};
 use tokio::sync::mpsc;
 
@@ -21,7 +23,7 @@ pub(super) struct Connection {
     handover: Map<String, Json>,
 }
 
-type CardCallback = (Rc<str>, Function);
+type CardCallback = (Rc<str>, Rc<RetainedReference>);
 
 #[derive(Default)]
 struct ResourceDeferral {
@@ -89,11 +91,11 @@ impl Connection {
         }
     }
 
-    pub(super) fn submission_callback(&self) -> Option<Function> {
+    pub(super) fn submission_callback(&self) -> Option<Rc<RetainedReference>> {
         self.card_callback
             .as_ref()
             .filter(|_| self.active())
-            .map(|(_, function)| function.clone())
+            .map(|(_, callback)| Rc::clone(callback))
     }
 
     pub(super) fn remove_card_callback(&mut self, resource: &str) {
@@ -160,6 +162,7 @@ pub(super) fn arguments(
     resource: &Rc<str>,
     name: &str,
     connection: &Rc<RefCell<Connection>>,
+    references: &Rc<References>,
 ) -> mlua::Result<Table> {
     let args = lua.create_table_with_capacity(3, 0)?;
     args.raw_set(1, name)?;
@@ -237,12 +240,14 @@ pub(super) fn arguments(
         })?,
     )?;
     let owner = Rc::clone(resource);
+    let registry = Rc::clone(references);
+    let vm = lua.weak();
     deferrals.raw_set(
         "presentCard",
         callback(
             lua,
             connection,
-            move |connection, (card, handler): (Value, Option<Function>)| {
+            move |connection, (card, handler): (Value, Value)| {
                 let card = if let Value::String(card) = card {
                     card.to_string_lossy()
                 } else {
@@ -252,7 +257,11 @@ pub(super) fn arguments(
                     card.to_string()
                 };
                 if card.len() <= MAX_EVENT_PAYLOAD {
-                    connection.present(card, handler.map(|function| (Rc::clone(&owner), function)));
+                    let handler = registry.retain_value(&vm.upgrade(), &handler)?;
+                    connection.present(
+                        card,
+                        handler.map(|callback| (Rc::clone(&owner), Rc::new(callback))),
+                    );
                 }
                 Ok(())
             },
@@ -278,10 +287,22 @@ mod tests {
             });
             let hold_vm = Lua::new();
             let check_vm = Lua::new();
-            let hold =
-                arguments(&hold_vm, &Rc::from("hold"), "Probe", &connection)?.get::<Table>(3)?;
-            let check =
-                arguments(&check_vm, &Rc::from("check"), "Probe", &connection)?.get::<Table>(3)?;
+            let hold = arguments(
+                &hold_vm,
+                &Rc::from("hold"),
+                "Probe",
+                &connection,
+                &Rc::default(),
+            )?
+            .get::<Table>(3)?;
+            let check = arguments(
+                &check_vm,
+                &Rc::from("check"),
+                "Probe",
+                &connection,
+                &Rc::default(),
+            )?
+            .get::<Table>(3)?;
             hold.get::<Function>("defer")?.call::<()>(())?;
             check.get::<Function>("defer")?.call::<()>(())?;
             let done = check.get::<Function>("done")?;

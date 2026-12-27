@@ -177,14 +177,7 @@ pub(super) async fn run_rust_probe(
     };
     let (records, _) = tokio::join!(
         client,
-        runtime.run(
-            &config,
-            commands_rx,
-            output_tx,
-            &mut client_events,
-            http_rx,
-            |_| {}
-        ),
+        runtime.run(commands_rx, output_tx, &mut client_events, http_rx, |_| {}),
     );
     transport.abort();
     records

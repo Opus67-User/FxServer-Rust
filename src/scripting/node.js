@@ -40,12 +40,25 @@ function bridge(input, logs) {
         return null;
     }
 }
+function loadNativeFunctions(keepPermission) {
+    const library = process.env.FXSERVER_NODE_FUNCTIONS;
+    if (!library) return undefined;
+    delete process.env.FXSERVER_NODE_FUNCTIONS;
+    const module = { exports: {} };
+    try {
+        process.dlopen(module, library);
+    } finally {
+        if (!keepPermission) process.permission.drop('addon');
+    }
+    return typeof module.exports === 'function' ? module.exports : undefined;
+}
 async function main() {
     Object.defineProperty(process, 'stdout', { configurable: true, get: () => process.stderr });
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
     const [name, scripts, sources, connection, discover, bundledPool, resourceRoot, permissions] = JSON.parse(read());
+    const makeNative = loadNativeFunctions(permissions?.child_process);
     const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
     const phone = typeof initPhone === "function";
@@ -63,14 +76,22 @@ async function main() {
     context.pump = () => core || phone || (standard && process.getActiveResourcesInfo().length > 0);
     context.collect = standard ? () => globalThis.gc() : () => {};
     context.managed = core;
+    context.makeNative = makeNative;
+    context.takeSnapshot = () => {
+        if (standard) require('node:v8').writeHeapSnapshot(path.join(resourceRoot, 'snap.heapsnapshot'));
+    };
     context.bundledPool = standard && bundledPool;
-    run(`
-        const host = ((invoke) => {
+    const host = run(`
+        ((invoke) => {
             delete globalThis.bridge;
             const keepAlive = pump;
             delete globalThis.pump;
             const collect = globalThis.collect;
             delete globalThis.collect;
+            const makeNative = globalThis.makeNative;
+            delete globalThis.makeNative;
+            const takeSnapshot = globalThis.takeSnapshot;
+            delete globalThis.takeSnapshot;
             const commands = [];
             const localOnly = managed;
             delete globalThis.managed;
@@ -381,52 +402,85 @@ async function main() {
             });
             const markers = new WeakMap();
             let customTick;
-            const Citizen = {
+            const Citizen = {};
+            function native(label, run) {
+                if (!makeNative) return run;
+                const made = makeNative(label, run);
+                Object.setPrototypeOf(made, Function.prototype);
+                Object.setPrototypeOf(made.prototype, Object.prototype);
+                return made;
+            }
+            function invokeNative(hash, values) {
+                const packet = { values, count: values.length, markers: [] };
+                for (let i = 0; i < values.length; i++) {
+                    const marker = markers.get(values[i]);
+                    if (marker) {
+                        packet.markers.push([i + 1, ...marker]);
+                        values[i] = null;
+                    }
+                }
+                return call('invoke', hash.toString(16), packet);
+            }
+            function parseHash(value) {
+                if (typeof value === 'number' || typeof value === 'bigint') return BigInt.asUintN(64, BigInt(Math.trunc(Number(value)) || 0));
+                const digits = /^\\s*(?:0x)?([0-9a-f]{0,16})/i.exec(String(value))[1];
+                return BigInt('0x' + (digits || '0'));
+            }
+            const nothing = () => {};
+            const functions = {
                 trace: (...args) => log('info', args),
-                getTickCount: () => Math.floor(call('now')),
-                getResourcePath: () => GetResourcePath(name),
                 setTickFunction(fn) {
                     cancel(customTick);
                     customTick = schedule(() => fn(Citizen.getTickCount()), 0, true, [], true);
                 },
-                invokeNative(hash, ...values) {
-                    const hex = typeof hash === 'string' ? hash.replace(/^0x/i, '') : hash.toString(16);
-                    if (!/^[a-f0-9]{1,16}$/i.test(hex)) throw TypeError('Invalid native hash');
-                    const packet = { values, count: values.length, markers: [] };
-                    for (let i = 0; i < values.length; i++) {
-                        const marker = markers.get(values[i]);
-                        if (marker) {
-                            packet.markers.push([i + 1, ...marker]);
-                            values[i] = null;
-                        }
-                    }
-                    return call('invoke', hex, packet);
-                },
+                setEventFunction: nothing,
+                setStackTraceFunction: nothing,
+                setUnhandledPromiseRejectionFunction: nothing,
+                getTickCount: () => Math.floor(call('now')),
+                getResourcePath: () => GetResourcePath(name),
+                getResourceTempPath: () => path.normalize(GetResourcePath(name)) + path.sep + '.tmp',
+                setCallRefFunction: nothing,
+                setDeleteRefFunction: nothing,
+                setDuplicateRefFunction: nothing,
                 canonicalizeRef: ref => [name, GetInstanceId(), Number(ref) | 0].join(':'),
-                makeRefFunction: fn => call('makeRef', outgoing([fn])),
-                getRefFunction: fn => typeof fn === 'function' ? Citizen.makeRefFunction(fn) : null,
-                makeFunctionReference: ref => args => fromHex(call('callRef', String(ref), toHex(args))),
-                getResourceTempPath: () => GetResourcePath(name).replace('//', '/') + '/.tmp',
-                invokeNativeByHash(high, low, ...args) {
-                    const hash = (BigInt(high >>> 0) << 32n) | BigInt(low >>> 0);
-                    return Citizen.invokeNative(hash, ...args);
-                }
+                makeFunctionReference: ref => native('', args => fromHex(call('callRef', String(ref), toHex(args)))),
+                invokeNative(...args) {
+                    if (!args.length) throw Error('wrong argument count (needs at least a hash string)');
+                    return invokeNative(parseHash(args[0]), args.slice(1));
+                },
+                invokeNativeByHash(...args) {
+                    if (!args.length) throw Error('wrong argument count (needs at least two hash integers)');
+                    const [high, low] = args;
+                    return invokeNative((BigInt(high >>> 0) << 32n) | BigInt(low >>> 0), args.slice(2));
+                },
+                snap() { takeSnapshot(); },
+                startProfiling: nothing,
+                stopProfiling: nothing,
+                submitBoundaryStart: nothing,
+                submitBoundaryEnd: nothing
             };
             for (const method of [
-                'ResultAsInteger', 'ResultAsLong', 'ResultAsString', 'ResultAsFloat', 'ResultAsObject2',
-                'ResultAsVector', 'ReturnResultAnyway', 'PointerValueInt', 'PointerValueIntInitialized',
-                'PointerValueFloat', 'PointerValueFloatInitialized', 'PointerValueVector'
+                'pointerValueIntInitialized', 'pointerValueFloatInitialized', 'pointerValueInt', 'pointerValueFloat',
+                'pointerValueVector', 'returnResultAnyway', 'resultAsInteger', 'resultAsLong', 'resultAsFloat',
+                'resultAsString', 'resultAsVector', 'resultAsObject2'
             ]) {
-                Citizen[method[0].toLowerCase() + method.slice(1)] = value => {
-                    const marker = Object.freeze({});
-                    markers.set(marker, [method, value]);
+                functions[method] = value => {
+                    const marker = Object.freeze(Object.create(null));
+                    markers.set(marker, [method[0].toUpperCase() + method.slice(1), value]);
                     return marker;
                 };
             }
-            for (const claimed of [
-                'setCallRefFunction', 'setDeleteRefFunction', 'setDuplicateRefFunction', 'setEventFunction',
-                'setStackTraceFunction', 'setUnhandledPromiseRejectionFunction', 'submitBoundaryStart', 'submitBoundaryEnd'
-            ]) Citizen[claimed] = () => {};
+            for (const label of Object.keys(functions)) Citizen[label] = native(label, functions[label]);
+            Citizen.makeRefFunction = (refFunction) => {
+                const callable = typeof refFunction === 'function' ? refFunction : (...args) => refFunction(...args);
+                return call('makeRef', outgoing([callable]));
+            };
+            Citizen.getRefFunction = (refFunction) => {
+                if (typeof refFunction !== "function") {
+                    return null;
+                }
+                return Citizen.makeRefFunction(refFunction);
+            };
             globalThis.Citizen = Citizen;
             for (const native of call('names')) {
                 globalThis[native] = (...args) => call('native', native, ...args);
@@ -701,6 +755,10 @@ async function main() {
                     active = true;
                     return stringify(['ready', registered, timerDelay(), this.flush()]);
                 },
+                failed(error) {
+                    if (response.tick) response = {};
+                    return stringify(['ready', { failed: error }, timerDelay(), this.flush()]);
+                },
                 nested(input) {
                     const previous = response;
                     response = {};
@@ -802,10 +860,12 @@ async function main() {
             };
         })(bridge);
     `);
-    nested = input => {
-        context.input = input;
-        return run('host.nested(input)');
-    };
+    function enter(method, argument) {
+        if (standard) return host[method](argument);
+        context.enterHost = () => host[method](argument);
+        return run('(call => { delete globalThis.enterHost; return call(); })(enterHost)');
+    }
+    nested = input => enter('nested', input);
     const builtins = standard ? installBuiltins(context, resourceRoot, permissions) : undefined;
     const names = builtins?.names || [];
     if (standard) {
@@ -831,7 +891,7 @@ async function main() {
                 result.catch(error => context.console.error('Script failed', filename, String(error)));
                 return;
             }
-            run('host.tick()');
+            enter('tick');
             await new Promise(resolve => setTimeout(resolve, 1));
         }
         return result;
@@ -859,38 +919,56 @@ async function main() {
         if (standard) runScript = (source, filename) => esModules.runScript(source, filename.replaceAll('\\', '/'));
     }
     if (standard) matchNodeGlobals(context, run);
-    let failure;
+    let failure, loadError;
+    async function loadScript(index) {
+        const [filename, source] = scripts[index];
+        scripts[index] = undefined;
+        try {
+            await settle(Promise.resolve(runScript(source, filename)), filename);
+            await new Promise(resolve => setImmediate(resolve));
+        } catch (error) {
+            const parsing = error?.unparsed;
+            const text = parsing
+                ? `Error parsing script @${name}/${filename.replaceAll('\\', '/')} in resource ${name}: ${parsing}`
+                : `Error loading script ${filename.replaceAll('\\', '/')} in resource ${name}: ${error}\nstack:\n${error?.stack ?? error}`;
+            loadError = text.slice(0, 65536);
+        }
+        if (!scripts.some(Boolean)) globalThis.gc();
+    }
     try {
         const prepare = core && initOx(context, connection, bridge);
         if (library) await initLibrary(context, sources, run);
-        else for (const [filename, source] of scripts) {
+        else if (!standard) for (const [filename, source] of scripts) {
             try {
                 await settle(Promise.resolve(runScript(source, filename)), filename);
-                if (standard) await new Promise(resolve => setImmediate(resolve));
             } catch (error) {
                 if (core) throw error;
                 failure = ['failed', filename, String(error).split(/[\r\n]/, 1)[0].slice(0, 1024)];
                 return;
             }
         }
-        scripts.length = 0;
+        if (!standard) scripts.length = 0;
         if (core) await prepare();
         await new Promise(resolve => setImmediate(resolve));
-        if (standard) globalThis.gc();
-        run('host.start()');
+        enter('start');
         for (;;) {
             await new Promise(resolve => setImmediate(resolve));
-            const ready = run('host.ready()');
+            const ready = loadError === undefined ? enter('ready') : enter('failed', loadError);
+            loadError = undefined;
             if (typeof ready !== 'string') throw Error('Invalid response');
             write(ready);
             const input = read();
             if (input === null) break;
-            context.input = input;
-            run(input.trim() === 'null' ? 'host.tick()' : 'host.command(input)');
+            if (standard && input.startsWith('{')) {
+                await loadScript(JSON.parse(input).load);
+                continue;
+            }
+            if (input.trim() === 'null') enter('tick');
+            else enter('command', input);
         }
-        run('host.stop()');
+        enter('stop');
     } finally {
-        for (const [level, message] of JSON.parse(run('host.remainingLogs()'))) {
+        for (const [level, message] of JSON.parse(enter('remainingLogs'))) {
             if (level === 'error') console.error('[ERROR] %s', message);
             if (level === 'warn') console.error('[WARN] %s', message);
             if (level === 'info') console.error('%s', message);

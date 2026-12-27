@@ -27,11 +27,7 @@ fn get_all_objects_lists_live_objects_in_creation_order() -> Result<()> {
     let resource = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
     for _ in 0..2 {
         process_world();
-        scheduler::tick(
-            resource.test_lua(),
-            &resource.name,
-            std::time::Instant::now(),
-        );
+        scheduler::tick(resource.test_lua(), std::time::Instant::now());
     }
     verify_resource_assertions(&runtime)
 }

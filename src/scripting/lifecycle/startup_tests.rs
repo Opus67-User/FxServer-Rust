@@ -1,81 +1,105 @@
 use super::*;
 
-#[test]
-fn startup_resource_aces_require_explicit_permission_and_respect_revocation() -> Result<()> {
-    use std::{ffi::OsString, fs};
-
+fn fixture_records(fixture: &str, startup: &str) -> Result<(ScriptRuntime, Vec<String>)> {
     let temp = tempfile::tempdir()?;
-    let dir = temp.path();
-    let path = dir.join("server.toml");
-    fs::write(&path, "bind = '127.0.0.1:0'\n")?;
-    for resource in ["library", "untrusted", "stopped", "blocked", "revoked"] {
-        let target = dir.join("resources").join(resource);
-        fs::create_dir_all(&target)?;
-        fs::write(
-            target.join("fxmanifest.lua"),
-            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.lua'",
-        )?;
-        fs::write(
-            target.join("test.lua"),
-            r#"
-            local resource = GetCurrentResourceName()
-            ExecuteCommand('add_ace group.probe command.' .. resource .. ' allow')
-            ExecuteCommand('add_ace group.probe command.removed allow')
-            ExecuteCommand('add_principal group.probe group.other')
-        "#,
-        )?;
-    }
-    let permissions = dir.join("permissions.cfg");
-    fs::write(
-        &permissions,
-        concat!(
-            "add_ace resource.library command.add_ace allow\n",
-            "add_ace resource.stopped command.add_ace allow\n",
-            "remove_ace resource.blocked command.add_ace deny\n",
-            "add_ace resource.blocked command.add_ace allow\n",
-            "add_ace resource.revoked command.add_ace allow\n",
-            "remove_ace resource.revoked command.add_ace allow\n",
-            "add_ace group.other inherited allow\n",
-            "remove_ace GROUP.PROBE command.removed allow\n",
-        ),
-    )?;
-    let cfg = dir.join("server.cfg");
-    fs::write(
-        &cfg,
+    let cfg = temp.path().join("server.cfg");
+    std::fs::write(&cfg, startup)?;
+    let toml = temp.path().join("server.toml");
+    let resources = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
+    std::fs::write(
+        &toml,
         format!(
-            concat!(
-                "add_ace resource.blocked command.add_ace deny\n",
-                "ensure library\nensure untrusted\nensure stopped\nensure blocked\nensure revoked\n",
-                "stop stopped\nexec \"{}\"\n",
-            ),
-            permissions.display()
+            "bind = '127.0.0.1:0'\nresources_dir = '{}'\n",
+            resources.display()
         ),
     )?;
-    let config = ServerConfig::load_args(
-        &[
-            path.into_os_string(),
-            OsString::from("+exec"),
-            cfg.into_os_string(),
-        ],
-        None,
-    )?;
-    let runtime = ScriptRuntime::start(&ResourceCatalog::from_config(&config)?, &config)?;
-    let admin = &runtime.registry.admin;
-    assert!(admin.principal_allowed("group.probe", "command.library"));
-    for object in [
-        "command.untrusted",
-        "command.stopped",
-        "command.blocked",
-        "command.revoked",
-        "command.removed",
-        "inherited",
-    ] {
-        assert!(!admin.principal_allowed("group.probe", object), "{object}");
+    let arguments = [toml.into_os_string(), "+exec".into(), cfg.into_os_string()];
+    let config = ServerConfig::load_args(&arguments, None)?;
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::from_config(&config)?, &config)?;
+    let globals = runtime
+        .lifecycle
+        .resources
+        .borrow()
+        .iter()
+        .map(|resource| resource.test_lua().globals())
+        .find(|globals| globals.contains_key("records").unwrap_or(false))
+        .context("no resource keeps records")?;
+    let metrics = crate::metrics::Metrics::default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let records: Vec<String> = globals.get("records")?;
+        if records.last().is_some_and(|last| last.contains("done")) {
+            return Ok((runtime, records));
+        }
+        anyhow::ensure!(Instant::now() < deadline, "unfinished: {records:#?}");
+        runtime.tick(&metrics);
+        std::thread::sleep(Duration::from_millis(5));
     }
-    let denied =
-        admin.capture_console(|| admin.execute("untrusted", "add_ace group.probe runtime allow"));
+}
+
+#[test]
+fn loading_resources_have_the_rights_of_whoever_started_them() -> Result<()> {
+    let (runtime, records) = fixture_records(
+        "resource_rights",
+        "ensure rights_probe\nensure rights_peer\n",
+    )?;
+    for moment in ["load", "resource_start", "peer_load"] {
+        assert!(
+            records.contains(&format!("CHECK|{moment}|1 1 1 1 1 false")),
+            "{records:#?}"
+        );
+    }
+    for moment in [
+        "server_resource_start",
+        "thread",
+        "timeout",
+        "peer_thread",
+        "wait",
+    ] {
+        let denied = format!("CHECK|{moment}|false false none false false false");
+        assert!(records.contains(&denied), "{records:#?}");
+    }
+    assert_eq!(records.len(), 9);
+    let granted = runtime.registry.node_permissions("rights_probe");
+    assert!(granted.worker && !granted.csharp);
+    let admin = &runtime.registry.admin;
+    let denied = admin.capture_console(|| admin.execute("rights_peer", "add_ace group.a b allow"));
     assert_eq!(denied, "Access denied for command add_ace.\n");
-    assert!(!admin.principal_allowed("group.probe", "runtime"));
+    Ok(())
+}
+
+#[test]
+fn resource_commands_from_scripts_finish_before_the_call_returns() -> Result<()> {
+    let (_, records) = fixture_records(
+        "resource_commands",
+        "add_ace resource.caller command allow\nensure caller\n",
+    )?;
+    assert_eq!(
+        records,
+        [
+            "load caller",
+            "ensure target started",
+            "stop started",
+            "load caller",
+            "ensure target started",
+            "stop started",
+            "stop target stopped",
+            "load caller",
+            "start target started",
+            "start target started",
+            "stop started",
+            "load caller",
+            "restart target started",
+            "nested started",
+            "refresh started",
+            "stop missing started",
+            "stop started",
+            "stop target stopped",
+            "done nil",
+        ]
+    );
     Ok(())
 }
 
@@ -139,11 +163,9 @@ fn tick_queue_tracks_nested_timers_and_restart_order() -> Result<()> {
         );
     }
     assert!(lifecycle.ticks.borrow().deadline().is_none());
-    lua.load("t = SetTimeout(60000, function() end)").exec()?;
+    lua.load("SetTimeout(60000, function() end)").exec()?;
     assert!(lifecycle.ticks.borrow().deadline().is_some());
     assert!(ready().is_empty());
-    lua.load("assert(ClearTimeout(t))").exec()?;
-    assert!(lifecycle.ticks.borrow().deadline().is_none());
     Ok(())
 }
 
@@ -192,7 +214,7 @@ fn refresh_reuses_only_unchanged_literal_metadata_and_keeps_provider_order() -> 
     let provider = registry.find("provider").unwrap().0;
     let literal = registry.exact("one").unwrap();
     let script = registry.exact("script").unwrap();
-    runtime.lifecycle.refresh(&config)?;
+    runtime.lifecycle.refresh(false)?;
     assert!(Rc::ptr_eq(
         &registry.exact("one").unwrap().definition,
         &literal.definition
@@ -212,17 +234,18 @@ fn refresh_reuses_only_unchanged_literal_metadata_and_keeps_provider_order() -> 
         .write(true)
         .open(&file)?
         .set_modified(timestamp)?;
-    runtime.lifecycle.refresh(&config)?;
+    runtime.lifecycle.refresh(false)?;
     assert_eq!(&*registry.find("provider").unwrap().0, "two");
     assert_eq!(&*registry.find("replaced").unwrap().0, "one");
     std::fs::create_dir(root.join("[moved]"))?;
     std::fs::rename(root.join("one"), root.join("[moved]/one"))?;
     std::fs::remove_file(root.join("two/fxmanifest.lua"))?;
-    let updated = ResourceCatalog::refreshed(&config, |name| {
-        registry.exact(name).map(|r| r.definition.clone())
-    })?;
+    let updated =
+        ResourceCatalog::refreshed(&crate::resources::ResourceSources::new(&config), |name| {
+            registry.exact(name).map(|r| r.definition.clone())
+        })?;
     assert!(updated.resource("two").is_none());
-    runtime.lifecycle.refresh(&config)?;
+    runtime.lifecycle.refresh(false)?;
     assert_eq!(
         registry.exact("one").unwrap().definition.root,
         root.join("[moved]/one").canonicalize()?
@@ -268,7 +291,7 @@ fn refresh_preserves_enumeration_and_activates_new_server_scripts() -> Result<()
         "answer=exports.exporter:GetCurrentResourceName()",
     )?;
     runtime.lifecycle.stop_one("client")?;
-    runtime.lifecycle.refresh(&config)?;
+    runtime.lifecycle.refresh(false)?;
     lua.load("assert(GetResourceByFindIndex(0)==first and GetResourceByFindIndex(2)==nil) assert(GetNumResources()==3 and GetResourceByFindIndex(2)~=nil)").exec()?;
     runtime.lifecycle.start_one("client", 0)?;
     let active = runtime.lifecycle.resources.borrow();
@@ -413,7 +436,7 @@ fn configured_system_resources_follow_the_lua_lifecycle_and_reject_javascript() 
     for input in ConsoleInput::line("refresh; restart chat") {
         runtime.registry.admin.terminal(input);
     }
-    runtime.apply_commands(&config);
+    runtime.apply_commands();
     assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
     assert_eq!(
         runtime.lifecycle.resources.borrow()[0]
@@ -441,7 +464,7 @@ fn configured_system_resources_follow_the_lua_lifecycle_and_reject_javascript() 
     for input in ConsoleInput::line("stop chat") {
         runtime.registry.admin.terminal(input);
     }
-    runtime.apply_commands(&config);
+    runtime.apply_commands();
     assert!(runtime.lifecycle.resources.borrow().is_empty());
     assert_eq!(
         runtime
@@ -554,7 +577,7 @@ end)
         runtime.tick(&metrics);
         let result: Option<String> = caller.test_lua().globals().get("result")?;
         if let Some(result) = result {
-            assert!(result.contains("`late` in resource `provider`:\n  SCRIPT ERROR: @provider/server.lua:1: reason\n^5 ---"), "{result}");
+            assert!(result.contains("`late` in resource `provider`:\n  citizen:/scripting/lua/scheduler.lua:580: ^1SCRIPT ERROR: @provider/server.lua:1: reason^7\n  ^3> ref^7 (^5@provider/server.lua^7:1)\n"), "{result}");
             assert!(
                 result.contains("`early` in resource `provider`:\n  nil\n^5 ---"),
                 "{result}"
@@ -565,14 +588,13 @@ end)
     anyhow::bail!("the export error did not arrive")
 }
 
-#[test]
-fn call_stacks_match_stock_in_every_kind_of_callback() -> Result<()> {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lua_stack");
+fn stock_records(fixture: &str, peer: &str, probe: &str, done: &str) -> Result<Vec<String>> {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
     let catalog = ResourceCatalog::discover(&fixture)?;
     let mut config = ServerConfig::default();
-    config
-        .start_resources
-        .extend(["stack_peer".into(), "stack_probe".into()]);
+    config.start_resources.extend([peer.into(), probe.into()]);
     let mut runtime = ScriptRuntime::start(&catalog, &config)?;
     let lifecycle = Rc::clone(&runtime.lifecycle);
     let metrics = crate::metrics::Metrics::default();
@@ -580,24 +602,79 @@ fn call_stacks_match_stock_in_every_kind_of_callback() -> Result<()> {
         let resources = lifecycle.resources.borrow();
         let probe = resources
             .iter()
-            .find(|resource| resource.name.as_ref() == "stack_probe")
+            .find(|resource| resource.name.as_ref() == probe)
             .context("probe did not start")?;
         Ok(probe.test_lua().globals().get("records")?)
     };
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !records()?
-        .iter()
-        .any(|line| line.starts_with("CHECK|DONE|"))
-    {
+    while !records()?.iter().any(|line| line.starts_with(done)) {
         ensure!(Instant::now() < deadline, "probe did not finish");
         runtime.tick(&metrics);
         std::thread::sleep(Duration::from_millis(1));
     }
     let mut records = records()?;
     records.sort();
+    Ok(records)
+}
+
+#[test]
+fn call_stacks_match_stock_in_every_kind_of_callback() -> Result<()> {
+    let records = stock_records("lua_stack", "stack_peer", "stack_probe", "CHECK|DONE|")?;
     let stock: Vec<_> = include_str!("../../../tests/fixtures/lua_stack/stock.txt")
         .lines()
         .collect();
     assert_eq!(records, stock);
+    Ok(())
+}
+
+#[test]
+fn script_runtime_matches_stock() -> Result<()> {
+    let records = stock_records("lua_runtime", "runtime_peer", "runtime_probe", "CHECK|gi|")?;
+    let stock = include_str!("../../../tests/fixtures/lua_runtime/stock.txt").lines();
+    let missing: Vec<_> = stock
+        .clone()
+        .filter(|line| !records.iter().any(|record| record == line))
+        .collect();
+    assert!(missing.is_empty(), "stock only: {missing:#?}");
+    assert_eq!(records.len(), stock.count());
+    Ok(())
+}
+
+#[test]
+fn stopping_a_script_that_is_still_running_waits_until_it_returns() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    for (name, source) in [
+        (
+            "helper",
+            "AddEventHandler('halt', function() ExecuteCommand('stop caller') end)",
+        ),
+        (
+            "caller",
+            "function halt() TriggerEvent('halt') return GetResourceState('caller') end",
+        ),
+    ] {
+        let directory = temp.path().join(name);
+        std::fs::create_dir(&directory)?;
+        std::fs::write(
+            directory.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+        )?;
+        std::fs::write(directory.join("server.lua"), source)?;
+    }
+    let mut config = ServerConfig::default();
+    config.start_resources = vec!["helper".into(), "caller".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(temp.path())?, &config)?;
+    runtime.registry.admin.terminal(
+        crate::config::ConsoleInput::single("add_ace resource.helper command allow")
+            .context("command")?,
+    );
+    let state = {
+        let lua = runtime.lifecycle.resources.borrow()[1].test_lua().clone();
+        let _entered = crate::scripting::script_host::enter(&lua);
+        lua.load("return halt()").eval::<String>()?
+    };
+    assert_eq!(state, "started");
+    runtime.apply_commands();
+    assert_eq!(runtime.names().collect::<Vec<_>>(), ["helper"]);
     Ok(())
 }

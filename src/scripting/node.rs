@@ -20,10 +20,12 @@ use crate::{
 use mlua::{Function, Lua, Table, Value};
 use sha2::{Digest, Sha256};
 
+mod functions;
 mod network;
 
 pub(super) struct Host {
     workers: Vec<Worker>,
+    scripts: Vec<Option<String>>,
     pub(super) after_lua: bool,
 }
 
@@ -44,6 +46,11 @@ struct Pipe {
     depth: Cell<usize>,
     modules: Option<ModuleTree>,
     resource: String,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BROKEN_SCRIPTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 const REPLY_MARKER: u8 = 1;
@@ -262,11 +269,9 @@ pub(super) fn start(
         if script.ends_with(".lua") || (!javascript(script) && !script.contains(['*', '?'])) {
             continue;
         }
-        let (root, paths) = plan.paths(resources, script)?;
-        ensure!(
-            !script.ends_with(".js") || !paths.is_empty(),
-            "no scripts matched {script}"
-        );
+        let Ok((root, paths)) = plan.paths(resources, script) else {
+            continue;
+        };
         for relative in paths.iter() {
             let filename = relative.to_string_lossy();
             if script.contains(['*', '?']) {
@@ -450,8 +455,14 @@ pub(super) fn start(
         None
     };
     let runtime = runtime.context("missing node_executable")?;
+    let ordered = !core && !library && !phone;
     let mut host = Host {
         workers: Vec::new(),
+        scripts: scripts
+            .iter()
+            .filter(|_| ordered)
+            .map(|(name, _)| Some(name.clone()))
+            .collect(),
         after_lua: core || library,
     };
     if let Some((filename, source)) = database {
@@ -556,6 +567,7 @@ pub(super) fn start(
         command.arg(format!("--allow-fs-read={path}"));
         command.arg(format!("--allow-fs-write={path}"));
         network::allow(&mut command, runtime.server_root)?;
+        functions::allow(&mut command, executable, permissions);
         if permissions.worker {
             command.arg("--allow-worker");
         }
@@ -1052,10 +1064,41 @@ impl Pipe {
 
 impl Host {
     pub(super) fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
+        let _entered = super::script_host::enter(lua);
+        let natives: Table = lua.named_registry_value(super::natives::lazy::NAMED)?;
         for worker in &mut self.workers {
-            worker.bind(lua, world)?;
+            worker.bind(lua, world, &natives)?;
         }
         Ok(())
+    }
+
+    pub(super) fn load(&mut self, script: &str) -> Result<bool> {
+        let next = self
+            .scripts
+            .iter()
+            .position(|name| name.as_deref() == Some(script));
+        let Some(index) = next else {
+            return Ok(false);
+        };
+        self.scripts[index] = None;
+        let worker = self.workers.last().context("missing Node host")?;
+        let (handler, settle) = worker.callbacks.clone().context("Node host not bound")?;
+        let reply = worker
+            .pipe
+            .exchange(format!("{{\"load\":{index}}}").into_bytes(), &handler)?;
+        if reply.starts_with('[') {
+            settle.call::<()>(reply)?;
+            return Ok(true);
+        }
+        let reply: serde_json::Value = serde_json::from_str(&reply)?;
+        match reply["failed"].as_str() {
+            Some(error) => {
+                #[cfg(test)]
+                BROKEN_SCRIPTS.with_borrow_mut(|broken| broken.push(script.to_owned()));
+                anyhow::bail!("{error}")
+            }
+            None => Ok(true),
+        }
     }
 
     pub(super) fn attach(&self, cache: &Rc<super::tick_queue::HostDeadline>) {
@@ -1178,7 +1221,7 @@ fn project_callbacks(lua: &Lua, (values, null): (Value, Function)) -> mlua::Resu
 }
 
 impl Worker {
-    fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
+    fn bind(&mut self, lua: &Lua, world: &ScriptWorld, natives: &Table) -> Result<()> {
         let pipe = Rc::downgrade(&self.pipe);
         let initial = Cell::new(self.initial.take());
         let dispatch = lua.create_function(move |_, (message, request): (String, Function)| {
@@ -1204,6 +1247,9 @@ impl Worker {
         let lease = lua.create_function(move |lua, id: i64| {
             received.set(received.get().wrapping_add(1));
             if received.get().is_multiple_of(CALLBACK_COLLECT_INTERVAL) {
+                if let Some(host) = super::script_host::current(lua) {
+                    super::script_host::collect_references_to(&host.name)?;
+                }
                 lua.gc_collect()?;
             }
             let lease = CallbackLease {
@@ -1216,9 +1262,26 @@ impl Worker {
             let mut released = released.borrow_mut();
             Ok((released.len() >= CALLBACK_RELEASE_BATCH).then(|| std::mem::take(&mut *released)))
         })?;
+        let environment: Table = super::builtin::load!(
+            lua,
+            "Node environment",
+            "local natives, globals = ...
+            local lookup = {__index = function(_, name)
+                local native = natives[name]
+                if native ~= nil then return native end
+                local known = rawget(globals, name)
+                if known ~= nil then return known end
+                local loaded = globals[name]
+                globals[name] = nil
+                return loaded
+            end}
+            return setmetatable({_G = setmetatable({}, lookup)}, lookup)"
+        )?
+        .call((natives, lua.globals()))?;
         self.callbacks = Some(
             lua.load(include_str!("node.lua"))
-                .set_name("Node bridge")
+                .set_environment(environment)
+                .set_name("=Node bridge")
                 .call((
                     dispatch,
                     read_bag,
@@ -1230,7 +1293,7 @@ impl Worker {
                         Ok(STANDARD.encode(data.as_bytes()))
                     })?,
                     lua.create_function(project_callbacks)?,
-                    lua.named_registry_value::<Function>("add_node_event_handler")?,
+                    lua.named_registry_value::<Function>("raw_node_payload")?,
                     lua.create_function(raw_event)?,
                     lua.named_registry_value::<Table>("raw_node_events")?,
                     lease,
@@ -1253,6 +1316,8 @@ impl Worker {
         let pipe = Rc::clone(&self.pipe);
         let (handler, settle) = self.callbacks.clone()?;
         Some(move || {
+            let lua = handler.weak_lua().try_upgrade();
+            let _entered = lua.as_ref().and_then(super::script_host::enter);
             let completed = pipe.exchange(b"null".to_vec(), &handler)?;
             if completed != "[]"
                 && let Err(error) = settle.call::<()>(completed)
@@ -1273,10 +1338,12 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.pipe.failed.set(true);
         if let Some((_, settle)) = self.callbacks.take()
-            && let Some(_owner) = settle.weak_lua().try_upgrade()
-            && let Err(error) = settle.call::<()>(())
+            && let Some(owner) = settle.weak_lua().try_upgrade()
         {
-            crate::console::error!("Could not cancel pending Node exports: {error:#}");
+            let _entered = super::script_host::enter(&owner);
+            if let Err(error) = settle.call::<()>(()) {
+                crate::console::error!("Could not cancel pending Node exports: {error:#}");
+            }
         }
         if self.pipe.input.try_send(Vec::new()).is_ok() {
             let deadline = Instant::now() + Duration::from_millis(250);

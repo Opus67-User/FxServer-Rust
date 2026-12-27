@@ -1,12 +1,13 @@
 mod connection;
+mod protected_exports;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     rc::{Rc, Weak},
 };
 
-use mlua::{Error, Function, Lua, LuaString, Table, Value};
+use mlua::{Error, Lua, LuaString, MultiValue, Table, Value};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -15,11 +16,13 @@ use crate::{
 };
 
 use super::{
-    arguments::{c_string, convert_string, scalar_argument, string_argument},
-    references::{self, References},
-    stack_trace,
+    arguments::{c_string, convert_string, scalar_argument, sized_buffer, string_argument},
+    references::References,
 };
-use crate::scripting::{builtin, csharp::Host, messagepack, scheduler};
+use crate::scripting::{
+    csharp, messagepack,
+    script_host::{self, Host},
+};
 
 const TRIGGER: u32 = 0x9131_0870;
 const TRIGGER_CLIENT: u32 = 0x2f7a_49e6;
@@ -37,28 +40,20 @@ struct Route {
 
 #[derive(Clone)]
 enum Target {
-    Script(Script),
-    Host(Weak<Host>),
-}
-
-#[derive(Clone)]
-struct Script {
-    handler: Function,
-    event_handlers: Table,
-    raw_node_events: Table,
+    Script(Rc<Host>),
+    Foreign(Weak<csharp::Host>),
 }
 
 struct Receiver {
-    deliver: Function,
-    subscriptions: Table,
-    event_handlers: Table,
-    raw_node_events: Table,
+    subscriptions: RefCell<HashSet<Vec<u8>>>,
+    raw_events: Table,
+    raw_payload: RefCell<Option<LuaString>>,
     active: Rc<Cell<bool>>,
 }
 
 #[derive(Default)]
 pub(in crate::scripting) struct Events {
-    pub(in crate::scripting) host: RefCell<Weak<Host>>,
+    pub(in crate::scripting) host: RefCell<Weak<csharp::Host>>,
     sessions: Option<crate::server::Sessions>,
     clients_disconnected: Cell<bool>,
     routes: RefCell<HashMap<Vec<u8>, Rc<Vec<Route>>>>,
@@ -88,33 +83,21 @@ impl Events {
         self.clients_disconnected.set(true);
     }
 
-    fn register(&self, lua: &Lua, resource: &Rc<str>, event: &[u8]) -> mlua::Result<()> {
-        let receiver = lua
-            .app_data_ref::<Receiver>()
-            .expect("event receiver registered");
-        if !receiver.active.get() {
-            return Ok(());
+    fn register(&self, lua: &Lua, event: &[u8]) {
+        let (Some(receiver), Some(host)) =
+            (lua.app_data_ref::<Receiver>(), script_host::current(lua))
+        else {
+            return;
+        };
+        if !receiver.active.get() || !receiver.subscriptions.borrow_mut().insert(event.to_vec()) {
+            return;
         }
-        let name = lua.create_string(event)?;
-        if receiver
-            .subscriptions
-            .raw_get::<Option<bool>>(&name)?
-            .is_some()
-        {
-            return Ok(());
-        }
-        receiver.subscriptions.raw_set(name, true)?;
         let mut routes = self.routes.borrow_mut();
         Rc::make_mut(routes.entry(event.to_vec()).or_default()).push(Route {
-            resource: Rc::clone(resource),
-            target: Target::Script(Script {
-                handler: receiver.deliver.clone(),
-                event_handlers: receiver.event_handlers.clone(),
-                raw_node_events: receiver.raw_node_events.clone(),
-            }),
+            resource: Rc::clone(&host.name),
+            target: Target::Script(host),
             active: Rc::clone(&receiver.active),
         });
-        Ok(())
     }
 
     pub(in crate::scripting) fn register_host(&self, resource: &Rc<str>, event: &[u8]) {
@@ -122,11 +105,11 @@ impl Events {
         let routes = Rc::make_mut(routes.entry(event.to_vec()).or_default());
         let known = routes
             .iter()
-            .any(|route| route.resource == *resource && matches!(route.target, Target::Host(_)));
+            .any(|route| route.resource == *resource && matches!(route.target, Target::Foreign(_)));
         if !known {
             routes.push(Route {
                 resource: Rc::clone(resource),
-                target: Target::Host(self.host.borrow().clone()),
+                target: Target::Foreign(self.host.borrow().clone()),
                 active: Rc::new(Cell::new(true)),
             });
         }
@@ -208,7 +191,11 @@ impl Events {
         }
     }
 
-    pub(in crate::scripting) fn trigger_connecting(&self, request: ConnectionRequest) {
+    pub(in crate::scripting) fn trigger_connecting(
+        &self,
+        request: ConnectionRequest,
+        references: &Rc<References>,
+    ) {
         if request.notices.is_closed() {
             return;
         }
@@ -217,7 +204,7 @@ impl Events {
         let connection = connection::Connection::new(request);
         let allowed = self
             .dispatch_with(b"playerConnecting", true, None, |route| {
-                route.deliver_connecting(source, &name, &connection)
+                route.deliver_connecting(source, &name, &connection, references)
             })
             .unwrap_or(false);
         connection.borrow_mut().dispatched(allowed);
@@ -233,10 +220,10 @@ impl Events {
                 .then(|| connection.submission_callback())
                 .flatten()
         });
-        let Some(callback) = callback else {
-            return Ok(());
-        };
-        let Some(lua) = callback.weak_lua().try_upgrade() else {
+        let Some((callback, lua)) = callback.and_then(|callback| {
+            let lua = callback.lua()?;
+            Some((callback, lua))
+        }) else {
             return Ok(());
         };
         let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) else {
@@ -246,7 +233,10 @@ impl Events {
         let Value::Table(args) = messagepack::unpack(&lua, &payload)? else {
             return Ok(());
         };
-        references::run(&lua, callback, (args.raw_get::<Value>(1)?, raw))
+        callback.notify(MultiValue::from_vec(vec![
+            args.raw_get(1)?,
+            Value::String(lua.create_string(raw)?),
+        ]))
     }
 
     pub(in crate::scripting) fn reap_connections(&self) {
@@ -388,72 +378,17 @@ impl Events {
 
 impl Route {
     fn deliver(&self, event: &[u8], payload: &[u8], source: Option<u16>) -> mlua::Result<()> {
-        if !self.active.get() {
-            return Ok(());
+        match source {
+            Some(id) => {
+                let payload = messagepack::references::detach_references(payload);
+                self.send(event, &payload, &format!("net:{id}"))
+            }
+            None => self.send(event, payload, ""),
         }
-        let script = match &self.target {
-            Target::Script(script) => script,
-            Target::Host(host) => {
-                let source = source.map(|id| format!("net:{id}")).unwrap_or_default();
-                return self.deliver_host(host, event, payload, &source);
-            }
-        };
-        let Some(lua) = script.handler.weak_lua().try_upgrade() else {
-            return Ok(());
-        };
-        let name = lua.create_string(event)?;
-        let (args, count) = if source.is_some() {
-            let safe = match script.event_handlers.raw_get::<Value>(&name)? {
-                Value::Table(entry) => entry.raw_get::<Value>("safeForNet")?,
-                _ => Value::Nil,
-            };
-            if matches!(safe, Value::Nil | Value::Boolean(false)) {
-                return Ok(());
-            }
-            let (args, count) = messagepack::unpack_network(&lua, payload)?;
-            (Value::Table(args), Some(count))
-        } else if matches!(payload, [0x90] | [0xdc, 0, 0] | [0xdd, 0, 0, 0, 0]) {
-            (Value::Table(lua.create_table()?), None)
-        } else {
-            (messagepack::unpack(&lua, payload)?, None)
-        };
-        let payload = script
-            .raw_node_events
-            .contains_key(&name)?
-            .then(|| lua.create_string(payload))
-            .transpose()?;
-        self.deliver_arguments(
-            script,
-            &lua,
-            event,
-            name,
-            (args, count, payload),
-            source.map(u32::from),
-        )
     }
 
     fn deliver_internal(&self, event: &[u8], payload: &[u8], source: u32) -> mlua::Result<()> {
-        if !self.active.get() {
-            return Ok(());
-        }
-        let script = match &self.target {
-            Target::Script(script) => script,
-            Target::Host(host) => {
-                return self.deliver_host(host, event, payload, &format!("internal-net:{source}"));
-            }
-        };
-        let Some(lua) = script.handler.weak_lua().try_upgrade() else {
-            return Ok(());
-        };
-        let args = messagepack::unpack(&lua, payload)?;
-        self.deliver_arguments(
-            script,
-            &lua,
-            event,
-            lua.create_string(event)?,
-            args,
-            Some(source),
-        )
+        self.send(event, payload, &format!("internal-net:{source}"))
     }
 
     fn deliver_connecting(
@@ -461,67 +396,37 @@ impl Route {
         source: u32,
         name: &str,
         connection: &Rc<RefCell<connection::Connection>>,
+        references: &Rc<References>,
     ) -> mlua::Result<()> {
+        let lua = match &self.target {
+            Target::Script(host) => host.lua(),
+            Target::Foreign(host) => host.upgrade().and_then(|host| host.lua(&self.resource)),
+        };
+        let Some(lua) = lua.filter(|_| self.active.get()) else {
+            return Ok(());
+        };
+        let arguments = connection::arguments(&lua, &self.resource, name, connection, references)?;
+        let arguments = arguments.sequence_values().collect::<mlua::Result<_>>()?;
+        let payload = messagepack::pack_local(&lua, arguments)?;
+        self.deliver_internal(b"playerConnecting", &payload, source)
+    }
+
+    fn send(&self, event: &[u8], payload: &[u8], source: &str) -> mlua::Result<()> {
         if !self.active.get() {
             return Ok(());
         }
-        let event = b"playerConnecting";
-        let script = match &self.target {
-            Target::Script(script) => script,
-            Target::Host(host) => {
-                let Some(lua) = host.upgrade().and_then(|host| host.lua(&self.resource)) else {
-                    return Ok(());
-                };
-                let arguments = connection::arguments(&lua, &self.resource, name, connection)?;
-                let arguments = arguments.sequence_values().collect::<mlua::Result<_>>()?;
-                let payload = messagepack::pack_local(&lua, arguments)?;
-                return self.deliver_host(host, event, &payload, &format!("internal-net:{source}"));
+        let host = match &self.target {
+            Target::Script(host) => host,
+            Target::Foreign(host) => {
+                return host.upgrade().map_or(Ok(()), |host| {
+                    host.event(&self.resource, event, payload, source)
+                        .map_err(Error::external)
+                });
             }
         };
-        let Some(lua) = script.handler.weak_lua().try_upgrade() else {
+        let Some(lua) = host.lua() else {
             return Ok(());
         };
-        let arguments = connection::arguments(&lua, &self.resource, name, connection)?;
-        self.deliver_arguments(
-            script,
-            &lua,
-            event,
-            lua.create_string(event)?,
-            (arguments, 3),
-            Some(source),
-        )
-    }
-
-    fn deliver_host(
-        &self,
-        host: &Weak<Host>,
-        event: &[u8],
-        payload: &[u8],
-        source: &str,
-    ) -> mlua::Result<()> {
-        let Some(host) = host.upgrade() else {
-            return Ok(());
-        };
-        host.event(&self.resource, event, payload, source)
-            .map_err(Error::external)
-    }
-
-    fn deliver_arguments(
-        &self,
-        script: &Script,
-        lua: &Lua,
-        event: &[u8],
-        name: LuaString,
-        args: impl mlua::IntoLuaMulti,
-        source: Option<u32>,
-    ) -> mlua::Result<()> {
-        let globals = lua.globals();
-        let previous = globals.raw_get::<Value>("source")?;
-        if let Some(source) = source {
-            globals.raw_set("source", source)?;
-        } else {
-            globals.raw_set("source", "")?;
-        }
         let startup = lua.app_data_ref::<crate::config::SharedStartupState>();
         let _span = startup.as_ref().and_then(|state| {
             if !crate::config::StartupState::read(state)
@@ -536,18 +441,28 @@ impl Route {
         let _watch = crate::watchdog::resource(&self.resource, || {
             format!("event:{}", String::from_utf8_lossy(event))
         });
-        let result = script.handler.call::<()>((name, args));
-        let restore = globals.raw_set("source", previous);
-        result.and(restore)
+        let raw = |lua: &Lua| -> mlua::Result<Option<LuaString>> {
+            let receiver = lua.app_data_ref::<Receiver>().expect("event receiver");
+            if receiver.raw_events.is_empty()
+                || !receiver
+                    .raw_events
+                    .contains_key(lua.create_string(event)?)?
+            {
+                return Ok(None);
+            }
+            lua.create_string(payload).map(Some)
+        };
+        let raw = raw(&lua)?;
+        let previous = replace_raw_payload(&lua, raw);
+        let result = host.event(event, payload, source);
+        replace_raw_payload(&lua, previous);
+        result
     }
 }
 
-fn payload_length(convert: &Function, length: Value) -> mlua::Result<usize> {
-    let length = match length {
-        Value::Integer(length) => length as i32,
-        length => convert.call::<i32>(length)?,
-    };
-    Ok(length as u32 as usize)
+fn replace_raw_payload(lua: &Lua, payload: Option<LuaString>) -> Option<LuaString> {
+    let receiver = lua.app_data_ref::<Receiver>().expect("event receiver");
+    receiver.raw_payload.replace(payload)
 }
 
 fn trigger_result(allowed: bool) -> Value {
@@ -561,9 +476,7 @@ fn trigger_result(allowed: bool) -> Value {
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
-    resource: &str,
     events: &Rc<Events>,
-    references: &Rc<References>,
     server_events: Option<mpsc::Sender<ServerEvent>>,
     state: SharedStartupState,
 ) -> mlua::Result<()> {
@@ -588,41 +501,33 @@ pub(super) fn register(
         })?,
     )?;
 
-    let resource: Rc<str> = Rc::from(resource);
     let bus = Rc::clone(events);
     let stringify = string_argument(lua)?;
-    let owner = Rc::clone(&resource);
     let register_event = lua.create_function(move |lua, name: Value| {
         let name = convert_string(&stringify, name, REGISTER, 0)?;
-        bus.register(lua, &owner, c_string(&name.as_bytes()))?;
+        bus.register(lua, c_string(&name.as_bytes()));
         Ok(false)
     })?;
     globals.raw_set("RegisterResourceAsEventHandler", register_event)?;
 
-    let owner = Rc::clone(&resource);
-    let registry = Rc::clone(references);
     let bus = Rc::clone(events);
     let stringify = string_argument(lua)?;
     let length_slot = scalar_argument(lua, TRIGGER)?;
+    let protected = state.clone();
     globals.raw_set(
         "TriggerEventInternal",
         lua.create_function(
             move |lua, (event, payload, length): (Value, Value, Value)| {
-                let _caller = stack_trace::enter_call(lua);
                 let event = convert_string(&stringify, event, TRIGGER, 0)?;
                 let payload = convert_string(&stringify, payload, TRIGGER, 1)?;
-                let length = payload_length(&length_slot, length)?;
                 let bytes = payload.as_bytes();
-                let data = bytes
-                    .get(..length)
-                    .filter(|data| data.len() <= messagepack::MAX_BYTES)
-                    .ok_or_else(|| {
-                        Error::runtime("local event payload length exceeds its input or limit")
-                    })?;
+                let data = sized_buffer(&bytes, &length, &length_slot, TRIGGER, 1)?;
+                if data.len() > messagepack::MAX_BYTES {
+                    return Err(Error::runtime("the event payload is too large"));
+                }
                 let event = event.as_bytes();
-                registry
-                    .scope(Some(&owner), || bus.trigger(c_string(&event), data))
-                    .map(trigger_result)
+                protected_exports::answer(lua, &protected, c_string(&event), data)?;
+                bus.trigger(c_string(&event), data).map(trigger_result)
             },
         )?,
     )?;
@@ -638,13 +543,10 @@ pub(super) fn register(
                 let name = convert_string(&stringify, event, TRIGGER_CLIENT, 0)?;
                 let target = convert_string(&stringify, target, TRIGGER_CLIENT, 1)?;
                 let payload = convert_string(&stringify, payload, TRIGGER_CLIENT, 2)?;
-                let length = payload_length(&length_slot, length)?;
                 let name = name.as_bytes();
                 let target = target.as_bytes();
                 let payload = payload.as_bytes();
-                let payload = payload.get(..length).ok_or_else(|| {
-                    Error::runtime("client event payload length exceeds its input")
-                })?;
+                let payload = sized_buffer(&payload, &length, &length_slot, TRIGGER_CLIENT, 2)?;
                 send_client_event(
                     transmit.as_ref().filter(|_| bus.has_clients()),
                     c_string(&name),
@@ -668,12 +570,9 @@ pub(super) fn register(
             let name = convert_string(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
             let target = convert_string(&stringify, target, TRIGGER_LATENT_CLIENT, 1)?;
             let payload = convert_string(&stringify, payload, TRIGGER_LATENT_CLIENT, 2)?;
-            let length = scalar.call::<i32>(length)? as u32 as usize;
             let bps = scalar.call::<i32>(bps)?;
             let bytes = payload.as_bytes();
-            let data = bytes.get(..length).ok_or_else(|| {
-                Error::runtime("latent client event payload length exceeds its input")
-            })?;
+            let data = sized_buffer(&bytes, &length, &scalar, TRIGGER_LATENT_CLIENT, 2)?;
             send_client_event(
                 server_events.as_ref().filter(|_| bus.has_clients()),
                 c_string(&name.as_bytes()),
@@ -686,49 +585,20 @@ pub(super) fn register(
     )?;
     globals.raw_set("TriggerLatentClientEventInternal", latent)?;
 
-    let run_handler = lua.create_function(move |lua, handler: Function| {
-        if let Err(error) = scheduler::run_immediate(lua, handler) {
-            crate::console::line(
-                &format!("script:{resource}"),
-                format_args!("resource {resource:?} local event handler failed: {error:#}"),
-                true,
-            );
-        }
-        Ok(())
-    })?;
-    let event_handlers = lua.create_table()?;
-    let node_handlers = lua.create_table()?;
-    let raw_node_events = lua.create_table()?;
-    let deliver: Function =
-        builtin::EVENT_DISPATCH
-            .load(lua)?
-            .call((run_handler, &event_handlers, &node_handlers))?;
-    let add_node: Function = builtin::EVENT_HANDLERS
-        .load(lua)?
-        .call((&event_handlers, node_handlers))?;
-    let resolve_export: Function = builtin::load!(
-        lua,
-        "Event exports",
-        r#"
-local deliver = ...
-return function(owner, name)
-    local result
-    deliver('__cfx_export_' .. owner .. '_' .. name, {function(callback)
-        if type(callback) == 'function' then result = callback end
-    end}, 1)
-    return result
-end
-"#
-    )?
-    .call(&deliver)?;
-    lua.set_named_registry_value("raw_node_events", &raw_node_events)?;
-    lua.set_named_registry_value("add_node_event_handler", add_node)?;
-    lua.set_named_registry_value("resolve_event_export", resolve_export)?;
+    let raw_events = lua.create_table()?;
+    lua.set_named_registry_value("raw_node_events", &raw_events)?;
+    lua.set_named_registry_value(
+        "raw_node_payload",
+        lua.create_function(|lua, ()| {
+            Ok(lua
+                .app_data_ref::<Receiver>()
+                .and_then(|receiver| receiver.raw_payload.borrow().clone()))
+        })?,
+    )?;
     lua.set_app_data(Receiver {
-        deliver,
-        subscriptions: lua.create_table()?,
-        event_handlers,
-        raw_node_events,
+        subscriptions: RefCell::default(),
+        raw_events,
+        raw_payload: RefCell::default(),
         active: Rc::new(Cell::new(true)),
     });
     Ok(())
@@ -793,19 +663,10 @@ fn send_client_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scripting::scheduler;
 
     fn event_vm(events: &Rc<Events>, source: &str) -> anyhow::Result<Lua> {
-        let lua = crate::scripting::test_vm()?;
-        let globals = lua.globals();
-        register(
-            &lua,
-            &globals,
-            "probe",
-            events,
-            &Rc::default(),
-            None,
-            StartupState::new(&crate::config::ServerConfig::default()),
-        )?;
+        let lua = crate::scripting::test_vm_for("probe", 1, &Rc::default(), events)?;
         lua.load(source).exec()?;
         Ok(lua)
     }
@@ -838,9 +699,7 @@ mod tests {
         register(
             &lua,
             &globals,
-            "probe",
             &events,
-            &Rc::default(),
             Some(sender),
             StartupState::new(&crate::config::ServerConfig::default()),
         )?;
@@ -858,9 +717,7 @@ mod tests {
         register(
             &lua,
             &globals,
-            "probe",
             &events,
-            &Rc::default(),
             Some(sender),
             StartupState::new(&crate::config::ServerConfig::default()),
         )?;
@@ -933,7 +790,7 @@ end)
 "#,
         )?;
         assert!(events.trigger_resource(b"onResourceStarting", "victim")?);
-        scheduler::tick(&old, "probe", pending);
+        scheduler::tick(&old, pending);
         assert!(old.globals().get::<Option<bool>>("resumed")?.is_none());
         assert_eq!(new.globals().get::<String>("observed")?, "victim");
         Ok(())

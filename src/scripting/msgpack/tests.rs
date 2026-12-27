@@ -164,28 +164,6 @@ fn buffers_chained_and_explicit_packers_with_snapshot_options() -> Result<()> {
 }
 
 #[test]
-fn state_tables_transfer_inventory_data_without_exporting_methods() -> Result<()> {
-    let lua = Lua::new();
-    let value = lua
-        .load("return { shop = { count = 4, add = function() end } }")
-        .eval::<mlua::Value>()?;
-    let bytes = messagepack::pack_state(value.clone())?;
-    let copy = messagepack::unpack_state(&lua, &bytes)?;
-    let shop: mlua::Table = copy.as_table().unwrap().get("shop")?;
-    assert_eq!(shop.get::<i32>("count")?, 4);
-    assert!(shop.get::<mlua::Value>("add")?.is_nil());
-    assert!(
-        value
-            .as_table()
-            .unwrap()
-            .get::<mlua::Table>("shop")?
-            .get::<mlua::Value>("add")?
-            .is_function()
-    );
-    Ok(())
-}
-
-#[test]
 fn options_stay_inside_the_resource_codec_and_vm() -> Result<()> {
     let lua = Lua::new();
     register(&lua)?;
@@ -193,8 +171,8 @@ fn options_stay_inside_the_resource_codec_and_vm() -> Result<()> {
         .exec()?;
     let table = lua.create_table_from([(1, "a")])?;
     assert_eq!(
-        messagepack::pack_state(mlua::Value::Table(table))?,
-        [0x91, 0xa1, 97]
+        messagepack::pack(mlua::MultiValue::from_iter([mlua::Value::Table(table)]))?,
+        [0x91, 0x91, 0xa1, 97]
     );
     run("assert(msgpack.getoption('string_compat') and msgpack.getoption('without_hole'))")
 }
@@ -215,5 +193,62 @@ fn stops_recursive_extension_callbacks_and_recovers() -> Result<()> {
         ext.__pack = function() return "*" end
         ext.__unpack = function(bytes) return bytes end
         assert(m.pack(v) == wire and m.unpack(wire) == "*")
+    "#)
+}
+
+#[test]
+fn direct_and_general_paths_give_the_same_bytes_and_values() -> Result<()> {
+    run(r#"
+        local m = msgpack
+        local seed = 7
+        local function random(n) seed = (seed * 1103515245 + 12345) % 2147483648 return seed % n end
+        local edges = {0, 1, 127, 128, 255, 256, 65535, 65536, 4294967295, 4294967296, math.maxinteger,
+            -1, -32, -33, -128, -129, -32768, -32769, -2147483648, -2147483649, math.mininteger,
+            0.0, -0.0, 1.5, 1e300, 1/0, -1/0, true, false, '', 'a\0b', ('x'):rep(31), ('x'):rep(32),
+            ('x'):rep(255), ('x'):rep(256), ('x'):rep(65535), ('x'):rep(65536)}
+        local function value(depth)
+            local kind = random(depth > 2 and 4 or 8)
+            if kind < 4 then return edges[random(#edges) + 1] end
+            local t = {}
+            for i = 1, random(18) do
+                if kind == 4 then t[i] = value(depth + 1)
+                elseif kind == 5 then t['k' .. random(30)] = value(depth + 1)
+                elseif kind == 6 then t[random(12) + 1] = value(depth + 1)
+                else t[random(2) == 0 and i or edges[random(17) + 1]] = value(depth + 1) end
+            end
+            if random(6) == 0 then t.n = random(9) end
+            return t
+        end
+        local function same(a, b)
+            if type(a) ~= type(b) or math.type(a) ~= math.type(b) then return false end
+            if type(a) ~= 'table' then return a == b end
+            for k, v in next, a do if not same(v, b[k]) then return false end end
+            for k in next, b do if a[k] == nil then return false end end
+            return #a == #b
+        end
+        local function general(fn, ...)
+            m.setoption('ignore_invalid', true)
+            local result = table.pack(pcall(fn, ...))
+            m.setoption('ignore_invalid', false)
+            assert(result[1], result[2])
+            return table.unpack(result, 2, result.n)
+        end
+        local function line(message) return tostring(message):match('^[^\n]*') end
+        local deep = {} for _ = 1, 20 do deep = {deep, 1} end
+        for round = 1, 400 do
+            local v = round == 1 and deep or value(0)
+            local bytes = m.pack(v)
+            assert(bytes == general(m.pack, v), round)
+            assert(m.pack_args(v, nil, 3, nil) == general(m.pack_args, v, nil, 3, nil), round)
+            assert(same(m.unpack(bytes), general(m.unpack, bytes)), round)
+            local cut = bytes:sub(1, random(#bytes) + 1)
+            local ok, first = pcall(m.unpack, cut)
+            m.setoption('ignore_invalid', true)
+            local expected, second = pcall(m.unpack, cut)
+            m.setoption('ignore_invalid', false)
+            assert(ok == expected and (ok and same(first, second) or line(first) == line(second)), round)
+        end
+        assert(m.pack_args() == '\x90' and not pcall(m.pack))
+        assert(m.unpack('\x01\x02') == 1 and select('#', m.unpack('')) == 0)
     "#)
 }
