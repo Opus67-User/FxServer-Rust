@@ -56,6 +56,19 @@ A separate native client opening new connections with 8 workers measured 26,992 
 - Stock closed some keep-alive connections.
 - With the Python client, New TCP × 8 changed direction with launch order (5,338 → 4,022 and 5,176 → 6,348 requests/s).
 
+### Player updates on several cores
+
+Rust `7d357b88` against the build with `sv_syncThreads 4`. Synthetic players on loopback, Windows 11, release builds, median of three 6-second runs in alternating order. The load generator ran on the same PC.
+
+| Players (group size) | Updates sent | p95 ms | p99 ms | CPU, % of one core |
+| --- | ---: | ---: | ---: | ---: |
+| 64 (32) | 238,080 → 238,080 | 2.1 → 2.1 | 3.3 → 3.2 | 16.7 → 17.2 |
+| 128 (32) | 475,913 → 476,152 | 4.6 → 4.2 | 5.7 → 5.5 | 38.0 → 34.2 |
+| 256 (64) | 1,231,767 → 1,235,356 | 9.5 → 5.5 | 10.8 → 6.7 | 62.8 → 63.2 |
+| 512 (32) | 1,615,485 → 1,904,232 | 16.1 → 9.2 | 17.3 → 10.4 | 88.3 → 90.3 |
+
+One run with 256 players had a p99 of 35.6 ms. Small servers do not change. Memory, idle CPU and startup stayed the same.
+
 ### Lua HTTP handlers and outgoing requests
 
 December 26, 2026, the same PC, stock 38781 against the current `dev` build, one short run each. Values are requests/s, higher is better.
