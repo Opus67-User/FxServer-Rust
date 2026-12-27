@@ -100,6 +100,10 @@ fn clone_packet(
     encode_test_clone_bits(&fields)
 }
 
+pub(in crate::server) fn redm_player_packet(object: u16) -> Vec<u8> {
+    clone_packet(Some(12), object, PLAYER_TYPE, &player_nodes(512))
+}
+
 fn receive(sync: &mut OneSync, player: u16, packet: &[u8]) {
     let object_owner = |_| true;
     let packet = codec::decode_client(packet, sync.format, &sync.dictionary).unwrap();
@@ -429,11 +433,15 @@ fn redm_rejects_fivem_only_types_and_relays_events_by_name() {
         body.extend([0; 3]);
         body
     };
-    for name in ["NETWORK_END_LOOT_EVENT", "EXPLOSION_EVENT"] {
+    for (name, callback) in [
+        ("NETWORK_START_LOOT_EVENT", None),
+        ("NETWORK_END_LOOT_EVENT", Some(b"endLootEvent".as_slice())),
+        ("EXPLOSION_EVENT", Some(b"explosionEvent")),
+    ] {
         let body = body(name);
         let event = GameEvent::read(&body, WireFormat::Rdr3, 1491).unwrap();
         assert_eq!((event.name, event.target_ids()), (name, vec![2]));
-        assert!(event.lua_callback(1).is_none());
+        assert_eq!(event.lua_callback(1).map(|(name, _)| name), callback);
     }
     for name in ["BLOW_UP_VEHICLE_EVENT", "GIVE_WEAPON_EVENT"] {
         assert!(GameEvent::read(&body(name), WireFormat::Rdr3, 1491).is_none());
@@ -441,6 +449,27 @@ fn redm_rejects_fivem_only_types_and_relays_events_by_name() {
 
     sync.receive_array_update(1, &[16, 143, 1, 1, 0, 9]);
     assert!(sync.arrays.has_elements());
+}
+
+#[test]
+fn redm_damage_without_an_entity_names_the_targeted_players() {
+    let (mut sync, _) = redm_server(3);
+    for player in 1..=3 {
+        sync.frame(player, 60).unwrap();
+    }
+    let mut body = vec![2, 3, 0, 2, 0];
+    body.extend(crate::hash::rage_hash("WEAPON_DAMAGE_EVENT".bytes()).to_le_bytes());
+    body.extend([1, 0, 0, 0b1100_0000]);
+    body.extend([0; 40]);
+    let event = sync.read_game_event(1, &body).unwrap();
+    assert!(sync.can_route_game_event(1, 2, &event, None));
+    let (name, data) = event.lua_callback(1).unwrap();
+    assert_eq!(name, b"weaponDamageEvent");
+    let (sender, damage): (String, serde_json::Value) = rmp_serde::from_slice(&data).unwrap();
+    assert_eq!(sender, "1");
+    assert_eq!(damage["damageType"], 3);
+    assert_eq!(damage["hitGlobalId"], 3);
+    assert_eq!(damage["hitGlobalIds"], serde_json::json!([3, 2]));
 }
 
 #[test]

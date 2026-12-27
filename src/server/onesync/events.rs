@@ -118,14 +118,15 @@ impl<'a> GameEvent<'a> {
                         .map(|name| (rage_hash(name.bytes()), *name))
                         .collect()
                 });
+            let name = *NAMES.get(&hash)?;
             return Some(Self {
                 targets: targets.as_chunks::<2>().0,
                 event,
-                name: NAMES.get(&hash)?,
+                name,
                 vehicle: None,
                 vehicle_control: None,
                 clear_ped_tasks: None,
-                extra: None,
+                extra: rdr3::Callback::read(name, is_reply != 0, data).map(ExtraEvent::Rdr3),
                 scene: None,
             });
         }
@@ -239,12 +240,14 @@ impl<'a> GameEvent<'a> {
     }
 
     pub(super) fn resolve_targets(&mut self, ped: impl Fn(u16) -> Option<u16>) {
-        if let Some(ExtraEvent::Gameplay(event)) = &mut self.extra {
-            event.resolve(
-                self.targets
-                    .iter()
-                    .filter_map(|id| ped(u16::from_le_bytes(*id))),
-            );
+        let targets = self
+            .targets
+            .iter()
+            .filter_map(|id| ped(u16::from_le_bytes(*id)));
+        match &mut self.extra {
+            Some(ExtraEvent::Gameplay(event)) => event.resolve(targets),
+            Some(ExtraEvent::Rdr3(event)) => event.resolve(targets),
+            _ => {}
         }
     }
 
@@ -300,6 +303,7 @@ impl<'a> GameEvent<'a> {
                 ExtraEvent::PedTask { .. } => b"givePedScriptedTaskEvent",
                 ExtraEvent::Gameplay(event) => event.callback(),
                 ExtraEvent::Particles(_) => b"ptFxEvent",
+                ExtraEvent::Rdr3(event) => event.name,
             };
             return Some((
                 name,
@@ -382,6 +386,7 @@ enum ExtraEvent {
         task_id: u16,
     },
     Particles(particles::Effect),
+    Rdr3(rdr3::Callback),
 }
 
 #[derive(Serialize)]

@@ -914,4 +914,4 @@ const PLAYER_TREE: Node = group(
 );
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

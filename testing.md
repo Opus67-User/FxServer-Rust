@@ -40,6 +40,7 @@ Use two RedM clients on build 1491 and [this setup](docs/native-compatibility.md
 - [ ] Ownership: animals and wagons continue after their owner leaves.
 - [ ] Natives: `GetMount`, `IsPedOnMount`, `GetSeatPedIsUsing` and `GetEntityCoords` while riding.
 - [ ] Events: gunshots, explosions, lassos and looting reach the other player.
+- [ ] Script events: `weaponDamageEvent`, `explosionEvent` and `pickupCarriableEvent` carry the right entities, and `CancelEvent()` stops them.
 
 ## Signed accounts and external services
 

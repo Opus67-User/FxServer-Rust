@@ -8,6 +8,8 @@ mod replication;
 pub(super) mod state_bags;
 mod world;
 
+#[cfg(test)]
+pub(super) use replication::tests::rdr3::redm_player_packet;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},

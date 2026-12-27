@@ -1,3 +1,7 @@
+use serde::{Serialize, Serializer};
+
+use super::{BitReader, CLEAR_PED_TASKS, RESPAWN, Scalar, signed_float, unsigned_float};
+
 pub(super) const NAMES: &[&str] = &[
     "OBJECT_ID_FREED_EVENT",
     "OBJECT_ID_REQUEST_EVENT",
@@ -146,3 +150,455 @@ pub(super) const NAMES: &[&str] = &[
     "NETWORK_DUMP_CARRIABLE_OFF_MOUNT_EVENT",
     "NETWORK_FORCE_IN_SCOPE_FOR_DUPLICATE_OBJECT_OWNER",
 ];
+
+const OBJECT_ID: usize = 13;
+const DAMAGE: &str = "WEAPON_DAMAGE_EVENT";
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Value {
+    Flag(bool),
+    Number(u64),
+    Signed(i32),
+    Real(Scalar),
+    Ids(Vec<u16>),
+}
+
+pub(super) struct Callback {
+    pub(super) name: &'static [u8],
+    fields: Vec<(&'static str, Value)>,
+}
+
+impl Serialize for Callback {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.fields.iter().map(|(name, value)| (name, value)))
+    }
+}
+
+impl Callback {
+    pub(super) fn read(event: &str, reply: bool, data: &[u8]) -> Option<Self> {
+        let mut payload = Payload {
+            bits: BitReader::zero_filled(data),
+            fields: Vec::new(),
+        };
+        let name: &[u8] = match (event, reply) {
+            (DAMAGE, true) => {
+                payload.damage_reply()?;
+                b"weaponDamageReply"
+            }
+            (RESPAWN, true) => {
+                payload.flag("respawnFailedResult")?;
+                b"respawnPlayerPedReply"
+            }
+            (_, true) => return None,
+            (DAMAGE, _) => {
+                payload.damage()?;
+                b"weaponDamageEvent"
+            }
+            (RESPAWN, _) => {
+                payload.respawn()?;
+                b"respawnPlayerPedEvent"
+            }
+            ("EXPLOSION_EVENT", _) => {
+                payload.explosion()?;
+                b"explosionEvent"
+            }
+            ("LIGHTNING_EVENT", _) => {
+                payload.number("f84", 3)?;
+                payload.unsigned("f88", 10, 1.0)?;
+                b"lightningEvent"
+            }
+            ("START_PROJECTILE_EVENT", _) => {
+                payload.projectile()?;
+                b"startProjectileEvent"
+            }
+            (CLEAR_PED_TASKS, _) => {
+                payload.id("pedId")?;
+                payload.flag("immediately")?;
+                b"clearPedTasksEvent"
+            }
+            ("NETWORK_END_LOOT_EVENT", _) => {
+                payload.id("targetId")?;
+                payload.flags(["f58", "f59"])?;
+                payload.number("f60", 3)?;
+                b"endLootEvent"
+            }
+            ("NETWORK_SEND_CARRIABLE_UPDATE_CARRY_STATE_EVENT", _) => {
+                payload.ids(["carriableId", "parentId", "carrierId"])?;
+                b"sendCarriableUpdateCarryStateEvent"
+            }
+            ("NETWORK_CARRIABLE_VEHICLE_STOW_START_EVENT", _) => {
+                payload.ids(["carrierId", "carriableId", "vehicleId"])?;
+                b"carriableVehicleStowStartEvent"
+            }
+            ("NETWORK_CARRIABLE_VEHICLE_STOW_COMPLETE_EVENT", _) => {
+                payload.stow_complete()?;
+                b"carriableVehicleStowCompleteEvent"
+            }
+            ("NETWORK_PICKUP_CARRIABLE_EVENT", _) => {
+                payload.ids(["carrierId", "carriableId"])?;
+                payload.flag("f60")?;
+                payload.id("parentId")?;
+                b"pickupCarriableEvent"
+            }
+            ("NETWORK_PLACE_CARRIABLE_ONTO_PARENT_EVENT", _) => {
+                payload.ids(["carrierId", "carriableId", "parentId"])?;
+                payload.number("f62", 4)?;
+                payload.flag("f63")?;
+                payload.optional("f64")?;
+                b"placeCarriableOntoParentEvent"
+            }
+            _ => return None,
+        };
+        let mut fields = payload.fields;
+        if data.is_empty() {
+            for (_, value) in &mut fields {
+                match value {
+                    Value::Flag(flag) => *flag = false,
+                    Value::Ids(ids) => ids.clear(),
+                    _ => *value = Value::Number(0),
+                }
+            }
+        }
+        Some(Self { name, fields })
+    }
+
+    pub(super) fn resolve(&mut self, targets: impl Iterator<Item = u16>) {
+        let mut hit = None;
+        let mut hits = None;
+        for (name, value) in &mut self.fields {
+            match (*name, value) {
+                ("hitGlobalId", Value::Number(id)) => hit = Some(id),
+                ("hitGlobalIds", Value::Ids(ids)) => hits = Some(ids),
+                _ => {}
+            }
+        }
+        let (Some(hit), Some(hits)) = (hit, hits) else {
+            return;
+        };
+        if *hit != 0 {
+            return;
+        }
+        for id in targets {
+            if !hits.contains(&id) {
+                hits.push(id);
+            }
+        }
+        *hit = hits.first().copied().unwrap_or_default().into();
+    }
+}
+
+struct Payload<'a> {
+    bits: BitReader<'a>,
+    fields: Vec<(&'static str, Value)>,
+}
+
+impl Payload<'_> {
+    fn bit(&mut self) -> Option<bool> {
+        Some(self.bits.read(1)? != 0)
+    }
+
+    fn flag(&mut self, name: &'static str) -> Option<bool> {
+        let value = self.bit()?;
+        self.fields.push((name, Value::Flag(value)));
+        Some(value)
+    }
+
+    fn flags<const N: usize>(&mut self, names: [&'static str; N]) -> Option<()> {
+        for name in names {
+            self.flag(name)?;
+        }
+        Some(())
+    }
+
+    fn number(&mut self, name: &'static str, width: usize) -> Option<u64> {
+        let value = self.bits.read(width)?;
+        self.fields.push((name, Value::Number(value)));
+        Some(value)
+    }
+
+    fn signed_word(&mut self, name: &'static str) -> Option<()> {
+        let value = self.bits.read(32)? as i32;
+        self.fields.push((name, Value::Signed(value)));
+        Some(())
+    }
+
+    fn optional(&mut self, name: &'static str) -> Option<()> {
+        let width = if self.bit()? { 32 } else { 0 };
+        self.number(name, width)?;
+        Some(())
+    }
+
+    fn id(&mut self, name: &'static str) -> Option<u64> {
+        self.number(name, OBJECT_ID)
+    }
+
+    fn ids<const N: usize>(&mut self, names: [&'static str; N]) -> Option<()> {
+        for name in names {
+            self.id(name)?;
+        }
+        Some(())
+    }
+
+    fn real(&mut self, name: &'static str, value: f32) {
+        self.fields.push((name, Value::Real(Scalar(value))));
+    }
+
+    fn unsigned(&mut self, name: &'static str, width: usize, range: f32) -> Option<()> {
+        let value = unsigned_float(&mut self.bits, width, range)?;
+        self.real(name, value);
+        Some(())
+    }
+
+    fn signed(&mut self, name: &'static str, width: usize, range: f32) -> Option<()> {
+        let value = signed_float(&mut self.bits, width, range)?;
+        self.real(name, value);
+        Some(())
+    }
+
+    fn vector(&mut self, names: [&'static str; 3], width: usize, range: f32) -> Option<()> {
+        for name in names {
+            self.signed(name, width, range)?;
+        }
+        Some(())
+    }
+
+    fn position(&mut self, [x, y, z]: [&'static str; 3], width: usize) -> Option<()> {
+        self.signed(x, width, 27648.0)?;
+        self.signed(y, width, 27648.0)?;
+        let height = unsigned_float(&mut self.bits, width, 4416.0)? - 1700.0;
+        self.real(z, height);
+        Some(())
+    }
+
+    fn zeros<const N: usize>(&mut self, names: [&'static str; N]) {
+        self.fields
+            .extend(names.map(|name| (name, Value::Number(0))));
+    }
+
+    fn cleared<const N: usize>(&mut self, names: [&'static str; N]) {
+        self.fields
+            .extend(names.map(|name| (name, Value::Flag(false))));
+    }
+
+    fn damage_reply(&mut self) -> Option<()> {
+        self.number("health", 14)?;
+        self.number("time", 32)?;
+        let detailed = self.flag("f185")?;
+        self.flag("f203")?;
+        self.number("f188", if detailed { 5 } else { 0 })?;
+        Some(())
+    }
+
+    fn respawn(&mut self) -> Option<()> {
+        self.position(["posX", "posY", "posZ"], 19)?;
+        self.signed_word("f80")?;
+        self.id("f88")?;
+        self.signed_word("f92")?;
+        self.flags(["f96", "f97", "f99", "f100", "f101"])
+    }
+
+    fn stow_complete(&mut self) -> Option<()> {
+        self.ids(["carrierId", "vehicleId", "carriableId"])?;
+        self.flag("f70")?;
+        self.optional("f72")?;
+        self.number("f76", 32)?;
+        self.vector(["posX", "posY", "posZ"], 32, 16000.0)?;
+        self.signed("f96", 16, 200.0)?;
+        self.flag("f100")?;
+        Some(())
+    }
+
+    fn explosion(&mut self) -> Option<()> {
+        self.number("f218", 16)?;
+        self.ids(["f240", "ownerNetId", "f246"])?;
+        let negative = self.bit()?;
+        let kind = self.bits.read(6)? as i32;
+        self.fields.push((
+            "explosionType",
+            Value::Signed(if negative { -kind } else { kind }),
+        ));
+        self.unsigned("damageScale", 8, 1.0)?;
+        self.position(["posX", "posY", "posZ"], 22)?;
+        let precise = self.flag("f274")?;
+        self.number("f120", 16)?;
+        let shake = self.bits.read(8)? as f32 / 127.0;
+        self.real("cameraShake", shake);
+        self.flags(["isAudible", "f221", "isInvisible", "f142", "f273"])?;
+        self.number("unkHash1436", 32)?;
+        self.id("attachEntityId")?;
+        self.number("f244", 5)?;
+        self.vector(["unkX", "unkY", "unkZ"], 16, 1.1)?;
+        self.bit()?;
+        self.flags(["f223", "f225", "f226", "f276"])?;
+        self.optional("f180")?;
+        self.optional("f184")?;
+        let position = ["posX256", "posY256", "posZ256"];
+        if precise {
+            self.position(position, 31)?;
+        } else {
+            self.zeros(position);
+        }
+        let networked = self.flag("f272")?;
+        let network_id = self.number("f250", if networked { 16 } else { 0 })?;
+        self.number("f248", if network_id != 0 { 8 } else { 0 })?;
+        Some(())
+    }
+
+    fn projectile(&mut self) -> Option<()> {
+        self.id("ownerId")?;
+        self.signed_word("projectileHash")?;
+        self.signed_word("weaponHash")?;
+        self.vector(
+            ["initialPositionX", "initialPositionY", "initialPositionZ"],
+            32,
+            16000.0,
+        )?;
+        self.id("targetEntity")?;
+        self.vector(["firePositionX", "firePositionY", "firePositionZ"], 16, 1.1)?;
+        self.number("effectGroup", 5)?;
+        self.flags(["f148", "f150"])?;
+        let velocity = ["unkX80", "unkY80", "unkZ80"];
+        if self.flag("f149")? {
+            self.vector(velocity, 16, 400.0)?;
+        } else {
+            self.zeros(velocity);
+        }
+        let thrown = self.flag("f136")?;
+        if self.bit()? {
+            self.signed("f152", 18, 8000.0)?;
+        } else {
+            self.real("f152", -1.0);
+        }
+        if thrown {
+            self.signed_word("throwTaskSequence")?;
+            self.flag("f151")?;
+        } else {
+            self.zeros(["throwTaskSequence"]);
+            self.cleared(["f151"]);
+        }
+        self.number("f146", 16)?;
+        Some(())
+    }
+
+    fn damage(&mut self) -> Option<()> {
+        let kind = self.number("damageType", 2)?;
+        self.optional("weaponType")?;
+        self.optional("f92")?;
+        let overridden = self.flag("overrideDefaultDamage")?;
+        self.flags(["hitEntityWeapon", "hitWeaponAmmoAttachment", "silenced"])?;
+        self.number("f201", 1)?;
+        let flags = self.bits.read(32)? | self.bits.read(14)? << 32;
+        self.fields.push(("damageFlags", Value::Number(flags)));
+        let action = self.flag("hasActionResult")?;
+        if action {
+            self.number("actionResultName", 32)?;
+            self.number("actionResultId", 16)?;
+            self.number("f124", 32)?;
+            self.number("f120", 32)?;
+            self.flag("f136")?;
+            self.optional("f132")?;
+        } else {
+            self.zeros(["actionResultName", "actionResultId", "f124", "f120", "f132"]);
+            self.cleared(["f136"]);
+        }
+        if overridden {
+            let damage = self.bits.read(18)? as f32 / 10.0;
+            self.real("weaponDamage", damage);
+            self.unsigned("f100", 20, 350.0)?;
+        } else {
+            self.zeros(["weaponDamage", "f100"]);
+        }
+        let mut local = [0.0; 3];
+        if self.flag("isNetTargetPos")? {
+            local = self.local_position()?;
+        }
+        let hit = if kind == 3 {
+            self.number("damageTime", 32)?;
+            self.number("f184", 2)?;
+            self.zeros(["parentGlobalId"]);
+            let hit = self.number("hitGlobalId", if action { OBJECT_ID } else { 0 })?;
+            self.number("f156", 11)?;
+            hit
+        } else {
+            self.zeros(["damageTime", "f184", "f156"]);
+            self.id("parentGlobalId")?;
+            self.id("hitGlobalId")?
+        };
+        let hits = if hit == 0 { vec![] } else { vec![hit as u16] };
+        self.fields.push(("hitGlobalIds", Value::Ids(hits)));
+        if kind >= 2 {
+            self.optional("f140")?;
+            self.optional("f144")?;
+            self.number("f148", 6)?;
+        } else {
+            self.zeros(["f140", "f144", "f148"]);
+            local = self.local_position()?;
+        }
+        for (name, value) in ["localPosX", "localPosY", "localPosZ"]
+            .into_iter()
+            .zip(local)
+        {
+            self.real(name, value);
+        }
+        let vehicle = kind == 1 && self.bit()?;
+        self.fields.push(("hasVehicleData", Value::Flag(vehicle)));
+        let width = if vehicle { 4 } else { 0 };
+        self.number("tyreIndex", width)?;
+        self.number("suspensionIndex", width)?;
+        self.number("f152", 32)?;
+        self.flags(["f202", "f203", "f204", "f197", "f205", "f206"])?;
+        let has_162 = self.bit()?;
+        if self.bit()? {
+            self.number("f176", 8)?;
+            self.number("f177", 3)?;
+            self.number("f170", 32)?;
+        } else {
+            self.fields.push(("f176", Value::Number(255)));
+            self.zeros(["f177", "f170"]);
+        }
+        self.number("f162", if has_162 { 16 } else { 0 })?;
+        Some(())
+    }
+
+    fn local_position(&mut self) -> Option<[f32; 3]> {
+        Some([
+            signed_float(&mut self.bits, 13, 20.0)?,
+            signed_float(&mut self.bits, 13, 20.0)?,
+            signed_float(&mut self.bits, 13, 20.0)?,
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Map, Value};
+
+    use super::*;
+
+    #[test]
+    fn redm_events_match_values_from_the_public_cfx_parser() {
+        let cases = include_str!("../../../../tests/fixtures/redm-events.tsv");
+        for case in cases.lines() {
+            let [event, reply, data, expected] =
+                <[&str; 4]>::try_from(case.split('\t').collect::<Vec<_>>()).unwrap();
+            let data: Vec<u8> = (0..data.len())
+                .step_by(2)
+                .map(|start| u8::from_str_radix(&data[start..start + 2], 16).unwrap())
+                .collect();
+            let callback = Callback::read(event, reply == "1", &data).unwrap();
+            let bytes = rmp_serde::to_vec_named(&callback).unwrap();
+            let actual: Map<String, Value> = rmp_serde::from_slice(&bytes).unwrap();
+            let expected: Map<String, Value> = serde_json::from_str(expected).unwrap();
+            assert_eq!(actual.len(), expected.len(), "{event}");
+            for (name, expected) in expected {
+                let actual = &actual[&name];
+                let same = match (actual.as_f64(), expected.as_f64()) {
+                    (Some(actual), Some(expected)) => actual as f32 == expected as f32,
+                    _ => *actual == expected,
+                };
+                assert!(same, "{event} {name}: {actual} instead of {expected}");
+            }
+        }
+    }
+}

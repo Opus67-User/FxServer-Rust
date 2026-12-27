@@ -179,12 +179,13 @@ With the portable server, `set gamename rdr3` in `server.cfg` is enough.
 - All 30 RDR3 entity types are synchronized, including horses, animals and wagons. Object IDs stay below 8192, so `local_onesync_extended_ids` must be off.
 - Each player sees at most 30 other players at once.
 - `GetMount`, `IsPedOnMount` and `GetSeatPedIsUsing` follow the ridden horse. `GetNetTypeFromEntity` returns RDR3 type numbers.
+- Scripts receive these game events and can stop them with `CancelEvent()`: `weaponDamageEvent`, `explosionEvent`, `startProjectileEvent`, `lightningEvent`, `respawnPlayerPedEvent`, `clearPedTasksEvent`, `endLootEvent`, `pickupCarriableEvent`, `placeCarriableOntoParentEvent`, `sendCarriableUpdateCarryStateEvent`, `carriableVehicleStowStartEvent` and `carriableVehicleStowCompleteEvent`. `weaponDamageReply` and `respawnPlayerPedReply` carry the answers. Fields such as `f240` have no known meaning.
+- Other game events, such as lassos and fire, only reach players. `block_net_game_event` works for all of them.
 
 Known gaps:
 
 - Tested with simulated clients only. The layouts come from the public Cfx source, not from a stock comparison or a real RedM client.
 - Health, armour, weapons, attachments and vehicle appearance reach other players, but server natives return default values. The public Cfx source does not decode them either.
-- Game events are passed on without `explosionEvent`, `weaponDamageEvent` or other script callbacks. `block_net_game_event` still works.
 - `GetEntityCoords` on a prop set attached to an entity returns its offset, not its world position.
 - `CreateVehicleServerSetter` and other server-side creation return 0. Create entities from a client script.
 - Natives that the server forwards to a client use the GTA V list and were not checked on RedM.
