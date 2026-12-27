@@ -1,0 +1,176 @@
+CHECK|DONE|175
+CHECK|awaited.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|awaited.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|awaited.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack upvalue 1 false false function
+CHECK|awaited.3|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 72 57 99 fn upvalue 0 true false function
+CHECK|awaited.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|awaited.5|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|awaited.6|nil
+CHECK|awaited.format|> stack (@stack_probe/probe.lua:29)~> fn (@stack_probe/probe.lua:72)~
+CHECK|awaited.traceback|awaited~stack traceback:~~@stack_probe/probe.lua:28: in upvalue 'stack'~~@stack_probe/probe.lua:72: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|callback.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|callback.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|callback.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack upvalue 1 false false function
+CHECK|callback.3|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 65 65 65 ref upvalue 0 false false function
+CHECK|callback.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 484 483 485 nil  0 false false function
+CHECK|callback.5|=[C] [C] C -1 -1 -1 xpcall global 0 true false function
+CHECK|callback.6|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 483 482 496 fn upvalue 0 false false function
+CHECK|callback.7|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|callback.8|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|callback.9|nil
+CHECK|callback.format|> stack (@stack_probe/probe.lua:29)~> ref (@stack_probe/probe.lua:65)~> handler (@stack_peer/peer.lua:4)~
+CHECK|callback.traceback|callback~stack traceback:~~@stack_probe/probe.lua:28: in upvalue 'stack'~~@stack_probe/probe.lua:65: in upvalue 'ref'~~citizen:/scripting/lua/scheduler.lua:484: in function <citizen:/scripting/lua/scheduler.lua:483>~~[C]: in function 'xpcall'~~citizen:/scripting/lua/scheduler.lua:483: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|entity.__index|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 851 863 nil  2 false false function
+CHECK|entity.__newindex|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 865 867 nil  0 false false function
+CHECK|error.add|citizen:/scripting/lua/scheduler.lua:261: table index is nil
+CHECK|error.assign|@stack_probe/probe.lua:81: cannot set values on an export resource
+CHECK|error.await|citizen:/scripting/lua/scheduler.lua:89: attempt to index a nil value (local 'promise')
+CHECK|error.fail|@stack_probe/probe.lua:82: ~ An error occurred while calling export `fail` in resource `stack_peer`:~  nil~ ---
+CHECK|error.index|@stack_probe/probe.lua:83: Cannot index a funcref
+CHECK|error.net|citizen:/scripting/lua/scheduler.lua:299: table index is nil
+CHECK|error.newindex|@stack_probe/probe.lua:84: Cannot set indexes on a funcref
+CHECK|error.ping|native 00000000ff1290d4: Argument at index 0 was null.
+CHECK|error.trigger|native 0000000091310870: Argument at index 0 was null.
+CHECK|error.unknown|@stack_probe/probe.lua:80: No such export none in resource stack_peer
+CHECK|event.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|event.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|event.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack upvalue 1 false false function
+CHECK|event.3|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 63 63 63 handler upvalue 0 false false function
+CHECK|event.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 172 171 173 fn upvalue 0 false false function
+CHECK|event.5|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|event.6|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|event.7|nil
+CHECK|event.format|> stack (@stack_probe/probe.lua:29)~> handler (@stack_probe/probe.lua:63)~
+CHECK|event.traceback|event~stack traceback:~~@stack_probe/probe.lua:28: in upvalue 'stack'~~@stack_probe/probe.lua:63: in upvalue 'handler'~~citizen:/scripting/lua/scheduler.lua:172: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|export.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|export.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|export.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack upvalue 1 false false function
+CHECK|export.3|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 66 66 66 ref upvalue 0 false false function
+CHECK|export.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 484 483 485 nil  0 false false function
+CHECK|export.5|=[C] [C] C -1 -1 -1 xpcall global 0 true false function
+CHECK|export.6|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 483 482 496 fn upvalue 0 false false function
+CHECK|export.7|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|export.8|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|export.9|nil
+CHECK|export.format|> stack (@stack_probe/probe.lua:29)~> ref (@stack_probe/probe.lua:66)~
+CHECK|export.traceback|export~stack traceback:~~@stack_probe/probe.lua:28: in upvalue 'stack'~~@stack_probe/probe.lua:66: in upvalue 'ref'~~citizen:/scripting/lua/scheduler.lua:484: in function <citizen:/scripting/lua/scheduler.lua:483>~~[C]: in function 'xpcall'~~citizen:/scripting/lua/scheduler.lua:483: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|exports.__index|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 692 726 nil  2 false false function
+CHECK|exports.__newindex|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 728 730 nil  3 false false function
+CHECK|function.AddEventHandler|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 255 277 nil  2 false false function
+CHECK|function.ApplyPedOverlay|@ApplyPedOverlay.lua ApplyPedOverlay.lua Lua -1 23 25 nil  3 false false function
+CHECK|function.Await|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 85 100 nil  1 false false function
+CHECK|function.CreateThread|=[C] [C] C -1 -1 -1 nil  0 true false function
+CHECK|function.Entity|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 925 933 nil  1 false false function
+CHECK|function.GetEntityCoords|@GetEntityCoords.lua GetEntityCoords.lua Lua -1 5 7 nil  1 false false function
+CHECK|function.GetFunctionReference|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 442 452 nil  1 false false function
+CHECK|function.GetPlayerEP|@GetPlayerEndpoint.lua GetPlayerEndpoint.lua Lua -1 2 4 nil  1 false false function
+CHECK|function.GetPlayerIdentifiers|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 336 345 nil  1 false false function
+CHECK|function.GetPlayerName|@GetPlayerName.lua GetPlayerName.lua Lua -1 2 4 nil  1 false false function
+CHECK|function.GetPlayerPing|@GetPlayerPing.lua GetPlayerPing.lua Lua -1 3 5 nil  1 false false function
+CHECK|function.GetPlayerTokens|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 347 356 nil  1 false false function
+CHECK|function.GetPlayers|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 358 367 nil  0 false false function
+CHECK|function.PerformHttpRequestAwait|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 402 410 nil  5 false false function
+CHECK|function.PerformHttpRequest|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 378 400 nil  6 false false function
+CHECK|function.Player|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 935 943 nil  1 false false function
+CHECK|function.RconLog|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 334 334 nil  0 false false function
+CHECK|function.RegisterCommand|@RegisterCommand.lua RegisterCommand.lua Lua -1 9 11 nil  3 false false function
+CHECK|function.RegisterNetEvent|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 292 308 nil  2 false false function
+CHECK|function.RegisterServerEvent|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 292 308 nil  2 false false function
+CHECK|function.RemoveEventHandler|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 279 286 nil  1 false false function
+CHECK|function.SetTimeout|=[C] [C] C -1 -1 -1 nil  0 true false function
+CHECK|function.TriggerClientEvent|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 319 323 nil  2 true false function
+CHECK|function.TriggerEvent|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 310 316 nil  1 true false function
+CHECK|function.TriggerLatentClientEvent|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 325 329 nil  3 true false function
+CHECK|function.Wait|=[C] [C] C -1 -1 -1 nil  0 true false function
+CHECK|function.load|=[C] [C] C -1 -1 -1 nil  0 true false function
+CHECK|function.pcall|=[C] [C] C -1 -1 -1 nil  0 true false function
+CHECK|function.print|=[C] [C] C -1 -1 -1 nil  0 true false function
+CHECK|immediate.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|immediate.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|immediate.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack upvalue 1 false false function
+CHECK|immediate.3|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 62 62 62 fn upvalue 0 false false function
+CHECK|immediate.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|immediate.5|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|immediate.6|nil
+CHECK|immediate.format|> stack (@stack_probe/probe.lua:29)~> fn (@stack_probe/probe.lua:62)~
+CHECK|immediate.traceback|immediate~stack traceback:~~@stack_probe/probe.lua:28: in upvalue 'stack'~~@stack_probe/probe.lua:62: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|main.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|main.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|main.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack local 1 false false function
+CHECK|main.3|@@stack_probe/probe.lua @stack_probe/probe.lua main 52 0 0 fn upvalue 0 true false function
+CHECK|main.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|main.5|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|main.6|nil
+CHECK|main.arguments|1number
+CHECK|main.format|> stack (@stack_probe/probe.lua:29)~> fn (@stack_probe/probe.lua:52)~
+CHECK|main.traceback|main~stack traceback:~~@stack_probe/probe.lua:28: in local 'stack'~~@stack_probe/probe.lua:52: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|manifest.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|manifest.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|manifest.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack upvalue 1 false false function
+CHECK|manifest.3|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 55 55 55 ref upvalue 0 false false function
+CHECK|manifest.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 484 483 485 nil  0 false false function
+CHECK|manifest.5|=[C] [C] C -1 -1 -1 xpcall global 0 true false function
+CHECK|manifest.6|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 483 482 496 fn upvalue 0 false false function
+CHECK|manifest.7|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|manifest.8|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|manifest.9|nil
+CHECK|manifest.format|> stack (@stack_probe/probe.lua:29)~> ref (@stack_probe/probe.lua:55)~
+CHECK|manifest.traceback|manifest~stack traceback:~~@stack_probe/probe.lua:28: in upvalue 'stack'~~@stack_probe/probe.lua:55: in function 'manifestExport'~~citizen:/scripting/lua/scheduler.lua:484: in function <citizen:/scripting/lua/scheduler.lua:483>~~[C]: in function 'xpcall'~~citizen:/scripting/lua/scheduler.lua:483: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|player.__index|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 888 902 nil  2 false false function
+CHECK|player.__newindex|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 904 906 nil  0 false false function
+CHECK|promise.all|@citizen:/scripting/lua/deferred.lua citizen:/scripting/lua/deferred.lua Lua -1 162 189 nil  1 false false function
+CHECK|promise.first|@citizen:/scripting/lua/deferred.lua citizen:/scripting/lua/deferred.lua Lua -1 210 220 nil  1 false false function
+CHECK|promise.map|@citizen:/scripting/lua/deferred.lua citizen:/scripting/lua/deferred.lua Lua -1 191 208 nil  2 false false function
+CHECK|promise.new|@citizen:/scripting/lua/deferred.lua citizen:/scripting/lua/deferred.lua Lua -1 127 160 nil  1 false false function
+CHECK|resource.__index|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 696 720 nil  2 false false function
+CHECK|resource.__newindex|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 722 724 nil  3 false false function
+CHECK|resumed.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|resumed.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|resumed.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack upvalue 1 false false function
+CHECK|resumed.3|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 61 57 99 fn upvalue 0 true false function
+CHECK|resumed.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|resumed.5|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|resumed.6|nil
+CHECK|resumed.format|> stack (@stack_probe/probe.lua:29)~> fn (@stack_probe/probe.lua:61)~
+CHECK|resumed.traceback|resumed~stack traceback:~~@stack_probe/probe.lua:28: in upvalue 'stack'~~@stack_probe/probe.lua:61: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|sleeper.0|=[C] [C] C -1 -1 -1 Wait global 0 true false function
+CHECK|sleeper.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 74 74 74 fn upvalue 0 false false function
+CHECK|sleeper.2|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|sleeper.3|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|sleeper.4|nil
+CHECK|sleeper.traceback|stack traceback:~~[C]: in function 'Wait'~~@stack_probe/probe.lua:74: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|state.__index|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 820 829 nil  2 false false function
+CHECK|state.__newindex|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua -1 831 834 nil  3 false false function
+CHECK|thenable|custom
+CHECK|thread.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|thread.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|thread.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack upvalue 1 false false function
+CHECK|thread.3|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 59 57 99 fn upvalue 0 true false function
+CHECK|thread.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|thread.5|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|thread.6|nil
+CHECK|thread.arguments|1number
+CHECK|thread.format|> stack (@stack_probe/probe.lua:29)~> fn (@stack_probe/probe.lua:59)~
+CHECK|thread.traceback|thread~stack traceback:~~@stack_probe/probe.lua:28: in upvalue 'stack'~~@stack_probe/probe.lua:59: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|timer.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|timer.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|timer.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack upvalue 1 false false function
+CHECK|timer.3|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 70 70 70 fn upvalue 0 false false function
+CHECK|timer.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|timer.5|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|timer.6|nil
+CHECK|timer.format|> stack (@stack_probe/probe.lua:29)~> fn (@stack_probe/probe.lua:70)~
+CHECK|timer.traceback|timer~stack traceback:~~@stack_probe/probe.lua:28: in upvalue 'stack'~~@stack_probe/probe.lua:70: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
+CHECK|upvalue|eventHandlers
+CHECK|waited.0|=[C] [C] C -1 -1 -1 getinfo field 0 true false function
+CHECK|waited.1|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 20 17 24 frames upvalue 2 false false function
+CHECK|waited.2|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 27 26 30 stack upvalue 1 false false function
+CHECK|waited.3|@@stack_probe/probe.lua @stack_probe/probe.lua Lua 67 67 67 ref upvalue 0 false false function
+CHECK|waited.4|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 484 483 485 nil  0 false false function
+CHECK|waited.5|=[C] [C] C -1 -1 -1 xpcall global 0 true false function
+CHECK|waited.6|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 483 482 496 fn upvalue 0 false false function
+CHECK|waited.7|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 67 64 69 wrap local 0 true false function
+CHECK|waited.8|@citizen:/scripting/lua/scheduler.lua citizen:/scripting/lua/scheduler.lua Lua 71 55 76 nil  1 true true function
+CHECK|waited.9|nil
+CHECK|waited.format|> stack (@stack_probe/probe.lua:29)~> ref (@stack_probe/probe.lua:67)~
+CHECK|waited.traceback|waited~stack traceback:~~@stack_probe/probe.lua:28: in upvalue 'stack'~~@stack_probe/probe.lua:67: in upvalue 'ref'~~citizen:/scripting/lua/scheduler.lua:484: in function <citizen:/scripting/lua/scheduler.lua:483>~~[C]: in function 'xpcall'~~citizen:/scripting/lua/scheduler.lua:483: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)

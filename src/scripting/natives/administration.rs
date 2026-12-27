@@ -70,7 +70,6 @@ pub(super) fn register(
         write(vec![c_string(&text.as_bytes()).to_vec()])
     })?;
     globals.raw_set("RconPrint", trace)?;
-    globals.raw_set("RconLog", lua.create_function(|_, _: MultiValue| Ok(()))?)?;
     globals.raw_set(
         "print",
         lua.create_function(move |_, values: MultiValue| {

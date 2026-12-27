@@ -59,7 +59,7 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `__gc` of a table | Runs when a script or `collectgarbage` triggers the collector, not when the resource stops. |
 | `os.remove`, `os.rename`, `os.createdir` | Work in the own resource and in resources with a write grant. Stock also lets `os.createdir` use other resources and the server folder. |
 | `os.microtime`, `os.nanotime` | Count from the server start. Stock counts from the computer start. |
-| `debug.getinfo` | Natives and most scheduler functions look like C functions. Stock shows them as Lua functions. `debug.getupvalue` gives upvalues only for script functions, `AddEventHandler`, `RemoveEventHandler` and `RegisterNetEvent`. Private callers inside the server have no `func`. The options `r` and `L` and the level of another coroutine are missing. |
+| `debug.getupvalue` of natives and scheduler functions | Shows the variables of this server. Only `AddEventHandler`, `RemoveEventHandler`, `RegisterNetEvent` and the functions on a call stack have the same variables as stock. |
 | `rawequal` of two equal matrices | False. Stock compares the values. |
 | JavaScript `print`, `read`, `readbuffer` | Missing. On stock `print` ends the server. |
 | `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | Missing. |
@@ -76,7 +76,6 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | Entity arguments with `use_experimental_fxv2_oal` | An invalid entity or a wrong type gives 0 or names the argument. Stock says `Native invocation failed.` |
 | JavaScript `process` | Reports its own identity: `pid` and `ppid` are 0, `title` is `node`, `argv` is empty, and the version is that of the bundled Node.js. `binding`, `getBuiltinModule` and `exit` are not available, `kill` and `dlopen` throw `ERR_ACCESS_DENIED`. |
 | JavaScript error stacks | Leave out the server's own frames. Stock lists its `main.js` and `timer.js`. |
-| `debug.getinfo` levels above the script | End at the script. Stock goes on with its scheduler functions. |
 | Outgoing HTTPS with a bad certificate | Fails. Stock accepts expired certificates and wrong host names. |
 | Outgoing HTTP limits | A silent connection ends after five minutes and a redirect loop after ten steps. `HEAD` answers at once. Stock waited at least 48 seconds in the test, stops a loop after 12 seconds and never answered `HEAD`. |
 | `add_ace` during startup | Needs the resource's own permission. Stock allows it with console authority before the first yield. |
@@ -92,6 +91,7 @@ Each row ran the same resources on Windows 38781 and on this server.
 | Exports and commands | 3 export counts, 5 replacements, 15 command records |
 | Node callback lifetime | 18 of 18 |
 | Node permissions | 15 of 15 rows |
+| Lua call stack | 176 of 176 lines of `debug.getinfo`, `debug.traceback` and `FormatStackTrace` in the main file, threads, timers, events, exports, callbacks and other coroutines |
 | Natives in `_G` (stock 38435) | Added on first use through the metatable of `_G`. `GetCurrentResourceName` and four others are there from the start. |
 | Native results with `use_experimental_fxv2_oal` (stock 38435) | `true` in place of `1`, and no value from natives without a result. The line counts with any value. `use_fxv2_oal` and `lua54` change nothing. |
 | Coordinates and output pointers | 53 of 53 records (stock heading 59.9795, here 60) |

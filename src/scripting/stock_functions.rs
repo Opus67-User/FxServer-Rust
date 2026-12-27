@@ -7,6 +7,8 @@ unsafe extern "C-unwind" {
     fn fxserver_xpcall(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_resume(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_checked(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_wait(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_noop(state: *mut ffi::lua_State) -> c_int;
     pub(super) fn fxserver_error_handler(state: *mut ffi::lua_State) -> c_int;
 }
 
@@ -66,6 +68,14 @@ pub(super) fn remember_base(lua: &Lua) -> Result<()> {
     }
     base.raw_set("each", globals.raw_get::<Function>("pairs")?)?;
     lua.set_named_registry_value(BASE, base)
+}
+
+pub(super) fn wait(lua: &Lua) -> Result<Function> {
+    unsafe { lua.create_c_function(fxserver_wait) }
+}
+
+pub(super) fn noop(lua: &Lua) -> Result<Function> {
+    unsafe { lua.create_c_function(fxserver_noop) }
 }
 
 pub(super) fn resume(

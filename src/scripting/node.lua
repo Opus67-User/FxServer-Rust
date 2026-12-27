@@ -223,7 +223,7 @@ local function encodeResult(ticket, value)
 end
 local function exportError(resource, name, message)
     message = tostring(message)
-    local reason = message:match("^\n%^5 An error occurred while calling export .-:\n  (.*)\n%^5 %-%-%-$") or message
+    local reason = message:match("\n%^5 An error occurred while calling export .-:\n  (.*)\n%^5 %-%-%-$") or message
     if reason == "nil" then
         reason = ("An error occurred while calling export %s of resource %s - see above for details"):format(name, resource)
     end
