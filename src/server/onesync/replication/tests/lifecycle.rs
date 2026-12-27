@@ -281,7 +281,7 @@ end)
     };
     tokio::select! {
         () = exercise => {}
-        _ = runtime.run(&config, commands, output, &mut incoming, http_requests, |_| {}) => unreachable!(),
+        _ = runtime.run(commands, output, &mut incoming, http_requests, |_| {}) => unreachable!(),
     }
     Ok(())
 }

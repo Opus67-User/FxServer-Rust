@@ -83,6 +83,7 @@ fn entity(
             .script_entity(handle)
             .map(Some)
             .ok_or_else(|| native.invalid_entity(handle)),
+        (None, handle) if handle != 0 => Err(native.invalid_entity(handle)),
         _ => Ok(None),
     }
 }

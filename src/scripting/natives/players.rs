@@ -226,9 +226,6 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     register_peer_statistics(lua, globals, players)?;
     register_identifiers(lua, globals, players)?;
     register_commerce(lua, globals, players)?;
-    crate::scripting::builtin::PLAYERS
-        .load(lua)?
-        .call::<()>(())?;
     register_voice(lua, globals, players.sessions.as_ref())?;
 
     let roster = Rc::clone(players);

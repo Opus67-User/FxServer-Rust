@@ -32,6 +32,26 @@ mod c {
     }
 }
 
+fn is_wrapped(lua: &Lua) -> bool {
+    lua.inspect_stack(1, |frame| {
+        super::stock_functions::is_wrapper(&frame.function())
+    })
+    .unwrap_or(false)
+}
+
+fn caller_location(lua: &Lua) -> String {
+    location(lua, if is_wrapped(lua) { 2 } else { 1 })
+}
+
+pub(super) fn located(lua: &Lua, error: Error) -> Error {
+    match error {
+        Error::RuntimeError(message) => {
+            Error::RuntimeError(format!("{}{message}", caller_location(lua)))
+        }
+        error => error,
+    }
+}
+
 pub(super) fn argument_error(
     lua: &Lua,
     name: &str,
@@ -48,9 +68,15 @@ pub(super) fn argument_error(
     )
 }
 
-fn qualified_name(lua: &Lua, name: &str) -> Option<String> {
+pub(super) fn called_name(lua: &Lua) -> String {
+    lua.inspect_stack(0, |frame| frame.names().name.map(|name| name.into_owned()))
+        .flatten()
+        .unwrap_or_else(|| "?".to_owned())
+}
+
+pub(super) fn qualified_name(lua: &Lua, name: &str) -> Option<String> {
     let function = lua
-        .inspect_stack(0, |frame| {
+        .inspect_stack(usize::from(is_wrapped(lua)), |frame| {
             frame.names().name.is_none().then(|| frame.function())
         })
         .flatten()?;
@@ -67,16 +93,16 @@ fn qualified_name(lua: &Lua, name: &str) -> Option<String> {
     .map(|library| format!("{library}.{name}"))
 }
 
-fn detail_error(lua: &Lua, name: &str, position: usize, detail: &str) -> Error {
+pub(super) fn detail_error(lua: &Lua, name: &str, position: usize, detail: &str) -> Error {
     let qualified = qualified_name(lua, name);
     let name = qualified.as_deref().unwrap_or(name);
     Error::runtime(format!(
         "{}bad argument #{position} to '{name}' ({detail})",
-        location(lua, 1)
+        caller_location(lua)
     ))
 }
 
-fn number(lua: &Lua, name: &str, position: usize, args: &MultiValue) -> Result<f64> {
+pub(super) fn number(lua: &Lua, name: &str, position: usize, args: &MultiValue) -> Result<f64> {
     match args.get(position - 1) {
         Some(Value::Number(value)) => return Ok(*value),
         Some(Value::Integer(value)) => return Ok(*value as f64),
@@ -189,72 +215,6 @@ fn register_math(lua: &Lua, globals: &Table) -> Result<()> {
     math.raw_set("feps", f64::from(f32::EPSILON))
 }
 
-const STOCK_UPVALUES: &CStr = c"resource.stock_upvalues";
-
-pub(super) fn expose_upvalues(
-    lua: &Lua,
-    function: &Function,
-    upvalues: &[(&str, Value)],
-) -> Result<()> {
-    let name = STOCK_UPVALUES.to_str().expect("ASCII registry name");
-    let exposed = match lua.named_registry_value::<Option<Table>>(name)? {
-        Some(exposed) => exposed,
-        None => {
-            let exposed = lua.create_table()?;
-            lua.set_named_registry_value(name, &exposed)?;
-            exposed
-        }
-    };
-    let list = lua.create_table()?;
-    for (name, value) in upvalues {
-        list.raw_push(*name)?;
-        list.raw_push(value)?;
-    }
-    exposed.raw_set(function, list)
-}
-
-unsafe fn push_stock_upvalue(state: *mut ffi::lua_State, index: i64) -> bool {
-    unsafe {
-        ffi::lua_settop(state, 2);
-        if ffi::lua_getfield(state, ffi::LUA_REGISTRYINDEX, STOCK_UPVALUES.as_ptr())
-            != ffi::LUA_TTABLE
-        {
-            ffi::lua_settop(state, 2);
-            return false;
-        }
-        ffi::lua_pushvalue(state, 1);
-        if ffi::lua_rawget(state, 3) != ffi::LUA_TTABLE {
-            ffi::lua_settop(state, 2);
-            return false;
-        }
-        ffi::lua_replace(state, 3);
-        ffi::lua_settop(state, 3);
-        if index < 1 || ffi::lua_rawgeti(state, 3, index.saturating_mul(2) - 1) == ffi::LUA_TNIL {
-            ffi::lua_settop(state, 2);
-            return true;
-        }
-        ffi::lua_rawgeti(state, 3, index * 2);
-        ffi::lua_rotate(state, 3, -1);
-        ffi::lua_settop(state, 4);
-        if CStr::from_ptr(ffi::lua_tostring(state, 3)) == c"eventKey" {
-            let mut upvalue = 1;
-            loop {
-                let name = ffi::lua_getupvalue(state, 1, upvalue);
-                if name.is_null() {
-                    break;
-                }
-                if CStr::from_ptr(name) == c"event_key" {
-                    ffi::lua_replace(state, 4);
-                    break;
-                }
-                ffi::lua_settop(state, 4);
-                upvalue += 1;
-            }
-        }
-        true
-    }
-}
-
 unsafe extern "C-unwind" fn get_upvalue(state: *mut ffi::lua_State) -> c_int {
     unsafe {
         let index = ffi::luaL_checkinteger(state, 2);
@@ -266,9 +226,6 @@ unsafe extern "C-unwind" fn get_upvalue(state: *mut ffi::lua_State) -> c_int {
                 && !CStr::from_ptr(info.source)
                     .to_str()
                     .is_ok_and(super::builtin::is_builtin);
-        }
-        if !script && ffi::lua_isfunction(state, 1) != 0 && push_stock_upvalue(state, index) {
-            return ffi::lua_gettop(state) - 2;
         }
         if !script {
             ffi::luaL_argerror(state, 1, c"Lua function expected".as_ptr());
@@ -487,32 +444,8 @@ fn register_text(lua: &Lua, globals: &Table) -> Result<()> {
     })
 }
 
-const CLAIMED_ROUTINES: [&str; 9] = [
-    "SetBoundaryRoutine",
-    "SetCallRefRoutine",
-    "SetDeleteRefRoutine",
-    "SetDuplicateRefRoutine",
-    "SetEventRoutine",
-    "SetStackTraceRoutine",
-    "SetTickRoutine",
-    "SubmitBoundaryEnd",
-    "SubmitBoundaryStart",
-];
-
-fn register_citizen(lua: &Lua, citizen: &Table) -> Result<()> {
-    let ignore = lua.create_function(|_, _: MultiValue| Ok(()))?;
-    for name in CLAIMED_ROUTINES {
-        citizen.raw_set(name, &ignore)?;
-    }
-    add(lua, citizen, "LoadNative", |lua, name, args| {
-        let native = string(lua, name, 1, &args)?;
-        Ok(super::natives::wrapper_source(&native.as_bytes()))
-    })
-}
-
 pub(super) fn register(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
-    register_citizen(lua, &globals.raw_get("Citizen")?)?;
     register_math(lua, &globals)?;
     register_debug(lua, &globals)?;
     register_os(lua, &globals.raw_get("os")?)?;
@@ -528,40 +461,18 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
             })
             .collect::<MultiValue>())
     })?;
+    let strings: Table = globals.raw_get("string")?;
     let table: Table = globals.raw_get("table")?;
     table.raw_set("new", table.raw_get::<Function>("create")?)?;
-    super::builtin::load!(
-        lua,
-        "Resource library",
-        r##"
-        local type, select, setmetatable, raise = type, select, setmetatable, error
-        function defer(...)
-            local callback = ...
-            if type(callback) ~= "function" then
-                local got = select("#", ...) == 0 and "no value" or type(callback)
-                raise("bad argument #1 to 'defer' (function expected, got " .. got .. ")", 2)
-            end
-            return setmetatable({}, {__close = callback})
-        end
-        function string.strconcat(...)
-            local count, parts = select("#", ...), {...}
-            if count == 0 then return "" end
-            local result = parts[count]
-            for i = count - 1, 1, -1 do result = parts[i] .. result end
-            return result
-        end
-        "##
-    )?
-    .call(())
+    super::native_functions::register(lua, &globals, &strings)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn matches_the_measured_original_results() -> mlua::Result<()> {
-        let lua = crate::scripting::new_vm().unwrap();
+        let lua = crate::scripting::test_vm().unwrap();
         crate::scripting::natives::vectors::register(&lua)?;
-        lua.globals().set("Citizen", lua.create_table()?)?;
         crate::scripting::runtime_helpers::register(&lua)?;
         lua.load(include_str!("library_probe.lua"))
             .set_name("=t")

@@ -13,6 +13,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <string.h>
+#include <time.h>
 
 #include "lua.h"
 
@@ -174,6 +175,26 @@ LUA_API int lua_getstack (lua_State *L, int level, lua_Debug *ar) {
   else status = 0;  /* no such level */
   lua_unlock(L);
   return status;
+}
+
+
+LUA_API void lua_hashaddress (const void *address, char *text) {
+  static const char digits[] = "0123456789abcdef";
+  static unsigned long long seed = 0;
+  unsigned long long hash;
+  int i;
+  if (seed == 0)
+    seed = ((unsigned long long)time(NULL) * 0x9e3779b97f4a7c15ULL) ^
+           (unsigned long long)(size_t)&seed ^ 1;
+  hash = (unsigned long long)(size_t)address ^ seed;
+  hash = (hash ^ (hash >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  hash = (hash ^ (hash >> 27)) * 0x94d049bb133111ebULL;
+  hash ^= hash >> 31;
+  for (i = 15; i >= 0; i--) {
+    text[i] = digits[hash & 15];
+    hash >>= 4;
+  }
+  text[16] = '\0';
 }
 
 

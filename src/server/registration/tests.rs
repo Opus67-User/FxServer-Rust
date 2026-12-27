@@ -158,7 +158,7 @@ end)
     let (output, _output) = mpsc::channel(1);
 
     let result = tokio::select! {
-        reason = scripts.run(&config, console, output, &mut incoming, mpsc::channel(1).1, |_| {}) => {
+        reason = scripts.run(console, output, &mut incoming, mpsc::channel(1).1, |_| {}) => {
             anyhow::bail!("unexpected script runtime stop: {reason}");
         }
         result = timeout(Duration::from_secs(5), async {

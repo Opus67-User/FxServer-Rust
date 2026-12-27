@@ -29,7 +29,7 @@ impl<const DIRECTORY: bool> UserData for Handle<DIRECTORY> {
         methods.add_meta_function(
             MetaMethod::Index,
             |_, (handle, key): (AnyUserData, Value)| {
-                handle.user_value::<Table>()?.raw_get::<Value>(key)
+                handle.user_value::<Table>()?.get::<Value>(key)
             },
         );
         methods.add_meta_function(MetaMethod::ToString, |_, handle: AnyUserData| {
@@ -394,6 +394,10 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
         close,
         change,
         crate::scripting::library::metatable_overrides(lua)?,
+        lua.create_function(|lua, method| {
+            crate::scripting::native_functions::method(lua, &method)
+        })?,
+        crate::scripting::native_functions::noop(lua)?,
     ))
 }
 

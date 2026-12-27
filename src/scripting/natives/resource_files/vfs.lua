@@ -1,5 +1,6 @@
-local handle, list, open, size, read, write, limit, close, change, metatables = ...
+local handle, list, open, size, read, write, limit, close, change, metatables, native, collect = ...
 local type, tostring, tonumber, error = type, tostring, tonumber, error
+local setmetatable = setmetatable
 local select, pairs, pack, unpack = select, pairs, table.pack, table.unpack
 local concat, tointeger, min, print = table.concat, math.tointeger, math.min, print
 local files = setmetatable({}, {__mode = 'k'})
@@ -71,12 +72,16 @@ local function displayDirectory(h)
     return #entries == 0 and '' or concat(entries, '\n') .. '\n'
 end
 
-local fileMeta = {__name = 'FILE*', __index = fileMethods, __tostring = displayFile}
-local dirMeta = {__name = 'DIRECTORY*', __index = dirMethods, __tostring = displayDirectory}
+local fileFields = {__name = 'FILE*', __tostring = native(displayFile), __gc = collect}
+local dirFields = {__name = 'DIRECTORY*', __tostring = native(displayDirectory), __gc = collect}
+local fileMeta = setmetatable({}, {__index = fileFields, __metatable = {}})
+local dirMeta = setmetatable({}, {__index = dirFields, __metatable = {}})
+fileFields.__index, fileFields.__metatable = fileMeta, fileMeta
+dirFields.__index, dirFields.__metatable = dirMeta, dirMeta
 
 local function directory(entries)
     if not entries then return nil end
-    local h = handle(dirMethods, displayDirectory, true)
+    local h = handle(dirMeta, displayDirectory, true)
     metatables[h] = dirMeta
     directories[h] = entries
     return h
@@ -101,7 +106,7 @@ function io.popen(command, mode)
     if mode ~= nil and mode ~= 'r' then return nil end
     local entries = directory(list(command, false))
     if entries then return entries end
-    return nil, command .. ': (no extra info)', 0
+    return nil, command .. ': No such file or directory', 2
 end
 
 function io.readdir(...)
@@ -120,7 +125,7 @@ local function checked(h, name, absent)
 end
 
 local function closed()
-    local h = handle(fileMethods, displayFile, false)
+    local h = handle(fileMeta, displayFile, false)
     metatables[h] = fileMeta
     files[h] = false
     return h
@@ -139,7 +144,7 @@ function io.open(...)
     if count >= 128 then return nil, path .. ': Too many open files', 24 end
     local file, writable = open(path, mode:find('[wa+]') ~= nil)
     if not file then return failure(path) end
-    local h = handle(fileMethods, displayFile, false)
+    local h = handle(fileMeta, displayFile, false)
     metatables[h] = fileMeta
     files[h] = {file = file, position = 0, writable = writable, append = mode:find('a') ~= nil}
     return h
@@ -294,3 +299,6 @@ end
 function io.tmpfile()
     return failure()
 end
+
+for name, method in pairs(fileMethods) do fileFields[name] = native(method) end
+for name, method in pairs(dirMethods) do dirFields[name] = native(method) end

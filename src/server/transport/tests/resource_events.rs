@@ -85,7 +85,7 @@ async fn announces_restarts_to_every_connected_client_after_publishing_new_files
         }
     };
     tokio::select! {
-        reason = scripts.run(&config, receiver, mpsc::channel(1).0, &mut events, http, |scripts| {
+        reason = scripts.run(receiver, mpsc::channel(1).0, &mut events, http, |scripts| {
             published = client_archive_hash(scripts);
             for change in scripts.take_client_changes() {
                 assert_ne!(published, before);
@@ -248,7 +248,11 @@ end, false)
 RegisterNetEvent('probe:receive')
 AddEventHandler('probe:receive', function(...)
     local text, absent, value, trailing = ...
-    assert(source == 1 and select('#', ...) == 4)
+    if type(text) == 'table' then
+        assert(not pcall(text))
+        return
+    end
+    assert(source == 1 and select('#', ...) == 3)
     assert(text == 'a\0b' and absent == nil and trailing == nil and value.ready == true)
     local requesting = source
     Wait(0)
@@ -472,7 +476,7 @@ end)
 
     tokio::select! {
         result = exercise => result?,
-        _ = scripts.run(&config, commands, output_tx, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
+        _ = scripts.run(commands, output_tx, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
     }
     transport.abort();
     Ok(())

@@ -6,11 +6,11 @@ mod pools;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
-use mlua::{Function, Lua, MultiValue, Table, Value};
+use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::{
     config::{
@@ -21,11 +21,13 @@ use crate::{
 };
 
 use self::acl::{Access, Acl, CONSOLE, EVERYONE};
-use super::natives::{convar_listeners::Listeners, references::References};
+use super::CSHARP_PERMISSION;
+use super::grants::Grants;
+use super::lifecycle::ResourceLifecycle;
+use super::natives::{convar_listeners::Listeners, references::RetainedReference};
 
 const MAX_NESTING: usize = 32;
 const MAX_PENDING: usize = 1024;
-const MAX_PENDING_ACE_BYTES: usize = 1024;
 const MAX_PLAYER_OUTPUT: usize = 64 * 1024;
 const BYPASS_FOW: &str = "bypassFOW";
 const BUILTINS: &[(&str, i32)] = &[
@@ -95,9 +97,8 @@ pub(crate) enum CommandRequest {
 }
 
 pub(super) enum Effect {
-    Resource(ResourceCommand),
+    Resource(ResourceCommand, Vec<String>),
     Quit(String),
-    FilePermission([String; 3]),
 }
 
 #[derive(Clone)]
@@ -116,21 +117,22 @@ pub(super) struct HeldCommands {
 struct Registered {
     name: String,
     resource: String,
-    handler: Function,
+    handler: Rc<RetainedReference>,
 }
 
 pub(super) struct Administration {
     state: SharedStartupState,
     sessions: Option<Sessions>,
     world: Option<ScriptWorld>,
-    references: Rc<References>,
     listeners: Rc<Listeners>,
     acl: RefCell<Acl>,
     exec: RefCell<exec::Execution>,
     pools: RefCell<pools::PoolSizes>,
     registered: RefCell<BTreeMap<String, Registered>>,
     contexts: RefCell<Vec<Vec<String>>>,
-    startup_aces: RefCell<Option<Vec<(String, ConsoleInput)>>>,
+    starting: Cell<bool>,
+    lifecycle: RefCell<Weak<ResourceLifecycle>>,
+    grants: RefCell<Grants>,
     effects: RefCell<VecDeque<Effect>>,
     resume: Cell<Option<Instant>>,
     buffer: RefCell<VecDeque<BufferedCommand>>,
@@ -149,8 +151,8 @@ impl Administration {
         state: SharedStartupState,
         sessions: Option<Sessions>,
         world: Option<ScriptWorld>,
-        references: Rc<References>,
         listeners: Rc<Listeners>,
+        grants: Grants,
     ) -> Self {
         let mut acl = Acl::default();
         acl.entry(CONSOLE, "command", Access::Allow, true);
@@ -158,14 +160,15 @@ impl Administration {
             state,
             sessions,
             world,
-            references,
             listeners,
             acl: RefCell::new(acl),
             exec: RefCell::default(),
             pools: RefCell::default(),
             registered: RefCell::default(),
             contexts: RefCell::default(),
-            startup_aces: RefCell::default(),
+            starting: Cell::new(true),
+            lifecycle: RefCell::default(),
+            grants: RefCell::new(grants),
             effects: RefCell::default(),
             resume: Cell::default(),
             buffer: RefCell::default(),
@@ -181,7 +184,14 @@ impl Administration {
             || self.registered.borrow().contains_key(name)
     }
 
-    pub(super) fn register(&self, resource: &str, name: &str, restricted: bool, handler: Function) {
+    pub(super) fn register(
+        &self,
+        resource: &str,
+        name: &str,
+        restricted: bool,
+        handler: RetainedReference,
+    ) {
+        let handler = Rc::new(handler);
         let key = name.to_ascii_lowercase();
         if key.is_empty()
             || BUILTINS
@@ -222,9 +232,6 @@ impl Administration {
 
     pub(super) fn unregister(&self, resource: &str) {
         self.console.remove_resource(resource);
-        if let Some(pending) = self.startup_aces.borrow_mut().as_mut() {
-            pending.retain(|(owner, _)| owner != resource);
-        }
         let mut acl = self.acl.borrow_mut();
         let owner = format!("resource.{resource}");
         self.registered.borrow_mut().retain(|key, entry| {
@@ -440,8 +447,7 @@ impl Administration {
 
     pub(super) fn server_notice(&self, text: &str) {
         let _ = crate::console::write(crate::console::SERVER, text.as_bytes(), false);
-        self.console
-            .record(&self.references, "trace", text.as_bytes());
+        self.console.record("trace", text.as_bytes());
     }
 
     fn console_output(&self, text: &str) {
@@ -453,8 +459,7 @@ impl Administration {
     fn diagnostic(&self, text: &str) {
         if !self.capture_print(text) {
             let _ = crate::console::write("cmd", text.as_bytes(), true);
-            self.console
-                .record(&self.references, "cmd", text.as_bytes());
+            self.console.record("cmd", text.as_bytes());
         }
     }
 
@@ -478,51 +483,38 @@ impl Administration {
         for line in lines {
             if !self.capture_print(&line) {
                 let _ = crate::console::write("net", line.as_bytes(), false);
-                self.console
-                    .record(&self.references, "net", line.as_bytes());
+                self.console.record("net", line.as_bytes());
             }
         }
     }
 
-    pub(super) fn begin_startup_aces(&self) {
-        self.startup_aces.replace(Some(Vec::new()));
+    pub(super) fn attach(&self, lifecycle: Weak<ResourceLifecycle>) {
+        self.lifecycle.replace(lifecycle);
     }
 
-    pub(super) fn finish_startup_aces(&self) {
-        let Some(mut pending) = self.startup_aces.take() else {
-            return;
-        };
-        pending.retain(|(owner, _)| {
-            if self.principal_allowed(&format!("resource.{owner}"), "command.add_ace") {
-                return true;
-            }
-            self.diagnostic("Access denied for command add_ace.\n");
-            false
-        });
-        for (owner, input) in pending {
-            self.run(input, vec![format!("resource.{owner}")], 0, Some(&owner));
-        }
+    pub(super) fn finish_startup(&self) {
+        self.starting.set(false);
+    }
+
+    pub(super) fn grants(&self) -> std::cell::Ref<'_, Grants> {
+        self.grants.borrow()
+    }
+
+    pub(super) fn grant(&self, command: &str, arguments: &[&str]) {
+        self.grants.borrow_mut().add(command, arguments);
+    }
+
+    pub(super) fn run_as<T>(&self, principals: Vec<String>, action: impl FnOnce() -> T) -> T {
+        self.contexts.borrow_mut().push(principals);
+        let result = action();
+        self.contexts.borrow_mut().pop();
+        result
     }
 
     pub(super) fn execute(&self, resource: &str, raw: &str) {
         let mut principals = self.contexts.borrow().last().cloned().unwrap_or_default();
         if let Some(input) = ConsoleInput::single(raw) {
             let owner = format!("resource.{resource}");
-            if input.name == "add_ace"
-                && principals.is_empty()
-                && input.args.len() == 3
-                && raw.len() <= MAX_PENDING_ACE_BYTES
-                && let Some(pending) = self.startup_aces.borrow_mut().as_mut()
-                && pending.len() < MAX_PENDING
-                && self
-                    .acl
-                    .borrow()
-                    .access(&owner, "command.add_ace")
-                    .is_none()
-            {
-                pending.push((resource.to_owned(), input));
-                return;
-            }
             principals.push(owner);
             self.run(input, principals, 0, Some(resource));
         }
@@ -546,7 +538,7 @@ impl Administration {
                 .filter(|name| state.can_read_convar(caller, name))
         };
         if let Some(name) = name {
-            self.listeners.notify(&self.references, caller, &name);
+            self.listeners.notify(&name);
         }
     }
 
@@ -590,7 +582,7 @@ impl Administration {
             .registered
             .borrow()
             .get(name)
-            .map(|command| command.handler.clone());
+            .map(|command| Rc::clone(&command.handler));
         let convar = StartupState::read(&self.state)
             .convar(name.as_bytes())
             .is_some();
@@ -614,14 +606,23 @@ impl Administration {
             return;
         }
         if let Some(handler) = handler {
-            self.contexts.borrow_mut().push(principals);
-            self.run_handler(name, source, &input.args, raw, handler);
-            self.contexts.borrow_mut().pop();
+            self.run_as(principals, || {
+                self.run_handler(name, source, &input.args, raw, &handler);
+            });
             return;
         }
 
         if ResourceCommand::argument_count(name).is_some() {
-            self.queue(Effect::Resource(ResourceCommand::from_args(name, &args)));
+            let command = ResourceCommand::from_args(name, &args);
+            let ready = caller.is_some() && self.effects.borrow().is_empty();
+            let lifecycle = self.lifecycle.borrow().upgrade();
+            if ready
+                && let Some(lifecycle) = lifecycle
+                && self.run_as(principals.clone(), || lifecycle.run_from_script(&command))
+            {
+                return;
+            }
+            self.queue(Effect::Resource(command, principals));
             return;
         }
         let verb = if name == "seta" { "set" } else { name.as_str() };
@@ -719,15 +720,6 @@ impl Administration {
                     crate::console::error!("Changing ones own access is not permitted.");
                     return;
                 }
-                if name == "remove_ace"
-                    && let Some(pending) = self.startup_aces.borrow_mut().as_mut()
-                {
-                    pending.retain(|(_, entry)| {
-                        !entry.args[0].eq_ignore_ascii_case(principal)
-                            || !entry.args[1].eq_ignore_ascii_case(object)
-                            || Access::parse(&entry.args[2]) != Some(access)
-                    });
-                }
                 self.acl
                     .borrow_mut()
                     .entry(principal, object, access, name == "add_ace");
@@ -760,11 +752,18 @@ impl Administration {
                 | "add_unsafe_child_process_permission"
                 | "add_unsafe_csharp_permission"
                 | "add_unsafe_worker_permission",
-                _,
+                arguments,
             ) => {
-                self.diagnostic(&format!(
-                    "{name} is only executable before the server finished execution.\n"
-                ));
+                let from_script = caller.is_some();
+                if self.starting.get() && !(from_script && name == CSHARP_PERMISSION) {
+                    self.grant(name, arguments);
+                    return;
+                }
+                self.diagnostic(&if from_script && name == CSHARP_PERMISSION {
+                    format!("{name} works only in server.cfg.\n")
+                } else {
+                    format!("{name} is only executable before the server finished execution.\n")
+                });
             }
             ("add_convar_permission", [resource, operation, variable]) => {
                 if *operation == "read"
@@ -860,29 +859,27 @@ impl Administration {
         }
     }
 
-    fn run_handler(&self, name: &str, source: u16, args: &[String], raw: &str, handler: Function) {
-        let Some(lua) = handler.weak_lua().try_upgrade() else {
+    fn run_handler(
+        &self,
+        name: &str,
+        source: u16,
+        args: &[String],
+        raw: &str,
+        handler: &RetainedReference,
+    ) {
+        let Some(lua) = handler.lua() else {
             return;
-        };
-        let report = |result: mlua::Result<MultiValue>| {
-            if let Err(error) = result {
-                crate::console::error!("Console command callback failed: {error:#}");
-            }
         };
         let result = (|| {
             let args = lua.create_sequence_from(args.iter().map(String::as_str))?;
-            let values = MultiValue::from_vec(vec![
+            handler.notify(MultiValue::from_vec(vec![
                 Value::Integer(i64::from(source)),
                 Value::Table(args),
                 Value::String(lua.create_string(raw)?),
-            ]);
-            self.references
-                .start_callback(&lua, None, handler, values, report)
+            ]))
         })();
-        match result {
-            Ok(Some(result)) => report(result),
-            Ok(None) => {}
-            Err(error) => crate::console::error!("Could not execute command {name:?}: {error:#}"),
+        if let Err(error) = result {
+            crate::console::error!("Could not execute command {name:?}: {error:#}");
         }
     }
 }
@@ -954,14 +951,18 @@ mod tests {
         }
         let state = StartupState::new(&ServerConfig::default());
         StartupState::write(&state).server_root = temp.path().to_owned();
-        let admin = Administration::new(state, None, None, Rc::default(), Rc::default());
-        let lua = mlua::Lua::new();
+        let admin = Administration::new(state, None, None, Rc::default(), Default::default());
+        let references = Rc::default();
+        let lua = crate::scripting::test_vm_for("probe", 1, &references, &Rc::default())?;
         let log = Rc::new(RefCell::new(Vec::new()));
         let seen = Rc::clone(&log);
         let record = lua.create_function(move |_, (_, args): (Value, Vec<String>)| {
             seen.borrow_mut().push(args.concat());
             Ok(())
         })?;
+        let record = references
+            .retain_value(&lua, &Value::Function(record))?
+            .expect("function reference");
         admin.register("probe", "log", true, record);
         admin.terminal(ConsoleInput::single("set vs \"log v1;log v2\"").unwrap());
         let run = |line: &str| {
@@ -1014,7 +1015,7 @@ mod tests {
             None,
             Some(world),
             Rc::default(),
-            Rc::default(),
+            Default::default(),
         );
         let run = |command| {
             admin.player_output.replace(Some(String::new()));
@@ -1039,7 +1040,8 @@ mod tests {
     #[test]
     fn toggle_and_vstr_follow_stock_and_keep_private_values_out_of_the_console() {
         let state = StartupState::new(&ServerConfig::default());
-        let admin = Administration::new(state.clone(), None, None, Rc::default(), Rc::default());
+        let admin =
+            Administration::new(state.clone(), None, None, Rc::default(), Default::default());
         let run = |command| {
             admin.player_output.replace(Some(String::new()));
             admin.terminal(ConsoleInput::single(command).unwrap());

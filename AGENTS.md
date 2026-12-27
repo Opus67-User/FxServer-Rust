@@ -36,6 +36,7 @@ FxServer-Rust is a FiveM server written in Rust. The goal is to behave like the 
 | Start and arguments | `src/main.rs`, `src/portable/` |
 | Settings and `server.cfg` | `src/config.rs`, `src/config/` |
 | Resources and script loop | `src/resources.rs`, `src/scripting/lifecycle.rs`, `src/scripting/lifecycle/` |
+| Original Lua files and what they call | `src/scripting/system_files.rs`, `src/scripting/script_host.rs`, `src/scripting/scheduler.rs` |
 | Natives | `src/scripting/natives.rs`, `src/scripting/natives/` |
 | Console commands and permissions | `src/scripting/administration.rs` |
 | JavaScript | `src/scripting/node.rs`, `src/scripting/node.js` |

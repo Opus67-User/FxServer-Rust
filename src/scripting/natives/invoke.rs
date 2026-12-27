@@ -1,9 +1,11 @@
 use std::{collections::HashMap, sync::LazyLock};
 
-use mlua::{Function, Lua, Table, UserData, ffi};
+use mlua::{Function, Lua, Table, ffi};
 
 unsafe extern "C-unwind" {
     fn fxserver_new_native_dispatch(state: *mut ffi::lua_State) -> std::ffi::c_int;
+    fn fxserver_read_marker(state: *mut ffi::lua_State) -> std::ffi::c_int;
+    fn fxserver_set_markers(state: *mut ffi::lua_State) -> std::ffi::c_int;
 }
 
 use super::{arguments::data_metafield, convars::FloatWordBindings};
@@ -735,53 +737,45 @@ impl DispatchLayout {
     }
 }
 
-pub(in crate::scripting) fn wrapper_source(name: &[u8]) -> Option<String> {
-    let native = LAYOUT
-        .natives
-        .iter()
-        .find(|native| native.name.as_bytes() == name)?;
-    let (kinds, result) = LAYOUT.signatures[native.signature];
-    let mut names = Vec::new();
-    let mut call = vec![format!("{:#x}", native.hash)];
-    for (index, kind) in kinds.chars().enumerate() {
-        let name = format!("p{index}");
-        call.push(match kind {
-            's' => format!("_ts({name})"),
-            'p' => {
-                call.push("_f".into());
-                continue;
-            }
-            'P' => {
-                call.push("_i".into());
-                continue;
-            }
-            _ => name.clone(),
-        });
-        names.push(name);
-    }
-    let marker = match result {
-        "int32" => "_ri",
-        "int64" => "_rl",
-        "float" | "float_bits" => "_rf",
-        "string" => "_s",
-        "vector" => "_rv",
-        "object" => "_ro",
-        _ => "",
-    };
-    if !marker.is_empty() {
-        call.push(marker.into());
-    }
-    Some(format!(
-        "function Global.{}({})\r\n\treturn _in({})\r\nend\r\n",
-        native.name,
-        names.join(", "),
-        call.join(", ")
-    ))
+fn wrapper(name: &[u8]) -> Option<[&'static str; 5]> {
+    static WRAPPERS: LazyLock<HashMap<&str, [&str; 5]>> = LazyLock::new(|| {
+        include_str!("wrappers.txt")
+            .lines()
+            .filter_map(|row| {
+                let fields: Vec<_> = row.split(' ').collect();
+                let fields: [&str; 5] = fields.try_into().ok()?;
+                Some((fields[0], fields))
+            })
+            .collect()
+    });
+    WRAPPERS.get(std::str::from_utf8(name).ok()?).copied()
 }
 
-struct ResultMarker;
-
-impl UserData for ResultMarker {}
+pub(in crate::scripting) fn wrapper_source(name: &[u8]) -> Option<String> {
+    let [name, line, parameters, hash, call] = wrapper(name)?;
+    let line: usize = line.parse().ok()?;
+    let parameters: usize = parameters.parse().ok()?;
+    let parameters: Vec<_> = (0..parameters).map(|index| format!("p{index}")).collect();
+    let mut setup = String::new();
+    let mut arguments = vec![hash.to_owned()];
+    for argument in call.split(',').filter(|argument| *argument != "-") {
+        if let Some(object) = argument
+            .strip_prefix("_obj(")
+            .and_then(|object| object.strip_suffix(')'))
+        {
+            setup = format!("\tlocal {object}_bytes, {object}_len = _obj({object})\r\n");
+            arguments.push(format!("{object}_bytes, {object}_len"));
+        } else {
+            arguments.push(argument.to_owned());
+        }
+    }
+    Some(format!(
+        "{}function Global.{name}({})\r\n{setup}\treturn _in({})\r\nend\r\n",
+        "\r\n".repeat(line - 1),
+        parameters.join(", "),
+        arguments.join(", ")
+    ))
+}
 
 fn dispatch_tables(
     lua: &Lua,
@@ -844,13 +838,7 @@ pub(super) fn register(
 ) -> mlua::Result<()> {
     let (slots, entries, fast) =
         dispatch_tables(lua, globals, direct_bindings, float_word, raw_bindings)?;
-    let markers = lua.create_sequence_from(
-        (0..7)
-            .map(|_| lua.create_userdata(ResultMarker))
-            .collect::<mlua::Result<Vec<_>>>()?,
-    )?;
     let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
-    let make_pointer = lua.create_function(|lua, ()| lua.create_userdata(ResultMarker))?;
     let vector_components = lua.create_function(|_, data: mlua::AnyUserData| {
         let Ok(vector) = data.borrow::<super::vectors::Vector>() else {
             return Ok(mlua::MultiValue::new());
@@ -860,17 +848,24 @@ pub(super) fn register(
             .map(|value| mlua::Value::Number(f64::from(value)))
             .collect())
     })?;
-    let citizen: Table = builtin::INVOKER.load(lua)?.call((
+    let invoke: Function = builtin::INVOKER.load(lua)?.call((
         slots,
-        markers,
         data_metafield(lua)?,
         make_dispatch,
         fast,
-        make_pointer,
+        unsafe { lua.create_c_function(fxserver_read_marker)? },
         vector_components,
         entries,
     ))?;
-    globals.raw_set("Citizen", citizen)
+    let citizen: Table = globals.raw_get("Citizen")?;
+    citizen.raw_set("InvokeNative", invoke)?;
+    unsafe {
+        lua.exec_raw::<()>(citizen, |state| {
+            fxserver_set_markers(state);
+            ffi::lua_settop(state, 0);
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1005,6 +1000,8 @@ for _, init in ipairs({Citizen.PointerValueFloatInitialized, Citizen.PointerValu
     assert(not pcall(init, true) and not pcall(init, {}) and not pcall(init, 'abc'))
 end
 assert(not pcall(Citizen.PointerValueIntInitialized, 1.25))
+local _, named = pcall(load('local _ii = Citizen.PointerValueIntInitialized local result = _ii(vector3(1, 2, 3)) return result', '@probe.lua'))
+assert(named == "probe.lua:1: bad argument #1 to '_ii' (number expected, got vector)", named)
 "#,
         )
         .exec()?;
@@ -1215,7 +1212,7 @@ assert(DoesPlayerOwnSkuExt('2', 42) == false)
         let probe = resources.first().context("alias probe did not start")?;
         let lua = probe.test_lua();
         if let Some(deadline) = crate::scripting::scheduler::next_deadline(lua) {
-            crate::scripting::scheduler::tick(lua, name, deadline);
+            crate::scripting::scheduler::tick(lua, deadline);
         }
         let records = lua.globals().get::<Vec<String>>("alias_records")?;
         let stock = include_str!("../../../tests/fixtures/native_bridge_aliases/stock-38781.txt");

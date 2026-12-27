@@ -1,11 +1,12 @@
 pub(super) mod extensions;
+pub(super) mod fast;
 pub(super) mod options;
 mod pack;
 mod unpack;
 
 use mlua::{Function, Lua, Result};
 
-const SENTINEL: &str = "msgpack.null";
+pub(super) const SENTINEL: &str = "msgpack.null";
 
 pub(super) fn null(lua: &Lua) -> Result<Function> {
     lua.named_registry_value(SENTINEL)
@@ -22,10 +23,12 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
     lua.set_named_registry_value(SENTINEL, &sentinel)?;
     module.raw_set("null", &sentinel)?;
     module.raw_set("sentinel", sentinel)?;
+    fast::register(lua);
     options::register(lua, &module)?;
     extensions::register(lua, &module)?;
     pack::register(lua, &module)?;
     unpack::register(lua, &module)?;
+    fast::install(lua, &module)?;
     lua.globals().raw_set("msgpack", module)
 }
 

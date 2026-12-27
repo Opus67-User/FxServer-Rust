@@ -1,0 +1,51 @@
+use std::{cell::Cell, ffi::c_int};
+
+use mlua::{Function, LightUserData, Lua, Result, Table, Value, ffi};
+
+use super::{extensions, options::Options};
+
+unsafe extern "C-unwind" {
+    fn fxserver_msgpack_pack(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_msgpack_unpack(state: *mut ffi::lua_State) -> c_int;
+}
+
+pub(in crate::scripting) const WRAPPERS: [ffi::lua_CFunction; 2] =
+    [fxserver_msgpack_pack, fxserver_msgpack_unpack];
+
+struct PlainValues(Box<Cell<c_int>>);
+
+pub(super) fn register(lua: &Lua) {
+    lua.set_app_data(PlainValues(Box::new(Cell::new(1))));
+}
+
+pub(super) fn update(lua: &Lua) {
+    let tables = extensions::registry(lua)
+        .and_then(|registry| registry.raw_get::<Value>("table"))
+        .is_ok_and(|extension| extension.is_nil());
+    let plain = tables && Options::current(lua) == Options::default();
+    if let Some(flag) = lua.app_data_ref::<PlainValues>() {
+        flag.0.set(c_int::from(plain));
+    }
+}
+
+pub(super) fn install(lua: &Lua, module: &Table) -> Result<()> {
+    let flag = {
+        let flag = lua.app_data_ref::<PlainValues>().expect("codec flag");
+        LightUserData(flag.0.as_ptr().cast())
+    };
+    let functions: [(&str, bool, unsafe extern "C-unwind" fn(_) -> _); 3] = [
+        ("pack", false, fxserver_msgpack_pack),
+        ("pack_args", true, fxserver_msgpack_pack),
+        ("unpack", false, fxserver_msgpack_unpack),
+    ];
+    for (name, array, function) in functions {
+        let general = module.raw_get::<Function>(name)?;
+        let direct: Function = unsafe {
+            lua.exec_raw((general, flag, array), |state| {
+                ffi::lua_pushcclosure(state, function, 3);
+            })?
+        };
+        module.raw_set(name, direct)?;
+    }
+    Ok(())
+}

@@ -1,0 +1,6 @@
+TriggerEvent('rights:check', 'peer_load')
+CreateThread(function()
+    TriggerEvent('rights:check', 'peer_thread')
+    Wait(300)
+    TriggerEvent('rights:done')
+end)

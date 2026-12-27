@@ -54,8 +54,32 @@ fn compress_bundle_file(dir: &std::path::Path, name: &str, key: &str) {
     println!("cargo:rustc-env={key}_SHA256={hash}");
 }
 
+fn compile_node_functions() {
+    let source = "src/scripting/node/functions.c";
+    println!("cargo:rerun-if-changed={source}");
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let library = output.join("node_functions.node");
+    let mut build = cc::Build::new();
+    build.static_crt(true).opt_level(2).debug(false);
+    let compiler = build.get_compiler();
+    let mut command = compiler.to_command();
+    command.current_dir(&output);
+    let source = std::path::absolute(source).unwrap();
+    if compiler.is_like_msvc() {
+        command.arg("/LD").arg(&source);
+        command.arg(format!("/Fe{}", library.display()));
+        command.args(["/link", "/Brepro"]);
+    } else {
+        command.args(["-shared", "-fPIC", "-o"]);
+        command.arg(&library).arg(&source).arg("-ldl");
+    }
+    let status = command.status().expect("start the C compiler");
+    assert!(status.success(), "could not build {}", source.display());
+}
+
 fn main() {
     generate_server_hashes();
+    compile_node_functions();
     println!("cargo:rerun-if-env-changed=CFX_ESCROW_BRIDGE");
     println!("cargo:rustc-check-cfg=cfg(cfx_escrow_bridge)");
     println!("cargo:rerun-if-env-changed=FXSERVER_BUNDLE");
@@ -72,6 +96,8 @@ fn main() {
         println!("cargo:rustc-cfg=fxserver_bundle");
     }
     let sources = [
+        "src/scripting/msgpack/fast.c",
+        "src/scripting/native_functions.c",
         "src/scripting/natives/invoke_fast.c",
         "src/scripting/natives/named_fast.c",
         "src/scripting/stock_functions.c",

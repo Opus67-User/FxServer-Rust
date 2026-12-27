@@ -2,10 +2,10 @@ mod changes;
 
 use std::rc::Rc;
 
-use mlua::{Error, Function, Lua, LuaString, Table, Value};
+use mlua::{Function, Lua, LuaString, Table, Value};
 
 use super::arguments::{
-    ScalarArgument, c_string, convert_string, scalar_argument, string_argument,
+    ScalarArgument, c_string, convert_string, scalar_argument, sized_buffer, string_argument,
 };
 use crate::scripting::messagepack;
 
@@ -77,14 +77,8 @@ pub(super) fn register(
                 let name = convert_string(&convert, name, SET, 0)?;
                 let key = convert_string(&convert, key, SET, 1)?;
                 let data = convert_string(&convert, data, SET, 2)?;
-                let length = slot.call::<i32>(length)? as u32 as usize;
                 let data = data.as_bytes();
-                let data = data.get(..length).ok_or_else(|| {
-                    Error::runtime(format!(
-                        "native {SET:016x}: arg[2]: buffer length too large ({length} > {})",
-                        data.len()
-                    ))
-                })?;
+                let data = sized_buffer(&data, &length, &slot, SET, 2)?;
                 write.write(
                     c_string(&name.as_bytes()),
                     c_string(&key.as_bytes()),
@@ -96,19 +90,6 @@ pub(super) fn register(
         )?,
     )?;
 
-    let write = Rc::clone(bags);
-    let set_value = lua.create_function(
-        move |_, (name, key, value, replicate): (LuaString, LuaString, Value, Option<bool>)| {
-            let value = messagepack::pack_state(value)?;
-            write.write(
-                c_string(&name.as_bytes()),
-                c_string(&key.as_bytes()),
-                &value,
-                replicate.unwrap_or(false),
-            )?;
-            Ok(())
-        },
-    )?;
     let read = bags.world.clone();
     let slot = ScalarArgument::new(lua, 0x3bb7_8f05)?;
     let ensure = lua.create_function(move |_, handle: Value| {
@@ -164,19 +145,5 @@ pub(super) fn register(
         .call::<Function>((&add, get_reference))?;
     globals.raw_set("AddStateBagChangeHandler", named)?;
 
-    let (entity, player, global): (Function, Function, Table) =
-        crate::scripting::builtin::STATE_BAGS.load(lua)?.call((
-            ensure,
-            globals.raw_get::<Function>("NetworkGetNetworkIdFromEntity")?,
-            globals.raw_get::<Function>("NetworkGetEntityFromNetworkId")?,
-            get_value,
-            set_value,
-            globals
-                .raw_get::<Table>("msgpack")?
-                .raw_get::<Function>("extend")?,
-        ))?;
-    globals.raw_set("Entity", entity)?;
-    globals.raw_set("Player", player)?;
-    globals.raw_set("GlobalState", global)?;
     Ok(add)
 }

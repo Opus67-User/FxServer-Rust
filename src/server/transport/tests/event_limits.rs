@@ -211,7 +211,7 @@ end)
             if matches!(input, Input::Bulk) {
                 resume.notified().await;
             }
-            runtime.run(&config, commands, output, &mut events, mpsc::channel(1).1, |_| {}).await
+            runtime.run(commands, output, &mut events, mpsc::channel(1).1, |_| {}).await
         } => unreachable!(),
     };
     transport.abort();

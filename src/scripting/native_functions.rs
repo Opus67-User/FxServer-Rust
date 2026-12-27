@@ -1,0 +1,132 @@
+use std::ffi::{CStr, c_int};
+
+use mlua::{Function, Lua, Result, Table, Value, ffi};
+
+unsafe extern "C-unwind" {
+    fn fxserver_noop(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_defer(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_strconcat(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_count_upvalues(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_forward(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_forward_method(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_library_upvalues(state: *mut ffi::lua_State, index: c_int) -> c_int;
+}
+
+pub(super) fn noop(lua: &Lua) -> Result<Function> {
+    unsafe { lua.create_c_function(fxserver_noop) }
+}
+
+pub(super) fn register(lua: &Lua, globals: &Table, strings: &Table) -> Result<()> {
+    unsafe {
+        let math: Table = globals.raw_get("math")?;
+        lua.exec_raw::<()>(math, |state| {
+            fxserver_count_upvalues(state);
+            ffi::lua_settop(state, 0);
+        })?;
+        globals.raw_set("defer", lua.create_c_function(fxserver_defer)?)?;
+        strings.raw_set("strconcat", lua.create_c_function(fxserver_strconcat)?)
+    }
+}
+
+pub(super) fn library_upvalues(lua: &Lua, function: &Function) -> Result<i32> {
+    let mut count = 0;
+    unsafe {
+        lua.exec_raw::<()>(function, |state| {
+            count = fxserver_library_upvalues(state, 1);
+            ffi::lua_settop(state, 0);
+        })?;
+    }
+    Ok(count)
+}
+
+fn is_script_builtin(lua: &Lua, function: &Function) -> Result<bool> {
+    let mut builtin = false;
+    unsafe {
+        lua.exec_raw::<()>(function, |state| {
+            if ffi::lua_iscfunction(state, 1) == 0 {
+                let mut info: ffi::lua_Debug = std::mem::zeroed();
+                ffi::lua_getinfo(state, c">S".as_ptr(), &mut info);
+                builtin = CStr::from_ptr(info.source)
+                    .to_str()
+                    .is_ok_and(super::builtin::is_builtin);
+            }
+            ffi::lua_settop(state, 0);
+        })?;
+    }
+    Ok(builtin)
+}
+
+fn wrap(lua: &Lua, function: &Function, wrapper: ffi::lua_CFunction) -> Result<Function> {
+    lua.named_registry_value::<Table>("resource.traceback.wrappers")?
+        .raw_set(function, "hidden")?;
+    unsafe {
+        lua.exec_raw(function, |state| {
+            ffi::lua_pushcclosure(state, wrapper, 1);
+        })
+    }
+}
+
+pub(super) fn method(lua: &Lua, function: &Function) -> Result<Function> {
+    wrap(lua, function, fxserver_forward_method)
+}
+
+fn compile_functions(lua: &Lua, table: &Table) -> Result<()> {
+    let mut replaced = Vec::new();
+    for pair in table.pairs::<Value, Value>() {
+        if let (name, Value::Function(function)) = pair?
+            && is_script_builtin(lua, &function)?
+        {
+            replaced.push((name, function));
+        }
+    }
+    for (name, function) in replaced {
+        table.raw_set(name, wrap(lua, &function, fxserver_forward)?)?;
+    }
+    Ok(())
+}
+
+const SHARED_PACKERS: [&str; 11] = [
+    "char int8 signed_char",
+    "f false",
+    "int16 short",
+    "int32 integer long",
+    "int64 long_long signed",
+    "nil null",
+    "t true",
+    "uint16 unsigned_short",
+    "uint32 unsigned_int unsigned_long",
+    "uint64 unsigned unsigned_long_long",
+    "uint8 unsigned_char",
+];
+
+fn share_functions(lua: &Lua, globals: &Table) -> Result<()> {
+    let debug: Table = globals.raw_get("debug")?;
+    debug.raw_set("getmetatable", globals.raw_get::<Value>("getmetatable")?)?;
+    let null: Function = globals.raw_get::<Table>("json")?.raw_get("null")?;
+    let msgpack: Table = globals.raw_get("msgpack")?;
+    lua.set_named_registry_value(super::msgpack::SENTINEL, &null)?;
+    msgpack.raw_set("null", &null)?;
+    msgpack.raw_set("sentinel", null)?;
+    let packers: Table = msgpack.raw_get("packers")?;
+    for names in SHARED_PACKERS {
+        let mut names = names.split(' ');
+        let shared: Value = packers.raw_get(names.next())?;
+        for name in names {
+            packers.raw_set(name, &shared)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn install(lua: &Lua) -> Result<()> {
+    let globals = lua.globals();
+    share_functions(lua, &globals)?;
+    for name in [
+        "Citizen", "io", "os", "json", "msgpack", "string", "table", "math", "utf8",
+    ] {
+        if let Some(library) = globals.raw_get::<Option<Table>>(name)? {
+            compile_functions(lua, &library)?;
+        }
+    }
+    compile_functions(lua, &globals)
+}

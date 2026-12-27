@@ -1,17 +1,21 @@
 mod administration;
 mod builtin;
 mod csharp;
+mod grants;
 mod json;
 mod library;
 mod lifecycle;
 pub(crate) mod manifest;
 mod messagepack;
 mod msgpack;
+mod native_functions;
 mod natives;
 mod node;
 mod runtime_helpers;
 mod scheduler;
+mod script_host;
 mod stock_functions;
+mod system_files;
 mod tick_queue;
 mod traceback;
 mod trusted_builds;
@@ -19,7 +23,7 @@ pub(crate) mod txadmin;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -81,8 +85,6 @@ impl StartedResource {
 
 struct ScriptResources {
     open_writers: RefCell<HashSet<PathBuf>>,
-    write_permissions: RefCell<BTreeMap<String, Vec<String>>>,
-    node_permissions: RefCell<BTreeMap<String, node::Permissions>>,
     lifecycle: RefCell<Weak<lifecycle::ResourceLifecycle>>,
     registry: RefCell<ResourceRegistry>,
     client_packages: RefCell<CustomResources>,
@@ -295,8 +297,8 @@ impl ScriptResources {
             state,
             sessions.clone(),
             world.clone(),
-            Rc::clone(&references),
             Rc::clone(&convar_listeners),
+            grants::Grants::new(config.resource_write_permissions.clone()),
         ));
         let events = Rc::new(Events::new(sessions.clone()));
         let csharp = csharp::Host::new(
@@ -309,8 +311,6 @@ impl ScriptResources {
         Self {
             csharp,
             open_writers: RefCell::default(),
-            write_permissions: RefCell::new(config.resource_write_permissions.clone()),
-            node_permissions: RefCell::default(),
             lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
             client_packages: RefCell::new(packages),
@@ -336,51 +336,12 @@ impl ScriptResources {
         }
     }
 
-    fn set_file_permission(&self, caller: &str, operation: &str, target: &str) {
-        let mut grants = self.write_permissions.borrow_mut();
-        match operation {
-            "write" => {
-                let targets = grants.entry(caller.into()).or_default();
-                if !targets.iter().any(|name| name == target) {
-                    targets.push(target.into());
-                }
-            }
-            "read" => {
-                if let Some(targets) = grants.get_mut(caller) {
-                    targets.retain(|name| name != target);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn grant_permission(&self, command: &str, resource: &str) {
-        let mut grants = self.node_permissions.borrow_mut();
-        match command {
-            CSHARP_PERMISSION => grants.entry(resource.into()).or_default().csharp = true,
-            WORKER_PERMISSION => grants.entry(resource.into()).or_default().worker = true,
-            CHILD_PROCESS_PERMISSION => {
-                grants.entry(resource.into()).or_default().child_process = true;
-            }
-            _ => {}
-        }
-    }
-
     fn node_permissions(&self, resource: &str) -> node::Permissions {
-        self.node_permissions
-            .borrow()
-            .get(resource)
-            .copied()
-            .unwrap_or_default()
+        self.admin.grants().node(resource)
     }
 
     fn write_granted(&self, caller: &str, target: &str) -> bool {
-        target == caller
-            || self
-                .write_permissions
-                .borrow()
-                .get(caller)
-                .is_some_and(|targets| targets.iter().any(|name| name == target))
+        self.admin.grants().can_write(caller, target)
     }
 
     fn find(&self, name: &str) -> Option<(Rc<str>, Rc<ScriptResource>)> {
@@ -453,7 +414,7 @@ fn start_resource(
     resources: Rc<ScriptResources>,
     state: SharedStartupState,
     kvp_store: Rc<KvpStore>,
-    node: Option<&mut node::Host>,
+    mut node: Option<&mut node::Host>,
     native_lua: bool,
 ) -> Result<Lua> {
     let definition = scripts.definition;
@@ -472,16 +433,23 @@ fn start_resource(
     runtime_helpers::register(&lua)?;
     json::register(&lua)?;
     stock_functions::install(&lua)?;
-    if !definition
-        .metadata
-        .entries(natives::oal::MANIFEST_KEY)
-        .is_empty()
-    {
-        natives::oal::install(&lua)?;
-    }
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
     lua.gc_restart();
     drop(registration);
+    let direct_natives = !definition
+        .metadata
+        .entries(natives::oal::MANIFEST_KEY)
+        .is_empty();
+    natives::lazy::remember(&lua)?;
+    if direct_natives {
+        natives::oal::install(&lua)?;
+    }
+    native_functions::install(&lua)?;
+    natives::lazy::install(&lua, direct_natives)?;
+    system_files::NATIVES_LOADER.run(&lua)?;
+    system_files::run_scheduler(&lua)?;
+    system_files::run_graph(&lua)?;
+    let entered = script_host::enter(&lua);
     if name == "monitor"
         && let Some(connection) = &resources.txadmin
     {
@@ -490,58 +458,58 @@ fn start_resource(
             connection.bind_menu(&lua, &resources.players)?;
         }
     }
-    if let Some(host) = node {
+    if let Some(host) = &mut node {
         host.bind(&lua, &resources.state_bags.world)?;
     }
-    natives::lazy::install(&lua)?;
-    if native_lua {
-        return Ok(lua);
-    }
+    drop(entered);
     let _scripts = Stage::Scripts.start(name);
     for script in definition.metadata.scripts() {
         let Ok(script) = std::str::from_utf8(script) else {
             continue;
         };
-        if !script.contains(".lua") && !script.contains(['*', '?']) {
+        let wildcard = script.contains(['*', '?']);
+        let lua_file = script.contains(".lua") && !native_lua;
+        if !lua_file && !node::javascript(script) && !wildcard {
             continue;
         }
         let (root, paths) = match scripts.paths(&resources, script) {
             Ok(source) => source,
             Err(error) => {
-                crate::console::line(
-                    &format!("script:{name}"),
-                    format_args!("resource {name:?} could not load script {script:?}: {error:#}"),
-                    true,
-                );
+                resource_warning(name, script, &format!("{error:#}"));
                 continue;
             }
         };
         if paths.is_empty() {
-            crate::console::line(
-                &format!("script:{name}"),
-                format_args!(
-                    "resource {name:?} could not load script {script:?}: no files matched"
-                ),
-                true,
-            );
+            resource_warning(name, script, "no file matches it");
             continue;
         }
         for relative in paths.iter() {
-            if !relative.to_string_lossy().contains(".lua") {
-                continue;
-            }
-            let reference = if script.starts_with('@') {
-                script.to_owned()
+            let file = relative.to_string_lossy();
+            let result = if file.contains(".lua") {
+                if native_lua {
+                    continue;
+                }
+                let reference = if script.starts_with('@') {
+                    script.to_owned()
+                } else {
+                    format!("@{name}/{}", file.replace('\\', "/"))
+                };
+                scripts.invalidate();
+                resolve_file(&root, &root.join(relative))
+                    .and_then(|path| exec_file(&lua, &path, &reference))
+            } else if let Some(host) = &mut node
+                && file.ends_with(".js")
+            {
+                let _entered = script_host::enter(&lua);
+                scripts.invalidate();
+                host.load(&file).map(drop)
             } else {
-                format!("@{name}/{}", relative.to_string_lossy().replace('\\', "/"))
+                continue;
             };
-            scripts.invalidate();
-            let result = resolve_file(&root, &root.join(relative))
-                .and_then(|file| exec_file(&lua, &file, &reference));
             if let Err(error) = result {
                 crate::console::line(
                     &format!("script:{name}"),
-                    format_args!("resource {name:?} could not load script {script:?}: {error:#}"),
+                    format_args!("{error:#}\nFailed to load script {script}."),
                     true,
                 );
             }
@@ -551,6 +519,14 @@ fn start_resource(
         lua.gc_collect()?;
     }
     Ok(lua)
+}
+
+fn resource_warning(name: &str, script: &str, reason: &str) {
+    crate::console::line(
+        &format!("resources:{name}"),
+        format_args!("Warning: could not find server_script `{script}`: {reason}"),
+        true,
+    );
 }
 
 fn protected_resource(resource: &ResourceDefinition) -> Result<bool> {
@@ -647,6 +623,57 @@ fn new_vm() -> Result<Lua> {
     build_vm(false)
 }
 
+#[cfg(test)]
+fn test_vm() -> Result<Lua> {
+    test_vm_for("probe", 1, &Rc::default(), &Rc::default())
+}
+
+#[cfg(test)]
+fn test_vm_for(
+    name: &str,
+    instance: i32,
+    references: &Rc<References>,
+    events: &Rc<Events>,
+) -> Result<Lua> {
+    let lua = new_vm()?;
+    let globals = lua.globals();
+    globals.raw_set("Citizen", lua.create_table()?)?;
+    globals.raw_set(
+        "GetInstanceId",
+        lua.create_function(move |_, ()| Ok(instance))?,
+    )?;
+    globals.raw_set("IsDuplicityVersion", lua.create_function(|_, ()| Ok(true))?)?;
+    globals.raw_set(
+        "GetNumResourceMetadata",
+        lua.create_function(|_, _: mlua::MultiValue| Ok(0))?,
+    )?;
+    let owner = name.to_owned();
+    globals.raw_set(
+        "GetCurrentResourceName",
+        lua.create_function(move |_, ()| Ok(owner.clone()))?,
+    )?;
+    let citizen: Table = globals.raw_get("Citizen")?;
+    citizen.raw_set(
+        "Trace",
+        lua.create_function(|_, text: String| {
+            eprint!("{text}");
+            Ok(())
+        })?,
+    )?;
+    let empty = lua.create_function(|_, ()| Ok(()))?;
+    for marker in ["InvokeNative", "ResultAsString"] {
+        citizen.raw_set(marker, &empty)?;
+    }
+    msgpack::register(&lua)?;
+    natives::register_events(&lua, &globals, name, references, events)?;
+    scheduler::register(&lua)?;
+    natives::vectors::register(&lua)?;
+    runtime_helpers::register(&lua)?;
+    json::register(&lua)?;
+    system_files::run_scheduler(&lua)?;
+    Ok(lua)
+}
+
 fn new_limited_vm() -> Result<Lua> {
     let lua = build_vm(true)?;
     lua.set_memory_limit(MAX_MANIFEST_MEMORY)?;
@@ -676,7 +703,6 @@ fn build_vm(limited: bool) -> Result<Lua> {
         .transpose()?;
     let wrappers = lua.create_table()?;
     lua.set_named_registry_value("resource.traceback.wrappers", &wrappers)?;
-    lua.set_named_registry_value("resource.traceback.main", lua.current_thread())?;
     builtin::RESOURCE_BASE.load(&lua)?.call::<()>((
         charge_source,
         check_budget,
@@ -756,19 +782,32 @@ fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>)
         Some(reference) => format!("@{reference}"),
         None => format!("@{}", path.display()),
     };
-    natives::stack_trace::reset(lua);
+    let _entered = script_host::enter(lua);
     let chunk = lua
         .load(source)
         .set_name(chunk_name)
         .set_mode(ChunkMode::Text);
-    if reference.is_some() {
+    if let Some(reference) = reference {
         chunk
             .into_function()
-            .and_then(|function| scheduler::run_immediate(lua, function))
+            .map_err(|error| parse_error(lua, reference, &error))
+            .and_then(|function| {
+                scheduler::run_immediate(lua, Value::Function(function))
+                    .map(drop)
+                    .with_context(|| format!("Error loading script {reference}"))
+            })
     } else {
-        chunk.exec()
+        chunk
+            .exec()
+            .with_context(|| format!("could not execute Lua file {}", path.display()))
     }
-    .with_context(|| format!("could not execute Lua file {}", path.display()))
+}
+
+fn parse_error(lua: &Lua, reference: &str, error: &mlua::Error) -> anyhow::Error {
+    let resource = script_host::current(lua).map_or_else(String::new, |host| host.name.to_string());
+    let text = error.to_string();
+    let text = text.strip_prefix("syntax error: ").unwrap_or(&text);
+    anyhow::anyhow!("Error parsing script {reference} in resource {resource}: {text}")
 }
 
 fn read_source(path: &Path, language: &str, limit: u64) -> Result<Vec<u8>> {

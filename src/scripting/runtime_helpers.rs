@@ -1,6 +1,6 @@
-use mlua::{Error, Function, Lua, MultiValue, Result, Table, Value};
+use std::ffi::{CStr, c_int};
 
-use super::scheduler::Awaited;
+use mlua::{Error, Function, Lua, MultiValue, Result, Table, Thread, Value, ffi};
 
 fn joaat(_: &Lua, args: MultiValue) -> Result<i64> {
     match args.front() {
@@ -24,7 +24,16 @@ fn joaat(_: &Lua, args: MultiValue) -> Result<i64> {
     }
 }
 
-fn describe(info: &Table, function: &Function, options: &str) -> Result<bool> {
+fn active_lines(lua: &Lua, function: &Function) -> Result<Value> {
+    unsafe {
+        lua.exec_raw(function, |state| {
+            let mut info: ffi::lua_Debug = std::mem::zeroed();
+            ffi::lua_getinfo(state, c">L".as_ptr(), &mut info);
+        })
+    }
+}
+
+fn describe(lua: &Lua, info: &Table, function: &Function, options: &str) -> Result<bool> {
     let details = function.info();
     let builtin = details
         .source
@@ -47,8 +56,23 @@ fn describe(info: &Table, function: &Function, options: &str) -> Result<bool> {
     }
     if options.contains('u') {
         info.raw_set("nparams", if native { 0 } else { details.num_params })?;
-        info.raw_set("nups", if native { 0 } else { details.num_upvalues })?;
+        let library = super::native_functions::library_upvalues(lua, function)?;
+        info.raw_set(
+            "nups",
+            if native {
+                library as u8
+            } else {
+                details.num_upvalues
+            },
+        )?;
         info.raw_set("isvararg", native || details.is_vararg)?;
+    }
+    if options.contains('L') && !native {
+        info.raw_set("activelines", active_lines(lua, function)?)?;
+    }
+    if options.contains('r') {
+        info.raw_set("ftransfer", 0)?;
+        info.raw_set("ntransfer", 0)?;
     }
     Ok(native)
 }
@@ -70,24 +94,80 @@ fn is_public(lua: &Lua, function: &Function) -> Result<bool> {
     Ok(false)
 }
 
+fn thread_info(lua: &Lua, thread: &Thread, level: i64, options: &str) -> Result<Option<Table>> {
+    let Ok(level) = c_int::try_from(level) else {
+        return Ok(None);
+    };
+    let mut line = -1;
+    let mut tail_call = false;
+    let mut name = None;
+    let mut name_what = String::new();
+    let function: Option<Function> = unsafe {
+        lua.exec_raw(thread, |state| {
+            let thread = ffi::lua_tothread(state, 1);
+            let mut frame: ffi::lua_Debug = std::mem::zeroed();
+            if level < 0
+                || ffi::lua_getstack(thread, level, &mut frame) == 0
+                || ffi::lua_checkstack(thread, 1) == 0
+            {
+                ffi::lua_settop(state, 0);
+                ffi::lua_pushnil(state);
+                return;
+            }
+            ffi::lua_getinfo(thread, c"fnlt".as_ptr(), &mut frame);
+            ffi::lua_xmove(thread, state, 1);
+            line = frame.currentline;
+            tail_call = frame.istailcall != 0;
+            let text = |pointer| CStr::from_ptr(pointer).to_string_lossy().into_owned();
+            name = (!frame.name.is_null()).then(|| text(frame.name));
+            name_what = text(frame.namewhat);
+            ffi::lua_replace(state, 1);
+        })?
+    };
+    let Some(function) = function else {
+        return Ok(None);
+    };
+    let info = lua.create_table()?;
+    let native = describe(lua, &info, &function, options)?;
+    if options.contains('l') {
+        info.raw_set("currentline", if native { -1 } else { line })?;
+    }
+    if options.contains('n') {
+        info.raw_set("name", name)?;
+        info.raw_set("namewhat", name_what)?;
+    }
+    if options.contains('t') {
+        info.raw_set("istailcall", tail_call)?;
+    }
+    if options.contains('f') && (!native || is_public(lua, &function)?) {
+        info.raw_set("func", function)?;
+    }
+    Ok(Some(info))
+}
+
 fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>> {
-    if matches!(args.front(), Some(Value::Thread(_)))
-        && matches!(args.get(1), Some(Value::Function(_)))
-    {
+    let thread = match args.front() {
+        Some(Value::Thread(thread)) => Some(thread.clone()),
+        _ => None,
+    };
+    if thread.is_some() {
         args.pop_front();
     }
     let options = match args.get(1) {
-        None | Some(Value::Nil) => "Slnutf".to_owned(),
+        None | Some(Value::Nil) => "Slnrutf".to_owned(),
         Some(_) => super::library::string(lua, name, 2, &args)?.to_string_lossy(),
     };
-    if !options.bytes().all(|byte| b"Slnutf".contains(&byte)) {
-        return Err(Error::runtime(
-            "bad argument #2 to 'getinfo' (invalid option)",
-        ));
+    if !options.bytes().all(|byte| b"SlnrutLf".contains(&byte)) {
+        let detail = if options.starts_with('>') {
+            "invalid option '>'"
+        } else {
+            "invalid option"
+        };
+        return Err(super::library::detail_error(lua, name, 2, detail));
     }
     if let Some(Value::Function(function)) = args.front() {
         let info = lua.create_table()?;
-        describe(&info, function, &options)?;
+        describe(lua, &info, function, &options)?;
         if options.contains('l') {
             info.raw_set("currentline", -1)?;
         }
@@ -103,6 +183,9 @@ fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>
         return Ok(Some(info));
     }
     let level = super::library::integer(lua, name, 1, &args)?;
+    if let Some(thread) = thread.filter(|thread| *thread != lua.current_thread()) {
+        return thread_info(lua, &thread, level, &options);
+    }
     if !(0..=i32::MAX as i64).contains(&level) {
         return Ok(None);
     }
@@ -119,7 +202,7 @@ fn get_info(lua: &Lua, name: &str, mut args: MultiValue) -> Result<Option<Table>
     let info = lua.create_table()?;
     lua.inspect_stack(visible.level, |frame| -> Result<_> {
         let function = wrapped.clone().unwrap_or_else(|| frame.function());
-        let native = describe(&info, &function, &options)?;
+        let native = describe(lua, &info, &function, &options)?;
         if options.contains('l') {
             let line = frame.current_line().filter(|_| !native);
             info.raw_set("currentline", line.map_or(-1, |line| line as i64))?;
@@ -174,6 +257,10 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
     globals.raw_set("joaat", lua.create_function(joaat)?)?;
     let debug: Table = globals.raw_get("debug")?;
     super::library::add(lua, &debug, "getinfo", get_info)?;
+    let general = debug.raw_get::<Function>("getinfo")?;
+    lua.named_registry_value::<Table>("resource.traceback.wrappers")?
+        .raw_set(&general, "hidden")?;
+    debug.raw_set("getinfo", super::stock_functions::get_info(lua, general)?)?;
     let create = lua.create_function(|lua, (array, hash): (usize, usize)| {
         if array > super::MAX_LUA_MEMORY / 8 || hash > super::MAX_LUA_MEMORY / 8 {
             return Err(Error::runtime("table capacity exceeds Lua memory limit"));
@@ -181,15 +268,5 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         lua.create_table_with_capacity(array, hash)
     })?;
     super::builtin::COLLECTIONS.load(lua)?.call::<()>(create)?;
-    let waiter = lua.create_function(|lua, ()| {
-        let pending = Awaited::default();
-        let token = lua.create_userdata(pending.clone())?;
-        let wake = lua.create_function(move |_, ()| {
-            pending.wake();
-            Ok(())
-        })?;
-        Ok((token, wake))
-    })?;
-    super::builtin::PROMISE.load(lua)?.call::<()>(waiter)?;
     super::library::register(lua)
 }

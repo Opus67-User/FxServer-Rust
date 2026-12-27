@@ -176,10 +176,10 @@ fn node_resource_logs_before_startup_failure() -> Result<()> {
     )?;
     let (mut server, _input) = launch_with_args(root, &["+ensure", "probe"])?;
     let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
-        log.contains("Error: probe aborted")
+        log.contains("Failed to load script probe.js.")
     })?;
     assert!(
-        log.contains("@probe/probe.js: Error: probe aborted"),
+        log.contains("Error loading script probe.js in resource probe: Error: probe aborted"),
         "{log}"
     );
     assert!(!log.contains("waiting for Node response"), "{log}");

@@ -21,6 +21,12 @@ Table finalizers do not run when the VM closes.
 A walk over a deep stack stays linear, since `lua_getstack` starts at
 the top each time.
 
+`tostring` and `%p` write a hash of the address in 16 lowercase hex
+digits, and a light userdata has no address, as in CfxLua.
+
+Errors name a function with several names like CfxLua does, and not by
+the random order of the table.
+
 The string library has the `blob` functions of CfxLua. A blob is a long
 string with contents that can change. It never equals a normal string.
 

@@ -53,6 +53,22 @@ pub(crate) struct ResourceDefinition {
     fingerprint: Option<(PathBuf, [u8; 32])>,
 }
 
+pub(crate) struct ResourceSources {
+    root: PathBuf,
+    system_root: Option<PathBuf>,
+    system_chat: bool,
+}
+
+impl ResourceSources {
+    pub(crate) fn new(config: &ServerConfig) -> Self {
+        Self {
+            root: config.resources_dir.clone(),
+            system_root: config.system_resources_dir.clone(),
+            system_chat: config.use_system_chat(),
+        }
+    }
+}
+
 impl ResourceCatalog {
     #[cfg(test)]
     pub(crate) fn discover(root: &Path) -> Result<Self> {
@@ -69,13 +85,13 @@ impl ResourceCatalog {
     }
 
     pub(crate) fn refreshed(
-        config: &ServerConfig,
+        sources: &ResourceSources,
         lookup: impl Fn(&str) -> Option<Rc<ResourceDefinition>>,
     ) -> Result<Self> {
         Self::discover_with_chat(
-            &config.resources_dir,
-            config.system_resources_dir.as_deref(),
-            config.use_system_chat(),
+            &sources.root,
+            sources.system_root.as_deref(),
+            sources.system_chat,
             Some(&lookup),
         )
     }

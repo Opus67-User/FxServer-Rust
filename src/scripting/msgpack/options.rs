@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use mlua::{Error, Lua, Result, Table, Value};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,7 +23,7 @@ pub(in crate::scripting) enum Arrays {
     Map,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::scripting) struct Options {
     pub unsigned: bool,
     pub strings: Strings,
@@ -48,7 +50,16 @@ impl Default for Options {
 
 impl Options {
     pub fn current(lua: &Lua) -> Self {
-        lua.app_data_ref::<Self>().map(|v| *v).unwrap_or_default()
+        lua.app_data_ref::<Cell<Self>>()
+            .map(|options| options.get())
+            .unwrap_or_default()
+    }
+
+    fn store(self, lua: &Lua) {
+        lua.app_data_ref::<Cell<Self>>()
+            .expect("MessagePack options registered")
+            .set(self);
+        super::fast::update(lua);
     }
 
     fn get(self, name: &str) -> Result<bool> {
@@ -109,7 +120,7 @@ fn invalid_option(name: &str) -> Error {
 }
 
 pub(super) fn register(lua: &Lua, module: &Table) -> Result<()> {
-    lua.set_app_data(Options::default());
+    lua.set_app_data(Cell::new(Options::default()));
     module.raw_set(
         "getoption",
         lua.create_function(|lua, name: String| Options::current(lua).get(&name))?,
@@ -119,7 +130,7 @@ pub(super) fn register(lua: &Lua, module: &Table) -> Result<()> {
         lua.create_function(|lua, (name, value): (String, Value)| {
             let mut options = Options::current(lua);
             options.set(&name, value)?;
-            lua.set_app_data(options);
+            options.store(lua);
             Ok(())
         })?,
     )?;
@@ -143,7 +154,7 @@ pub(super) fn register(lua: &Lua, module: &Table) -> Result<()> {
                     }
                     _ => return Err(invalid_option(&name)),
                 }
-                lua.set_app_data(options);
+                options.store(lua);
                 Ok(())
             })?,
         )?;

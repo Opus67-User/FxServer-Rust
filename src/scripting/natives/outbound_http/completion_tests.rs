@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::{ServerConfig, StartupState};
 use crate::scripting::scheduler;
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -18,21 +17,10 @@ type Probe = (
 );
 
 fn probe(listener: &TcpListener) -> anyhow::Result<Probe> {
-    let lua = crate::scripting::new_vm()?;
-    let globals = lua.globals();
-    globals.raw_set("Citizen", lua.create_table()?)?;
-    globals.raw_set("url", format!("http://{}/", listener.local_addr()?))?;
-    scheduler::register(&lua)?;
     let events = Rc::new(Events::new(None));
-    super::super::events::register(
-        &lua,
-        &globals,
-        "probe",
-        &events,
-        &Rc::default(),
-        None,
-        StartupState::new(&ServerConfig::default()),
-    )?;
+    let lua = crate::scripting::test_vm_for("probe", 1, &Rc::default(), &events)?;
+    let globals = lua.globals();
+    globals.raw_set("url", format!("http://{}/", listener.local_addr()?))?;
     let requests = Rc::new(Requests::new(None));
     let (sender, replies) = mpsc::unbounded_channel();
     register(&lua, &globals, "probe", &requests, &sender)?;
@@ -94,7 +82,7 @@ async fn check_completion(size: usize, available: usize) -> anyhow::Result<()> {
         "#,
     )
     .exec()?;
-    scheduler::tick(&lua, "probe", Instant::now());
+    scheduler::tick(&lua, Instant::now());
     assert_eq!(requests.active.borrow().len(), 2);
     lua.gc_collect()?;
     let limit = lua.set_memory_limit(lua.used_memory() + available)?;
@@ -119,7 +107,7 @@ async fn check_completion(size: usize, available: usize) -> anyhow::Result<()> {
     })
     .await??;
     assert!(requests.active.borrow().is_empty());
-    scheduler::tick(&lua, "probe", Instant::now());
+    scheduler::tick(&lua, Instant::now());
     lua.set_memory_limit(limit)?;
     lua.gc_collect()?;
     lua.load(

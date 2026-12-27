@@ -4,14 +4,14 @@ use std::{
     rc::Rc,
 };
 
-use mlua::{Error, Function, Lua, LuaOptions, MultiValue, StdLib, Value};
+use mlua::{Error, Lua, LuaOptions, MultiValue, StdLib, Value};
 
 use crate::{
     scripting::{MAX_BUFFER_BYTES, messagepack},
     server::{ClientStateBagWrite, ScriptWorld},
 };
 
-use super::super::references::References;
+use super::super::references::{References, RetainedReference};
 
 const MAX_HANDLERS: usize = 4096;
 const MAX_NESTING: usize = 32;
@@ -33,7 +33,7 @@ struct Handler {
     resource: Rc<str>,
     bag: Vec<u8>,
     key: Vec<u8>,
-    callback: Function,
+    callback: Rc<RetainedReference>,
 }
 
 pub(in crate::scripting) struct StateBags {
@@ -66,19 +66,15 @@ impl StateBags {
         key: Vec<u8>,
         reference: &[u8],
     ) -> mlua::Result<i32> {
-        let Some(reference) = self.references.retain(reference)? else {
-            return Err(Error::runtime("invalid state bag change handler reference"));
-        };
-        let Some((_, callback)) = reference.resolve()? else {
+        let Some(callback) = self.references.retain(reference)?.map(Rc::new) else {
             return Err(Error::runtime("invalid state bag change handler reference"));
         };
         let mut handlers = self.handlers.borrow_mut();
         if handlers.len() >= MAX_HANDLERS {
             return Err(Error::runtime("state bag change handler limit exceeded"));
         }
-        let cookie = self
-            .next_cookie
-            .get()
+        let cookie = self.next_cookie.get();
+        let next = cookie
             .checked_add(1)
             .ok_or_else(|| Error::runtime("state bag change handler cookies exhausted"))?;
         handlers.insert(
@@ -90,7 +86,7 @@ impl StateBags {
                 callback,
             },
         );
-        self.next_cookie.set(cookie);
+        self.next_cookie.set(next);
         Ok(cookie)
     }
 
@@ -199,47 +195,37 @@ impl StateBags {
                 .handlers
                 .borrow()
                 .get(&cookie)
-                .map(|h| h.callback.clone());
+                .map(|h| Rc::clone(&h.callback));
             if let Some(callback) = callback {
-                self.notify(callback, bag, key, data, source, replicated);
+                notify(&callback, bag, key, data, source, replicated);
             }
         }
         self.depth.set(depth);
         Ok(())
     }
+}
 
-    fn notify(
-        &self,
-        callback: Function,
-        bag: &[u8],
-        key: &[u8],
-        data: &[u8],
-        source: i64,
-        replicated: bool,
-    ) {
-        let Some(lua) = callback.weak_lua().try_upgrade() else {
-            return;
-        };
-        let report = |result: mlua::Result<MultiValue>| {
-            if let Err(error) = result {
-                eprintln!("State bag change handler failed: {error:#}");
-            }
-        };
-        let result = (|| {
-            let args = MultiValue::from_vec(vec![
-                Value::String(lua.create_string(bag)?),
-                Value::String(lua.create_string(key)?),
-                messagepack::read_state(&lua, data)?,
-                Value::Integer(source),
-                Value::Boolean(replicated),
-            ]);
-            self.references
-                .start_callback(&lua, None, callback, args, report)
-        })();
-        match result {
-            Ok(Some(result)) => report(result),
-            Ok(None) => {}
-            Err(error) => report(Err(error)),
-        }
+fn notify(
+    callback: &RetainedReference,
+    bag: &[u8],
+    key: &[u8],
+    data: &[u8],
+    source: i64,
+    replicated: bool,
+) {
+    let Some(lua) = callback.lua() else {
+        return;
+    };
+    let result = (|| {
+        callback.notify(MultiValue::from_vec(vec![
+            Value::String(lua.create_string(bag)?),
+            Value::String(lua.create_string(key)?),
+            messagepack::read_state(&lua, data)?,
+            Value::Integer(source),
+            Value::Boolean(replicated),
+        ]))
+    })();
+    if let Err(error) = result {
+        eprintln!("State bag change handler failed: {error:#}");
     }
 }

@@ -25,7 +25,7 @@ pub(in crate::scripting) struct ResourceScans {
 }
 
 struct PendingScan {
-    callback: RetainedReference,
+    callback: Option<RetainedReference>,
     result: Receiver<anyhow::Result<ResourceScan>>,
 }
 
@@ -59,17 +59,17 @@ impl ResourceScans {
             })
             .map_err(Error::external)?;
         pending.push(PendingScan {
-            callback,
+            callback: Some(callback),
             result: receiver,
         });
         Ok(())
     }
 
-    pub(in crate::scripting) fn deliver(&self, references: &Rc<References>) {
+    pub(in crate::scripting) fn deliver(&self) {
         let mut completed = Vec::new();
         self.pending.borrow_mut().retain_mut(|scan| {
             match scan.result.try_recv() {
-                Ok(result) => completed.push((result, scan.callback.resolve())),
+                Ok(result) => completed.push((result, scan.callback.take())),
                 Err(TryRecvError::Empty) => return true,
                 Err(TryRecvError::Disconnected) => eprintln!("Resource scan worker stopped"),
             }
@@ -78,7 +78,10 @@ impl ResourceScans {
 
         for (result, callback) in completed {
             let result = (|| {
-                let Some((lua, callback)) = callback? else {
+                let Some((callback, lua)) = callback.and_then(|callback| {
+                    let lua = callback.lua()?;
+                    Some((callback, lua))
+                }) else {
                     return Ok(());
                 };
                 let result = result.unwrap_or_else(|error| ResourceScan {
@@ -91,22 +94,8 @@ impl ResourceScans {
                         message: error.to_string(),
                     }],
                 });
-                let report = |result: mlua::Result<MultiValue>| {
-                    if let Err(error) = result {
-                        eprintln!("Resource scan callback failed: {error:#}");
-                    }
-                };
                 let result = Value::Table(lua_result(&lua, result)?);
-                if let Some(result) = references.start_callback(
-                    &lua,
-                    None,
-                    callback,
-                    MultiValue::from_vec(vec![result]),
-                    report,
-                )? {
-                    report(result);
-                }
-                Ok::<_, Error>(())
+                callback.notify(MultiValue::from_vec(vec![result]))
             })();
             if let Err(error) = result {
                 eprintln!("Could not deliver resource scan: {error:#}");

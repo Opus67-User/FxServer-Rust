@@ -3,7 +3,7 @@ use std::{rc::Rc, sync::Arc};
 use mlua::{Function, Lua, LuaString, Table, Value, ffi};
 
 use super::arguments::{c_string, scalar_argument, string_argument, string_getter};
-use super::{convar_listeners::Listeners, references::References};
+use super::convar_listeners::Listeners;
 use crate::config::{ConvarMode, SharedStartupState, StartupState, console_decimal};
 
 const WINDOWS_DECIMAL_SIGNIFICAND_DIGITS: usize = 768;
@@ -25,21 +25,14 @@ pub(super) struct Writes {
     state: SharedStartupState,
     owner: Rc<str>,
     listeners: Rc<Listeners>,
-    references: Rc<References>,
 }
 
 impl Writes {
-    pub(super) fn new(
-        state: SharedStartupState,
-        owner: &str,
-        listeners: Rc<Listeners>,
-        references: Rc<References>,
-    ) -> Self {
+    pub(super) fn new(state: SharedStartupState, owner: &str, listeners: Rc<Listeners>) -> Self {
         Self {
             state,
             owner: Rc::from(owner),
             listeners,
-            references,
         }
     }
 
@@ -51,8 +44,7 @@ impl Writes {
                 .filter(|name| state.can_read_convar(Some(&self.owner), name))
         };
         if let Some(name) = changed {
-            self.listeners
-                .notify(&self.references, Some(&self.owner), &name);
+            self.listeners.notify(&name);
         }
         false
     }

@@ -76,6 +76,19 @@ static int findfield (lua_State *L, int objidx, int level) {
 /*
 ** Search for a name for a function in all loaded modules
 */
+static const char *sharedname (const char *name) {
+  static const char *const names[][2] = {
+    {"table.wipe", "table.clear"}, {"table.new", "table.create"},
+    {"utf8.strlenutf8", "utf8.len"}, {"math.atan", "math.atan2"},
+    {"debug.getmetatable", "getmetatable"}
+  };
+  size_t i;
+  for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    if (strcmp(name, names[i][0]) == 0) return names[i][1];
+  return name;
+}
+
+
 static int pushglobalfuncname (lua_State *L, lua_Debug *ar) {
   int top = lua_gettop(L);
   lua_getinfo(L, "f", ar);  /* push function */
@@ -86,6 +99,10 @@ static int pushglobalfuncname (lua_State *L, lua_Debug *ar) {
     if (strncmp(name, LUA_GNAME ".", 3) == 0) {  /* name start with '_G.'? */
       lua_pushstring(L, name + 3);  /* push name without prefix */
       lua_remove(L, -2);  /* remove original name */
+    }
+    else {
+      lua_pushstring(L, sharedname(name));
+      lua_remove(L, -2);
     }
     lua_copy(L, -1, top + 1);  /* copy name to proper place */
     lua_settop(L, top + 1);  /* remove table "loaded" and name copy */
@@ -936,7 +953,13 @@ LUALIB_API const char *luaL_tolstring (lua_State *L, int idx, size_t *len) {
         int tt = luaL_getmetafield(L, idx, "__name");  /* try name */
         const char *kind = (tt == LUA_TSTRING) ? lua_tostring(L, -1) :
                                                  luaL_typename(L, idx);
-        lua_pushfstring(L, "%s: %p", kind, lua_topointer(L, idx));
+        if (lua_type(L, idx) == LUA_TLIGHTUSERDATA)
+          lua_pushstring(L, kind);
+        else {
+          char address[17];
+          lua_hashaddress(lua_topointer(L, idx), address);
+          lua_pushfstring(L, "%s: %s", kind, address);
+        }
         if (tt != LUA_TNIL)
           lua_remove(L, -2);  /* remove '__name' */
         break;

@@ -90,8 +90,8 @@ pub(super) fn register(
     let entity_radius = lua.create_function(move |_, (handle, radius): (Value, Value)| {
         let handle = value_slot.word(handle)?;
         let radius = f32::from_bits(value_slot.word(radius)? as u32);
-        if let Some(world) = &write
-            && entity(Some(world), handle, &value_slot)?.is_some()
+        if entity(write.as_ref(), handle, &value_slot)?.is_some()
+            && let Some(world) = &write
         {
             world.set_entity_culling_radius(handle, radius);
             return Ok(1);
@@ -110,11 +110,13 @@ pub(super) fn register(
         lua.create_function(move |_, (handle, ignore): (Value, Value)| {
             let handle = slot.word(handle)?;
             let ignore = slot.word(ignore)? as u8 != 0;
-            let Some(world) = &write else { return Ok(0) };
             if handle == 0 {
                 return Ok(0);
             }
-            if !world.set_control_filter_override(handle, ignore) {
+            let known = write
+                .as_ref()
+                .is_some_and(|world| world.set_control_filter_override(handle, ignore));
+            if !known {
                 return Err(slot.invalid_entity(handle));
             }
             Ok(1)

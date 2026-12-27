@@ -78,6 +78,8 @@ pub(in crate::scripting) fn type_name(value: &Value) -> &'static str {
         "matrix"
     } else if matches!(value, Value::Integer(_)) {
         "number"
+    } else if matches!(value, Value::LightUserData(_)) {
+        "userdata"
     } else {
         value.type_name()
     }
