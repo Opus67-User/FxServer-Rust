@@ -93,7 +93,7 @@ fn player_game_state(custom: bool, width: usize) -> Fields {
     }
     fields.push((1, u64::from(custom)));
     if custom {
-        fields.extend([(16, 43_210), (12, 1_614)]);
+        fields.extend([(width, 4_321), (12, 1_614)]);
     }
     fields.extend([(4, 0), (1, 0), (10, 0), (2, 0)]);
     fields.extend([(1, 0), (1, 0), (2, 0), (1, 0), (1, 0), (1, 0), (2, 0)]);

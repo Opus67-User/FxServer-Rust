@@ -86,10 +86,10 @@ pub(super) fn vehicle(mut bits: Bits<'_>) -> Option<VehicleAppearance> {
 fn neon(bits: &mut Bits<'_>) -> Option<Option<[u8; 3]>> {
     if bits.read(1)? != 0 {
         let is_emblem = bits.read(1)? != 0;
-        bits.skip(if is_emblem { 32 } else { 37 })?;
+        bits.skip(if is_emblem { 64 } else { 37 })?;
         for _ in 0..4 {
             if bits.read(1)? != 0 {
-                bits.skip(152)?;
+                bits.skip(148)?;
             }
         }
     }
@@ -106,4 +106,36 @@ fn optional_rgb(bits: &mut Bits<'_>) -> Option<Option<[u8; 3]>> {
     }
     let [red, green] = pair(bits)?;
     Some(Some([red, green, bits.read(8)? as u8]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::onesync::replication::BitOutput;
+
+    #[test]
+    fn emblems_and_badges_keep_the_neon_colour_aligned() {
+        for (emblem, width) in [(None, 0), (Some(false), 37), (Some(true), 64)] {
+            for badges in [0, 1, 4] {
+                let mut output = BitOutput::default();
+                output.write(1, usize::from(emblem.is_some()));
+                if let Some(is_texture) = emblem {
+                    output.write(1, usize::from(is_texture));
+                    output.write(width, 0);
+                    for badge in 0..4 {
+                        output.write(1, usize::from(badge < badges));
+                        if badge < badges {
+                            output.write(64, 0);
+                            output.write(64, 0);
+                            output.write(20, 0);
+                        }
+                    }
+                }
+                output.write(1, 1);
+                output.write(24, 0x0a141e);
+                let mut bits = Bits::new(&output.bytes);
+                assert_eq!(neon(&mut bits), Some(Some([10, 20, 30])));
+            }
+        }
+    }
 }

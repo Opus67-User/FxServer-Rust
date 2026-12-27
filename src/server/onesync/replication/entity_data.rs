@@ -372,9 +372,9 @@ impl SyncTree {
             ),
             5 => (
                 read_node(0)
-                    .and_then(|mut bits| {
-                        bits.read(5)?;
-                        bits.read(32)
+                    .and_then(|mut bits| match bits.read(5)? {
+                        OWNED_BY_MAP | OWNED_BY_FRAGMENT => Some(0),
+                        _ => bits.read(32),
                     })
                     .unwrap_or_default() as u32,
                 0,

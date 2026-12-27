@@ -231,8 +231,9 @@ fn exposes_replicated_peds_and_vehicles_through_lua_entity_pools() -> anyhow::Re
     appearance.write(1, 1);
     appearance.write(1, 1);
     appearance.write(32, 0xffff_1234);
+    appearance.write(32, 0x1234_ffff);
     appearance.write(1, 1);
-    for width in [32, 32, 32, 32, 24] {
+    for width in [32, 32, 32, 32, 20] {
         appearance.write(width, 0);
     }
     appearance.write(3, 0);
