@@ -472,6 +472,13 @@ fn start_resource(
     runtime_helpers::register(&lua)?;
     json::register(&lua)?;
     stock_functions::install(&lua)?;
+    if !definition
+        .metadata
+        .entries(natives::oal::MANIFEST_KEY)
+        .is_empty()
+    {
+        natives::oal::install(&lua)?;
+    }
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
     lua.gc_restart();
     drop(registration);
@@ -486,6 +493,7 @@ fn start_resource(
     if let Some(host) = node {
         host.bind(&lua, &resources.state_bags.world)?;
     }
+    natives::lazy::install(&lua)?;
     if native_lua {
         return Ok(lua);
     }

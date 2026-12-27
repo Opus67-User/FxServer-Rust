@@ -194,6 +194,9 @@ fn describe(lua: &Lua, frame: &Frame, entry: bool, globals: &Names) -> String {
     lua.inspect_stack(level, |frame| {
         let source = frame.source();
         let file = source.short_src.as_deref().unwrap_or("?");
+        if file == "[string \"Local event handlers\"]" {
+            return format!("{SCHEDULER}:172: in upvalue 'fn'");
+        }
         let mut line = match frame.current_line() {
             Some(n) if n > 0 => format!("{file}:{n}: in "),
             _ => format!("{file}: in "),

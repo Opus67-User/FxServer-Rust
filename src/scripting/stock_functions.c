@@ -1,5 +1,6 @@
 #include <lauxlib.h>
 #include <lua.h>
+#include <string.h>
 
 static void convert_error(lua_State *state, int converter) {
     if (lua_type(state, -1) != LUA_TUSERDATA)
@@ -139,4 +140,70 @@ int fxserver_checked(lua_State *state) {
     lua_insert(state, 1);
     lua_callk(state, lua_gettop(state) - 1, LUA_MULTRET, 0, finish_call);
     return finish_call(state, LUA_OK, 0);
+}
+
+static int finish_boolean(lua_State *state, int status, lua_KContext context) {
+    (void)status;
+    (void)context;
+    if (lua_gettop(state) > 0 && lua_type(state, 1) == LUA_TNUMBER) {
+        lua_pushboolean(state, lua_tonumber(state, 1) != 0);
+        lua_replace(state, 1);
+    }
+    return lua_gettop(state);
+}
+
+int fxserver_oal_boolean(lua_State *state) {
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_insert(state, 1);
+    lua_callk(state, lua_gettop(state) - 1, LUA_MULTRET, 0, finish_boolean);
+    return finish_boolean(state, LUA_OK, 0);
+}
+
+static int finish_void(lua_State *state, int status, lua_KContext context) {
+    (void)state;
+    (void)status;
+    (void)context;
+    return 0;
+}
+
+int fxserver_oal_void(lua_State *state) {
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_insert(state, 1);
+    lua_callk(state, lua_gettop(state) - 1, 0, 0, finish_void);
+    return 0;
+}
+
+static int finish_checked(lua_State *state, int status, lua_KContext context) {
+    (void)context;
+    if (status != LUA_OK && status != LUA_YIELD) {
+        const char *text = luaL_tolstring(state, -1, NULL);
+        if (strstr(text, "native 0") && strstr(text, " was null."))
+            lua_pushliteral(state, "Native invocation failed.");
+        else
+            lua_pop(state, 1);
+        return lua_error(state);
+    }
+    return lua_gettop(state);
+}
+
+int fxserver_oal_checked(lua_State *state) {
+    const char *kinds = lua_tostring(state, lua_upvalueindex(2));
+    const int count = lua_gettop(state);
+    for (int index = 1; index <= count && kinds[index - 1]; index++) {
+        const int type = lua_type(state, index);
+        int plain = type == LUA_TBOOLEAN;
+        if (type == LUA_TTABLE) {
+            plain = !lua_getmetatable(state, index);
+            if (!plain)
+                lua_pop(state, 1);
+        }
+        if (kinds[index - 1] == 's' && plain) {
+            lua_pushliteral(state, "Native invocation failed.");
+            return lua_error(state);
+        }
+    }
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_insert(state, 1);
+    const int status = lua_pcallk(state, count, LUA_MULTRET, 0, 0, finish_checked);
+    return finish_checked(state, status, 0);
 }

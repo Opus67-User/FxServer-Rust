@@ -57,7 +57,7 @@ async function main() {
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename });
     }
-    if (standard) context.gc = undefined;
+    if (standard) Object.defineProperty(context, 'gc', { value: undefined, writable: true, configurable: true });
     else run([createDns, createAssert, createEvents, createStreams].map(fn => fn.toString()).join('\n'));
     context.bridge = bridge;
     context.pump = () => core || phone || (standard && process.getActiveResourcesInfo().length > 0);
@@ -812,6 +812,7 @@ async function main() {
         const lazy = run(`((name, load) => Object.defineProperty(globalThis, name, {
             configurable: true,
             get() { delete globalThis[name]; load(); return globalThis[name]; },
+            enumerable: true,
             set(value) { Object.defineProperty(globalThis, name, { configurable: true, enumerable: true, writable: true, value }); }
         }))`);
         lazy('EventEmitter2', () => run('(' + loadEventEmitter2 + ')()'));
@@ -857,6 +858,7 @@ async function main() {
         builtins?.installLoader(loader);
         if (standard) runScript = (source, filename) => esModules.runScript(source, filename.replaceAll('\\', '/'));
     }
+    if (standard) matchNodeGlobals(context, run);
     let failure;
     try {
         const prepare = core && initOx(context, connection, bridge);

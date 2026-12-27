@@ -1328,6 +1328,17 @@ assert.equal(hex(Citizen.makeFunctionReference(ref)(msgpack_pack([2, 3]))), '910
 assert.throws(() => Citizen.makeFunctionReference('missing:1:2')(msgpack_pack([])));
 assert.equal(Object.keys(msgpack).sort().join(), 'Decoder,Encoder,codec,createCodec,decode,encode');
 assert.deepEqual(msgpack.decode(msgpack.encode({ a: [1, 'b'] })), { a: [1, 'b'] });
+const failure = (() => { try { require('fs').readFileSync(GetResourcePath('probe') + '/none'); } catch (error) { return error; } })();
+assert(failure instanceof Error && !(failure instanceof TypeError) && failure.code === 'ENOENT');
+assert(new TypeError() instanceof Error && !({} instanceof Error));
+assert.equal(new Error('x').stack.split('\n').length, 2);
+assert.match(new Error('x').stack, /at @probe\/probe\.js:\d+:\d+$/);
+assert.equal(Object.prototype.toString.call(process), '[object process]');
+assert.equal(Object.prototype.toString.call(globalThis), '[object global]');
+assert(!Object.keys(globalThis).some(key => ['fs', 'http', 'process', 'resourceName'].includes(key)));
+assert(['table', 'time', 'timeEnd', 'group', 'assert', 'trace', 'debug'].every(key => typeof console[key] === 'function'));
+assert.throws(() => require('missing-package'), { code: 'MODULE_NOT_FOUND', message: /^Cannot find module 'missing-package'/ });
+assert.throws(() => process.chdir('.'), { code: 'ERR_WORKER_UNSUPPORTED_OPERATION' });
 const events = new EventEmitter2({ wildcard: true });
 let seen;
 events.on('a.*', value => { seen = value; });

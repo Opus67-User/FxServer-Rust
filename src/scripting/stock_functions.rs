@@ -95,6 +95,7 @@ fn checked(
 
 pub(super) fn install(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
+    globals.raw_set("_VERSION", "LuaGLM 5.4")?;
     let base: Table = lua.named_registry_value(BASE)?;
     let replaced = lua.create_table()?;
     let loaded: Table = lua.named_registry_value("_LOADED")?;

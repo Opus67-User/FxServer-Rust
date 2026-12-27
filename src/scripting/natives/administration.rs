@@ -201,6 +201,9 @@ pub(super) fn register(
             let Some(id) = player_id(&id.as_bytes()) else {
                 return Ok(Value::Boolean(false));
             };
+            if matches!(object, Value::Nil) {
+                return Ok(Value::Boolean(false));
+            }
             let object = convert_string(&convert, object, 0xdeda_e23d, 1)?;
             Ok(word(admin.player_allowed(
                 id,
