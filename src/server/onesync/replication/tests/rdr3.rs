@@ -300,6 +300,66 @@ SetConvar('mount_result', 'verified')
 }
 
 #[test]
+fn redm_attached_prop_sets_follow_their_parent() {
+    let (mut sync, world) = redm_server(1);
+    let mut wagon = vec![(rdr3::CREATION, data(&[(32, 0x1234), (4, 7)]))];
+    wagon.extend(position(513));
+    receive(&mut sync, 1, &clone_packet(Some(15), 41, 15, &wagon));
+    let prop_set = |parent| {
+        vec![(
+            rdr3::CREATION,
+            data(&[
+                (32, 5),
+                (1, 0),
+                (1, 0),
+                (31, 1 << 20),
+                (31, 0),
+                (31, ((1 << 31) - 1) / 4416 * 1702),
+                (4, 0),
+                (31, 0),
+                (31, 0),
+                (3, 0),
+                (1, 0),
+                (1, 1),
+                (13, parent),
+                (32, 0x1234),
+                (1, 0),
+            ]),
+        )]
+    };
+    for (object, parent) in [(42, 41), (43, 42), (44, 99)] {
+        receive(
+            &mut sync,
+            1,
+            &clone_packet(Some(17), object, 17, &prop_set(parent)),
+        );
+        let handle = world.entity_for_object(object).unwrap().handle;
+        assert!(world.resolve_creation(handle, true));
+    }
+    let handle = |object| world.entity_for_object(object).unwrap().handle;
+    let attached = handle(42);
+    let check = |expected: [f32; 3]| {
+        let actual = world.entity_coordinates(attached).unwrap();
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 0.01, "{actual} {expected}");
+        }
+    };
+    check([135.0, 0.0, 27.0]);
+    for object in [43, 44] {
+        assert_eq!(
+            world.entity_coordinates(handle(object)),
+            Some([0.0, 0.0, -1700.0])
+        );
+    }
+
+    receive(&mut sync, 1, &clone_packet(None, 41, 15, &position(514)));
+    check([189.0, 0.0, 27.0]);
+    let samples = world.colshape_samples();
+    let (_, _, sample) = samples.iter().find(|sample| sample.0 == attached).unwrap();
+    assert_eq!(Some(*sample), world.entity_coordinates(attached));
+}
+
+#[test]
 fn redm_wagon_removal_frees_the_seat_and_keeps_the_rest_of_the_node() {
     let (mut sync, world) = redm_server(1);
     let mut wagon = vec![(rdr3::CREATION, data(&[(32, 0x1234), (4, 7)]))];

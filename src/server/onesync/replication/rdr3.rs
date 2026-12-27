@@ -1,6 +1,6 @@
 use super::{
     super::{
-        rdr3::{HERD_TYPE, LOCAL_SLOT, PROP_SET_TYPE, WORLD_PROJECTILE_TYPE, is_animal},
+        rdr3::{HERD_TYPE, LOCAL_SLOT, ORIGIN, PROP_SET_TYPE, WORLD_PROJECTILE_TYPE, is_animal},
         world::{BoatCondition, Coordinates, EntityData, Mount, VehicleSeat, is_vehicle},
     },
     BOAT_TYPE, BOTH, BitOutput, Bits, CREATE, Node, NodeData, OBJECT_TYPE, PLAYER_TYPE, SyncTree,
@@ -13,7 +13,6 @@ pub(super) const NODE_COUNT: usize = 64;
 pub(super) const PLAYER_SLOTS: u128 = 0x7fff_ffff & !(1 << LOCAL_SLOT);
 
 const ID_WIDTH: usize = 13;
-pub(super) const ORIGIN: [f32; 3] = [0.0, 0.0, -1700.0];
 
 pub(super) const CREATION: usize = 0;
 pub(super) const SECTOR: usize = 1;
@@ -760,6 +759,10 @@ impl SyncTree {
             coordinates: Coordinates {
                 has_position: position.is_some(),
                 position: position.unwrap_or(ORIGIN),
+                parent: (entity_type == PROP_SET_TYPE)
+                    .then(|| self.parent_offset())
+                    .flatten()
+                    .map(|(parent, _)| parent),
                 seat,
             },
             exiting_vehicle: riding

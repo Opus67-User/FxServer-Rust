@@ -182,6 +182,7 @@ impl ScriptWorld {
                 coordinates: Coordinates {
                     has_position: true,
                     position: [x, y, z],
+                    parent: None,
                     seat: None,
                 },
                 player_sync: PlayerSync::default(),

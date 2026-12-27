@@ -55,11 +55,12 @@ impl ScriptWorld {
     }
 
     pub(crate) fn colshape_samples(&self) -> Vec<(i32, u8, [f32; 3])> {
-        self.read()
+        let world = self.read();
+        world
             .entities
             .values()
             .filter(|entity| entity.state == CloneState::Visible && entity.coordinates.has_position)
-            .map(|entity| (entity.handle, entity.net_type, entity.coordinates.position))
+            .map(|entity| (entity.handle, entity.net_type, world.own_position(entity)))
             .collect()
     }
 

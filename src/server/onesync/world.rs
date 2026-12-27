@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 
 use super::{
     control::ObjectIds,
-    rdr3::DRAFT_VEHICLE_TYPE,
+    rdr3::{DRAFT_VEHICLE_TYPE, ORIGIN, PROP_SET_TYPE},
     state_bags::{BagId, BagUpdate, Bags, SentBags},
 };
 
@@ -358,6 +358,7 @@ impl Entity {
 pub(super) struct Coordinates {
     pub(super) has_position: bool,
     pub(super) position: [f32; 3],
+    pub(super) parent: Option<u16>,
     pub(super) seat: Option<VehicleSeat>,
 }
 
@@ -837,8 +838,25 @@ impl World {
             .seat
             .and_then(|seat| self.entities.get(&seat.vehicle))
             .filter(|vehicle| vehicle.kind == 2 && vehicle.state != CloneState::Removed)
-            .map_or(entity.coordinates.position, |vehicle| {
-                vehicle.coordinates.position
+            .map_or_else(
+                || self.own_position(entity),
+                |vehicle| vehicle.coordinates.position,
+            )
+    }
+
+    fn own_position(&self, entity: &Entity) -> [f32; 3] {
+        let offset = entity.coordinates.position;
+        let Some(parent) = entity.coordinates.parent else {
+            return offset;
+        };
+        self.entities
+            .get(&parent)
+            .filter(|parent| {
+                parent.net_type != PROP_SET_TYPE && parent.state != CloneState::Removed
+            })
+            .map_or(ORIGIN, |parent| {
+                let position = parent.coordinates.position;
+                std::array::from_fn(|axis| position[axis] + offset[axis])
             })
     }
 

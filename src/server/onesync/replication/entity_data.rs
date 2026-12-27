@@ -161,6 +161,7 @@ impl SyncTree {
             coordinates: Coordinates {
                 has_position,
                 position,
+                parent: None,
                 seat,
             },
             exiting_vehicle,

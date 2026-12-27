@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::{
-    super::rdr3::{ANIMAL_TYPE, HORSE_TYPE, PROP_SET_TYPE},
+    super::rdr3::{ANIMAL_TYPE, HORSE_TYPE, ORIGIN, PROP_SET_TYPE},
     BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, OBJECT_TYPE, Ordering, PLAYER_TYPE,
     Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope, World,
     codec::WireFormat,
@@ -60,7 +60,7 @@ impl Entity {
                     .get(&parent)
                     .filter(|parent| parent.entity_type != PROP_SET_TYPE)
                     .and_then(Entity::position_3d)
-                    .map_or(rdr3::ORIGIN, |position| {
+                    .map_or(ORIGIN, |position| {
                         std::array::from_fn(|axis| position[axis] + offset[axis])
                     }),
             );

@@ -308,6 +308,7 @@ impl ScriptWorld {
                 entity = world.freeze_ped(entity);
             } else {
                 entity.coordinates.position = world.entity_position(&entity);
+                entity.coordinates.parent = None;
             }
             if entity.kind == 2 {
                 world

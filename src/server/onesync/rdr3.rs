@@ -1,3 +1,4 @@
+pub(super) const ORIGIN: [f32; 3] = [0.0, 0.0, -1700.0];
 pub(super) const LOCAL_SLOT: u8 = 16;
 pub(super) const ANIMAL_TYPE: u8 = 14;
 pub(super) const DRAFT_VEHICLE_TYPE: u8 = 15;
