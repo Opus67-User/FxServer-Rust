@@ -598,7 +598,7 @@ function check()
     assert(fails(GetEntityHealth, {}) and fails(GetEntityHealth, 'a') and fails(GetEntityHealth, 77))
     assert(GetConvar('missing', vector3(1, 2, 3)) == 'vec3(1.000000, 2.000000, 3.000000)')
     assert(select('#', SetConvar('probe', 1)) == 0 and GetConvar('probe', '') == '1')
-    assert(select('#', SetPlayerCanSeeOtherPlayer(1, '2', true)) == 0 and fails(SetPlayerCanSeeOtherPlayer, nil, 1, true))
+    assert(select('#', SetCanSeePlayer(1, true)) == 0 and fails(SetCanSeePlayer, nil, true))
 end
 "#,
     )?;

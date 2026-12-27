@@ -6,7 +6,7 @@ use super::super::arguments::{
     ScalarArgument, c_string, convert_string, required_string, string_argument,
 };
 use super::super::players::player_id;
-use super::{SET_PLAYER_CAN_SEE_HASH, entity, int};
+use super::{SET_CAN_SEE_PLAYER, entity, int};
 use crate::scripting::ScriptResources;
 
 pub(super) fn register(
@@ -64,19 +64,18 @@ pub(super) fn register(
 
     let write = world.clone();
     let stringify = string_argument(lua)?;
-    let visible_slot = ScalarArgument::new(lua, SET_PLAYER_CAN_SEE_HASH)?;
+    let flag_slot = ScalarArgument::new(lua, SET_CAN_SEE_PLAYER)?;
     globals.raw_set(
-        "SetPlayerCanSeeOtherPlayer",
+        "SetCanSeePlayer",
         lua.create_function(
-            move |_, (target, observer, visible): (Value, Value, Value)| {
-                let target = convert_string(&stringify, target, SET_PLAYER_CAN_SEE_HASH, 0)?;
-                let observer = convert_string(&stringify, observer, SET_PLAYER_CAN_SEE_HASH, 1)?;
-                let visible = visible_slot.word(visible)? as u8 != 0;
+            move |_, (player, visible, bypass_fow): (Value, Value, Value)| {
+                let player = convert_string(&stringify, player, SET_CAN_SEE_PLAYER, 0)?;
+                let visible = flag_slot.word(visible)? as u8 != 0;
+                let bypass_fow = flag_slot.word(bypass_fow)? as u8 != 0;
                 if let Some(world) = &write
-                    && let Some(target) = player_id(&target.as_bytes())
-                    && let Some(observer) = player_id(&observer.as_bytes())
+                    && let Some(player) = player_id(&player.as_bytes())
                 {
-                    world.set_player_revealed(target, observer, visible);
+                    world.set_player_visibility(player, visible, bypass_fow);
                 }
                 Ok(())
             },

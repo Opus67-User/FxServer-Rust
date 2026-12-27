@@ -195,7 +195,7 @@ struct Recipient {
     camera_rotation: Option<[f32; 3]>,
     custom_radius: bool,
     bypasses_fog: bool,
-    revealed: Vec<u16>,
+    hidden: Vec<u16>,
     fog_cameras: [Option<[f32; 3]>; 2],
     fog_origin: OnceCell<[f32; 3]>,
     vehicle: Option<u16>,

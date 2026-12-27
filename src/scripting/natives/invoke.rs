@@ -36,9 +36,9 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     binding!(SetEntityDistanceCullingRadius, "nn", "void"),
     binding!(SetPlayerCullingRadius, "sn", "void"),
     (
-        super::entities::SET_PLAYER_CAN_SEE_HASH as i64,
-        "SetPlayerCanSeeOtherPlayer",
-        "ssn",
+        super::entities::SET_CAN_SEE_PLAYER as i64,
+        "SetCanSeePlayer",
+        "snn",
         "void",
     ),
     binding!(DeleteTrain, "n", "void"),
@@ -951,7 +951,7 @@ mod tests {
                 hashes.insert(hash),
                 "duplicate hash 0x{hash:08X} for {name}"
             );
-            if name == "SetPlayerCanSeeOtherPlayer" {
+            if name == "SetCanSeePlayer" {
                 continue;
             }
             let row = format!("{name},0x{hash:08X},");

@@ -44,18 +44,20 @@ This affects only what the admin sees. Buckets, streaming distance and slot limi
 
 If an admin still cannot see through cover, compare `GetPlayerIdentifiers(source)` with the `add_principal identifier...` line. In Local mode (`sv_lan true`) players only have an `ip:` identifier, so a `license:` or `fivem:` principal never matches. `IsPlayerAceAllowed(source, 'bypassFOW')` shows the result.
 
-## Reveal one player to another
+## Control who is visible
 
 ```lua
-SetPlayerCanSeeOtherPlayer(victimServerId, whoServerId, visible)
+SetCanSeePlayer(serverId, visible, bypassFOW)
 ```
 
-- `true`: `who` receives the position of `victim` and their vehicle through cover. It does not work the other way round.
-- `false`: normal Fog of War applies again. It does not hide a player who is in plain sight or override `bypassFOW`.
-- Both players must be connected. The setting ends when either one leaves.
-- Buckets, streaming distance and slot limits still apply.
+- `visible = true`: normal. Fog of War, buckets and distance decide who sees the player.
+- `visible = false`: nobody sees the player, not even someone with `bypassFOW`. The player still sees the others. This also works with Fog of War turned off.
+- `bypassFOW = true`: Fog of War does not apply to what this player sees. Hidden players stay hidden.
+- `bypassFOW = false` or left out: only the `bypassFOW` permission above counts.
 
-Server only. It works in Lua and JavaScript, and by hash `0xFB35048B`.
+Each call sets both values, and they end when the player leaves. A vehicle disappears with the hidden player unless a visible player sits in it or its network owner is someone else. Sounds, voice and effects such as explosions are not hidden.
+
+Server only. It works in Lua and JavaScript, and by hash `0x933EEA4F`.
 
 ## Resource maps and interiors
 
