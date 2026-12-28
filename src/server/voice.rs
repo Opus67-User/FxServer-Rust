@@ -16,9 +16,10 @@ use protocol::*;
 
 pub(super) use listener::{MixedListener, tls};
 
-const MAX_CHANNELS: usize = 256;
+const MAX_TEMPORARY_CHANNELS: usize = 256;
 const MAX_BANDWIDTH: u32 = 144_000;
-const MAX_PENDING_PACKETS: usize = 96;
+const MAX_PENDING_PACKETS: usize = 4096;
+const MAX_PENDING_AUDIO: usize = 96;
 
 #[derive(Clone, Default)]
 pub(crate) struct Voice(Arc<Mutex<State>>);
@@ -249,15 +250,16 @@ impl Lease {
         {
             return;
         }
-        if update.listening_channel_add.len() > MAX_CHANNELS + 1
-            || update.listening_channel_remove.len() > MAX_CHANNELS + 1
-        {
-            return;
-        }
         let mut state = self.voice.state();
         let State {
             channels, players, ..
         } = &mut *state;
+        let most_changes = channels.len().max(MAX_TEMPORARY_CHANNELS) + 1;
+        if update.listening_channel_add.len() > most_changes
+            || update.listening_channel_remove.len() > most_changes
+        {
+            return;
+        }
         let channel_exists = |id: &u32| *id == 0 || channels.contains_key(id);
         let Some(member) = players.get_mut(&self.player) else {
             return;
@@ -372,7 +374,8 @@ impl State {
         {
             return Some(id);
         }
-        if self.channels.len() >= MAX_CHANNELS {
+        let temporary_channels = || self.channels.values().filter(|channel| channel.temporary);
+        if temporary && temporary_channels().count() >= MAX_TEMPORARY_CHANNELS {
             return None;
         }
         self.next_channel = self.next_channel.checked_add(1)?;
@@ -424,6 +427,12 @@ impl State {
 }
 
 impl Member {
+    fn send_audio(&self, packet: Packet) {
+        if self.outgoing.max_capacity() - self.outgoing.capacity() < MAX_PENDING_AUDIO {
+            let _ = self.outgoing.try_send(packet);
+        }
+    }
+
     fn state_packet(&self) -> Packet {
         encode(USER_STATE, self.user_state())
     }

@@ -772,3 +772,60 @@ end, true)
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn the_listener_accepts_requests_while_ninety_six_players_use_voice() -> Result<()> {
+    let local = Ipv4Addr::LOCALHOST;
+    let tcp = TcpListener::bind((local, 0)).await?;
+    let address = tcp.local_addr()?;
+    let (acceptor, certificate) = tls(false)?;
+    let mut roots = RootCertStore::empty();
+    roots.add(certificate)?;
+    let connector = TlsConnector::from(Arc::new(
+        ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ));
+    let voice = Voice::default();
+    let sessions = Sessions::new(128).with_voice(Some(voice.clone()));
+    let listener = crate::server::endpoints::PeerBlocks::default()
+        .listener(tcp, StartupState::new(&GameConfig::default()));
+    let mixed = MixedListener::new(listener, Some((sessions.clone(), voice)), acceptor);
+    let app = Router::new().route("/", get(|| async { "alive" }));
+    let server = tokio::spawn(mixed.test_server(app));
+    let request = async || -> Result<bool> {
+        let mut http = TcpStream::connect(address).await?;
+        http.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut reply = String::new();
+        Ok(
+            timeout(Duration::from_secs(8), http.read_to_string(&mut reply))
+                .await
+                .is_ok_and(|read| read.is_ok())
+                && reply.ends_with("alive"),
+        )
+    };
+    let mut clients = Vec::new();
+    for index in 1..=96_u16 {
+        if index == 96 {
+            assert!(request().await?, "HTTP fails with 95 voice players");
+        }
+        let game = SocketAddr::from((local, 41000 + index));
+        let id = admit(&sessions, game, index.into(), "Player")?;
+        let mut client = Client::connect(address, &connector, &format!("[{id}] Player")).await?;
+        client.next(SERVER_SYNC).await?;
+        clients.push(client);
+    }
+    assert!(request().await?, "HTTP fails with 96 voice players");
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn scripts_can_create_one_voice_channel_per_player() {
+    let voice = Voice::default();
+    for id in 1..=300 {
+        voice.create_channel(id);
+    }
+    assert_eq!(voice.state().channels.len(), 300);
+}
