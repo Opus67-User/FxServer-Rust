@@ -1,6 +1,6 @@
 use super::super::{
-    BitOutput, ClientClone, MAX_OWNED_ENTITIES, NodeData, PLAYER_TYPE, Population, Replication,
-    STALE_OWNER_MILLIS, ScriptWorld, SpawnKind,
+    BTreeSet, BitOutput, ClientClone, MAX_OWNED_ENTITIES, NodeData, PLAYER_TYPE, Population,
+    Replication, STALE_OWNER_MILLIS, ScriptWorld, SpawnKind, StreamScope,
 };
 
 fn create(object_id: u16, entity_type: u8) -> ClientClone {
@@ -180,4 +180,57 @@ fn previous_owner_cannot_roll_back_a_vehicle_after_the_new_owner_updates_it() {
     assert_eq!(entity.timestamp, 60);
     assert_eq!(entity.last_received, start + 10);
     assert!(!entity.needs_owner_update());
+}
+
+#[test]
+fn nearby_peers_hold_everyone_inside_the_streaming_distance() {
+    let mut sync = Replication::new(false);
+    sync.add_peer(1);
+    let mut seed = 1_u32;
+    let mut place = |range: f32| {
+        [(); 3].map(|()| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 32_768.0 * range - range
+        })
+    };
+    let peers: Vec<_> = (1..=300)
+        .map(|id| {
+            let mut peer = sync.recipient(1, None, 0);
+            peer.id = id;
+            peer.focus = (id % 50 != 0).then(|| place(3000.0));
+            peer.camera_position = match id % 7 {
+                0 => None,
+                1 => Some(place(3000.0)),
+                2 => Some([f32::NAN; 3]),
+                _ => peer.focus,
+            };
+            peer.custom_radius = id % 40 == 0;
+            peer
+        })
+        .collect();
+    let occupied = BTreeSet::new();
+    let scope = StreamScope {
+        entities: &sync.entities,
+        big: true,
+        settings: sync.settings,
+        collision: None,
+        world: None,
+        population: None,
+        occupied: &occupied,
+        index: None,
+        now_millis: 0,
+    };
+    let nearby = super::NearbyPeers::new(peers.iter());
+    let mut skipped = 0;
+    for _ in 0..500 {
+        let position = place(3500.0);
+        let around = nearby.around(position, None);
+        assert!(around.is_sorted_by(|left, right| left < right));
+        for peer in &peers {
+            let found = around.binary_search(&peer.id).is_ok();
+            assert!(found || scope.beyond_streaming(peer, position));
+            skipped += usize::from(!found);
+        }
+    }
+    assert!(skipped > 100_000, "{skipped}");
 }
