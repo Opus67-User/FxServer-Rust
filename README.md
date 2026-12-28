@@ -5,6 +5,8 @@
 **A FiveM server written in Rust. One EXE, with txAdmin included.**
 
 [![Release](https://img.shields.io/github/v/release/Opus67-User/FxServer-Rust?include_prereleases&filter=v*&label=release&color=black)](https://github.com/Opus67-User/FxServer-Rust/releases)
+[![Downloads](https://img.shields.io/github/downloads/Opus67-User/FxServer-Rust/total?label=downloads&color=black)](https://github.com/Opus67-User/FxServer-Rust/releases)
+[![Views](https://hits.sh/github.com/Opus67-User/FxServer-Rust.svg?label=views&color=000000)](https://hits.sh/github.com/Opus67-User/FxServer-Rust/)
 ![Windows x64](https://img.shields.io/badge/Windows%2010%20%2F%2011-x64-black)
 [![License](https://img.shields.io/badge/license-Apache--2.0-black)](LICENSE)
 
