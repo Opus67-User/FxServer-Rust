@@ -64,7 +64,7 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | `snap` writes `snap.heapsnapshot` into the resource, stock writes it into the server folder. The two profiling functions do nothing. |
 | `Citizen` in JavaScript with a worker permission alone, or with a Node.js version without `process.permission.drop` | The functions are ordinary JavaScript and not native. |
 | `Citizen.LoadNative` | Returns the wrapper on the same lines with the same calls, but with empty lines in place of the documentation and `p0`, `p1` as argument names. |
-| State bag limits | 4,096 keys per bag and 256 MB in total. A full bag is reported once in the console. No limit was found in the source of stock. |
+| State bag limits | 4,096 keys per bag and 256 MiB in total for keys, local values and replicated values. A full bag is reported once in the console. No limit was found in the source of stock. |
 | Script HTTP bodies | Up to 8 MiB for a request and for a response. |
 | Voice channels | Scripts can create any number. Clients can create up to 256 temporary ones. |
 | Empty `SetStateBagValue` payload | Ignored. Stock stores a key that reads as `nil`. |
@@ -169,7 +169,7 @@ December 27, 2026, against [7ed0acb0](https://github.com/citizenfx/fivem/tree/7e
 | `rateLimiter_NAME_rate` and `_burst` | Also for `netCommand`, `netCommandFlood`, `netCommandSize`, `netGameEvent`, `arrayUpdate`, `getinfo`, `getstatus`, `rcon` and `http_info` |
 | `resource_advisories` | Warns about resources with known vulnerabilities. Critical ones are blocked 7 days and high ones 30 days after publication. |
 | Records for txAdmin | `bind_error`, `hitch`, `watchdog_bark`, `watchdog_bite`, `large_event_warning` |
-| `sv_httpHandlerConnectionTimeoutSeconds` | 300 seconds by default, counted again from each part the script writes |
+| `sv_httpHandlerConnectionTimeoutSeconds` | 300 seconds by default. Sending the response headers or a body chunk restarts the timer. |
 | Connection queue | A deferral has no time limit. The player waits until the script finishes or the client leaves. |
 | Joining with a large download | Each file and each part of a file keeps the session for another 120 seconds |
 | State in `playerDropped` | `Player(source).state` and `GetPlayerRoutingBucket(source)` still return the last values |
@@ -219,7 +219,8 @@ Things that follow from the original code:
 ### Network and game events
 
 - Game events reach players in the sender's routing bucket with the sender's ped in scope.
-- Player events wait in order while scripts are busy, 65,536 in the script queue and 4,096 behind it. Drops are reported.
+- Player events wait in order while scripts are busy, 65,536 in the script queue and 4,096 behind it. The server reports discarded events and keeps `playerDropped` in order even when the queue is full.
+- Each Mumble connection queues up to 4,096 packets, including up to 96 audio packets. Channel announcements count only toward the total.
 - Event layouts follow the higher of `sv_enforceGameBuild` and 3889. A server that enforces 3095 reads weapon damage with 25-bit flags, checked with two captured headshots.
 - Seat queries return nothing while ped and vehicle are in different buckets.
 - Inactive latent transfers expire after 120 seconds.
