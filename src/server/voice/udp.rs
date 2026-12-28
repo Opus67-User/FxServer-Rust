@@ -174,7 +174,7 @@ impl Voice {
             member.media.last_resync = Some(Instant::now());
             let _ = member
                 .outgoing
-                .try_send(encode(CRYPT_SETUP, CryptSetup::default()));
+                .try_send((encode(CRYPT_SETUP, CryptSetup::default()), None));
         }
         bound.is_some()
     }

@@ -829,3 +829,38 @@ fn scripts_can_create_one_voice_channel_per_player() {
     }
     assert_eq!(voice.state().channels.len(), 300);
 }
+
+#[test]
+fn channel_announcements_do_not_use_the_audio_queue_budget() -> Result<()> {
+    let sessions = Sessions::new(1);
+    let voice = Voice::default();
+    let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 40001));
+    let id = admit(&sessions, peer, 1, "First")?;
+    let identity = sessions
+        .voice_snapshot(id, peer.ip(), "First")
+        .context("snapshot")?;
+    let mut connection = voice
+        .connect(identity, "[1] First".into(), peer.ip())
+        .ok()
+        .context("voice")?;
+    for channel in 1..=100 {
+        voice.create_channel(channel);
+    }
+    let loopback = |seq| connection.lease.audio(&[0x9f, seq, 3, 0xf8, 0xff, 0xfe]);
+    for seq in 0..=96 {
+        loopback(seq);
+    }
+    for _ in 0..100 {
+        let (packet, _) = connection.outgoing.try_recv()?;
+        assert!(packet.starts_with(&CHANNEL_STATE.to_be_bytes()));
+    }
+    assert_eq!(connection.outgoing.len(), 96);
+    for seq in 0..96 {
+        let (packet, _) = connection.outgoing.try_recv()?;
+        assert_eq!(tunneled_audio(&packet).unwrap()[2], seq);
+    }
+    loopback(97);
+    let (packet, _) = connection.outgoing.try_recv()?;
+    assert_eq!(tunneled_audio(&packet).unwrap()[2], 97);
+    Ok(())
+}

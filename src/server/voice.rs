@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use super::PlayerSnapshot;
 use fxserver_mumble::{crypt, protocol};
@@ -20,6 +20,8 @@ const MAX_TEMPORARY_CHANNELS: usize = 256;
 const MAX_BANDWIDTH: u32 = 144_000;
 const MAX_PENDING_PACKETS: usize = 4096;
 const MAX_PENDING_AUDIO: usize = 96;
+
+type QueuedPacket = (Packet, Option<OwnedSemaphorePermit>);
 
 #[derive(Clone, Default)]
 pub(crate) struct Voice(Arc<Mutex<State>>);
@@ -51,13 +53,14 @@ struct Member {
     plugin_context: Option<Vec<u8>>,
     listeners: BTreeSet<u32>,
     targets: BTreeMap<u8, routing::Whisper>,
-    outgoing: mpsc::Sender<Packet>,
+    outgoing: mpsc::Sender<QueuedPacket>,
+    audio_slots: Arc<Semaphore>,
     closing: watch::Sender<bool>,
 }
 
 struct Connection {
     lease: Lease,
-    outgoing: mpsc::Receiver<Packet>,
+    outgoing: mpsc::Receiver<QueuedPacket>,
     closing: watch::Receiver<bool>,
     welcome: Vec<Packet>,
 }
@@ -207,6 +210,7 @@ impl Voice {
             listeners: BTreeSet::new(),
             targets: BTreeMap::new(),
             outgoing: send,
+            audio_slots: Arc::new(Semaphore::new(MAX_PENDING_AUDIO)),
             closing: close,
         };
         let joined = member.state_packet();
@@ -360,7 +364,11 @@ impl State {
             if member.identity.id().is_none() {
                 continue;
             }
-            if member.outgoing.try_send(Arc::clone(packet)).is_err() {
+            if member
+                .outgoing
+                .try_send((Arc::clone(packet), None))
+                .is_err()
+            {
                 member.closing.send_replace(true);
             }
         }
@@ -428,8 +436,8 @@ impl State {
 
 impl Member {
     fn send_audio(&self, packet: Packet) {
-        if self.outgoing.max_capacity() - self.outgoing.capacity() < MAX_PENDING_AUDIO {
-            let _ = self.outgoing.try_send(packet);
+        if let Ok(slot) = self.audio_slots.clone().try_acquire_owned() {
+            let _ = self.outgoing.try_send((packet, Some(slot)));
         }
     }
 

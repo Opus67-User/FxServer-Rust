@@ -426,7 +426,7 @@ async fn connected(
                 }
             }
             packet = outgoing.recv() => {
-                let Some(packet) = packet else { break };
+                let Some((packet, _)) = packet else { break };
                 if let Some(audio) = tunneled_audio(&packet)
                     && lease.send_udp(audio)
                 {
