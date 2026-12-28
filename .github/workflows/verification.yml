@@ -65,7 +65,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           $env:NODE_EXECUTABLE = (Get-Command node.exe).Source
-          cargo +stable test --workspace --locked -- --ignored --test-threads=1 node_ local_oxmysql --skip screencapture --skip benchmark
+          cargo +stable test --workspace --locked -- --ignored --test-threads=1 node_ --skip screencapture --skip benchmark
       - name: Verify txAdmin against the Windows server binary
         if: runner.os == 'Windows'
         run: |

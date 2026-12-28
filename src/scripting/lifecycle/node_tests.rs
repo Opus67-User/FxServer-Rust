@@ -345,117 +345,6 @@ fn node_resource_accepts_portable_windows_paths_without_escaping_the_resource() 
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
-fn local_oxmysql_starts_an_unpinned_custom_version_offline() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let root = directory.path();
-    let helper = root.join("helper");
-    std::fs::create_dir(&helper)?;
-    std::fs::write(
-        helper.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'",
-    )?;
-    std::fs::write(
-        helper.join("init.js"),
-        "if (Object.keys(process.env).length || process.binding || process.getBuiltinModule) throw Error('privileged helper');",
-    )?;
-    let resource = root.join("oxmysql");
-    std::fs::create_dir(&resource)?;
-    std::fs::write(
-        resource.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nversion 'custom-local'\nserver_scripts {'@helper/init.js', 'build.js'}",
-    )?;
-    std::fs::write(
-        resource.join("build.js"),
-        [
-            " ".repeat(128 * 1024).as_str(),
-            r#"
-        if ("é🦀".length !== 3 || typeof readText !== 'undefined') throw Error('bundle framing');
-
-        function require_promise() { return {}; }
-        for (const name of ['query', 'single', 'scalar', 'insert', 'update', 'prepare',
-                            'rawExecute', 'transaction', 'execute', 'fetch']) {
-            exports(name + '_async', () => 1);
-        }
-        exports('startTransaction', () => {});
-        exports('awaitConnection', () => {});
-        exports('isReady', () => true);
-        "#,
-        ]
-        .concat(),
-    )?;
-    let mut config = ServerConfig::default();
-    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
-    config.local_oxmysql = true;
-    config.database_url.0 = Some("mysql://fixture@127.0.0.1/fixture".into());
-    config.start_resources = vec!["oxmysql".into()];
-    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
-    assert_eq!(runtime.names().collect::<Vec<_>>(), ["oxmysql"]);
-    assert!(BROKEN_SCRIPTS.take().is_empty());
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
-fn local_oxmysql_converts_shared_binary_parameters() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let root = directory.path();
-    let resource = root.join("oxmysql");
-    std::fs::create_dir(&resource)?;
-    std::fs::write(
-        resource.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'build.js'",
-    )?;
-    std::fs::write(
-        resource.join("build.js"),
-        r#"
-function require_promise() { return {}; }
-for (const name of ['query', 'single', 'scalar', 'insert', 'update', 'prepare',
-                    'rawExecute', 'transaction', 'execute', 'fetch']) {
-    exports(name + '_async', (sql, parameters) => JSON.stringify(parameters));
-}
-exports('startTransaction', () => {});
-exports('awaitConnection', () => {});
-exports('isReady', () => true);
-"#,
-    )?;
-    let probe = root.join("probe");
-    std::fs::create_dir(&probe)?;
-    std::fs::write(
-        probe.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
-    )?;
-    std::fs::write(
-        probe.join("probe.lua"),
-        r#"
-CreateThread(function()
-    local row = {string.char(255)}
-    result = exports.oxmysql:query_async('fixture', {row, row})
-    unchanged = row[1] == string.char(255)
-end)
-"#,
-    )?;
-    let mut config = ServerConfig::default();
-    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
-    config.local_oxmysql = true;
-    config.database_url.0 = Some("mysql://fixture@127.0.0.1/fixture".into());
-    config.start_resources = vec!["oxmysql".into(), "probe".into()];
-    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
-    let caller = Rc::clone(&runtime.lifecycle.resources.borrow()[1]);
-    let globals = caller.test_lua().globals();
-    let metrics = crate::metrics::Metrics::default();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && !globals.contains_key("unchanged")? {
-        runtime.tick(&metrics);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(globals.raw_get::<String>("result")?, r#"[["ÿ"],["ÿ"]]"#);
-    assert!(globals.raw_get::<bool>("unchanged")?);
-    assert!(BROKEN_SCRIPTS.take().is_empty());
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_resource_exports() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
@@ -621,9 +510,16 @@ exports('GetCoreObject', function(delayed)
     }
 end)
 exports('plain', function() return {{value = false}, {value = 42}} end)
+exports('unusual', function()
+    return {
+        text = {'\xff\x01\xc8', '\xe2\x82', 'é\xff', 'a\xe9b'},
+        numbers = {0 / 0, math.huge, -math.huge, 1.5},
+    }
+end)
 exports('failed', function() Wait(0) error('expected') end)
 exports('broken', function() error('hidden') end)
 exports('pair', function() return 1, 2 end)
+exports('later', function() return function(value) Wait(0) return value + 1 end, function() Wait(0) error('refused') end end)
 "#,
     )?;
     std::fs::write(
@@ -643,6 +539,9 @@ function verify(core) {
 const provider = exports.provider;
 verify(provider.GetCoreObject(false));
 assert.deepEqual(provider.plain(), [{value: false}, {value: 42}]);
+assert.deepEqual(provider.unusual(), {
+    text: ['ÿ\u0001Ȁ', '₀', 'éÿ', 'a颀'], numbers: [NaN, Infinity, -Infinity, 1.5]
+});
 assert.deepEqual(provider.pair(), [1, 2]);
 assert.throws(() => provider.broken(), {
     message: 'An error occurred while calling export broken of resource provider - see above for details'
@@ -653,7 +552,9 @@ assert.throws(() => GetPlayerName(null), {
 });
 let result = 'pending';
 exports('status', () => result);
-Promise.all([provider.GetCoreObject(true).then(verify), provider.failed().then(assert.fail, error => assert.match(error, /^\^1SCRIPT ERROR: @provider.*expected/))])
+const [later, refuse] = provider.later();
+Promise.all([later(41).then(value => assert.equal(value, 42)), refuse().then(assert.fail, error => assert.match(error, /refused/)),
+    provider.GetCoreObject(true).then(verify), provider.failed().then(assert.fail, error => assert.match(error, /^\^1SCRIPT ERROR: @provider.*expected/))])
     .then(() => result = 'ok', error => result = String(error));
 "#,
     )?;
@@ -1198,6 +1099,18 @@ fn node_resource_imports_packages_with_every_module_format() -> Result<()> {
             "export const value = import.meta.url;",
         ),
         (
+            "cycle/first.js",
+            "import './second.js'; import { DatabaseSync } from 'node:sqlite'; new DatabaseSync('local.db').close(); export class First {} export const third = import('./third.js');",
+        ),
+        (
+            "cycle/second.js",
+            "import { First } from './first.js'; export const first = import('./first.js').then(module => module.First === First);",
+        ),
+        (
+            "cycle/third.js",
+            "import { First } from './first.js'; export class Third extends First {}",
+        ),
+        (
             "node_modules/named/index.js",
             "const __dirname = import.meta.dirname; const require = 1; export default __dirname + require;",
         ),
@@ -1227,6 +1140,9 @@ assert.equal((await legacy.lazy()).default, 'import');
 assert.equal(value, 'waited');
 assert.equal(path.basename(import.meta.filename), 'main.js');
 assert(url.startsWith('file:') && url.endsWith('/node_modules/untyped/index.js'));
+const first = require('./cycle/first.js');
+assert(new (await first.third).Third() instanceof first.First);
+assert(await require('./cycle/second.js').first);
 assert.equal(require('modern').default, Modern);
 assert.equal(require('legacy/bin'), 'bin');
 assert.equal(require(path.join(import.meta.dirname, 'node_modules/legacy')), legacy.default);
@@ -1259,6 +1175,91 @@ globalThis.fromModule = true;
     config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
     let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
     runtime.lifecycle.start_one("packages", 0)?;
+    assert!(BROKEN_SCRIPTS.take().is_empty());
+    assert!(root.join("local.db").is_file());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_network_work_continues_between_server_ticks_and_wakes_the_server() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resource = root.join("network");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'main.js', 'main.lua'}",
+    )?;
+    std::fs::write(
+        resource.join("main.js"),
+        r#"
+const net = require('net');
+const text = 'x'.repeat(100000);
+exports('exchange', (count, progress) => new Promise((resolve, reject) => {
+    const server = net.createServer(socket => socket.on('data', data => socket.write(data)));
+    server.listen(0, '127.0.0.1', () => {
+        let done = 0;
+        const socket = net.connect(server.address().port, '127.0.0.1', () => socket.write('a'));
+        socket.on('error', reject);
+        socket.on('data', () => {
+            done++;
+            if (done % 100 === 0 && progress(done, text) !== text.length + done) reject(Error('wrong answer'));
+            if (done === count) resolve(done);
+            else socket.write('a');
+        });
+    });
+}));
+exports('echo', value => value);
+"#,
+    )?;
+    std::fs::write(
+        resource.join("main.lua"),
+        r#"
+calls = 0
+function begin(count)
+    Citizen.CreateThreadNow(function()
+        finished = exports.network:exchange(count, function(done, text)
+            calls = calls + 1
+            return done + #text
+        end)
+    end)
+end
+"#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["network".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    let owner = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+    let lua = owner.test_lua();
+    let metrics = crate::metrics::Metrics::default();
+    lua.load("begin(99)").exec()?;
+    runtime.tick(&metrics);
+    let awake = || runtime.lifecycle.ticks.borrow().awake_hosts().len();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while awake() == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(awake(), 1);
+    for _ in 0..2 {
+        runtime.tick(&metrics);
+    }
+    lua.load("assert(finished == 99 and calls == 0) finished = nil begin(2000)")
+        .exec()?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut size = 1;
+    while !lua.globals().contains_key("finished")? && Instant::now() < deadline {
+        runtime.tick(&metrics);
+        size = size * 7 % 200_003;
+        lua.load(format!(
+            "local text = ('y'):rep({size}) assert(exports.network:echo(text) == text)"
+        ))
+        .exec()?;
+    }
+    lua.load("assert(finished == 2000 and calls == 20)")
+        .exec()?;
     assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
@@ -1380,6 +1381,8 @@ exports('describe', function(value) return math.type(value) .. ' ' .. tostring(v
 function check()
     assert(tostring(exports.probe:number()) == '1766700000000.0')
     assert(exports.probe:frames() == '3,2,1')
+    assert(exports.probe:add(2, 3) == 5)
+    CreateThread(function() half = tostring(exports.probe:half()) end)
 end
 "#,
         ),
@@ -1422,6 +1425,10 @@ events.on('a.*', value => { seen = value; });
 events.emit('a.b', 7);
 assert.equal(seen, 7);
 assert.equal(runWithBoundaryStart((a, b) => a * b, 6, 7), 42);
+console.log('broken \ud800 text', { a: [1] }, null);
+assert.equal(msgpack_unpack(msgpack_pack('\ud800')), '\ufffd');
+exports('half', async () => '\ud800');
+exports('add', (a, b) => a + b);
 const order = [];
 for (const n of [1, 2, 3]) requestAnimationFrame(() => order.push(n));
 exports('frames', () => order.join());
@@ -1452,6 +1459,13 @@ exports('number', () => 1766700000000);
         .globals()
         .get::<mlua::Function>("check")?
         .call::<()>(())?;
+    for _ in 0..3 {
+        runtime.tick(&metrics);
+    }
+    holder
+        .test_lua()
+        .load("assert(half == '\u{fffd}') assert(exports.probe:add(1, 1) == 2)")
+        .exec()?;
     assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }

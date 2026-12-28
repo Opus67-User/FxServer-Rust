@@ -1,5 +1,6 @@
 use std::{
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -98,6 +99,7 @@ impl ScriptRuntime {
         let mut next_tick = Instant::now();
         let mut idle_tick = next_tick + Duration::from_millis(50);
         let mut hitch = crate::watchdog::Hitch::new("svMain");
+        let wake = Arc::clone(&self.lifecycle.wake);
         loop {
             crate::watchdog::check_in();
             if let Some(reason) = self.quit_reason.take() {
@@ -258,6 +260,15 @@ impl ScriptRuntime {
                     let requested = self.lifecycle.ticks.borrow_mut().take_requests();
                     let now = Instant::now();
                     for resource in requested {
+                        self.lifecycle.tick_resource(&resource, now, &metrics);
+                    }
+                    self.apply_commands();
+                    tokio::task::yield_now().await;
+                }
+                () = wake.notified() => {
+                    let awake = self.lifecycle.ticks.borrow().awake_hosts();
+                    let now = Instant::now();
+                    for resource in awake {
                         self.lifecycle.tick_resource(&resource, now, &metrics);
                     }
                     self.apply_commands();

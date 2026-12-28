@@ -2,9 +2,13 @@ use std::{
     cell::{Cell, RefCell},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     rc::Rc,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -13,20 +17,17 @@ use anyhow::{Context, Result, ensure};
 
 use super::{ScriptResources, StartupScripts, read_source, resolve_file};
 
-use crate::{
-    config::{SharedStartupState, StartupState},
-    server::ScriptWorld,
-};
+use crate::server::ScriptWorld;
 use mlua::{Function, Lua, Table, Value};
 use sha2::{Digest, Sha256};
+use tokio::sync::Notify;
 
 mod functions;
 mod network;
 
 pub(super) struct Host {
-    workers: Vec<Worker>,
+    worker: Worker,
     scripts: Vec<Option<String>>,
-    pub(super) after_lua: bool,
 }
 
 struct Worker {
@@ -37,8 +38,10 @@ struct Worker {
 }
 
 struct Pipe {
-    input: mpsc::SyncSender<Vec<u8>>,
+    started: mpsc::Receiver<ChildStdin>,
+    input: RefCell<Option<ChildStdin>>,
     output: mpsc::Receiver<Vec<u8>>,
+    awake: Arc<AtomicBool>,
     poll: Cell<bool>,
     next_timer: Cell<Option<Instant>>,
     deadline_cache: std::cell::OnceCell<Rc<super::tick_queue::HostDeadline>>,
@@ -54,6 +57,7 @@ thread_local! {
 }
 
 const REPLY_MARKER: u8 = 1;
+const WAKE: &[u8] = b"[\"wake\"]\n";
 const CALLBACK_RELEASE_BATCH: usize = 128;
 const CALLBACK_COLLECT_INTERVAL: u32 = 8192;
 const SOURCE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -78,36 +82,6 @@ struct ModuleTree {
 }
 
 impl ModuleTree {
-    fn directory(&self, name: &str) -> Result<Vec<(String, bool)>> {
-        ensure!(
-            name.len() <= 2048
-                && !name.contains(['*', '?', '\\', ':', '\0'])
-                && (name.is_empty()
-                    || name.split('/').all(|part| !matches!(part, "" | "." | ".."))),
-            "invalid directory"
-        );
-        let path = self.root.join(name).canonicalize()?;
-        ensure!(path.starts_with(&self.root), "directory outside resource");
-        let mut entries = Vec::new();
-        let mut bytes = 0;
-        for entry in path.read_dir()? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            if !kind.is_file() && !kind.is_dir() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            bytes += name.len();
-            ensure!(
-                entries.len() < 2048 && bytes <= 32768,
-                "directory too large"
-            );
-            entries.push((name, kind.is_file()));
-        }
-        entries.sort_unstable();
-        Ok(entries)
-    }
-
     fn source(&self, name: &str) -> Result<Option<String>> {
         ensure!(
             name.len() <= 2048
@@ -179,50 +153,12 @@ pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &st
     Ok(())
 }
 
-fn ox_lib_modules(root: &Path) -> Result<std::collections::BTreeMap<String, String>> {
-    let mut modules = std::collections::BTreeMap::new();
-    let mut bundle = Vec::new();
-    for file in [
-        "Entity-EyEvSWOK.js",
-        "Ped-y3ROqPc4.js",
-        "callback-Ii_aLvpi.js",
-        "remote-class-D9jSi8j1.js",
-        "server.js",
-        "streaming-Cuw7nJ2T.js",
-        "utils-FqvtmpKf.js",
-    ] {
-        let path = resolve_file(root, &root.join("dist/server").join(file))?;
-        let source = read_source(&path, "ox_lib module", 256 * 1024)?;
-        bundle.extend_from_slice(file.as_bytes());
-        bundle.push(0);
-        bundle.extend_from_slice(&source);
-        bundle.push(0);
-        modules.insert(format!("./{file}"), String::from_utf8(source)?);
-    }
-    ensure!(
-        matches!(
-            script_digest(&bundle).as_str(),
-            "953af732d188b2d1095b0756e2799e5e52916f83bee04cdc8f32325d9b4b9d4f"
-                | "0be8fa8815e2203f705762491c5090fd393e261be27a53786ea7dfe07498518d"
-        ),
-        "Expected a reviewed ox_lib server bundle"
-    );
-    let schema = resolve_file(root, &root.join("resource/db.sql"))?;
-    let sql = read_source(&schema, "ox_lib schema", 64 * 1024)?;
-    ensure!(
-        script_digest(&sql) == "cc5509a8ff73b2830df92538a69330f3cfcfab3586609dd5da391879f3b2c60e",
-        "Expected the original ox_lib 3.43.2 database schema"
-    );
-    modules.insert("resource/db.sql".into(), String::from_utf8(sql)?);
-    Ok(modules)
-}
-
 pub(super) struct Runtime<'a> {
     pub(super) server_root: &'a Path,
-    pub(super) database_url: Option<&'a str>,
     pub(super) default: &'a Path,
     pub(super) versions: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
     pub(super) permissions: Permissions,
+    pub(super) wake: &'a Arc<Notify>,
 }
 
 #[derive(Clone, Copy, Default, serde::Serialize)]
@@ -233,33 +169,14 @@ pub(super) struct Permissions {
     pub(super) csharp: bool,
 }
 
-fn oxmysql_bundle(source: &str) -> bool {
-    [
-        "mysql_connection_string",
-        "require_promise",
-        "createPool",
-        "awaitConnection",
-        "startTransaction",
-        "isReady",
-    ]
-    .iter()
-    .all(|symbol| source.contains(symbol))
-}
-
 pub(super) fn start(
     runtime: Option<Runtime<'_>>,
     digest: Option<&str>,
-    local_oxmysql: bool,
-    state: &SharedStartupState,
     name: &str,
     plan: &mut StartupScripts<'_>,
     resources: &ScriptResources,
 ) -> Result<Option<Host>> {
     let definition = plan.definition;
-    let standalone = local_oxmysql && name == "oxmysql";
-    let core = local_oxmysql && name == "ox_core";
-    let mut driver = None;
-    let mut owned_scripts = Vec::new();
     let mut scripts = Vec::new();
     let mut bytes = 0;
     for declaration in definition.metadata.scripts() {
@@ -288,31 +205,9 @@ pub(super) fn start(
                 "JavaScript resource source limit exceeded"
             );
             let source = String::from_utf8(source).context("JavaScript must be UTF-8")?;
-            let database = local_oxmysql && !core && oxmysql_bundle(&source);
-            ensure!(
-                !database || root == definition.root,
-                "OxMySQL must load its database script from its own resource"
-            );
-            if standalone && root == definition.root {
-                owned_scripts.push(scripts.len());
-            }
-            if database {
-                ensure!(driver.is_none(), "multiple OxMySQL bundles in {name}");
-                driver = Some(scripts.len());
-            }
             scripts.push((filename.into_owned(), source));
         }
     }
-    let digest = if core {
-        const CORE_HASH: &str = "8b459e8452aa7f82da9166b01d73ffdca77c90dca226701cff34d68568ddb3d6";
-        ensure!(
-            digest.is_none_or(|pin| pin.eq_ignore_ascii_case(CORE_HASH)),
-            "Ox Core requires the reviewed 1.5.14 bundle"
-        );
-        Some(CORE_HASH)
-    } else {
-        digest
-    };
     if let Some(expected) = digest {
         ensure!(
             scripts.len() == 1,
@@ -323,81 +218,10 @@ pub(super) fn start(
             "Node script SHA-256 mismatch in {name}"
         );
     }
-    if standalone && driver.is_none() {
-        ensure!(
-            !owned_scripts.is_empty(),
-            "OxMySQL must load its database script from its own resource"
-        );
-        ensure!(
-            owned_scripts.len() == 1,
-            "Expected one OxMySQL bundle in {name}"
-        );
-        driver = Some(owned_scripts[0]);
-    }
-    let database = driver.map(|index| scripts.remove(index));
-    let script_count = scripts.len() + usize::from(database.is_some());
-    let library = name == "ox_lib"
-        && scripts.len() == 1
-        && scripts[0].0.replace('\\', "/") == "dist/dummy.js"
-        && scripts[0].1.trim() == r#"require("./dist/server/server.js");"#;
-    let phone = name == "sd-phone"
-        && scripts.len() == 4
-        && scripts
-            .iter()
-            .zip([
-                (
-                    "server/crypto.js",
-                    "54673f035365906f12fc7f66e394e9546c139619b87314ebb14ae8391eda86e7",
-                ),
-                (
-                    "server/relay.js",
-                    "0a96c1388f268cfc81c49d419979336d3a5dff1c9bb6567a0dfd397bafa5bff9",
-                ),
-                (
-                    "server/upload.js",
-                    "2fca8183579cb303a0f21e70e5cd109c27dcc0e2518f5dd0169321aa6e024679",
-                ),
-                (
-                    "server/media/probe.js",
-                    "8fbc7b80dc8b0cd5649c2abe97ef5ac3b86ae7073a1968e8dc137fe33a642c42",
-                ),
-            ])
-            .all(|((path, source), (expected_path, expected_digest))| {
-                path.replace('\\', "/") == expected_path
-                    && script_digest(source.as_bytes()) == expected_digest
-            });
-    let mut modules = if library {
-        ensure!(digest.is_none(), "ox_lib uses its own module pins");
-        ox_lib_modules(&definition.root)?
-    } else {
-        std::collections::BTreeMap::new()
-    };
-    if phone {
-        let name = "server/vendor/bcryptjs.js";
-        let root = &definition.root;
-        let source = read_source(
-            &resolve_file(root, &root.join(name))?,
-            "bcrypt module",
-            128 * 1024,
-        )?;
-        ensure!(
-            script_digest(&source)
-                == "3817cb4670e52fd7f033825a74af5f74db01c43320bf581815b0fadb0dfed391",
-            "Expected the reviewed sd-phone bcrypt module"
-        );
-        modules.insert(name.to_owned(), String::from_utf8(source)?);
-    }
+    let script_count = scripts.len();
+    let mut modules = std::collections::BTreeMap::new();
     let declarations = definition.metadata.entries(b"node_module");
-    ensure!(
-        !library || declarations.is_empty(),
-        "ox_lib cannot load extra modules"
-    );
-    ensure!(
-        !phone || declarations.is_empty(),
-        "sd-phone cannot load extra modules in the cryptography profile"
-    );
-    let discover =
-        !library && !phone && declarations.is_empty() && !scripts.is_empty() && digest.is_none();
+    let discover = declarations.is_empty() && !scripts.is_empty() && digest.is_none();
     let module_tree = discover.then(|| ModuleTree {
         root: definition.root.clone(),
         lookups: Cell::new(0),
@@ -407,7 +231,7 @@ pub(super) fn start(
     for declaration in declarations {
         let pattern = std::str::from_utf8(declaration).context("invalid Node module path")?;
         ensure!(
-            (database.is_none() || !scripts.is_empty()) && digest.is_none(),
+            digest.is_none(),
             "pinned Node resources cannot load additional modules"
         );
         let root = &definition.root;
@@ -438,187 +262,88 @@ pub(super) fn start(
     if script_count == 0 {
         return Ok(None);
     }
-    let connection = if database.is_some() || core {
-        ensure!(
-            StartupState::read(state).can_read_convar(Some(name), b"mysql_connection_string"),
-            "{name} cannot read mysql_connection_string under the configured convar permissions"
-        );
-        Some(
-            std::env::var("FXSERVER_OXMYSQL_URL")
-                .ok()
-                .or_else(|| runtime.as_ref()?.database_url.map(str::to_owned))
-                .context(
-                    "local_oxmysql requires FXSERVER_OXMYSQL_URL or mysql_connection_string",
-                )?,
-        )
-    } else {
-        None
-    };
     let runtime = runtime.context("missing node_executable")?;
-    let ordered = !core && !library && !phone;
-    let mut host = Host {
-        workers: Vec::new(),
-        scripts: scripts
-            .iter()
-            .filter(|_| ordered)
-            .map(|(name, _)| Some(name.clone()))
-            .collect(),
-        after_lua: core || library,
-    };
-    if let Some((filename, source)) = database {
-        let mut command = node_command(runtime.default)?;
-        network::allow(&mut command, runtime.server_root)?;
-        command.arg("--disable-warning=ExperimentalWarning");
-        let input = serde_json::to_vec(&(&connection, name, filename))?;
-        host.workers.push(launch(
-            command,
-            name,
-            input,
-            None,
-            Some(StartupArgument::Database(source)),
-            concat!(
-                include_str!("local_database.js"),
-                include_str!("oxmysql.js")
-            ),
-        )?);
-        if scripts.is_empty() {
-            return Ok(Some(host));
-        }
-    }
     let permissions = runtime.permissions;
-    let input = if core {
-        serde_json::to_vec(&(name, scripts, modules, connection))?
-    } else {
-        let bundled_pool = local_oxmysql
-            && scripts.iter().any(|(_, source)| {
-                source.contains("mysql2/promise.js")
-                    && source.contains("require_promise")
-                    && source.contains("mysql_connection_string")
-            })
-            && StartupState::read(state)
-                .script_convar(name, b"mysql_connection_string")
-                .is_some();
-        serde_json::to_vec(&(
-            name,
-            scripts,
-            modules,
-            (),
-            discover,
-            bundled_pool,
-            &definition.root,
-            permissions,
-        ))?
-    };
+    let input = serde_json::to_vec(&(
+        name,
+        &scripts,
+        modules,
+        discover,
+        &definition.root,
+        permissions,
+    ))?;
     let selected = definition
         .metadata
         .entries(b"node_version")
         .first()
-        .filter(|_| !core)
         .and_then(|value| std::str::from_utf8(value).ok())
         .and_then(|version| runtime.versions.get_key_value(version));
     let executable = selected.map_or(runtime.default, |(_, path)| path.as_path());
     let mut command = node_command(executable)?;
-    let runner = if library {
-        let root = &definition.root;
-        for suffix in ["", "-journal", "-wal", "-shm"] {
-            let path = root.join(format!("ox.db{suffix}"));
-            match path.symlink_metadata() {
-                Ok(metadata) => ensure!(
-                    metadata.is_file() && resolve_file(root, &path)? == path,
-                    "Unsafe ox_lib database file"
-                ),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                Err(error) => return Err(error.into()),
-            }
+    let root = definition.root.canonicalize()?;
+    ensure!(root == definition.root, "Node resource root changed");
+    let path = root.to_str().context("non-UTF-8 Node resource path")?;
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    ensure!(!path.contains('*'), "invalid Node permission path");
+    command.current_dir(path);
+    command.arg(format!("--allow-fs-read={path}"));
+    command.arg(format!("--allow-fs-write={path}"));
+    network::allow(&mut command, runtime.server_root)?;
+    functions::allow(&mut command, executable, permissions);
+    if permissions.worker {
+        command.arg("--allow-worker");
+    }
+    if permissions.child_process {
+        command.args(["--addons", "--allow-addons", "--allow-child-process"]);
+        #[cfg(windows)]
+        {
+            let system = PathBuf::from(
+                std::env::var_os("SystemRoot").context("missing Windows system root")?,
+            )
+            .join("System32");
+            command.env("ComSpec", system.join("cmd.exe"));
+            command.env("PATH", system);
         }
-        command.current_dir(root).args([
-            "--experimental-vm-modules",
-            "--disable-warning=ExperimentalWarning",
-            "--allow-fs-read=ox.db",
-            "--allow-fs-write=ox.db",
-        ]);
-        concat!(
-            include_str!("oxlib.js"),
-            include_str!("node_stream.js"),
-            include_str!("node.js")
-        )
-    } else if core {
-        network::allow(&mut command, runtime.server_root)?;
-        concat!(
-            include_str!("local_database.js"),
-            include_str!("oxcore.js"),
-            include_str!("node_stream.js"),
-            include_str!("node.js")
-        )
-    } else if phone {
-        concat!(
-            include_str!("sdphone.js"),
-            include_str!("node_commonjs.js"),
-            include_str!("node_modules.js"),
-            include_str!("node_stream.js"),
-            include_str!("node.js")
-        )
+    }
+    if permissions.worker || permissions.child_process {
+        command.env(
+            "NODE_OPTIONS",
+            "--disable-warning=PERM0001 --disable-warning=PERM0002 --disable-warning=PERM0006 --disable-warning=ExperimentalWarning",
+        );
     } else {
-        let root = definition.root.canonicalize()?;
-        ensure!(root == definition.root, "Node resource root changed");
-        let path = root.to_str().context("non-UTF-8 Node resource path")?;
-        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-        ensure!(!path.contains('*'), "invalid Node permission path");
-        command.arg(format!("--allow-fs-read={path}"));
-        command.arg(format!("--allow-fs-write={path}"));
-        network::allow(&mut command, runtime.server_root)?;
-        functions::allow(&mut command, executable, permissions);
-        if permissions.worker {
-            command.arg("--allow-worker");
-        }
-        if permissions.child_process {
-            command.args(["--addons", "--allow-addons", "--allow-child-process"]);
-            #[cfg(windows)]
-            {
-                let system = PathBuf::from(
-                    std::env::var_os("SystemRoot").context("missing Windows system root")?,
-                )
-                .join("System32");
-                command.env("ComSpec", system.join("cmd.exe"));
-                command.env("PATH", system);
-            }
-        }
-        if permissions.worker || permissions.child_process {
-            command.current_dir(path).env(
-                "NODE_OPTIONS",
-                "--disable-warning=PERM0001 --disable-warning=PERM0002 --disable-warning=PERM0006 --disable-warning=ExperimentalWarning",
-            );
-        } else {
-            command.arg("--disallow-code-generation-from-strings");
-        }
-        command.args([
-            "--max-old-space-size=512",
-            "--expose-gc",
-            "--zero-fill-buffers",
-            "--experimental-vm-modules",
-            "--disable-warning=ExperimentalWarning",
-        ]);
-        concat!(
-            include_str!("node_builtins.js"),
-            include_str!("node_commonjs.js"),
-            include_str!("node_modules.js"),
-            "function loadEventEmitter2() {",
-            include_str!("node/eventemitter2.js"),
-            "\n}\nfunction loadMsgpack() {",
-            include_str!("node/msgpack.js"),
-            "\n}\n",
-            include_str!("node.js")
-        )
-    };
-    host.workers.push(launch(
+        command.arg("--disallow-code-generation-from-strings");
+    }
+    command.args([
+        "--max-old-space-size=512",
+        "--expose-gc",
+        "--zero-fill-buffers",
+        "--experimental-vm-modules",
+        "--disable-warning=ExperimentalWarning",
+    ]);
+    let runner = concat!(
+        include_str!("node_builtins.js"),
+        include_str!("node_commonjs.js"),
+        include_str!("node_modules.js"),
+        "function loadEventEmitter2() {",
+        include_str!("node/eventemitter2.js"),
+        "\n}\nfunction loadMsgpack() {",
+        include_str!("node/msgpack.js"),
+        "\n}\n",
+        include_str!("node.js")
+    );
+    let worker = launch(
         command,
         name,
         input,
         module_tree,
-        selected.map(|(version, _)| StartupArgument::Version(version)),
+        selected.map(|(version, _)| version.as_str()),
         runner,
-    )?);
-    Ok(Some(host))
+        Arc::clone(runtime.wake),
+    )?;
+    Ok(Some(Host {
+        worker,
+        scripts: scripts.into_iter().map(|(name, _)| Some(name)).collect(),
+    }))
 }
 
 fn node_command(executable: &Path) -> Result<Command> {
@@ -666,32 +391,18 @@ fn stop_with_server(child: &Child) -> Result<()> {
     Ok(())
 }
 
-enum StartupArgument<'a> {
-    Version(&'a str),
-    Database(String),
-}
-
 fn launch(
     mut command: Command,
     name: &str,
     input: Vec<u8>,
     module_tree: Option<ModuleTree>,
-    argument: Option<StartupArgument<'_>>,
+    version: Option<&str>,
     runner: &'static str,
+    wake: Arc<Notify>,
 ) -> Result<Worker> {
     command.args(["-e", include_str!("node_bootstrap.js")]);
     command.arg(runner.len().to_string());
-    let source = match argument {
-        Some(StartupArgument::Database(source)) => {
-            command.arg(source.len().to_string());
-            Some(source)
-        }
-        Some(StartupArgument::Version(version)) => {
-            command.arg(version);
-            None
-        }
-        None => None,
-    };
+    command.args(version);
     let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -700,13 +411,16 @@ fn launch(
         .context("could not launch Node")?;
     #[cfg(windows)]
     stop_with_server(&child)?;
-    let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(1);
-    let (output_tx, output_rx) = mpsc::sync_channel(1);
+    let (started_tx, started) = mpsc::sync_channel(1);
+    let (output_tx, output) = mpsc::sync_channel(1);
+    let awake = Arc::new(AtomicBool::new(false));
     let mut host = Worker {
         child,
         pipe: Rc::new(Pipe {
-            input: input_tx,
-            output: output_rx,
+            started,
+            input: RefCell::new(None),
+            output,
+            awake: Arc::clone(&awake),
             poll: Cell::new(false),
             next_timer: Cell::new(None),
             deadline_cache: Default::default(),
@@ -725,27 +439,15 @@ fn launch(
     let error_channel = channel.clone();
     thread::Builder::new().spawn(move || print_output(BufReader::new(stderr), &error_channel))?;
     thread::Builder::new().spawn(move || {
-        if stdin.write_all(runner.as_bytes()).is_err() {
+        if stdin.write_all(runner.as_bytes()).is_err() || started_tx.send(stdin).is_err() {
             return;
         }
-        if let Some(source) = source
-            && stdin.write_all(source.as_bytes()).is_err()
-        {
-            return;
-        }
-        while let Ok(message) = input_rx.recv() {
-            if message.is_empty()
-                || stdin
-                    .write_all(&message)
-                    .and_then(|_| stdin.write_all(b"\n"))
-                    .is_err()
-            {
-                break;
-            }
-            let Some(line) = read_reply(&mut stdout, &channel) else {
-                break;
-            };
-            if output_tx.send(line).is_err() {
+        while let Some(line) = read_reply(&mut stdout, &channel) {
+            let asked = line == WAKE;
+            awake.store(asked, Ordering::Release);
+            if asked {
+                wake.notify_one();
+            } else if output_tx.send(line).is_err() {
                 break;
             }
         }
@@ -960,6 +662,24 @@ impl Pipe {
         result
     }
 
+    fn send(&self, message: &[u8]) -> Result<()> {
+        let mut input = self.input.borrow_mut();
+        if input.is_none() {
+            *input = Some(self.started.recv()?);
+        }
+        input
+            .as_mut()
+            .context("Node input closed")?
+            .write_all(message)?;
+        Ok(())
+    }
+
+    fn sleeping(&self, now: Instant) -> bool {
+        !self.poll.get()
+            && !self.awake.load(Ordering::Acquire)
+            && self.next_timer.get().is_none_or(|due| due > now)
+    }
+
     fn print_messages(&self, entries: &serde_json::Value) {
         if let Some(messages) = entries.as_array() {
             let channel = format!("script:{}", self.resource);
@@ -991,70 +711,70 @@ impl Pipe {
 
     fn run(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
         loop {
-            self.input.try_send(message).context("sending Node input")?;
+            message.push(b'\n');
+            self.send(&message).context("sending Node input")?;
             let response = self
                 .output
                 .recv()
                 .context("Node host exited before responding")?;
-            let json: serde_json::Value = serde_json::from_slice(&response)?;
-            if json[0] == "failed" {
-                let file = json[1].as_str().unwrap_or("JavaScript");
-                let reason = json[2].as_str().unwrap_or("Node script failed");
-                anyhow::bail!("@{}/{file}: {reason}", self.resource);
-            }
-            if json[0] == "readdir" {
-                message = match self
-                    .modules
-                    .as_ref()
-                    .zip(json[1].as_str())
-                    .and_then(|(tree, path)| tree.directory(path).ok())
-                {
-                    Some(entries) => serde_json::to_vec(&entries)?,
-                    None => b"!Directory unavailable".to_vec(),
-                };
-                continue;
-            }
-            if json[0] == "module" {
-                let tree = self
-                    .modules
-                    .as_ref()
-                    .context("unexpected Node module request")?;
-                message =
-                    match tree.source(json[1].as_str().context("invalid Node module request")?) {
+            let mut request = std::str::from_utf8(&response)?;
+            let operation = request
+                .strip_prefix("[\"")
+                .and_then(|rest| rest.split('"').next())
+                .context("invalid Node message")?;
+            let logged: (&str, String, serde_json::Value);
+            match operation {
+                "module" => {
+                    let tree = self
+                        .modules
+                        .as_ref()
+                        .context("unexpected Node module request")?;
+                    let source = serde_json::from_str::<(&str, String)>(request)
+                        .map_err(Into::into)
+                        .and_then(|(_, key)| tree.source(&key));
+                    message = match source {
                         Ok(source) => serde_json::to_vec(&source)?,
                         Err(_) => b"!Node module unavailable or exceeds resource limits".to_vec(),
                     };
-                continue;
+                    continue;
+                }
+                "ready" => {
+                    let (_, reply, delay, messages): (
+                        &str,
+                        &serde_json::value::RawValue,
+                        serde_json::Value,
+                        serde_json::Value,
+                    ) = serde_json::from_str(request)?;
+                    self.poll.set(delay.as_bool().unwrap_or(false));
+                    let next = if delay.is_boolean() {
+                        None
+                    } else {
+                        let ms = delay.as_u64().context("invalid Node timer state")?;
+                        Some(
+                            Instant::now()
+                                .checked_add(Duration::from_millis(ms))
+                                .context("invalid Node timer deadline")?,
+                        )
+                    };
+                    self.set_timer(next);
+                    self.print_messages(&messages);
+                    return Ok(reply.get().to_owned());
+                }
+                "pack" | "unpack" => {
+                    message = serde_json::from_str(request)
+                        .ok()
+                        .and_then(|request| messagepack(operation, &request))
+                        .unwrap_or_else(|| "!Invalid or oversized MessagePack value".into())
+                        .into_bytes();
+                    continue;
+                }
+                "logged" => {
+                    logged = serde_json::from_str(request)?;
+                    self.print_messages(&logged.2);
+                    request = &logged.1;
+                }
+                _ => {}
             }
-            if json[0] == "ready" {
-                let delay = &json[2];
-                self.poll.set(delay.as_bool().unwrap_or(false));
-                let next = if delay.is_boolean() {
-                    None
-                } else {
-                    let ms = delay.as_u64().context("invalid Node timer state")?;
-                    Some(
-                        Instant::now()
-                            .checked_add(Duration::from_millis(ms))
-                            .context("invalid Node timer deadline")?,
-                    )
-                };
-                self.set_timer(next);
-                self.print_messages(&json[3]);
-                return Ok(json[1].to_string());
-            }
-            if let Some(operation @ ("pack" | "unpack")) = json[0].as_str() {
-                message = messagepack(operation, &json)
-                    .unwrap_or_else(|| "!Invalid or oversized MessagePack value".into())
-                    .into_bytes();
-                continue;
-            }
-            let request = if json[0] == "logged" {
-                self.print_messages(&json[2]);
-                json[1].as_str().context("missing Node request")?
-            } else {
-                std::str::from_utf8(&response)?
-            };
             message = match handler.call::<String>(request) {
                 Ok(reply) if !reply.is_empty() => reply.into_bytes(),
                 _ => b"!Resource callback failed".to_vec(),
@@ -1067,10 +787,7 @@ impl Host {
     pub(super) fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
         let _entered = super::script_host::enter(lua);
         let natives: Table = lua.named_registry_value(super::natives::lazy::NAMED)?;
-        for worker in &mut self.workers {
-            worker.bind(lua, world, &natives)?;
-        }
-        Ok(())
+        self.worker.bind(lua, world, &natives)
     }
 
     pub(super) fn load(&mut self, script: &str) -> Result<bool> {
@@ -1082,9 +799,13 @@ impl Host {
             return Ok(false);
         };
         self.scripts[index] = None;
-        let worker = self.workers.last().context("missing Node host")?;
-        let (handler, settle) = worker.callbacks.clone().context("Node host not bound")?;
-        let reply = worker
+        let (handler, settle) = self
+            .worker
+            .callbacks
+            .clone()
+            .context("Node host not bound")?;
+        let reply = self
+            .worker
             .pipe
             .exchange(format!("{{\"load\":{index}}}").into_bytes(), &handler)?;
         if reply.starts_with('[') {
@@ -1103,31 +824,30 @@ impl Host {
     }
 
     pub(super) fn attach(&self, cache: &Rc<super::tick_queue::HostDeadline>) {
-        for worker in &self.workers {
-            worker.pipe.deadline_cache.get_or_init(|| Rc::clone(cache));
-        }
+        self.worker
+            .pipe
+            .deadline_cache
+            .get_or_init(|| Rc::clone(cache));
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
-        self.workers
-            .iter()
-            .filter_map(|worker| worker.pipe.next_timer.get())
-            .min()
+        self.worker.pipe.next_timer.get()
     }
 
     pub(super) fn sleeping(&self, now: Instant) -> bool {
-        self.workers.iter().all(|worker| {
-            !worker.pipe.poll.get() && worker.pipe.next_timer.get().is_none_or(|due| due > now)
-        })
+        self.worker.pipe.sleeping(now)
     }
 
     pub(super) fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {
-        let ticks: Vec<_> = self.workers.iter().filter_map(Worker::tick).collect();
-        (!ticks.is_empty()).then_some(move || ticks.into_iter().try_for_each(|tick| tick()))
+        self.worker.tick()
+    }
+
+    pub(super) fn awake(&self) -> bool {
+        self.worker.pipe.awake.load(Ordering::Acquire)
     }
 
     pub(super) fn exited(&mut self) -> bool {
-        self.workers.iter_mut().any(Worker::exited)
+        self.worker.exited()
     }
 }
 
@@ -1156,7 +876,36 @@ struct CallbackProjection<'a> {
     remaining: usize,
 }
 
+fn msgpack_text(bytes: &[u8]) -> String {
+    let mut bytes = bytes.iter().map(|&byte| u32::from(byte));
+    let mut text = String::new();
+    while let Some(lead) = bytes.next() {
+        let (mut code, following) = match lead {
+            0xc0..=0xdf => (lead & 0x1f, 1),
+            0xe0..=0xef => (lead & 0x0f, 2),
+            0xf0..=0xf7 => (lead & 0x07, 3),
+            _ => (lead, 0),
+        };
+        for _ in 0..following {
+            code = code << 6 | bytes.next().unwrap_or(0) & 0x3f;
+        }
+        text.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+    text
+}
+
 impl CallbackProjection<'_> {
+    fn reference(&mut self, value: Value) -> mlua::Result<Option<Value>> {
+        if self.references.raw_len() >= 512 {
+            return Err(mlua::Error::runtime("Lua callback limit exceeded"));
+        }
+        let path = self.lua.create_sequence_from(self.path.iter())?;
+        let pair = self.lua.create_sequence_from([Value::Table(path), value])?;
+        self.references
+            .raw_set(self.references.raw_len() + 1, pair)?;
+        Ok(Some(Value::Function(self.null.clone())))
+    }
+
     fn project(&mut self, value: &Value) -> mlua::Result<Option<Value>> {
         if self.path.len() > 64 || self.remaining == 0 {
             return Err(mlua::Error::runtime("Node value traversal limit exceeded"));
@@ -1174,19 +923,25 @@ impl CallbackProjection<'_> {
             _ => false,
         };
         if callable {
-            if self.references.raw_len() >= 512 {
-                return Err(mlua::Error::runtime("Lua callback limit exceeded"));
-            }
-            let path = self.lua.create_sequence_from(self.path.iter())?;
-            let pair = self
-                .lua
-                .create_sequence_from([Value::Table(path), value.clone()])?;
-            self.references
-                .raw_set(self.references.raw_len() + 1, pair)?;
-            return Ok(Some(Value::Function(self.null.clone())));
+            return self.reference(value.clone());
         }
-        let Value::Table(table) = value else {
-            return Ok(None);
+        let table = match value {
+            Value::Table(table) => table,
+            Value::Number(number) if !number.is_finite() => {
+                let name = if number.is_nan() {
+                    "NaN"
+                } else if *number > 0.0 {
+                    "Infinity"
+                } else {
+                    "-Infinity"
+                };
+                return self.reference(Value::String(self.lua.create_string(name)?));
+            }
+            Value::String(text) if text.to_str().is_err() => {
+                let text = msgpack_text(&text.as_bytes());
+                return Ok(Some(Value::String(self.lua.create_string(text)?)));
+            }
+            _ => return Ok(None),
         };
         let mut copy = None;
         for pair in table.clone().pairs::<Value, Value>() {
@@ -1305,13 +1060,7 @@ impl Worker {
     }
 
     fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {
-        if !self.pipe.poll.get()
-            && self
-                .pipe
-                .next_timer
-                .get()
-                .is_none_or(|due| due > Instant::now())
-        {
+        if self.pipe.sleeping(Instant::now()) {
             return None;
         }
         let pipe = Rc::clone(&self.pipe);
@@ -1346,14 +1095,14 @@ impl Drop for Worker {
                 crate::console::error!("Could not cancel pending Node exports: {error:#}");
             }
         }
-        if self.pipe.input.try_send(Vec::new()).is_ok() {
-            let deadline = Instant::now() + Duration::from_millis(250);
-            while Instant::now() < deadline {
-                if matches!(self.child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(5));
+        self.pipe.input.take();
+        drop(self.pipe.started.try_recv());
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
             }
+            thread::sleep(Duration::from_millis(5));
         }
         let _ = self.child.kill();
         let _ = self.child.wait();

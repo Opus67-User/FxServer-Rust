@@ -188,7 +188,6 @@ impl ConsoleInput {
 
 enum Command {
     Exec(String),
-    Database(String),
     License(zeroize::Zeroizing<String>),
     Tebex(zeroize::Zeroizing<String>),
     Action(StartupCommand),
@@ -253,9 +252,7 @@ pub(super) fn configure_with_license(
         {
             let name = name.to_ascii_lowercase();
             remaining = tail;
-            if name == "mysql_connection_string" {
-                config.database_url.0 = Some((*value).to_owned());
-            } else if name == "sv_playerstoken" {
+            if name == "sv_playerstoken" {
                 config.players_token = PlayersToken::new(value);
             } else if name == "rcon_password" {
                 config.rcon_password = PlayersToken::new(value);
@@ -357,9 +354,6 @@ pub(super) fn configure_with_license(
             }
         }
     }
-    if config.portable && config.database_url.0.is_some() {
-        config.local_oxmysql = true;
-    }
     config.startup_commands = replay;
     config.validate().context("invalid startup configuration")?;
     config.startup_catalog = catalog;
@@ -446,7 +440,6 @@ fn early_convar(name: &str) -> bool {
 pub(crate) fn private_convar(name: &str) -> bool {
     crate::metrics::Credentials::field(name).is_some()
         || [
-            "mysql_connection_string",
             "sv_licensekey",
             "sv_licensekeytoken",
             "sv_playersToken",
@@ -468,9 +461,7 @@ fn load_files(
     fn exec_names(commands: &[Command]) -> impl Iterator<Item = &String> {
         commands.iter().filter_map(|command| match command {
             Command::Exec(name) => Some(name),
-            Command::Action(_) | Command::Database(_) | Command::License(_) | Command::Tebex(_) => {
-                None
-            }
+            Command::Action(_) | Command::License(_) | Command::Tebex(_) => None,
         })
     }
 
@@ -607,7 +598,6 @@ fn expand<'a>(
         *remaining -= 1;
         match command {
             Command::Tebex(secret) => config.tebex.0 = secret.clone(),
-            Command::Database(url) => config.database_url.0 = Some(url.clone()),
             Command::License(value) => match license {
                 Some(key) => **key = value.clone(),
                 None => replay.push(license_notice()),

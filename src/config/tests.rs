@@ -138,10 +138,6 @@ fn rejects_invalid_settings() -> Result<()> {
             "node_versions requires node_executable",
         ),
         (
-            "local_oxmysql = true",
-            "local_oxmysql requires node_executable",
-        ),
-        (
             "local_game = true\nbind = '0.0.0.0:30120'",
             "local_game requires a loopback bind address",
         ),

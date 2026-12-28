@@ -138,6 +138,20 @@ impl TickQueue {
         !self.hosts.is_empty()
     }
 
+    pub(super) fn awake_hosts(&self) -> Vec<Rc<StartedResource>> {
+        self.hosts
+            .iter()
+            .filter_map(|&id| self.get(id))
+            .filter(|resource| {
+                resource
+                    .node
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(super::node::Host::awake)
+            })
+            .collect()
+    }
+
     pub(super) fn has_requests(&self) -> bool {
         !self.requested.is_empty()
     }

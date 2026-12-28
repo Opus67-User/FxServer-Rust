@@ -23,7 +23,7 @@ pub(crate) struct StartupState {
     pub(crate) listing_refresh: tokio::sync::watch::Sender<()>,
     replicated: HashSet<Vec<u8>>,
     replication_revision: u64,
-    database_schema_url: Option<String>,
+    database_url: Option<String>,
     convar_readers: HashMap<Vec<u8>, HashSet<String>>,
     players_token: PlayersToken,
     pub(crate) rcon_password: PlayersToken,
@@ -38,54 +38,12 @@ pub(crate) struct StartupState {
     blocked_game_events: HashSet<u32>,
 }
 
-fn database_schema_url(connection: &str) -> Option<String> {
-    let schema = if let Some((scheme, rest)) = connection.split_once("://")
-        && scheme.eq_ignore_ascii_case("mysql")
-    {
-        let authority = rest.rsplit_once('@').map_or(rest, |(_, server)| server);
-        let (host, path) = authority.split_once('/')?;
-        let hostname = host.split(':').next()?;
-        if !hostname.eq_ignore_ascii_case("localhost") && hostname != "127.0.0.1" {
-            return None;
-        }
-        path.split('?').next()?
-    } else {
-        connection.split(';').rev().find_map(|field| {
-            let (key, value) = field.split_once('=')?;
-            ["database", "initial catalog"]
-                .iter()
-                .any(|name| key.trim().eq_ignore_ascii_case(name))
-                .then(|| value.trim())
-        })?
-    };
-    if schema.is_empty()
-        || schema.len() > 64
-        || !schema
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    {
-        return None;
-    }
-    Some(format!("mysql://127.0.0.1/{schema}"))
-}
-
 impl StartupState {
     pub(crate) fn new(config: &ServerConfig) -> SharedStartupState {
         let convars: HashMap<_, _> = config
             .startup_convars()
             .into_iter()
-            .filter(|(name, value)| {
-                !private_convar(name)
-                    || (name == "mysql_connection_string"
-                        && value
-                            .strip_prefix("mysql://127.0.0.1/")
-                            .is_some_and(|schema| {
-                                !schema.is_empty()
-                                    && schema
-                                        .bytes()
-                                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                            }))
-            })
+            .filter(|(name, _)| !private_convar(name))
             .map(|(name, value)| (name.into_bytes(), value.into_bytes()))
             .collect();
         let server_info: HashMap<_, _> = SERVER_INFO_CONVARS
@@ -126,11 +84,7 @@ impl StartupState {
             listing_refresh: tokio::sync::watch::channel(()).0,
             replicated: HashSet::new(),
             replication_revision: 0,
-            database_schema_url: config
-                .database_url
-                .0
-                .as_deref()
-                .and_then(database_schema_url),
+            database_url: std::env::var("FXSERVER_OXMYSQL_URL").ok(),
             convar_readers: HashMap::new(),
             players_token: config.players_token,
             rcon_password: config.rcon_password,
@@ -522,7 +476,7 @@ impl StartupState {
             return None;
         }
         if name.eq_ignore_ascii_case(b"mysql_connection_string")
-            && let Some(url) = &self.database_schema_url
+            && let Some(url) = &self.database_url
         {
             return Some(url.as_bytes());
         }

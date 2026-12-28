@@ -58,10 +58,6 @@ impl ServerConfig {
                 "node_module_sha256 requires node_executable and a SHA-256 digest for resource {resource:?}"
             );
         }
-        ensure!(
-            !self.local_oxmysql || self.node_executable.is_some(),
-            "local_oxmysql requires node_executable"
-        );
         Ok(())
     }
 

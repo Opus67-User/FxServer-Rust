@@ -6,27 +6,6 @@ local function encode(value)
     return jsonEncode(value, options)
 end
 local owner = GetCurrentResourceName()
-local playerNatives = {
-    GetNumResourceMetadata = GetNumResourceMetadata,
-    GetResourceMetadata = GetResourceMetadata,
-    GetPlayerFromStateBagName = GetPlayerFromStateBagName,
-    GetEntityFromStateBagName = GetEntityFromStateBagName,
-    NetworkGetEntityOwner = NetworkGetEntityOwner,
-    GetPlayers = GetPlayers,
-    GetPlayerName = GetPlayerName,
-    GetPlayerPed = GetPlayerPed,
-    GetNumPlayerTokens = GetNumPlayerTokens,
-    GetPlayerToken = GetPlayerToken,
-    GetNumPlayerIdentifiers = GetNumPlayerIdentifiers,
-    GetPlayerIdentifier = GetPlayerIdentifier,
-    GetPlayerIdentifierByType = GetPlayerIdentifierByType,
-    DoesPlayerExist = DoesPlayerExist,
-    DropPlayer = DropPlayer,
-    GetEntityHeading = GetEntityHeading,
-    GetEntityHealth = GetEntityHealth,
-    GetPedArmour = GetPedArmour,
-    GetResourceState = GetResourceState,
-}
 local natives = {}
 for _, name in ipairs({
     "GetConvar", "GetConvarInt", "GetConvarBool", "GetConvarFloat", "SetConvar",
@@ -161,19 +140,6 @@ local function nativeCall(key, ...)
     if type(result) == "vector3" then return encode({result.x, result.y, result.z}) end
     return encode(result)
 end
-local tracked, departing = {}, nil
-local function rememberPed(entry)
-    local ped = GetPlayerPed(entry.id)
-    if ped == 0 or not DoesEntityExist(ped) then return end
-    local pos = GetEntityCoords(ped)
-    entry.handle = ped
-    entry.snapshot = {
-        position = {pos.x, pos.y, pos.z},
-        GetEntityHeading = GetEntityHeading(ped),
-        GetEntityHealth = GetEntityHealth(ped),
-        GetPedArmour = GetPedArmour(ped)
-    }
-end
 local request, addCommand, addExport, waitFor
 local maxCallbacks = 16384
 local callbacks, nextCallback, oldestCallback, liveCallbacks = {}, 0, 1, 0
@@ -213,7 +179,9 @@ local function arguments(event, ...)
         values[i] = value
     end
     local projected, refs = projectCallbacks(values, null)
-    for _, pair in ipairs(refs) do pair[2] = remember(pair[2]) end
+    for _, pair in ipairs(refs) do
+        if type(pair[2]) ~= "string" then pair[2] = remember(pair[2]) end
+    end
     if methods then refs[#refs + 1] = {3, methods} end
     return projected, refs
 end
@@ -232,7 +200,7 @@ local function exportError(resource, name, message)
     return reason
 end
 local pending, stopped = {}, false
-local nextExport, waitingExports = 0, 0
+local nextTicket = 0
 local new, await = promise.new, Citizen.Await
 function waitFor(ticket)
     local result = new()
@@ -268,6 +236,28 @@ end
 local function bytes(hex)
     if #hex % 2 ~= 0 or hex:find("[^0-9a-f]") then error("Invalid byte sequence") end
     return (hex:gsub("..", function(pair) return string.char(tonumber(pair, 16)) end))
+end
+local function run(call, describe)
+    local ticket, ok, result
+    local yielded = Citizen.CreateThreadNow(function()
+        local results = table.pack(pcall(call))
+        ok, result = results[1], results[2]
+        if ok and results.n > 2 then result = {unpack(results, 2, results.n)} end
+        if not ticket or stopped then return end
+        local encoded, reply
+        if ok then encoded, reply = pcall(encodeResult, ticket, result) end
+        if not encoded then
+            reply = encode({{returned = ticket, error = describe(ok and reply or result)}})
+        end
+        dispatch(reply, request)
+    end)
+    if not yielded then
+        if not ok then return encode({error = describe(result)}) end
+        return encodeResult(nil, result)
+    end
+    nextTicket = nextTicket + 1
+    ticket = nextTicket
+    return encode({ticket = ticket})
 end
 local emitting
 local listenerHandles = {}
@@ -332,31 +322,11 @@ request = function(input)
         local resource = exports[key]
         local found, invoke = pcall(function() return resource[value] end)
         if not found then return encode({error = tostring(invoke):match("No such export.*") or tostring(invoke)}) end
-        local ticket, ok, result
-        local yielded = Citizen.CreateThreadNow(function()
-            local results = table.pack(pcall(invoke, resource, incoming(args[4])))
-            ok, result = results[1], results[2]
-            if ok and results.n > 2 then result = {unpack(results, 2, results.n)} end
-            if not ticket or stopped then return end
-            waitingExports = waitingExports - 1
-            local encoded, reply
-            if ok then encoded, reply = pcall(encodeResult, ticket, result) end
-            if not encoded then
-                reply = encode({{returned = ticket, error = exportError(key, value, ok and reply or result)}})
-            end
-            dispatch(reply, request)
-        end)
-        if not yielded then
-            if not ok then return encode({error = exportError(key, value, result)}) end
-            return encodeResult(nil, result)
-        end
-        nextExport = nextExport + 1
-        waitingExports = waitingExports + 1
-        ticket = nextExport
-        return encode({ticket = ticket})
+        return run(function() return invoke(resource, incoming(args[4])) end,
+            function(message) return exportError(key, value, message) end)
     elseif op == "callback" then
         local fn = assert(callbacks[key], "Expired Lua callback")
-        return encodeResult(nil, fn(incoming(value)))
+        return run(function() return fn(incoming(value)) end, tostring)
     elseif op == "makeRef" then
         return encode(Citizen.GetFunctionReference((incoming(key))))
     elseif op == "callRef" then
@@ -375,45 +345,6 @@ request = function(input)
         return encode(cookie)
     elseif op == "unwatch" then
         RemoveStateBagChangeHandler(key)
-    elseif owner == "ox_core" and op == "ox" then
-        if key == "file" then
-            return encode(LoadResourceFile(owner, value))
-        elseif key == "global" then
-            GlobalState[value] = args[4]
-        elseif key == "set" then
-            if args[5] then SetConvarReplicated(value, args[4]) else SetConvar(value, args[4]) end
-        elseif key == "principal" then
-            return encode(not not IsPrincipalAceAllowed(value, args[4]))
-        elseif key == "native" then
-            if departing and departing.snapshot and departing.handle == args[4] and departing.snapshot[value] then
-                return encode(departing.snapshot[value])
-            end
-            local result = playerNatives[value](unpack(args, 4))
-            if value == "GetPlayerPed" and not (departing and departing.id == tostring(args[4])) then
-                local id = tostring(args[4])
-                tracked[id] = {id = id, handle = result}
-                pcall(rememberPed, tracked[id])
-            end
-            if result ~= nil then return encode(result) end
-        elseif key == "position" then
-            if departing and departing.snapshot and departing.handle == value then
-                return encode(departing.snapshot.position)
-            end
-            local pos = GetEntityCoords(value)
-            return encode({pos.x, pos.y, pos.z})
-        elseif key == "inventory" then
-            local inventory = exports.ox_inventory
-            if value == "setPlayerInventory" then
-                CreateThread(function() inventory:setPlayerInventory(args[4]) end)
-            else
-                local result = inventory[value](inventory, unpack(args, 4))
-                if result ~= nil then return encode(result) end
-            end
-        elseif key == "library" then
-            local resource = exports.ox_lib
-            local result = resource[value](resource, unpack(args, 4))
-            if result ~= nil then return encode(result) end
-        end
     elseif op == "muted" then
         return encode(not not MumbleIsPlayerMuted(key))
     elseif op == "mute" then
@@ -444,140 +375,25 @@ request = function(input)
     return "null"
 end
 local startup = decode(dispatch("", request))
-if startup.core then
-    CreateThread(function()
-        while true do
-            Wait(250)
-            for _, entry in pairs(tracked) do pcall(rememberPed, entry) end
-        end
-    end)
-    AddEventHandler("playerDropped", function(reason)
-        local id = tostring(source)
-        departing, tracked[id] = tracked[id] or {id = id}, nil
-        pcall(rememberPed, departing)
-        local ok, err = pcall(dispatch, encode({0, source, reason}), request)
-        departing = nil
-        if not ok then error(err) end
-    end)
-end
 function addCommand(name, index, restricted)
     RegisterCommand(name, function(source, args, raw)
         dispatch(encode({index, source, args, raw}), request)
     end, restricted)
 end
 for index, command in ipairs(startup.commands) do addCommand(command[1], index, command[2]) end
-local function reference(value)
-    return type(value) == "function" or type(value) == "table" and value.__cfx_functionReference ~= nil
-end
-local transactions = {}
-local function databaseStrings(value, seen)
-    if type(value) == 'string' and not utf8.len(value) then
-        return (value:gsub('[\128-\255]', function(byte) return utf8.char(byte:byte()) end))
-    end
-    if type(value) ~= 'table' then return value end
-    if seen[value] then return seen[value] end
-    local copy = {}
-    seen[value] = copy
-    for key, item in pairs(value) do copy[key] = databaseStrings(item, seen) end
-    return copy
-end
-
-local function databaseValue(entry)
-    for _, info in ipairs(entry.types or {}) do
-        local parent, key = entry, 'value'
-        for _, part in ipairs(info[2]) do
-            parent, key = parent[key], part
-        end
-        local value = parent[key]
-        if info[1] == 'bytes' then
-            local count = #value
-            for i = 1, count do value[i - 1] = value[i] end
-            value[count] = nil
-        elseif info[1] == 'double' then
-            parent[key] = value + 0.0
-        end
-    end
-    return entry.value
-end
-
-local function submit(name, args)
-    if args.parameters then args.parameters = databaseStrings(args.parameters, {}) end
-    local response = decode(dispatch(encode({name, args}), request))
-    if response.error then error(response.error) end
-    return response
-end
-local function runTransaction(ticket)
-    local callback = transactions[ticket]
-    transactions[ticket] = nil
-    Citizen.CreateThreadNow(function()
-        local ok, value = pcall(callback, function(sql, parameters)
-            local response = submit("transactionQuery", {id = ticket, query = sql, parameters = parameters})
-            return waitFor(response.ticket)
-        end)
-        if not stopped then
-            submit("finishTransaction", {id = ticket, commit = ok and value ~= false})
-        end
-    end)
-end
-local function databaseRequest(name, query, parameters, callback, _, returnErrors)
-    if name == "startTransaction" then
-        if not reference(query) then error("Expected transaction callback") end
-        local response = submit(name, {caller = GetInvokingResource() or owner})
-        transactions[response.ticket] = query
-        return waitFor(response.ticket)
-    end
-    if reference(parameters) then
-        callback, parameters = parameters, nil
-    end
-    local args = {query = query, parameters = parameters, caller = GetInvokingResource() or owner}
-    local response = submit(name, args)
-    if not response.ticket then return response.value end
-    if name == "awaitConnection" or name:match("_async$") or name:match("Sync$") then
-        return waitFor(response.ticket)
-    end
-    if reference(callback) then
-        pending[response.ticket] = function(value, err)
-            if err and not returnErrors then
-                print("OxMySQL callback query failed")
-                return
-            end
-            Citizen.CreateThreadNow(function()
-                if stopped then
-                    pcall(callback, nil, err)
-                elseif err then
-                    callback(nil, err)
-                else
-                    callback(value)
-                end
-            end)
-        end
-    end
-end
 function addExport(name)
     exports(name, function(...)
         if stopped then error("Node resource stopped") end
-        if startup.database then return databaseRequest(name, ...) end
         local data, refs = arguments(nil, ...)
         return exportResult(decode(dispatch(encode({name, data, refs}), request)))
     end)
 end
 for _, name in ipairs(startup.exports) do addExport(name) end
-for index, event in ipairs(startup.events) do
-    RegisterNetEvent(event, function(...)
-        dispatch(encode({-index, source or 0, {...}}), request)
-    end)
-end
 local function finish(ticket, value, err)
-    transactions[ticket] = nil
     local result = pending[ticket]
     pending[ticket] = nil
-    if type(result) == "function" then
-        result(value, err)
-    elseif result then
-        if err then result:reject(err) else result:resolve(value) end
-    elseif err then
-        print("Unobserved Node database request failed")
-    end
+    if not result then return end
+    if err then result:reject(err) else result:resolve(value) end
 end
 local function settle(input)
     if not input then
@@ -588,14 +404,9 @@ local function settle(input)
         return
     end
     for _, entry in ipairs(decode(input)) do
-        if entry.opened then
-            runTransaction(entry.ticket)
-        else
-            local value = entry.value
-            if startup.database then value = databaseValue(entry) or value end
-            if entry.packet then value = incoming(entry.packet) end
-            finish(entry.ticket, value, entry.error)
-        end
+        local value = entry.value
+        if entry.packet then value = incoming(entry.packet) end
+        finish(entry.ticket, value, entry.error)
     end
 end
 return request, settle

@@ -1714,9 +1714,7 @@ fn node_database_exports_and_network_events_survive_resource_restart() -> Result
     let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
     fs::write(
         root.join("server.toml"),
-        format!(
-            "bind = '127.0.0.1:0'\nlocal_game = true\nnode_executable = {node}\nlocal_oxmysql = true\n"
-        ),
+        format!("bind = '127.0.0.1:0'\nlocal_game = true\nnode_executable = {node}\n"),
     )?;
     let owner = root.join("resources/framework");
     let consumer = root.join("resources/consumer");
@@ -1730,19 +1728,14 @@ fn node_database_exports_and_network_events_survive_resource_restart() -> Result
     fs::write(
         owner.join("lib/oxmysql/build.js"),
         r#"
-        function require_promise() { return {createPool() {}}; }
         if (GetCurrentResourceName() !== 'framework') throw Error('driver owner');
-        if (GetConvar('mysql_connection_string', '') !== 'mysql://127.0.0.1/local') throw Error('driver convar');
-        for (const method of ['query', 'single', 'scalar', 'insert', 'update', 'prepare',
-                              'rawExecute', 'transaction', 'execute', 'fetch']) {
-            exports(method + '_async', async (query, params, caller) => {
-                if (caller !== 'consumer' || query !== 'SELECT ?') throw Error('wrong caller');
-                return params[0];
-            });
-        }
-        exports('startTransaction', () => {});
-        exports('awaitConnection', () => {});
-        exports('isReady', () => true);
+        if (GetConvar('mysql_connection_string', '') !== 'mysql://fixture@127.0.0.1/fixture') throw Error('driver convar');
+        const run = async (query, params, caller = GetInvokingResource()) => {
+            if (caller !== 'consumer' || query !== 'SELECT ?') throw Error('wrong caller ' + caller);
+            return params[0];
+        };
+        exports('scalar_async', (query, params, caller) => run(query, params, caller));
+        exports('scalar', (query, params, done, caller) => { run(query, params, caller).then(done); });
         "#,
     )?;
     fs::write(

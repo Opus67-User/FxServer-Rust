@@ -58,6 +58,7 @@ pub(super) struct ResourceLifecycle {
     monitor: Cell<Option<Instant>>,
     pub(super) resources: RefCell<Vec<Rc<StartedResource>>>,
     ticks: Rc<RefCell<TickQueue>>,
+    wake: Arc<tokio::sync::Notify>,
     registry: Rc<ScriptResources>,
     state: SharedStartupState,
     kvp_store: Rc<KvpStore>,
@@ -66,8 +67,6 @@ pub(super) struct ResourceLifecycle {
     notifications: RefCell<VecDeque<(&'static [u8], String)>>,
     resource_revision: Cell<u64>,
     client_changes: RefCell<Vec<ResourceChange>>,
-    database_url: crate::config::DatabaseUrl,
-    local_oxmysql: bool,
     server_root: std::path::PathBuf,
     node_executable: Option<std::path::PathBuf>,
     node_versions: BTreeMap<String, std::path::PathBuf>,
@@ -141,6 +140,7 @@ impl ScriptRuntime {
             monitor: Cell::new(None),
             resources: RefCell::default(),
             ticks: Rc::default(),
+            wake: Arc::default(),
             registry: Rc::clone(&registry),
             state: Arc::clone(&state),
             kvp_store: Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state))),
@@ -149,8 +149,6 @@ impl ScriptRuntime {
             notifications: RefCell::default(),
             resource_revision: Cell::default(),
             client_changes: RefCell::default(),
-            database_url: config.database_url.clone(),
-            local_oxmysql: config.local_oxmysql,
             server_root: config.server_root.clone(),
             node_executable: config.node_executable.clone(),
             node_versions: config.node_versions.clone(),
@@ -842,10 +840,6 @@ impl ResourceLifecycle {
         };
         let mut scripts = super::StartupScripts::new(&resource.definition);
         let assemblies = self.assemblies(name, &mut scripts)?;
-        ensure!(
-            name != "ox_core" || !self.local_oxmysql || self.local_game,
-            "Ox Core requires local game mode"
-        );
         let mut node = super::node::start(
             self.node_executable
                 .as_deref()
@@ -854,11 +848,9 @@ impl ResourceLifecycle {
                     server_root: &self.server_root,
                     versions: &self.node_versions,
                     permissions: self.registry.node_permissions(name),
-                    database_url: self.database_url.0.as_deref(),
+                    wake: &self.wake,
                 }),
             self.node_module_sha256.get(name).map(String::as_str),
-            self.local_oxmysql,
-            &self.state,
             name,
             &mut scripts,
             &self.registry,
@@ -896,7 +888,7 @@ impl ResourceLifecycle {
                     Rc::clone(&self.registry),
                     Arc::clone(&self.state),
                     Rc::clone(&self.kvp_store),
-                    node.as_mut().filter(|host| !host.after_lua),
+                    node.as_mut(),
                     native_lua,
                 );
                 prepared = builder
@@ -904,9 +896,6 @@ impl ResourceLifecycle {
                     .filter(|_| crate::contained_file::changes() == changes);
                 lua
             })?;
-            if let Some(host) = node.as_mut().filter(|host| host.after_lua) {
-                host.bind(&lua, &self.registry.state_bags.world)?;
-            }
             Some(lua)
         } else {
             let _span = crate::profiler::resource(&self.state, name, "start");
