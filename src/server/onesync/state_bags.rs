@@ -65,6 +65,10 @@ struct Entry {
 }
 
 impl Entry {
+    fn stored_bytes(&self, key: &[u8]) -> usize {
+        key.len() + self.local.len() + self.replicated.as_ref().map_or(0, |(_, data)| data.len())
+    }
+
     fn replicated_revision(&self) -> u64 {
         self.replicated
             .as_ref()
@@ -222,7 +226,8 @@ impl Bags {
         let old_replicated = existing
             .and_then(|entry| entry.replicated.as_ref())
             .map_or(0, |(_, data)| data.len());
-        let bytes = self.bytes - old_local + data.len();
+        let new_key_bytes = if existing.is_none() { key.len() } else { 0 };
+        let bytes = self.bytes - old_local + data.len() + new_key_bytes;
         let bytes = if replicate {
             bytes - old_replicated + data.len()
         } else {
@@ -278,7 +283,7 @@ impl Bags {
             return;
         };
         if let Some(entry) = bag.values.remove(key) {
-            self.bytes -= entry.local.len() + entry.replicated.map_or(0, |(_, data)| data.len());
+            self.bytes -= entry.stored_bytes(key);
         }
         if bag.values.is_empty() {
             self.entries.remove(&id);
@@ -292,10 +297,8 @@ impl Bags {
         self.deletions.retain(|(deleted, _)| *deleted != id);
         let bytes = bag
             .values
-            .values()
-            .map(|entry| {
-                entry.local.len() + entry.replicated.as_ref().map_or(0, |(_, data)| data.len())
-            })
+            .iter()
+            .map(|(key, entry)| entry.stored_bytes(key))
             .sum();
         Self {
             bytes,
@@ -528,6 +531,25 @@ mod tests {
             bags.set(BagId::Player(1), format!("k{key}").as_bytes(), &[1], true);
         }
         assert!(bags.set(BagId::Global, b"weather", &[1], true));
+    }
+
+    #[test]
+    fn key_bytes_share_the_data_limit_across_bags_until_released() {
+        let mut bags = Bags {
+            bytes: MAX_DATA - 8,
+            ..Bags::default()
+        };
+        let player = BagId::Player(1);
+        assert!(bags.set(player, b"rank", &[1], true));
+        assert!(!bags.set(BagId::Global, b"job", &[1], true));
+        assert!(bags.set(player, b"rank", &[2], true));
+        assert!(bags.set(BagId::Global, b"x", &[3], false));
+        let dropped = bags.detach(player);
+        assert!(!bags.set(BagId::Global, b"job", &[1], true));
+        bags.release(&dropped);
+        assert!(bags.set(BagId::Global, b"job", &[1], true));
+        bags.remove(BagId::Global);
+        assert_eq!(bags.bytes, MAX_DATA - 8);
     }
 
     #[test]
