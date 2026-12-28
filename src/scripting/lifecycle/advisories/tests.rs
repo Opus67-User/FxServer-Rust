@@ -92,3 +92,21 @@ fn a_new_list_stops_running_resources_and_updated_ones_keep_running() -> anyhow:
     }
     Ok(())
 }
+
+#[test]
+fn a_downloaded_list_is_saved_without_an_existing_cache_folder() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let runtime = runtime(root, "1.3.2")?;
+    for _ in 0..2 {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(Ok(LIST.to_owned()))?;
+        let checker = &runtime.lifecycle.advisories;
+        checker.request.replace(Some((receiver, false)));
+        runtime.lifecycle.tick_advisories(std::time::Instant::now());
+        let saved = std::fs::read_to_string(root.join("cache/resource_advisories.json"))?;
+        assert_eq!(saved, LIST);
+        std::fs::remove_dir_all(root.join("cache"))?;
+    }
+    Ok(())
+}
