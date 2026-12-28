@@ -25,7 +25,7 @@ struct Route {
 }
 
 pub(super) struct Media {
-    ip: IpAddr,
+    pub(super) ip: IpAddr,
     crypt: Crypt,
     route: Option<Route>,
     received: u32,
@@ -111,8 +111,18 @@ impl Voice {
         let mut state = self.state();
         let bound = state.udp_routes.get(&remote).copied();
         let active = bound.filter(|id| state.players[id].media.active_route());
-        let candidates = active.map_or(u16::MIN..=u16::MAX, |id| id..=id);
-        for (&player, member) in state.players.range_mut(candidates) {
+        let candidates: Vec<_> = match active {
+            Some(id) => vec![id],
+            None => state
+                .addresses
+                .range((ip, u16::MIN)..=(ip, u16::MAX))
+                .map(|&(_, player)| player)
+                .collect(),
+        };
+        for player in candidates {
+            let Some(member) = state.players.get_mut(&player) else {
+                continue;
+            };
             let media = &mut member.media;
             if media.ip != ip || member.identity.id().is_none() {
                 continue;

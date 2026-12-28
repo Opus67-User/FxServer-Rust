@@ -28,6 +28,7 @@ struct State {
     channels: BTreeMap<u32, Channel>,
     players: BTreeMap<u16, Member>,
     udp_routes: HashMap<SocketAddr, u16>,
+    addresses: BTreeSet<(IpAddr, u16)>,
     next_channel: u32,
     next_session: u32,
 }
@@ -217,6 +218,7 @@ impl Voice {
                 max_bandwidth: MAX_BANDWIDTH,
             },
         ));
+        state.addresses.insert((ip.to_canonical(), player));
         state.players.insert(player, member);
         Ok(Connection {
             lease: Lease {
@@ -382,6 +384,7 @@ impl State {
 
     fn remove(&mut self, player: u16) {
         if let Some(mut member) = self.players.remove(&player) {
+            self.addresses.remove(&(member.media.ip, player));
             if let Some(remote) = member.media.take_route() {
                 self.udp_routes.remove(&remote);
             }
