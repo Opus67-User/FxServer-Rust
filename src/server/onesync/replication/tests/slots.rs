@@ -125,3 +125,71 @@ fn closer_players_replace_distant_slots_only_when_full() {
     sync.frame(1, 220).unwrap();
     assert!(slot_changes(&mut sync, 1).is_empty());
 }
+
+#[test]
+fn state_bag_scope_matches_a_check_of_every_bag() {
+    for (big, fog) in [(true, false), (false, false), (false, true)] {
+        let (mut sync, world) = big_world(8);
+        sync.big = big;
+        for owner in 1..=8 {
+            let clones = vec![automobile(owner + 20, 1, 7, 0)];
+            sync.handle(owner, ClientPacket::Clones(clones), |_| true)
+                .unwrap();
+            let handle = world.entity_for_object(owner + 20).unwrap().handle;
+            assert!(world.resolve_creation(handle, true));
+        }
+        let names = (1..=28).flat_map(|id| [format!("player:{id}"), format!("entity:{id}")]);
+        for name in names.chain(["global".to_owned()]) {
+            world.set_state_bag(name.as_bytes(), b"key", &[1], true);
+        }
+        let mut sizes = BTreeSet::new();
+        for step in 0..200_u16 {
+            sync.settings.fog_of_war = false;
+            world.set_player_bucket(step * 5 % 8 + 1, i32::from(step * 3 % 2));
+            let player = step * 3 % 8 + 1;
+            sync.frame(player, u64::from(step) * 20 + 20);
+            let object = step * 7 % 8 + 21;
+            if step % 3 == 0
+                && let Some(owner) = sync.entities.get(&object).map(|entity| entity.owner)
+            {
+                sync.transfer_entity(owner, player, object);
+            }
+            if step == 150 {
+                sync.remove_peer(4);
+            }
+            sync.settings.fog_of_war = fog;
+            let world = world.read();
+            for (&id, client) in &sync.players {
+                let in_scope = |object| {
+                    world.entity_in_scope(object, world.player_bucket(id).unwrap_or_default())
+                        && sync.entities.get(&object).is_some_and(|entity| {
+                            (entity.owner == id && !entity.server_slot)
+                                || client
+                                    .visible
+                                    .get(&object)
+                                    .is_some_and(|record| record.create_frame.is_some())
+                        })
+                };
+                let mut expected = vec![BagId::Global];
+                expected.extend((1..=28).map(BagId::Player).filter(|bag| {
+                    let BagId::Player(other) = *bag else {
+                        return false;
+                    };
+                    other == id
+                        || (!big && !fog)
+                        || sync
+                            .players
+                            .get(&other)
+                            .and_then(|state| state.entity_id)
+                            .is_some_and(in_scope)
+                }));
+                expected.extend((1..=28).filter(|&id| in_scope(id)).map(BagId::Entity));
+                expected.retain(|&bag| world.state_bags().contains(bag));
+                let scope = sync.state_bag_scope(id, client, &world);
+                assert!(scope == expected, "player {id} step {step}");
+                sizes.insert(scope.len());
+            }
+        }
+        assert!(sizes.len() > 3, "{sizes:?}");
+    }
+}

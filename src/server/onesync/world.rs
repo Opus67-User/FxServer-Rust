@@ -893,14 +893,18 @@ impl World {
         &self,
         sent: &mut SentBags,
         initial_player_bags_for: Option<u16>,
-        visible: impl Fn(BagId) -> bool,
+        scope: &[BagId],
     ) -> Vec<BagUpdate> {
         let limit = initial_player_bags_for.map_or(u64::MAX, |id| {
             self.players
                 .get(&id)
                 .map_or(0, |player| player.initial_bag_revision)
         });
-        self.bags.updates(sent, limit, visible)
+        self.bags.updates_in(sent, limit, scope)
+    }
+
+    pub(super) fn state_bags(&self) -> &Bags {
+        &self.bags
     }
 
     fn has_bag(&self, id: BagId) -> bool {

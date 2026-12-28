@@ -357,20 +357,54 @@ impl Bags {
         self.revision
     }
 
+    pub(super) fn contains(&self, id: BagId) -> bool {
+        self.entries.contains_key(&id)
+    }
+
+    pub(super) fn only_global(&self) -> bool {
+        self.entries
+            .last_key_value()
+            .is_none_or(|(&id, _)| id == BagId::Global)
+    }
+
+    pub(super) fn players(&self) -> impl Iterator<Item = BagId> + '_ {
+        self.entries
+            .range(BagId::Player(0)..=BagId::Player(u16::MAX))
+            .map(|(&id, _)| id)
+    }
+
+    #[cfg(test)]
     pub(super) fn updates(
         &self,
         sent: &mut SentBags,
         player_revision_limit: u64,
         visible: impl Fn(BagId) -> bool,
     ) -> Vec<BagUpdate> {
-        let scope = || self.entries.keys().copied().filter(|id| visible(*id));
-        let same_scope = scope().eq(sent.visible.iter().map(|(id, _)| *id));
+        let scope: Vec<_> = self
+            .entries
+            .keys()
+            .copied()
+            .filter(|id| visible(*id))
+            .collect();
+        self.updates_in(sent, player_revision_limit, &scope)
+    }
+
+    pub(super) fn updates_in(
+        &self,
+        sent: &mut SentBags,
+        player_revision_limit: u64,
+        scope: &[BagId],
+    ) -> Vec<BagUpdate> {
+        let bags = |ids: &'_ [BagId]| {
+            ids.iter()
+                .filter_map(|id| Some((*id, self.entries.get(id)?)))
+                .collect::<Vec<_>>()
+        };
+        let same_scope = scope.iter().eq(sent.visible.iter().map(|(id, _)| id));
         if !same_scope {
-            let next = self
-                .entries
-                .iter()
-                .filter(|(id, _)| visible(**id))
-                .map(|(&id, bag)| {
+            let next = bags(scope)
+                .into_iter()
+                .map(|(id, bag)| {
                     let joined = match sent.visible.binary_search_by_key(&id, |(bag, _)| *bag) {
                         Ok(index) => sent.visible[index].1,
                         Err(_) => sent
@@ -403,7 +437,7 @@ impl Bags {
         if let Some(count) = delta {
             let changed: BTreeSet<_> = self.changes.iter().rev().take(count as usize).collect();
             for (id, key) in changed {
-                if !visible(*id) {
+                if scope.binary_search(id).is_err() {
                     continue;
                 }
                 if let Some(entry) = self.entries.get(id).and_then(|bag| bag.values.get(key)) {
@@ -425,7 +459,9 @@ impl Bags {
             let (first, resume) = cursor
                 .as_ref()
                 .map_or((BagId::Global, None), |(id, key)| (*id, Some(key)));
-            let after = self.entries.range(first..).flat_map(|(&id, bag)| {
+            let from = scope.partition_point(|id| *id < first);
+            let until = scope.partition_point(|id| *id <= first);
+            let after = bags(&scope[from..]).into_iter().flat_map(|(id, bag)| {
                 let start = match resume {
                     Some(key) if id == first => Bound::Excluded(key),
                     _ => Bound::Unbounded,
@@ -435,21 +471,20 @@ impl Bags {
                     .map(move |(key, entry)| (id, key, entry))
             });
             let before = resume.into_iter().flat_map(|last| {
-                self.entries.range(..=first).flat_map(move |(&id, bag)| {
-                    let end = if id == first {
-                        Bound::Included(last)
-                    } else {
-                        Bound::Unbounded
-                    };
-                    bag.values
-                        .range::<Vec<u8>, _>((Bound::Unbounded, end))
-                        .map(move |(key, entry)| (id, key, entry))
-                })
+                bags(&scope[..until])
+                    .into_iter()
+                    .flat_map(move |(id, bag)| {
+                        let end = if id == first {
+                            Bound::Included(last)
+                        } else {
+                            Bound::Unbounded
+                        };
+                        bag.values
+                            .range::<Vec<u8>, _>((Bound::Unbounded, end))
+                            .map(move |(key, entry)| (id, key, entry))
+                    })
             });
             for (id, key, entry) in after.chain(before) {
-                if !visible(id) {
-                    continue;
-                }
                 updates.extend(sent.update(id, key, entry));
                 if updates.len() == MAX_UPDATES {
                     break;
