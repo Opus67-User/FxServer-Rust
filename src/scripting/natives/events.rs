@@ -79,7 +79,7 @@ impl Events {
             && self
                 .sessions
                 .as_ref()
-                .is_none_or(|sessions| sessions.connected_count() > 0)
+                .is_none_or(crate::server::Sessions::has_connected)
     }
 
     pub(in crate::scripting) fn disconnect_clients(&self) {

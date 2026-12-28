@@ -711,6 +711,14 @@ impl Sessions {
         (count, pings)
     }
 
+    pub(crate) fn has_connected(&self) -> bool {
+        self.live_entries()
+            .slots
+            .iter()
+            .flatten()
+            .any(|session| session.peer.is_some() && !session.dropping)
+    }
+
     pub(crate) fn connected_count(&self) -> usize {
         self.live_entries()
             .slots
@@ -784,11 +792,7 @@ impl Sessions {
             .names()
             .filter_map(|guid| {
                 let guid = guid.parse::<u64>().ok()?;
-                let session = entries
-                    .slots
-                    .iter()
-                    .flatten()
-                    .find(|session| session.guid == guid)?;
+                let session = entries.slots[*entries.by_guid.get(&guid)?].as_ref()?;
                 session
                     .id
                     .filter(|_| !session.dropping)
