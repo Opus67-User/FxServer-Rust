@@ -11,7 +11,7 @@ use std::{
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::{Body, Bytes, HttpBody, to_bytes},
     extract::{ConnectInfo, Path, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
@@ -21,7 +21,7 @@ use futures_util::{StreamExt, stream};
 use serde_json::{Map, Value, json};
 use tokio::{
     sync::{mpsc, watch},
-    time::{Instant, sleep, sleep_until},
+    time::{Instant, sleep},
 };
 
 use crate::{
@@ -36,6 +36,7 @@ use super::{
 };
 
 const REPLACE_TIMEOUT: Duration = Duration::from_secs(5);
+const SEND_PIECE_BYTES: usize = 1024 * 1024;
 const TOKEN_HEADER: &str = "x-citizenfx-token";
 const REAL_IP_HEADER: &str = "x-real-ip";
 const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
@@ -334,7 +335,6 @@ async fn init_connect(
         .clone()
         .try_reserve_owned()
         .expect("new admission channel");
-    let deadline = Instant::now() + Duration::from_secs(if check_join { 270 } else { 120 });
     let request = ConnectionRequest {
         source: reservation.id,
         name: admission.name.clone(),
@@ -366,7 +366,6 @@ async fn init_connect(
         admission,
         reservation,
         notices: receiver,
-        deadline,
     };
     match pending.next(false).await {
         ConnectionNotice::Frame(frame) => {
@@ -428,7 +427,6 @@ struct PendingAdmission {
     admission: Admission,
     reservation: ConnectingPlayerGuard,
     notices: mpsc::Receiver<ConnectionNotice>,
-    deadline: Instant,
 }
 
 impl PendingAdmission {
@@ -442,8 +440,6 @@ impl PendingAdmission {
     async fn next(&mut self, deferred: bool) -> ConnectionNotice {
         tokio::select! {
             biased;
-            () = sleep_until(self.deadline) =>
-                ConnectionNotice::Finished(Err("Connection deferral timed out.".into())),
             notice = self.notices.recv() => notice.unwrap_or_else(||
                 ConnectionNotice::Finished(Err("Connection deferral ended before completion.".into()))),
             () = sleep(Duration::from_secs(1)), if deferred =>
@@ -738,21 +734,24 @@ async fn download(
     if let Some(response) = missing_file(&state, &resource, &file) {
         return response;
     }
-    let Some(token) = request
+    let Some((token, sessions)) = request
         .headers()
         .get(TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
+        .zip(state.sessions.as_ref())
     else {
         return invalid_client();
     };
-    if request.headers().contains_key(header::ORIGIN)
-        || !state
-            .sessions
-            .as_ref()
-            .is_some_and(|s| s.authorizes_http(peer.ip(), token))
+    if request.headers().contains_key(header::ORIGIN) || !sessions.authorizes_http(peer.ip(), token)
     {
         return invalid_client();
     }
+    let sending = {
+        let (sessions, token) = (sessions.clone(), token.to_owned());
+        move || {
+            sessions.authorizes_http(peer.ip(), &token);
+        }
+    };
     if file != "resource.rpf" {
         let startup = StartupState::read(&state.startup);
         let host = peer.ip().to_canonical();
@@ -768,7 +767,7 @@ async fn download(
     if let Some(service) = service.filter(|s| s.contains(&resource)) {
         let client = client_address(peer, request.headers(), &StartupState::read(&state.startup));
         return match service.download(client, token, &resource, &file).await {
-            Ok(bytes) => bytes.into_response(),
+            Ok(bytes) => send_in_pieces(bytes.into_response(), sending),
             Err(_) => StatusCode::FORBIDDEN.into_response(),
         };
     }
@@ -779,9 +778,35 @@ async fn download(
         state.onesync.is_some(),
         &resources,
     ) {
-        Some((content, hash)) => content.serve(request.headers(), hash),
+        Some((content, hash)) => send_in_pieces(content.serve(request.headers(), hash), sending),
         None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+fn send_in_pieces(mut response: Response, on_piece: impl Fn() + Send + 'static) -> Response {
+    if let Some(length) = response.body().size_hint().exact() {
+        response
+            .headers_mut()
+            .entry(header::CONTENT_LENGTH)
+            .or_insert_with(|| length.into());
+    }
+    response.map(|body| {
+        let state = (body.into_data_stream(), Bytes::new(), on_piece);
+        Body::from_stream(stream::unfold(
+            state,
+            async |(mut source, mut rest, on_piece)| {
+                if rest.is_empty() {
+                    rest = match source.next().await? {
+                        Ok(bytes) => bytes,
+                        Err(error) => return Some((Err(error), (source, rest, on_piece))),
+                    };
+                }
+                on_piece();
+                let piece = rest.split_to(rest.len().min(SEND_PIECE_BYTES));
+                Some((Ok(piece), (source, rest, on_piece)))
+            },
+        ))
+    })
 }
 
 fn field<'a>(fields: &'a Fields<'_>, name: &str) -> Option<&'a str> {
@@ -931,6 +956,73 @@ mod tests {
             post(&offline, PROXY, "192.0.2.7", form).await["error"],
             SESSION_UNAVAILABLE
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_may_defer_a_player_for_twenty_minutes() {
+        let state = client_state(true);
+        StartupState::write(&state.startup).set_convar(b"sv_lan", b"true");
+        StartupState::write(&state.startup).set_convar(b"sv_proxyIPRanges", b"");
+        let (incoming, mut events) = mpsc::channel(1);
+        let mut request = Request::post("/client")
+            .body(Body::from(
+                "method=initConnect&name=Test&guid=42&protocol=12&gameName=gta5",
+            ))
+            .unwrap();
+        request.extensions_mut().insert(ConnectInfo(
+            "127.0.0.1:41000".parse::<SocketAddr>().unwrap(),
+        ));
+        request
+            .extensions_mut()
+            .insert(Arc::new(super::super::HttpEndpoint {
+                incoming,
+                resources: mpsc::channel(1).0,
+                body_ready: Arc::default(),
+                state: state.startup.clone(),
+            }));
+        let started = Instant::now();
+        let queue = tokio::spawn(async move {
+            let Some(IncomingEvent::Connecting(request)) = events.recv().await else {
+                panic!("missing connection request");
+            };
+            for second in 0..1200 {
+                if request.notices.is_closed() {
+                    return;
+                }
+                let _ = request.notices.try_send(ConnectionNotice::Frame(
+                    json!({"defer": true, "deferVersion": 2, "message": format!("Queue {second}")}),
+                ));
+                sleep(Duration::from_secs(1)).await;
+            }
+            request
+                .finish
+                .send(ConnectionNotice::Finished(Ok(Map::new())));
+        });
+        let response = handle(State(state.clone()), request).await;
+        let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        let last = text.trim_end().lines().last().unwrap();
+        assert!(
+            last.contains("token"),
+            "after {:?}: {last}",
+            started.elapsed()
+        );
+        queue.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_large_file_is_sent_in_pieces_that_keep_the_session() {
+        let bytes: Vec<u8> = (0..SEND_PIECE_BYTES * 2 + 5).map(|i| i as u8).collect();
+        let pieces = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sent = pieces.clone();
+        let response = send_in_pieces(bytes.clone().into_response(), move || {
+            sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        let length = response.headers()[header::CONTENT_LENGTH].to_str().unwrap();
+        assert_eq!(length, bytes.len().to_string());
+        let received = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(received == bytes);
+        assert_eq!(pieces.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 
     #[test]

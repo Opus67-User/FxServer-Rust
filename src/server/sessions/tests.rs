@@ -453,3 +453,24 @@ fn earlier_connected_expiry_is_recomputed_after_extension_and_slot_reuse() {
     assert!(sessions.connect(peer, "3", &third).is_some());
     assert!(!sessions.authorizes_http(peer.ip(), &first));
 }
+
+#[test]
+fn an_active_download_keeps_the_session() {
+    let sessions = Sessions::new(1);
+    let peer: SocketAddr = "127.0.0.1:41000".parse().unwrap();
+    let token = sessions.admit(peer.ip(), 42, "First".into()).unwrap();
+    let soon = Instant::now() + Duration::from_millis(300);
+    {
+        let mut entries = sessions.entries.lock().unwrap();
+        entries.slots[0].as_mut().unwrap().expires = soon;
+        entries.next_expiry = Some(soon);
+    }
+    for request in 0..5 {
+        assert!(
+            sessions.authorizes_http(peer.ip(), &token),
+            "request {request} was refused although the client kept downloading"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(sessions.validate_pending(peer, "42", &token));
+}
