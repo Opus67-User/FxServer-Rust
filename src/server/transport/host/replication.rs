@@ -229,6 +229,14 @@ impl GameHost {
             let started = Instant::now();
             let now = control::clock_millis();
             onesync.prune_arrays();
+            if onesync.fog_enabled() {
+                for (&peer, state) in &self.peers {
+                    if let Some(player) = &state.player {
+                        let ping = peer_statistics(self.host.peer(peer)).ping();
+                        onesync.report_latency(player.id, ping.try_into().unwrap_or(0));
+                    }
+                }
+            }
             let occupied = onesync.process_world(now);
             for (id, grid) in onesync.population_updates(now) {
                 if let Some(&peer) = self.player_peers.get(&id) {

@@ -27,6 +27,7 @@ use super::world::{
 
 use bits::{BitOutput, Bits};
 pub(crate) use collision::pack_fog_of_war;
+use motion::{Motion, Sighting};
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
     PICKUP_PLACEMENT_TREE, PICKUP_TREE, PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
@@ -40,6 +41,7 @@ mod collision;
 mod entity_data;
 mod frames;
 mod health;
+mod motion;
 mod ownership;
 mod ped_state;
 mod ped_tasks;
@@ -157,6 +159,7 @@ pub(in crate::server) struct SlotEvent {
 #[derive(Default)]
 struct Player {
     fog_camera: Option<scope::FogCamera>,
+    latency: u64,
     arq_frames: Option<BTreeMap<u64, Vec<SentEntity>>>,
     slot: u16,
     assigned_slots: u128,
@@ -201,6 +204,7 @@ struct Entity {
     awaiting_owner: bool,
     last_received: u64,
     server_slot: bool,
+    motion: Option<Motion>,
     tree: SyncTree,
 }
 
@@ -215,6 +219,8 @@ struct Recipient {
     hidden: Vec<u16>,
     fog_cameras: [Option<[f32; 3]>; 2],
     fog_origin: OnceCell<[f32; 3]>,
+    fog_ahead: OnceCell<Option<[f32; 3]>>,
+    motion: Option<Motion>,
     vehicle: Option<u16>,
 }
 
@@ -227,6 +233,7 @@ struct StreamScope<'a> {
     population: Option<&'a Population>,
     occupied: &'a BTreeSet<u16>,
     index: Option<&'a SpatialIndex>,
+    now_millis: u64,
 }
 
 impl Entity {
@@ -291,9 +298,28 @@ struct Visibility {
     acknowledged_revision: Option<u64>,
     last_sync_millis: Option<u64>,
     create_frame: Option<u64>,
+    sighting: Option<Sighting>,
 }
 
 impl Visibility {
+    fn stays_in_sight(
+        &mut self,
+        position: Option<[f32; 3]>,
+        now: u64,
+        in_sight: impl FnOnce() -> bool,
+    ) -> bool {
+        match (&mut self.sighting, position) {
+            (Some(sighting), Some(position)) => sighting.stays(position, now, in_sight),
+            (sighting, position) => {
+                let seen = in_sight();
+                *sighting = position
+                    .filter(|_| seen)
+                    .map(|position| Sighting::new(position, now));
+                seen
+            }
+        }
+    }
+
     fn reset_delivery(&mut self) {
         self.last_response = self.last_response.max(self.sent_frame);
         self.sent_frame = 0;
@@ -588,6 +614,7 @@ impl Replication {
             population: None,
             occupied: &occupied,
             index: None,
+            now_millis: 0,
         };
         let recipient = self.recipient(target, world.as_deref());
         !self.big

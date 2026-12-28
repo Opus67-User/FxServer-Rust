@@ -19,6 +19,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 
 - [ ] Kill and shot sync: kills, `IsPedShooting`, bullet impacts.
 - [ ] Player visibility: `SetCanSeePlayer` with `false` and with the bypass, and the `bypassFOW` ACE with a wall between the players, on foot and in a vehicle ([setup](docs/fog-of-war.md)).
+- [ ] Fog of War corners: B watches a corner while A sprints, walks and drives around it, then steps back and forth. A must not pop in or blink. Repeat with 100 ms ping.
 - [ ] Hidden attacker: hide A with `SetCanSeePlayer(A, false)`, let A shoot and blow up B. B must lose health and die on both screens, and A must stay invisible to B.
 - [ ] Routing buckets: `onesync_culling_live`, stale clones and state bags.
 - [ ] Leaving scope: `drop_position`, scope and drop events.

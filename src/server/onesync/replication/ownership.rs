@@ -337,6 +337,7 @@ impl Replication {
                     awaiting_owner: false,
                     last_received: now,
                     server_slot: true,
+                    motion: None,
                     tree: SyncTree::server_spawn(&spawn, now as u32, self.extended_ids),
                 },
             );
@@ -473,6 +474,7 @@ impl Replication {
             population,
             occupied,
             index: None,
+            now_millis: now,
         };
         let mut peers: BTreeMap<_, _> = self
             .players

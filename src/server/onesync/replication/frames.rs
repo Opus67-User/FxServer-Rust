@@ -12,8 +12,8 @@ use super::{
     ARQ_HISTORY_FRAMES, ARQ_RETRY_MILLIS, CREATE, Entity, Entry, MAX_FRAME_PAYLOAD,
     MAX_PENDING_REMOVALS, MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE, PLAYER_TYPE, Player, Population,
     REMOVAL_RETRY_FRAMES, RETRY_FRAMES, Recipient, Replication, ReplicationSettings, Reverse,
-    ScriptWorld, SentEntity, ServerClone, SlotEvent, StreamScope, UPDATE, Visibility, codec,
-    collision::CollisionMap, control, is_vehicle,
+    ScriptWorld, SentEntity, ServerClone, Sighting, SlotEvent, StreamScope, UPDATE, Visibility,
+    codec, collision::CollisionMap, control, is_vehicle,
 };
 
 #[cfg(test)]
@@ -213,6 +213,7 @@ impl FrameBuilder<'_> {
             population: self.population,
             occupied: self.occupied,
             index: self.index,
+            now_millis,
         };
         let frame = player.server_frame + 1;
         let mut records = vec![ServerClone::Timestamp(now_millis)];
@@ -256,7 +257,7 @@ impl FrameBuilder<'_> {
                 }
                 continue;
             }
-            let known = player.visible.get_mut(&object_id);
+            let mut known = player.visible.get_mut(&object_id);
             let owner_notice = entity.owner == net_id
                 && (player.culled_owned.contains(&object_id)
                     || known.as_ref().is_some_and(|entry| entry.owner_notice));
@@ -273,7 +274,18 @@ impl FrameBuilder<'_> {
                 None
             };
             let relevant = if in_bucket && entity.owner != 0 {
-                scope.relevant_in_bucket(recipient, object_id, entity, position, known.is_some())
+                scope
+                    .in_range(recipient, object_id, entity, position, known.is_some())
+                    .filter(|_| {
+                        let in_sight =
+                            |known| scope.in_sight(recipient, object_id, entity, position, known);
+                        match &mut known {
+                            Some(known) => {
+                                known.stays_in_sight(position, now_millis, || in_sight(true))
+                            }
+                            None => in_sight(false),
+                        }
+                    })
             } else {
                 None
             };
@@ -582,6 +594,9 @@ impl FrameBuilder<'_> {
                     entry.insert(Visibility {
                         slot,
                         uniqifier: entity.uniqifier,
+                        sighting: entity
+                            .stream_position(self.entities, self.settings.fog_of_war)
+                            .map(|position| Sighting::new(position, now_millis)),
                         ..Visibility::default()
                     }),
                     true,

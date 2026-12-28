@@ -177,6 +177,10 @@ impl OneSync {
         self.replication.settings.fog_of_war
     }
 
+    pub(super) fn report_latency(&mut self, id: u16, millis: u64) {
+        self.replication.report_latency(id, millis);
+    }
+
     pub(super) fn report_camera(&mut self, id: u16, payload: &[u8]) {
         self.replication.report_camera(id, payload);
     }

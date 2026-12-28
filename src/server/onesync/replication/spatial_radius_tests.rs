@@ -92,6 +92,7 @@ fn compare(rounds: usize, indexed: bool) {
         population: None,
         occupied: &BTreeSet::new(),
         index: Some(&index),
+        now_millis: 0,
     };
     let mut cases = Vec::new();
     for id in 1..=256 {

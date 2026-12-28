@@ -2,6 +2,10 @@
 
 Finished roadmap items, newest first. Open work is in [TODO.md](TODO.md). An item here is finished in code and passes the automated tests. Cases that still need real clients are in [testing.md](testing.md).
 
+## December 28, 2026
+
+- [x] **Fog of War at corners.** Players are sent before they come around a corner and do not blink when they step back. The server predicts the movement from speed and ping ([details](docs/fog-of-war.md#how-visibility-works)). Tested with simulated players.
+
 ## December 27, 2026
 
 - [x] **Windows checks.** The portable setup test uses its own resource catalog again. It stopped working when the shared helper was removed.

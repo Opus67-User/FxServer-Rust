@@ -203,7 +203,7 @@ impl PeerStatistics {
         self.0.get(usize::from(index)).map(|&word| word as i32)
     }
 
-    fn ping(self) -> i32 {
+    pub(super) fn ping(self) -> i32 {
         self.0[3] as i32
     }
 }
