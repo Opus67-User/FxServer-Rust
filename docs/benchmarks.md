@@ -69,6 +69,21 @@ Rust `7d357b88` against the build with `sv_syncThreads 4`. Synthetic players on 
 
 One run with 256 players had a p99 of 35.6 ms. Small servers do not change. Memory, idle CPU and startup stayed the same.
 
+### Full servers with state bags and parked vehicles
+
+December 28, 2026, `3b177c40` against `ddf26d23`. 512 synthetic players in groups of 32 on loopback, Windows 11, release builds, median of three 6-second runs in alternating order. Values are for updates between players.
+
+| Load | Updates sent | p50 ms | p95 ms | CPU, % of one core |
+| --- | ---: | ---: | ---: | ---: |
+| Players only | 1,889,646 → 1,887,425 | 10.9 → 10.1 | 20.3 → 20.2 | 124.8 → 117.2 |
+| 5 state bag keys per player and 1 per ped, one changes twice a second | 265,942 → 1,721,168 | 127.0 → 18.8 | 279.8 → 37.4 | 107.0 → 132.3 |
+| 1,000 parked vehicles without an owner nearby | 1,713,956 → 1,890,384 | 20.9 → 11.5 | 42.5 → 20.9 | 124.6 → 129.5 |
+
+- Other programs used 17 to 33% of the PC during these runs, so compare only within a row. On a quiet PC the p95 values were 144 → 13.9 ms with state bags and 34.7 → 15.4 ms with vehicles, measured with an earlier build of the same change.
+- More CPU goes with more delivered updates.
+- State bags are now looked up only for entities that the player can see, and new owners only among nearby players.
+- The two extra loads are changed copies of the load test and are not part of the repository.
+
 ### Lua HTTP handlers and outgoing requests
 
 December 26, 2026, the same PC, stock 38781 against the current `dev` build, one short run each. Values are requests/s, higher is better.
