@@ -723,3 +723,46 @@ fn client_files_written_while_a_script_loads_reach_the_package() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_http_handler_may_take_as_long_as_the_setting_allows() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let resource = temp.path().join("slow_http");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+    )?;
+    std::fs::write(
+        resource.join("server.lua"),
+        "SetHttpHandler(function(request, response) kept = response end)",
+    )?;
+    let mut config = ServerConfig::default();
+    config.start_resources.push("slow_http".into());
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(temp.path())?, &config)?;
+    let (_body, input) = tokio::sync::oneshot::channel();
+    let (head, mut output) = tokio::sync::oneshot::channel();
+    let (chunks, _stream) = mpsc::unbounded_channel();
+    runtime.registry.http.start(
+        crate::server::resource_http::Request {
+            resource: "slow_http".into(),
+            path: "/".into(),
+            address: "127.0.0.1:1".parse()?,
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: input,
+            head,
+            chunks,
+        },
+        &runtime.registry.references,
+        true,
+        &runtime.state,
+    )?;
+    let now = Instant::now();
+    runtime.registry.http.poll(now + Duration::from_secs(299));
+    assert!(output.try_recv().is_err());
+    runtime.registry.http.poll(now + Duration::from_secs(301));
+    let status = output.try_recv()?.map(|(status, _)| status.as_u16());
+    assert_eq!(status, Some(504));
+    Ok(())
+}

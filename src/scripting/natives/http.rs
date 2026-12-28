@@ -14,12 +14,11 @@ use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value, WeakLua};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::references::{References, RetainedReference};
-use crate::server::resource_http::{Request, RequestLimits};
+use crate::server::resource_http::{Request, RequestLimits, handler_timeout};
 
 pub(super) const HASH: i64 = 0xf5c6_330c;
 const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PENDING: usize = 256;
-const DEADLINE: Duration = Duration::from_secs(30);
+const MAX_PENDING: usize = 4096;
 
 #[derive(Default)]
 pub(in crate::scripting) struct Handlers {
@@ -42,13 +41,14 @@ struct ActiveRequest {
     response: Rc<RefCell<Output>>,
     input: Option<oneshot::Receiver<Option<Bytes>>>,
     data: Option<Bytes>,
-    expires: Instant,
 }
 
 struct Output {
     head: Option<oneshot::Sender<Option<(StatusCode, HeaderMap)>>>,
     stream: Option<mpsc::UnboundedSender<Bytes>>,
     bytes: usize,
+    timeout: Duration,
+    expires: Instant,
 }
 
 impl Output {
@@ -66,6 +66,7 @@ impl Output {
 
     fn write(&mut self, chunk: Option<LuaString>) -> mlua::Result<()> {
         self.send_head(StatusCode::OK, HeaderMap::new());
+        self.expires = Instant::now() + self.timeout;
         if let Some(chunk) = chunk {
             let chunk = chunk.as_bytes();
             if chunk.len() > RESPONSE_BYTES - self.bytes {
@@ -163,10 +164,13 @@ impl Handlers {
             let _ = request.head.send(response);
             return Ok(());
         };
+        let timeout = handler_timeout(&crate::config::StartupState::read(state));
         let mut output = Output {
             head: Some(request.head),
             stream: Some(request.chunks),
             bytes: 0,
+            timeout,
+            expires: Instant::now() + timeout,
         };
         if self.requests.borrow().len() >= MAX_PENDING {
             output.close(StatusCode::SERVICE_UNAVAILABLE);
@@ -217,7 +221,6 @@ impl Handlers {
                 response: output,
                 input: Some(request.body),
                 data: None,
-                expires: Instant::now() + DEADLINE,
             });
         }
         Ok(())
@@ -249,7 +252,7 @@ impl Handlers {
                     request.response.borrow().stream.as_ref()?;
                     if invalid_input
                         || request.response.borrow().is_closed()
-                        || now >= request.expires
+                        || now >= request.response.borrow().expires
                     {
                         let callback = request.callbacks.borrow_mut().cancel.take();
                         if let Some(callback) = callback {
