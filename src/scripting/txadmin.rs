@@ -45,6 +45,20 @@ pub(crate) fn password_request() -> Result<()> {
     Ok(())
 }
 
+pub(super) fn edit_warning(panel_edited: bool, menu_edits: Option<&str>) -> Option<String> {
+    let panel = panel_edited.then(|| "citizen/system_resources/monitor".to_owned());
+    let menu = menu_edits
+        .filter(|edits| !edits.is_empty())
+        .map(|edits| format!("rust-resources/monitor ({edits})"));
+    let changed: Vec<_> = panel.into_iter().chain(menu).collect();
+    (!changed.is_empty()).then(|| {
+        format!(
+            "Warning: Monitor resource was edited! Changed in txRuntime: {}",
+            changed.join(", ")
+        )
+    })
+}
+
 #[derive(Clone)]
 pub(crate) struct Intercom(Arc<Settings>);
 
@@ -329,6 +343,21 @@ fn resource_list(resources: &ScriptResources) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_warning_names_only_the_changed_folders() {
+        assert_eq!(edit_warning(false, None), None);
+        assert_eq!(edit_warning(false, Some("")), None);
+        assert_eq!(
+            edit_warning(true, None).unwrap(),
+            "Warning: Monitor resource was edited! Changed in txRuntime: citizen/system_resources/monitor"
+        );
+        assert!(
+            edit_warning(true, Some("menu files"))
+                .unwrap()
+                .ends_with("monitor, rust-resources/monitor (menu files)")
+        );
+    }
 
     #[tokio::test]
     async fn validation_retries_transport_failures_but_stops_at_a_decision() {

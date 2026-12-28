@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 use curl::easy::Easy;
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
+    fmt, fs,
     io::{Read, Seek, Write},
     path::Path,
     time::{Duration, Instant},
@@ -12,56 +12,92 @@ pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+pub(super) struct Measurement<'a> {
+    pub(super) name: &'a str,
+    pub(super) done: u64,
+    pub(super) total: Option<u64>,
+    pub(super) rate: f64,
+    seconds: f64,
+}
+
+impl fmt::Display for Measurement<'_> {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(output, "[>>] {}  {} bytes", self.name, self.done)?;
+        if let Some(total) = self.total.filter(|total| *total > 0) {
+            write!(output, "  {:.0}%", 100.0 * self.done as f64 / total as f64)?;
+        }
+        write!(output, "  {:.2} MiB/s  {:.4}s", self.rate, self.seconds)
+    }
+}
+
+pub(super) enum Status<'a> {
+    Progress(Measurement<'a>),
+    Finished(Measurement<'a>),
+    Detail(String),
+}
+
+impl fmt::Display for Status<'_> {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Progress(measurement) | Self::Finished(measurement) => measurement.fmt(output),
+            Self::Detail(text) => output.write_str(text),
+        }
+    }
+}
+
 pub(super) struct Progress<'a> {
     label: &'a str,
-    status: fn(&str),
+    status: fn(&Status<'_>),
     started: Instant,
     last: Instant,
+    interval: Duration,
     offset: u64,
     bytes: u64,
 }
 
 impl<'a> Progress<'a> {
-    pub(super) fn new(label: &'a str, offset: u64, status: fn(&str)) -> Self {
+    pub(super) fn new(label: &'a str, offset: u64, status: fn(&Status<'_>)) -> Self {
         let started = Instant::now();
         Self {
             label,
             status,
             started,
             last: started,
+            interval: Duration::from_millis(if crate::console::live() { 100 } else { 1000 }),
             offset,
             bytes: 0,
         }
     }
 
-    fn line(&self, total: Option<u64>) -> String {
-        let done = self.offset + self.bytes;
-        let elapsed = self.started.elapsed().as_secs_f64();
-        let rate = self.bytes as f64 / 1048576.0 / elapsed.max(0.001);
-        let percent = total
-            .filter(|n| *n > 0)
-            .map(|n| format!("  {:.0}%", 100.0 * done as f64 / n as f64))
-            .unwrap_or_default();
-        format!(
-            "[>>] {}  {done} bytes{percent}  {rate:.2} MiB/s  {elapsed:.4}s",
-            self.label
-        )
+    fn measure(&self, total: Option<u64>) -> Measurement<'_> {
+        let seconds = self.started.elapsed().as_secs_f64();
+        Measurement {
+            name: self.label,
+            done: self.offset + self.bytes,
+            total,
+            rate: self.bytes as f64 / 1048576.0 / seconds.max(0.001),
+            seconds,
+        }
     }
 
     pub(super) fn advance(&mut self, size: usize, total: Option<u64>) {
         self.bytes += size as u64;
-        if self.last.elapsed() >= Duration::from_secs(1) {
-            self.report(total);
+        if self.last.elapsed() >= self.interval {
+            (self.status)(&Status::Progress(self.measure(total)));
             self.last = Instant::now();
         }
     }
 
     pub(super) fn report(&self, total: Option<u64>) {
-        (self.status)(&self.line(total));
+        (self.status)(&Status::Finished(self.measure(total)));
     }
 }
 
-pub(super) fn file_digest(file: &mut fs::File, name: &str, status: fn(&str)) -> Result<String> {
+pub(super) fn file_digest(
+    file: &mut fs::File,
+    name: &str,
+    status: fn(&Status<'_>),
+) -> Result<String> {
     let mut sha = Sha256::new();
     let mut buffer = [0; 65536];
     let label = format!("Verify {name}");
@@ -137,16 +173,17 @@ pub(super) fn transfer(
     path: &Path,
     name: &str,
     expected_size: Option<u64>,
-    log: fn(&str),
+    log: fn(&Status<'_>),
 ) -> Result<()> {
     ensure!(
         url.starts_with("https://") || (cfg!(test) && url.starts_with("http://127.0.0.1:")),
         "Setup downloads require HTTPS"
     );
+    let label = format!("Download {name}");
     let mut resume: Option<(u64, String)> = None;
     for attempt in 0..3 {
         if attempt > 0 {
-            log(&format!("[..] {name} retry {}/2", attempt));
+            log(&Status::Detail(format!("[..] {name} retry {attempt}/2")));
             std::thread::sleep(Duration::from_secs(attempt));
         }
         let mut request = Easy::new();
@@ -193,7 +230,7 @@ pub(super) fn transfer(
             .open(path)?;
         file.seek(std::io::SeekFrom::Start(offset))?;
         let headers = std::cell::RefCell::new(Headers::default());
-        let mut progress = Progress::new(name, offset, log);
+        let mut progress = Progress::new(&label, offset, log);
         let mut error = None;
         let mut invalid = false;
         let result = {
@@ -210,7 +247,9 @@ pub(super) fn transfer(
                             error = Some(e);
                             return Ok(0);
                         }
-                        log(&format!("[..] {name} restarting from byte 0"));
+                        log(&Status::Detail(format!(
+                            "[..] {name} restarting from byte 0"
+                        )));
                         progress.offset = 0;
                     }
                     h.length
@@ -241,13 +280,13 @@ pub(super) fn transfer(
             })?;
             t.perform()
         };
-        log(&format!(
+        log(&Status::Detail(format!(
             "[>>] {name} attempt={} written_bytes={} offset={} elapsed_ms={}",
             attempt + 1,
             progress.bytes,
             progress.offset,
             progress.started.elapsed().as_millis()
-        ));
+        )));
         if let Some(e) = error {
             return Err(e.into());
         }
@@ -301,11 +340,11 @@ mod tests {
     fn progress_reports_bytes_and_elapsed_time_without_a_known_total() {
         let mut progress = Progress::new("Cfx runtime", 3, |_| {});
         progress.advance(2, None);
-        let line = progress.line(None);
+        let line = progress.measure(None).to_string();
         assert!(line.contains("Cfx runtime  5 bytes"));
         assert!(line.contains("MiB/s") && line.ends_with('s'));
         assert!(!line.contains('%'));
-        assert!(progress.line(Some(10)).contains("50%"));
+        assert!(progress.measure(Some(10)).to_string().contains("50%"));
     }
 
     #[test]

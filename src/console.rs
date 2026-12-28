@@ -9,6 +9,7 @@ static OUTPUT: OnceLock<Output> = OnceLock::new();
 struct Output {
     styled: bool,
     colors: bool,
+    live: bool,
 }
 
 pub(crate) fn init(dashboard: bool) {
@@ -16,10 +17,11 @@ pub(crate) fn init(dashboard: bool) {
         let terminal = io::stdout().is_terminal();
         #[cfg(windows)]
         disable_quick_edit();
+        let live = terminal && enable_colors();
         Output {
             styled: dashboard || terminal,
-            colors: std::env::var_os("NO_COLOR").is_none()
-                && (dashboard || (terminal && enable_colors())),
+            colors: std::env::var_os("NO_COLOR").is_none() && (dashboard || live),
+            live,
         }
     });
 }
@@ -66,6 +68,10 @@ pub(crate) fn colors_enabled() -> bool {
     OUTPUT.get().is_some_and(|out| out.colors)
 }
 
+pub(crate) fn live() -> bool {
+    OUTPUT.get().is_some_and(|out| out.live)
+}
+
 pub(crate) fn styled() -> bool {
     OUTPUT.get().is_some_and(|out| out.styled)
 }
@@ -92,7 +98,7 @@ pub(crate) fn game_ready(started: usize) {
     let _ = output.flush();
 }
 
-fn terminal_width() -> usize {
+pub(crate) fn terminal_width() -> usize {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;

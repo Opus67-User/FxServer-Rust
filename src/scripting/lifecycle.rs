@@ -953,6 +953,14 @@ impl ResourceLifecycle {
         if crate::console::styled() {
             crate::console::line("resources", format_args!("Started resource {name}"), false);
         }
+        if name == "monitor"
+            && let Some(warning) = super::txadmin::edit_warning(
+                std::env::var_os("FXSERVER_PANEL_EDITED").is_some(),
+                std::env::var("FXSERVER_MENU_EDITS").ok().as_deref(),
+            )
+        {
+            crate::console::line("script:monitor", format_args!("{warning}"), true);
+        }
         self.report_started(name, resource);
         Ok(StartOutcome::Started)
     }

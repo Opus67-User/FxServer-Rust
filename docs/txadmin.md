@@ -24,11 +24,13 @@
 | Web panel and dashboard core | `citizen/system_resources/monitor` |
 | In-game menu and server scripts | `rust-resources/monitor` |
 
-- Edits survive restarts and print `WARNING: Monitor resource was edited!`.
+- Edits survive restarts. The game server prints `[script:monitor] Warning: Monitor resource was edited!` with the changed folders when `monitor` starts.
 - Deleting `rust-resources` reinstalls it from the `citizen` copy.
 - After a runtime upgrade, old edits remain only in the backup folder.
 
 ## Portable setup progress and recovery
+
+In a terminal the setup shows one line that updates in place. When the output goes to a file or another program, it writes every step and its time.
 
 The launcher pins the [build 38790 archive](https://cfx-downloads.akamaized.net/prod/01a260ac-f333-769c-9376-ad0c8e680179/server.7z), SHA-256 `871075af90455c0ac78ae1af7b77e68c49d58f57616d52270c2e0c7ea9ab5406`, with txAdmin 8.1.3 and its Node 22 runtime.
 

@@ -53,9 +53,7 @@ pub(crate) fn monitor() -> Result<()> {
     );
     let artifact = Artifact::verify(&runtime)?;
     if monitor_edited(&artifact)? {
-        crate::console::error!(
-            "WARNING: Monitor resource was edited! txAdmin uses the changed files in txRuntime/citizen/system_resources/monitor. The game server loads txRuntime/rust-resources/monitor."
-        );
+        unsafe { env::set_var("FXSERVER_PANEL_EDITED", "1") };
     }
     let mut args = [
         exe.to_str().context("Invalid txAdmin executable path")?,
