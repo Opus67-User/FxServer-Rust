@@ -92,29 +92,6 @@ impl Ray {
 
 impl CollisionMap {
     pub(super) fn load(root: &Path) -> Result<Self> {
-        let map = Self::open(root)?;
-        let opaque_count: usize = map.blocks.iter().map(|b| usize::from(b.triangles)).sum();
-        if crate::console::styled() {
-            crate::console::line(
-                "fog of war",
-                format_args!(
-                    "^2Ready^7   /   {:.2}M triangles   /   {} blocks",
-                    opaque_count as f64 / 1_000_000.0,
-                    map.blocks.len()
-                ),
-                false,
-            );
-        } else {
-            crate::console::info!(
-                "Fog of war indexed {opaque_count} opaque triangles from {} surfaces in {} blocks",
-                map.cache.borrow().source.surfaces,
-                map.blocks.len()
-            );
-        }
-        Ok(map)
-    }
-
-    fn open(root: &Path) -> Result<Self> {
         let (source, mut blocks) = Storage::open(root)?;
         let tree = Tree::index(&mut blocks, |block| block.bounds);
         let slots = vec![MISSING; blocks.len()];

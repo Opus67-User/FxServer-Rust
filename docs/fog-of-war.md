@@ -30,6 +30,10 @@ gh release upload fog-of-war fog-of-war.bin fog-of-war-props.bin --clobber
 
 ## Switch it on and off
 
+A working Fog of War prints nothing on the server. Only problems, downloads and skipped files are shown.
+
+The FiveM client writes `rust_client` in its own F8 log, as it does for every resource. The server cannot turn that off.
+
 After a start with the filter enabled, type `set sv_enableFogOfWar false` or `true` in the console. To load a new file, restart. With a TOML profile you can set `sv_enableFogOfWar = "true"` under `[convars]`.
 
 If you mirror client packages yourself, use `rust_client` in place of `rust_blips` and `rust_fog`.

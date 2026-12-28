@@ -301,10 +301,6 @@ impl Props {
         })
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.instances.len()
-    }
-
     pub(super) fn blocker(&self, ray: Ray) -> Option<Face> {
         self.tree.find(ray, |index| {
             if self.absent.contains(&(index as u32)) {

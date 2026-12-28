@@ -182,7 +182,6 @@ fn render(
         let color = match channel {
             SERVER => 255,
             "resources" => 110,
-            "fog of war" => 79,
             _ => {
                 let hash = crate::hash::rage_hash(channel.bytes().map(|b| b.to_ascii_lowercase()));
                 17 + hash % 214

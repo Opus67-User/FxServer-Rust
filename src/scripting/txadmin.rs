@@ -16,6 +16,7 @@ use mlua::Lua;
 use serde_json::{Value, json};
 
 use super::ScriptResources;
+use crate::config::{SharedStartupState, StartupState, console_bool};
 
 mod menu;
 
@@ -45,7 +46,21 @@ pub(crate) fn password_request() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn edit_warning(panel_edited: bool, menu_edits: Option<&str>) -> Option<String> {
+pub(crate) fn warn_about_edits(state: &SharedStartupState) {
+    let enabled = StartupState::read(state)
+        .convar(b"sv_monitoreditwarning")
+        .is_none_or(|value| console_bool(&String::from_utf8_lossy(value)));
+    if enabled
+        && let Some(warning) = edit_warning(
+            std::env::var_os("FXSERVER_PANEL_EDITED").is_some(),
+            std::env::var("FXSERVER_MENU_EDITS").ok().as_deref(),
+        )
+    {
+        crate::console::error!("{warning}");
+    }
+}
+
+fn edit_warning(panel_edited: bool, menu_edits: Option<&str>) -> Option<String> {
     let panel = panel_edited.then(|| "citizen/system_resources/monitor".to_owned());
     let menu = menu_edits
         .filter(|edits| !edits.is_empty())

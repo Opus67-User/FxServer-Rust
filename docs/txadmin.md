@@ -24,7 +24,7 @@
 | Web panel and dashboard core | `citizen/system_resources/monitor` |
 | In-game menu and server scripts | `rust-resources/monitor` |
 
-- Edits survive restarts. The game server prints `[script:monitor] Warning: Monitor resource was edited!` with the changed folders when `monitor` starts.
+- Edits survive restarts. After the start the game server prints `Warning: Monitor resource was edited!` with the changed folders. `set sv_monitorEditWarning false` in `server.cfg` turns it off.
 - Deleting `rust-resources` reinstalls it from the `citizen` copy.
 - After a runtime upgrade, old edits remain only in the backup folder.
 
