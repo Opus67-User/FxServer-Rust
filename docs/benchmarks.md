@@ -84,6 +84,26 @@ December 28, 2026, `3b177c40` against `ddf26d23`. 512 synthetic players in group
 - State bags are now looked up only for entities that the player can see, and new owners only among nearby players.
 - The two extra loads are changed copies of the load test and are not part of the repository.
 
+### Database
+
+December 28, 2026, `4968a182` with its own OxMySQL host against the change that runs OxMySQL from its own files. OxMySQL 2.15.0, MariaDB 13.0 and Node 26.15 on the same Windows 11 PC, release builds without LTO, median of three runs in alternating order. Values are milliseconds until the Lua script has the answer.
+
+| Work | Before | After |
+| --- | ---: | ---: |
+| `scalar` | 17.4 | 0.9 |
+| `single` by primary key | 17.4 | 1.3 |
+| `transaction` with 10 updates | 17.5 | 5.7 |
+| `startTransaction` with 10 updates | 209.8 | 9.9 |
+| 60 queries at once | 38.0 | 44.3 |
+| 500 queries at once | failed above 64 | 323.7 |
+| 1,000 rows of about 260 bytes | 44.6 | 28.5 |
+| 20,000 rows of about 260 bytes | refused | 533.2 |
+
+- Other programs used about 45% of the PC.
+- The server used to look for answers every 15 ms. Now Node.js wakes it. Ten JavaScript resources that only keep a socket open used 5 to 6% of one core before and about 1% after, server and Node.js together.
+- A call from Lua to JavaScript became slower, from about 0.13 to 0.15 ms.
+- 20,000 rows block the server for about 0.27 seconds. Read large tables in parts.
+
 ### Lua HTTP handlers and outgoing requests
 
 December 26, 2026, the same PC, stock 38781 against the current `dev` build, one short run each. Values are requests/s, higher is better.

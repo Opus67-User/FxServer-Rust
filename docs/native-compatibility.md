@@ -76,6 +76,9 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | Node listener order | Runs the promise continuation before the immediate callback, as Node.js does. Stock does the reverse. |
 | Commerce natives with `use_experimental_fxv2_oal` for a player who is not there | Return `false`. Stock returns `true` for any text. |
 | JavaScript `process` | Reports its own identity: `pid` and `ppid` are 0, `title` is `node`, `argv` is empty, and the version is that of the bundled Node.js. `binding`, `getBuiltinModule` and `exit` are not available, `kill` and `dlopen` throw `ERR_ACCESS_DENIED`. |
+| Relative SQLite paths in JavaScript, such as `ox.db` of ox_lib | Point into the resource folder. Stock uses the server folder. |
+| `NaN` and `Infinity` from JavaScript to Lua | Arrive as `nil`. The other direction works as in stock. |
+| JavaScript network answers on Linux | Handled at the next server tick, up to 15 ms later. On Windows they are handled at once. |
 | JavaScript error stacks | Leave out the server's own frames. Stock lists its `main.js` and `timer.js`. |
 | A script that stops or restarts its own resource with `ExecuteCommand` | Happens after the call returns. Stock crashes. |
 | `PerformHttpRequestInternal` with invalid JSON | Raises an error with other words. |
