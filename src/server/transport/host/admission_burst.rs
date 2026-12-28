@@ -41,11 +41,11 @@ fn prepare(game: &mut GameHost, index: usize) -> String {
             latent_script_budget: EventBudget::default(),
             latent: LatentPeer::default(),
             managed_blips: false,
-            game_event_budget: GameEventBudget::default(),
+            game_event_budget: Bucket::default(),
             sent_bags: SentBags::default(),
             state_bag_budget: state_bag_ingress::PeerBudget::default(),
             routes: RouteStats::default(),
-            command_budget: CommandBudget::new(),
+            command_budget: EventBudget::default(),
         },
     );
     format!("token={token}&guid={guid}")
@@ -189,4 +189,16 @@ async fn active_address_is_reserved_until_disconnect() {
     game.peers.get_mut(&other).unwrap().address = remote;
     game.queue_connect(other, body.as_bytes());
     assert_eq!(game.waiting_order, [other]);
+}
+
+#[tokio::test]
+async fn silent_peers_are_dropped_after_a_minute() {
+    let mut game = fixture(2).await;
+    for (index, silence) in [(0, 59), (1, 61)] {
+        prepare(&mut game, index);
+        game.peers.get_mut(&PeerID(index)).unwrap().last_packet -= Duration::from_secs(silence);
+    }
+    game.update_peers(None);
+    assert!(game.peers.contains_key(&PeerID(0)));
+    assert!(!game.peers.contains_key(&PeerID(1)));
 }

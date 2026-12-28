@@ -56,6 +56,19 @@ A separate native client opening new connections with 8 workers measured 26,992 
 - Stock closed some keep-alive connections.
 - With the Python client, New TCP × 8 changed direction with launch order (5,338 → 4,022 and 5,176 → 6,348 requests/s).
 
+### Player updates on several cores
+
+Rust `7d357b88` against the build with `sv_syncThreads 4`. Synthetic players on loopback, Windows 11, release builds, median of three 6-second runs in alternating order. The load generator ran on the same PC.
+
+| Players (group size) | Updates sent | p95 ms | p99 ms | CPU, % of one core |
+| --- | ---: | ---: | ---: | ---: |
+| 64 (32) | 238,080 → 238,080 | 2.1 → 2.1 | 3.3 → 3.2 | 16.7 → 17.2 |
+| 128 (32) | 475,913 → 476,152 | 4.6 → 4.2 | 5.7 → 5.5 | 38.0 → 34.2 |
+| 256 (64) | 1,231,767 → 1,235,356 | 9.5 → 5.5 | 10.8 → 6.7 | 62.8 → 63.2 |
+| 512 (32) | 1,615,485 → 1,904,232 | 16.1 → 9.2 | 17.3 → 10.4 | 88.3 → 90.3 |
+
+One run with 256 players had a p99 of 35.6 ms. Small servers do not change. Memory, idle CPU and startup stayed the same.
+
 ### Lua HTTP handlers and outgoing requests
 
 December 26, 2026, the same PC, stock 38781 against the current `dev` build, one short run each. Values are requests/s, higher is better.
@@ -103,6 +116,23 @@ Repeat with `resource_startup.py memory.json before.exe update.exe --cases lua12
 | 1,024-file archive, ready | 434.8 → 308.4 ms | Windows, Ryzen 5 5500 |
 
 A first Node start did not improve. Node 26 went from 658.1 to 675.7 ms.
+
+### December 27, 2026
+
+Windows 11, 12 logical processors, release builds, one PC. 150 Lua resources in 8 categories, each with 6 client scripts, a page with 4 files of 60 KB, a config file and one library shared by all. Time from launch to the open UDP port, median of 7 runs, two rounds. No players and no txAdmin.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| 150 resources, `cache` folder kept | 1,621 to 1,630 ms | **1,023 to 1,041 ms** |
+| 150 resources, `cache` folder removed (5 runs) | 1,673 ms | **1,012 ms** |
+| txAdmin panel ready, Node 22.23.3 without the Rust launcher (5 runs, two rounds) | 976 to 977 ms | **759 to 799 ms** |
+
+- Client and script files are opened once instead of three times.
+- The client package is built while the server scripts of the same resource start. If a script writes a file, calls Node.js or C#, or registers an asset, it is built again afterwards.
+- A Lua file that several resources load is compiled once.
+- Large packages move to temporary files in the background.
+- txAdmin checks every 15 ms instead of 150 ms whether it is ready. Its compiled code is kept in `txRuntime/node-cache`, which can be deleted at any time.
+- The `onResourceStart` handlers of all running resources took about 240 ms of the total. They run in the original scheduler and did not change.
 
 ## HTTP and downloads
 

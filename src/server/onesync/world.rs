@@ -9,7 +9,7 @@ mod spawning;
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard},
     time::{Duration, Instant},
 };
 
@@ -44,7 +44,7 @@ pub(crate) struct ObjectIdCounts {
 
 #[derive(Default)]
 struct SharedWorld {
-    data: Mutex<World>,
+    data: RwLock<World>,
     changed: Notify,
     objects: Arc<Mutex<ObjectIds>>,
     config: Option<SharedStartupState>,
@@ -65,6 +65,7 @@ pub(super) struct World {
     server_spawns: BTreeMap<u16, ServerSpawn>,
     next_uniqifier: u16,
     players: BTreeMap<u16, Player>,
+    hidden_players: BTreeSet<u16>,
     disabled_population: BTreeSet<i32>,
     lockdown: BTreeMap<i32, EntityLockdown>,
     pending_removed_handles: BTreeSet<i32>,
@@ -95,6 +96,7 @@ impl Default for World {
             server_spawns: BTreeMap::new(),
             next_uniqifier: 1,
             players: BTreeMap::new(),
+            hidden_players: BTreeSet::new(),
             disabled_population: BTreeSet::new(),
             lockdown: BTreeMap::new(),
             pending_removed_handles: BTreeSet::new(),
@@ -154,7 +156,6 @@ struct Player {
     bucket: i32,
     bypass_fow: bool,
     script_bypass_fow: bool,
-    hidden: bool,
     ped: Option<u16>,
     last_ped: Option<Arc<Entity>>,
     culling_radius_squared: f32,
@@ -800,7 +801,11 @@ impl World {
     }
 
     pub(super) fn player_hidden(&self, id: u16) -> bool {
-        self.players.get(&id).is_some_and(|player| player.hidden)
+        self.hidden_players.contains(&id)
+    }
+
+    pub(super) fn hidden_players(&self) -> impl Iterator<Item = u16> + '_ {
+        self.hidden_players.iter().copied()
     }
 
     fn entity_position(&self, entity: &Entity) -> [f32; 3] {
@@ -947,8 +952,12 @@ impl ScriptWorld {
         }))
     }
 
-    pub(super) fn read(&self) -> MutexGuard<'_, World> {
-        self.0.data.lock().expect("OneSync world lock")
+    pub(super) fn read(&self) -> RwLockWriteGuard<'_, World> {
+        self.0.data.write().expect("OneSync world lock")
+    }
+
+    pub(super) fn shared(&self) -> RwLockReadGuard<'_, World> {
+        self.0.data.read().expect("OneSync world lock")
     }
 
     pub(crate) async fn changed(&self) {

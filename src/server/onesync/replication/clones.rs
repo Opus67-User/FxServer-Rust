@@ -1,6 +1,6 @@
 use super::{
     Ack, ClientClone, ClientPacket, CloneAckBatch, Entity, EntityAdmissionError,
-    MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, NODE_COUNT, OwnerFrame, PLAYER_TYPE,
+    MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, Motion, NODE_COUNT, OwnerFrame, PLAYER_TYPE,
     PREVIOUS_OWNER_MILLIS, Replication, SyncTree, UPDATE, control, entity_schema, is_newer,
     is_vehicle,
 };
@@ -176,6 +176,7 @@ impl Replication {
                                 awaiting_owner: false,
                                 last_received: now,
                                 server_slot: false,
+                                motion: None,
                                 tree,
                             };
                             if let Some(map) = &mut self.collision
@@ -237,6 +238,17 @@ impl Replication {
                             }
                             entity.timestamp = packet_timestamp.unwrap_or(entity.timestamp);
                             entity.revision += 1;
+                            if self.settings.fog_of_war
+                                && (entity.entity_type == PLAYER_TYPE
+                                    || is_vehicle(entity.entity_type))
+                                && let Some(position) = entity.position_3d()
+                            {
+                                let driving = entity.entity_type != PLAYER_TYPE;
+                                entity
+                                    .motion
+                                    .get_or_insert_with(|| Motion::new(position, now, driving))
+                                    .track(position, now, player.latency);
+                            }
                             if let Some(nodes) = &mut entity.node_revisions {
                                 while changed != 0 {
                                     nodes[changed.trailing_zeros() as usize] = entity.revision;

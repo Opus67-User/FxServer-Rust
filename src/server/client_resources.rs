@@ -15,15 +15,6 @@ type Script = (&'static str, &'static [u8]);
 pub(super) const CLIENT_RESOURCE: &str = "rust_client";
 const ARCHIVE_NAME: &str = "resource.rpf";
 const SECTOR_SIZE: usize = 2048;
-#[cfg(feature = "live-onesync-probe")]
-const PROBE_RESOURCE: &str = "rust_onesync_probe";
-#[cfg(feature = "live-onesync-probe")]
-static PROBE_ARCHIVE: LazyLock<Archive> = LazyLock::new(|| {
-    package_scripts(&[(
-        "probe.lua",
-        include_bytes!("../../tests/fixtures/local_onesync/probe.lua"),
-    )])
-});
 
 static CLIENT_ARCHIVE: LazyLock<Archive> = LazyLock::new(|| {
     package_scripts(&[("client.lua", include_bytes!("client_resources/client.lua"))])
@@ -245,12 +236,7 @@ pub(super) fn configuration(
         .split(';')
         .take_while(|name| !name.is_empty());
     let requested = requested.collect::<Vec<_>>();
-    let packaged = [
-        CLIENT_RESOURCE,
-        #[cfg(feature = "live-onesync-probe")]
-        PROBE_RESOURCE,
-    ];
-    let resources = packaged
+    let resources = [CLIENT_RESOURCE]
         .into_iter()
         .filter(|name| requested.is_empty() || requested.contains(name))
         .filter_map(|name| {
@@ -299,8 +285,6 @@ pub(super) fn download_with_hash<'a>(
 fn built_in_archive(resource: &str, onesync: bool) -> Option<&'static Archive> {
     match resource {
         CLIENT_RESOURCE if onesync => Some(&CLIENT_ARCHIVE),
-        #[cfg(feature = "live-onesync-probe")]
-        PROBE_RESOURCE => Some(&PROBE_ARCHIVE),
         _ => None,
     }
 }
@@ -819,7 +803,7 @@ assert(next(active)==nil)
             json!([])
         );
         assert!(download(CLIENT_RESOURCE, ARCHIVE_NAME, false, &custom).is_none());
-        for name in ["rust_spawn", "rust_blips", "rust_fog", "rust_onesync_probe"] {
+        for name in ["rust_spawn", "rust_blips", "rust_fog"] {
             let response = configuration("", Some(name), true, &custom, &mappings);
             assert_eq!(response["resources"], json!([]));
             assert!(download(name, ARCHIVE_NAME, true, &custom).is_none());

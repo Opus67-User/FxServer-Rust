@@ -5,6 +5,7 @@
 mod components;
 mod config;
 mod console;
+mod contained_file;
 mod diagnostics;
 mod escrow;
 mod hash;
@@ -140,6 +141,10 @@ fn start_trace() {
 
 #[tokio::main]
 async fn run(config: ServerConfig, citizen: Option<std::path::PathBuf>) -> Result<()> {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::Media::timeBeginPeriod(1);
+    }
     let result = server::run(config, citizen.as_deref()).await;
     structured_trace::shutdown();
     result

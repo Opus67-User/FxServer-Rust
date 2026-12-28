@@ -77,6 +77,39 @@ fn compile_node_functions() {
     assert!(status.success(), "could not build {}", source.display());
 }
 
+fn add_resource(output: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
+    output.extend((data.len() as u32).to_le_bytes());
+    output.extend(32_u32.to_le_bytes());
+    for value in [u16::MAX, kind, u16::MAX, id] {
+        output.extend(value.to_le_bytes());
+    }
+    output.extend([0; 16]);
+    output.extend(data);
+    output.resize(output.len().next_multiple_of(4), 0);
+}
+
+fn embed_icon(source: &str) {
+    const ICON: u16 = 3;
+    const ICON_GROUP: u16 = 14;
+    println!("cargo:rerun-if-changed={source}");
+    let icon = std::fs::read(source).expect("read the program icon");
+    let count = usize::from(u16::from_le_bytes([icon[4], icon[5]]));
+    let mut group = icon[..6].to_vec();
+    let mut resources = Vec::new();
+    add_resource(&mut resources, 0, 0, &[]);
+    for (id, entry) in (1_u16..).zip(icon[6..6 + count * 16].as_chunks::<16>().0) {
+        let number = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap()) as usize;
+        let (size, start) = (number(8), number(12));
+        add_resource(&mut resources, ICON, id, &icon[start..start + size]);
+        group.extend(&entry[..12]);
+        group.extend(id.to_le_bytes());
+    }
+    add_resource(&mut resources, ICON_GROUP, 1, &group);
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("icon.res");
+    std::fs::write(&output, resources).expect("write the program icon");
+    println!("cargo:rustc-link-arg-bins={}", output.display());
+}
+
 fn main() {
     generate_server_hashes();
     compile_node_functions();
@@ -113,6 +146,7 @@ fn main() {
         .compile("fxserver_native_dispatch");
     if std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:67108864");
+        embed_icon("fxserver.ico");
         println!("cargo:rerun-if-changed=fxserver.manifest");
         let manifest = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
             .join("fxserver.manifest");

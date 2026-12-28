@@ -141,7 +141,7 @@ async fn player_rpc_does_not_follow_a_reused_legacy_id() -> Result<()> {
     })
     .await?;
     assert_eq!(retired.id(), None);
-    let (mut replacement, _, current) = join(43).await;
+    let (mut replacement, replacement_peer, current) = join(43).await;
     for (target, resource) in [(retired, 11), (current, 22)] {
         send.send(ServerEvent::PlayerRpc {
             target,
@@ -154,6 +154,23 @@ async fn player_rpc_does_not_follow_a_reused_legacy_id() -> Result<()> {
     let (_, packet) = next_kind(&mut replacement, packet_type("msgRpcNative")).await;
     let (_, payload) = read_message(packet.data()).unwrap();
     assert_eq!(payload, PlayerRpcOperation::Invincible(1).encode(22, 1));
+    replacement.peer_mut(replacement_peer).disconnect_now(0);
+    replacement.flush();
+    let drop = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(IncomingEvent::PlayerDropped(drop)) = events.recv().await {
+                return drop;
+            }
+        }
+    })
+    .await?;
+    assert!(
+        drop.reason
+            .starts_with("Server->client connection timed out. Last seen "),
+        "{}",
+        drop.reason
+    );
+    assert_eq!((drop.resource, drop.code), ("__cfx_internal:server", 5));
     task.abort();
     Ok(())
 }

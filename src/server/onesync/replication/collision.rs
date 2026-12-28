@@ -23,8 +23,8 @@ const MAX_ANSWERS: usize = 16_384;
 const HINTS: usize = 8192;
 const HINT_METERS: f32 = 2.;
 const EDGE_DEPTH: f32 = 3.0;
-const EDGE_ENTER: f32 = 0.75;
-const EDGE_STAY: f32 = 1.0;
+const EDGE_ENTER: f32 = 1.2;
+const EDGE_STAY: f32 = 1.6;
 const PROP_MARGIN: f32 = 0.4;
 const MISSING: u16 = u16::MAX;
 const MIN_SLOPE: f32 = 1e-30;
@@ -222,13 +222,8 @@ impl CollisionMap {
     ) -> bool {
         let key = Sightline::Player([camera, eye, target].map(|p| p.map(f32::to_bits)), known);
         self.cached(key, |cache| {
-            let hint = cache.recall_blocker(camera, target);
-            let visible = self.trace(camera, target, None, cache)?
-                || self.edge_visible(eye, target, known, cache)?;
-            if !visible {
-                cache.hints[hint] = cache.last_blocker;
-            }
-            Ok(visible)
+            Ok(self.trace_with_hint(camera, target, None, cache)?
+                || self.edge_visible(eye, target, known, cache)?)
         })
     }
 
@@ -243,7 +238,24 @@ impl CollisionMap {
             [observer, target].map(|p| p.map(f32::to_bits)),
             heading.map(f32::to_bits),
         );
-        self.cached(key, |cache| self.trace(observer, target, heading, cache))
+        self.cached(key, |cache| {
+            self.trace_with_hint(observer, target, heading, cache)
+        })
+    }
+
+    fn trace_with_hint(
+        &self,
+        observer: Point,
+        target: Point,
+        heading: Option<f32>,
+        cache: &mut Cache,
+    ) -> Result<bool> {
+        let hint = cache.recall_blocker(observer, target);
+        let visible = self.trace(observer, target, heading, cache)?;
+        if !visible {
+            cache.hints[hint] = cache.last_blocker;
+        }
+        Ok(visible)
     }
 
     fn cached(&self, key: Sightline, trace: impl FnOnce(&mut Cache) -> Result<bool>) -> bool {

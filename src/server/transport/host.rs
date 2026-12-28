@@ -26,14 +26,15 @@ use crate::{
     scripting::CommandRequest,
     server::{
         discovery::Discovery,
+        event_limits::{Bucket, Limit},
         latent_events::{LatentPeer, Version as LatentVersion},
         onesync::{
             OneSync,
             state_bags::{SentBags, ingress as state_bag_ingress},
         },
         script_events::{
-            EntityRpc, EventBudget, EventLimits, GameEventBudget, GameEvents, IncomingEvent,
-            PlayerDrop,
+            EntityRpc, EventBudget, EventLimits, GameEvents, IncomingEvent, PlayerDrop,
+            ResourceEventDecision,
         },
         sessions::{PeerStatistics, PlayerSnapshot, Sessions},
     },
@@ -51,6 +52,19 @@ use blips::BlipPackets;
 
 const TRANSPORT_TRACE: &str = "FXSERVER_RUST_LOG_TRANSPORT";
 const CLIENT_DROP_RESOURCE: &str = "__cfx_internal:client";
+
+mod drop_reason {
+    pub(super) const CLIENT: u32 = 2;
+    pub(super) const SERVER: u32 = 3;
+    pub(super) const CLIENT_REPLACED: u32 = 4;
+    pub(super) const CONNECTION_TIMED_OUT: u32 = 5;
+    pub(super) const SERVER_SHUTDOWN: u32 = 7;
+    pub(super) const STATE_BAG_RATE_LIMIT: u32 = 8;
+    pub(super) const NET_EVENT_RATE_LIMIT: u32 = 9;
+    pub(super) const LATENT_NET_EVENT_RATE_LIMIT: u32 = 10;
+    pub(super) const COMMAND_RATE_LIMIT: u32 = 11;
+    pub(super) const NET_GAME_EVENT_RATE_LIMIT: u32 = 13;
+}
 const SERVICE_INTERVAL: Duration = Duration::from_millis(20);
 const SERVICE_BUDGET: usize = 64;
 const MAX_DATAGRAM_BATCH: usize = 256;
@@ -74,6 +88,12 @@ impl Transport {
             {
                 let _ = socket.set_recv_buffer_size(target);
             }
+            if socket
+                .send_buffer_size()
+                .is_ok_and(|current| current < target)
+            {
+                let _ = socket.set_send_buffer_size(target);
+            }
         }
         let sockets: Arc<[UdpSocket]> = sockets.into();
         let metrics = self
@@ -90,12 +110,18 @@ impl Transport {
             self.convars,
         )?;
         ready();
+        let mut hitch = crate::watchdog::Hitch::new("svNetwork");
         let mut tick = interval(SERVICE_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             crate::watchdog::check_in();
             tokio::select! {
-                _ = tick.tick() => game.update_peers(metrics.as_ref()),
+                _ = tick.tick() => {
+                    if let Some(warning) = hitch.tick(Instant::now()) {
+                        crate::console::info!("{}", warning.trim_end());
+                    }
+                    game.update_peers(metrics.as_ref());
+                }
                 event = game.next_server_event() => {
                     if let Some(event) = event {
                         game.update_player_administration();
@@ -169,6 +195,8 @@ struct GameHost {
     onesync: Option<OneSync>,
     script_events: Option<GameEvents>,
     reliable_limits: Option<EventLimits>,
+    command_limits: Option<EventLimits>,
+    game_event_limit: Option<Limit>,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
     pending_drops: VecDeque<PlayerDrop>,
@@ -206,41 +234,11 @@ struct GamePeer {
     latent_script_budget: EventBudget,
     latent: LatentPeer,
     managed_blips: bool,
-    game_event_budget: GameEventBudget,
+    game_event_budget: Bucket,
     sent_bags: SentBags,
     state_bag_budget: state_bag_ingress::PeerBudget,
     routes: RouteStats,
-    command_budget: CommandBudget,
-}
-
-struct CommandBudget {
-    count: f64,
-    bytes: f64,
-    updated: Instant,
-}
-
-impl CommandBudget {
-    fn new() -> Self {
-        Self {
-            count: 14.0,
-            bytes: 8192.0,
-            updated: Instant::now(),
-        }
-    }
-
-    fn consume(&mut self, length: usize) -> bool {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.updated).as_secs_f64();
-        self.updated = now;
-        self.count = (self.count + elapsed * 7.0).min(14.0);
-        self.bytes = (self.bytes + elapsed * 1024.0).min(8192.0);
-        if self.count < 1.0 || self.bytes < length as f64 {
-            return false;
-        }
-        self.count -= 1.0;
-        self.bytes -= length as f64;
-        true
-    }
+    command_budget: EventBudget,
 }
 
 struct WaitingConnection {
@@ -311,6 +309,8 @@ impl GameHost {
             onesync,
             script_events,
             reliable_limits: None,
+            command_limits: None,
+            game_event_limit: None,
             host_player: None,
             waiting_order: VecDeque::new(),
             pending_drops: VecDeque::new(),
@@ -344,7 +344,7 @@ impl GameHost {
                         continue;
                     };
                     if self.peers.contains_key(&peer) {
-                        self.remove(peer, "Disconnected.", CLIENT_DROP_RESOURCE, 2);
+                        self.connection_lost(peer);
                     }
                     self.peers.insert(
                         peer,
@@ -360,17 +360,15 @@ impl GameHost {
                             latent_script_budget: EventBudget::default(),
                             latent: LatentPeer::default(),
                             managed_blips: false,
-                            game_event_budget: GameEventBudget::default(),
+                            game_event_budget: Bucket::default(),
                             sent_bags: SentBags::default(),
                             state_bag_budget: state_bag_ingress::PeerBudget::default(),
                             routes: RouteStats::default(),
-                            command_budget: CommandBudget::new(),
+                            command_budget: EventBudget::default(),
                         },
                     );
                 }
-                EventNoRef::Disconnect { peer, .. } => {
-                    self.remove(peer, "Disconnected.", CLIENT_DROP_RESOURCE, 2)
-                }
+                EventNoRef::Disconnect { peer, .. } => self.connection_lost(peer),
                 EventNoRef::Receive {
                     peer,
                     channel_id,
@@ -422,7 +420,7 @@ impl GameHost {
                 .map(String::from_utf8_lossy)
                 .unwrap_or("Dropped.".into());
             self.host.peer_mut(peer).disconnect_now(0);
-            self.remove(peer, &reason, CLIENT_DROP_RESOURCE, 2);
+            self.remove(peer, &reason, CLIENT_DROP_RESOURCE, drop_reason::CLIENT);
         } else if kind == packet_type(SERVER_EVENT) {
             self.receive_server_event(peer, source, body);
         } else if kind == packet_type(LatentVersion::V2.message()) {
@@ -432,11 +430,8 @@ impl GameHost {
         } else if kind == packet_type("msgServerCommand") {
             if channel == GAME_CHANNEL
                 && let Some(command) = read_command(body)
-                && state.command_budget.consume(command.len())
-                && let Some(commands) = &self.commands
-                && let Some(player) = self.sessions.connected_snapshot(source)
             {
-                let _ = commands.try_send(CommandRequest::Player(player, command.to_owned()));
+                self.receive_command(peer, source, command);
             }
         } else if self.onesync.is_some() {
             self.receive_onesync(peer, source, kind, body, packet.data());
@@ -456,6 +451,43 @@ impl GameHost {
             let time = SERVER_START.elapsed().as_millis() as u32;
             let response = message("msgTimeSync", &[body, &time.to_le_bytes()]);
             let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &response);
+        }
+    }
+
+    fn receive_command(&mut self, peer: PeerID, source: u16, command: &str) {
+        let Some(state) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        let limits = self.command_limits.get_or_insert_with(|| {
+            EventLimits::commands(
+                self.script_events
+                    .as_ref()
+                    .map(|events| StartupState::read(&events.state))
+                    .as_deref(),
+            )
+        });
+        let decision = state
+            .command_budget
+            .consume(Instant::now(), Some(command.len()), *limits);
+        match decision {
+            ResourceEventDecision::Accept => {
+                if let Some(commands) = &self.commands
+                    && let Some(player) = self.sessions.connected_snapshot(source)
+                {
+                    let _ = commands.try_send(CommandRequest::Player(player, command.to_owned()));
+                }
+            }
+            ResourceEventDecision::Throttle => {}
+            ResourceEventDecision::Flood => self.reject_with_reason(
+                peer,
+                "Reliable server command overflow.",
+                drop_reason::COMMAND_RATE_LIMIT,
+            ),
+            ResourceEventDecision::ByteLimit => self.reject_with_reason(
+                peer,
+                &format!("Reliable server command size overflow: {command}"),
+                drop_reason::COMMAND_RATE_LIMIT,
+            ),
         }
     }
 

@@ -58,6 +58,7 @@ struct HttpEndpoint {
     incoming: mpsc::Sender<IncomingEvent>,
     resources: mpsc::Sender<resource_http::Request>,
     body_ready: Arc<tokio::sync::Notify>,
+    state: crate::config::SharedStartupState,
 }
 
 #[cfg(test)]
@@ -249,6 +250,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                 incoming: incoming.clone(),
                 resources: resource_http_tx.clone(),
                 body_ready: Arc::clone(&body_ready),
+                state: state.clone(),
             };
             let app = app.clone().layer(axum::Extension(Arc::new(endpoint)));
             let graceful = shutdown.subscribe();

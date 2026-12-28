@@ -1,4 +1,8 @@
-use super::collision::{CollisionMap, MapCollision};
+use super::{
+    big_world,
+    collision::{CollisionMap, MapCollision},
+    position_at,
+};
 use std::{path::Path, time::Instant};
 
 const SITES: [[f32; 3]; 12] = [
@@ -145,4 +149,138 @@ fn visibility_profile() {
     println!("FOG_PROPS ms={}", start.elapsed().as_millis());
     map.set_layers(layers);
     scenes(&map, "+props");
+}
+
+const TICK: u64 = 20;
+const TICKS: u64 = 750;
+const SEND_TICKS: u64 = 3;
+
+struct Walker {
+    position: [f32; 3],
+    heading: f32,
+    speed: f32,
+}
+
+fn next_random(state: &mut u32) -> f32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    (*state >> 8) as f32 / 16_777_216.
+}
+
+fn walk(map: &CollisionMap, walker: &mut Walker, random: &mut u32) {
+    if next_random(random) < 0.01 {
+        walker.heading += (next_random(random) - 0.5) * 3.;
+    }
+    for _ in 0..8 {
+        let step = walker.speed * TICK as f32 / 1000.;
+        let (sin, cos) = walker.heading.sin_cos();
+        let [x, y, z] = walker.position;
+        let next = [x + cos * step, y + sin * step, z];
+        let ahead = [x + cos * (step + 0.5), y + sin * (step + 0.5), z];
+        if map.clear_segment(walker.position, ahead) {
+            walker.position = next;
+            return;
+        }
+        walker.heading += 0.9 + next_random(random);
+    }
+}
+
+#[test]
+#[ignore = "requires FX_FOG_ROOT with the exported game collision file"]
+fn walking_players_profile() {
+    let root = std::env::var_os("FX_FOG_ROOT").unwrap();
+    let truth = CollisionMap::load(Path::new(&root)).unwrap();
+    for (name, count, sites, speed) in [
+        ("sprint32", 32_u16, &SITES[..2], 7.),
+        ("sprint128", 128, &SITES[..], 7.),
+        ("standing128", 128, &SITES[..], 0.),
+    ] {
+        let (mut sync, _world) = big_world(count);
+        sync.settings.fog_of_war = true;
+        sync.collision = Some(CollisionMap::load(Path::new(&root)).unwrap());
+        let mut random = 0x1234_5678;
+        let mut walkers: Vec<_> = (0..count)
+            .map(|id| {
+                let [x, y, z] = sites[usize::from(id) % sites.len()];
+                let spread = |random: &mut u32| (next_random(random) - 0.5) * 60.;
+                Walker {
+                    position: [x + spread(&mut random), y + spread(&mut random), z],
+                    heading: next_random(&mut random) * std::f32::consts::TAU,
+                    speed,
+                }
+            })
+            .collect();
+        let pairs = usize::from(count) * usize::from(count);
+        let mut seen = vec![false; pairs];
+        let mut sent = vec![None; pairs];
+        let (mut leads, mut dropped, mut flickers) = (Vec::new(), 0, 0);
+        let (mut extra, mut hidden) = (0_u64, 0_u64);
+        let mut ended: Vec<Option<u64>> = vec![None; pairs];
+        let mut elapsed = Vec::new();
+        let mut followed = Vec::new();
+        for tick in 1..=TICKS {
+            let now = 1_000_000 + tick * TICK;
+            for (id, walker) in (1..).zip(&mut walkers) {
+                walk(&truth, walker, &mut random);
+                if (tick + u64::from(id)).is_multiple_of(SEND_TICKS) {
+                    sync.handle_clones(id, vec![position_at(id, walker.position)], |_| true, now);
+                }
+            }
+            let order: Vec<_> = (1..=count).collect();
+            let start = Instant::now();
+            sync.follow_players(now);
+            followed.push(start.elapsed().as_nanos());
+            let start = Instant::now();
+            let index = sync.spatial_index();
+            let occupied = sync.occupied_vehicles();
+            sync.frames_for_tick(&order, now, None, &occupied, index.as_ref(), 1, None);
+            elapsed.push(start.elapsed().as_micros());
+            for observer in 1..=count {
+                let [x, y, z] = walkers[usize::from(observer) - 1].position;
+                for target in (1..=count).filter(|&target| target != observer) {
+                    let pair =
+                        usize::from(observer - 1) * usize::from(count) + usize::from(target - 1);
+                    let known = sync.players[&observer].visible.contains_key(&target);
+                    let position = walkers[usize::from(target) - 1].position;
+                    let near = (0..2)
+                        .map(|i| (position[i] - [x, y][i]).powi(2))
+                        .sum::<f32>();
+                    if near > 100_f32.powi(2) {
+                        continue;
+                    }
+                    let clear = truth.target_visible([x, y, z + 0.65], position, None);
+                    if known && sent[pair].is_none() {
+                        sent[pair] = Some(now);
+                        flickers += usize::from(ended[pair].is_some_and(|end| now - end < 1000));
+                    } else if !known && sent[pair].take().is_some() {
+                        ended[pair] = Some(now);
+                    }
+                    if tick > 50 {
+                        if clear && !seen[pair] {
+                            leads.push(sent[pair].map_or(0, |sent| now - sent));
+                        }
+                        dropped += u64::from(clear && !known);
+                        hidden += u64::from(!clear);
+                        extra += u64::from(!clear && known);
+                    }
+                    seen[pair] = clear;
+                }
+            }
+        }
+        elapsed.sort_unstable();
+        followed.sort_unstable();
+        let late = |limit| leads.iter().filter(|&&lead| lead < limit).count();
+        println!(
+            "FOG_WALK {name} median_us={} p95_us={} max_us={} appearances={} under_100ms={} under_200ms={} missing_ticks={dropped} flickers={flickers} shown_behind_cover={:.1}% follow_median_ns={}",
+            elapsed[elapsed.len() / 2],
+            elapsed[elapsed.len() * 95 / 100],
+            elapsed[elapsed.len() - 1],
+            leads.len(),
+            late(100),
+            late(200),
+            extra as f64 * 100. / hidden.max(1) as f64,
+            followed[followed.len() / 2],
+        );
+    }
 }

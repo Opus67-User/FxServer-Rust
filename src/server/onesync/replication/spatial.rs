@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, collections::BTreeMap};
+use std::{borrow::Cow, collections::BTreeMap, sync::OnceLock};
 
 use super::super::population::sector_coordinate;
 use super::scope::Sight;
@@ -12,8 +12,8 @@ const _: () = assert!(STREAM_IN_DISTANCE < SECTORS as f32 * 150.0);
 
 struct FrameEntity {
     position: Option<[f32; 3]>,
-    sight: OnceCell<Option<Sight>>,
-    delta: OnceCell<(u32, Option<Vec<u8>>)>,
+    sight: OnceLock<Option<Sight>>,
+    delta: OnceLock<(u32, Option<Vec<u8>>)>,
 }
 
 pub(in crate::server) struct SpatialIndex {
@@ -38,7 +38,7 @@ impl Replication {
         if !selective && self.players.len() < 2 {
             return None;
         }
-        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let world = self.script_world.as_ref().map(ScriptWorld::shared);
         let mut index = SpatialIndex {
             cells: BTreeMap::new(),
             global: Vec::new(),
@@ -52,8 +52,8 @@ impl Replication {
             index.slots[usize::from(id)] = index.entities.len() as u16;
             index.entities.push(FrameEntity {
                 position,
-                sight: OnceCell::new(),
-                delta: OnceCell::new(),
+                sight: OnceLock::new(),
+                delta: OnceLock::new(),
             });
             if !selective {
                 continue;
@@ -80,17 +80,17 @@ impl SpatialIndex {
         self.entity(id).position
     }
 
-    pub(super) fn sight(&self, id: u16) -> &OnceCell<Option<Sight>> {
+    pub(super) fn sight(&self, id: u16) -> &OnceLock<Option<Sight>> {
         &self.entity(id).sight
     }
 
-    pub(super) fn delta(&self, id: u16, entity: &Entity, selected: u32) -> Option<Vec<u8>> {
+    pub(super) fn delta(&self, id: u16, entity: &Entity, selected: u32) -> Option<Cow<'_, [u8]>> {
         let encode = || entity.tree.encode_nodes(UPDATE, false, selected);
         let (mask, payload) = self.entity(id).delta.get_or_init(|| (selected, encode()));
         if *mask == selected {
-            payload.clone()
+            payload.as_deref().map(Cow::Borrowed)
         } else {
-            encode()
+            encode().map(Cow::Owned)
         }
     }
 
@@ -144,17 +144,28 @@ impl SpatialIndex {
         }
         cells.sort_unstable();
         cells.dedup();
-        let mut ids = self.global.clone();
-        ids.extend(player.visible.keys().copied());
-        ids.extend(player.owned.iter().copied());
-        for key in cells {
-            if let Some(objects) = self.cells.get(&key) {
-                ids.extend_from_slice(objects);
+        let mut marks = vec![0_u64; self.entities.len().div_ceil(64)];
+        let nearby = cells.iter().filter_map(|key| self.cells.get(key)).flatten();
+        for &id in self
+            .global
+            .iter()
+            .chain(player.visible.keys())
+            .chain(&player.owned)
+            .chain(nearby)
+        {
+            if let Some(&slot) = self.slots.get(usize::from(id)) {
+                marks[usize::from(slot) / 64] |= 1 << (slot % 64);
             }
         }
-        ids.sort_unstable();
-        ids.dedup();
-        Some(ids)
+        let mut slots =
+            Vec::with_capacity(marks.iter().map(|word| word.count_ones() as usize).sum());
+        for (index, mut word) in marks.into_iter().enumerate() {
+            while word != 0 {
+                slots.push((index * 64) as u16 + word.trailing_zeros() as u16);
+                word &= word - 1;
+            }
+        }
+        Some(slots)
     }
 }
 

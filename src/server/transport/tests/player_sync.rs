@@ -93,7 +93,7 @@ fn player_game_state(custom: bool, width: usize) -> Fields {
     }
     fields.push((1, u64::from(custom)));
     if custom {
-        fields.extend([(16, 43_210), (12, 1_614)]);
+        fields.extend([(width, 4_321), (12, 1_614)]);
     }
     fields.extend([(4, 0), (1, 0), (10, 0), (2, 0)]);
     fields.extend([(1, 0), (1, 0), (2, 0), (1, 0), (1, 0), (1, 0), (2, 0)]);
@@ -276,7 +276,7 @@ async fn exposes_player_sync_positions_through_clone_updates() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "waits for the 30-second game packet timeout"]
+#[ignore = "waits for the 60-second game packet timeout"]
 async fn exposes_player_sync_positions_on_timeout() -> Result<()> {
     let cases = [(13, false), (13, true), (16, false), (16, true)];
     let probes = cases.map(|(width, removed)| run_rust_probe(width, removed, Departure::Timeout));
@@ -357,7 +357,7 @@ async fn run_rust_probe(
                 }
             }
             let timeout = matches!(departure, Departure::Timeout);
-            let deadline = Instant::now() + Duration::from_secs(if timeout { 40 } else { 3 });
+            let deadline = Instant::now() + Duration::from_secs(if timeout { 70 } else { 3 });
             while sessions.player_name(1).is_some() || world.player_ped(1).is_some() {
                 ensure!(
                     Instant::now() < deadline,
@@ -389,9 +389,9 @@ async fn run_rust_probe(
         code,
         match departure {
             Departure::Kick => "1",
-            Departure::Quit | Departure::Disconnect => "2",
+            Departure::Quit => "2",
             Departure::Shutdown => "7",
-            Departure::Timeout => "5",
+            Departure::Disconnect | Departure::Timeout => "5",
         }
     );
     let fields = drop.split('|').collect::<Vec<_>>();

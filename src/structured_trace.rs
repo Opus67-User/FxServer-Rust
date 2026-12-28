@@ -98,6 +98,52 @@ pub(crate) fn nucleus_connected(url: &str) {
     }
 }
 
+pub(crate) fn hitch(thread: &str, time: Duration) {
+    record(serde_json::json!({
+        "type": "hitch",
+        "thread": thread,
+        "time": time.as_millis() as u64,
+    }));
+}
+
+pub(crate) fn bind_error(address: std::net::SocketAddr) {
+    record(serde_json::json!({
+        "type": "bind_error",
+        "address": address.to_string(),
+    }));
+}
+
+pub(crate) fn watchdog_bark(thread: &str, time: Duration, stack: &str) {
+    record(serde_json::json!({
+        "type": "watchdog_bark",
+        "thread": thread,
+        "time": time.as_millis() as u64,
+        "stack": stack,
+    }));
+}
+
+pub(crate) fn watchdog_bite(thread: &str) {
+    record(serde_json::json!({
+        "type": "watchdog_bite",
+        "thread": thread,
+    }));
+}
+
+pub(crate) fn large_event_warning(name: &[u8], size: usize) {
+    record(serde_json::json!({
+        "type": "large_event_warning",
+        "event_type": "regular",
+        "event_name": String::from_utf8_lossy(name),
+        "event_size": size,
+    }));
+}
+
+pub(crate) fn record(data: Value) {
+    if let Some(output) = OUTPUT.get() {
+        emit(output, "record", data);
+    }
+}
+
 #[derive(serde::Serialize)]
 struct ScriptEvent<'a> {
     payload: &'a Value,

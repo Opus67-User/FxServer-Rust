@@ -53,17 +53,20 @@ const VALUE_ONLY_CONVARS: [(&str, bool); 5] = [
     ("sv_threadedclienthttp", true),
     ("sv_useaccuratesends", true),
 ];
-const STOCK_DEFAULTS: [(&str, &str); 11] = [
+const STOCK_DEFAULTS: [(&str, &str); 14] = [
+    ("mumble_disableServer", "false"),
     ("net_tcpConnLimit", "16"),
     ("sv_filterRequestControl", "0"),
     ("sv_filterRequestControlSettleTimer", "30000"),
     ("sv_forceIndirectListing", "false"),
+    ("sv_httpHandlerConnectionTimeoutSeconds", "300"),
     ("sv_listingHostOverride", ""),
     ("sv_listingIpOverride", ""),
     ("sv_master2", ""),
     ("sv_master3", ""),
     ("sv_netHttp2", "false"),
     ("sv_protectServerEntities", "false"),
+    ("sv_syncThreads", "4"),
     ("sv_tcpConnectionTimeoutSeconds", "5"),
 ];
 const PURE_VERIFY_TIMEOUT: &str = "sv_pure_verify_client_settings_timeout_sec";

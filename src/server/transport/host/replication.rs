@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use rusty_enet::{Packet, PeerID};
 
 use crate::{
+    config::StartupState,
     metrics::Metrics,
     server::{
         latent_events::MAX_SEND_PER_TICK,
@@ -10,10 +11,11 @@ use crate::{
             ARRAY_UPDATE_MESSAGE, GAME_EVENT_MESSAGE, OneSync, control,
             state_bags::ingress as state_bag_ingress,
         },
+        script_events::game_event_limit,
     },
 };
 
-use super::{GameHost, peer_statistics};
+use super::{GameHost, drop_reason, peer_statistics};
 use crate::server::transport::{
     ReplicatedConvars,
     packets::{
@@ -28,7 +30,6 @@ pub(super) fn fog_status(enabled: bool) -> Packet {
     )
 }
 
-const PEER_TIMEOUT: Duration = Duration::from_secs(30);
 const HOST_WAIT_TIMEOUT: Duration = Duration::from_secs(90);
 const FRAME_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -54,14 +55,26 @@ impl GameHost {
                 let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &packet);
             }
         } else if kind == packet_type(GAME_EVENT_MESSAGE) {
+            let limit = *self.game_event_limit.get_or_insert_with(|| {
+                game_event_limit(
+                    self.script_events
+                        .as_ref()
+                        .map(|events| StartupState::read(&events.state))
+                        .as_deref(),
+                )
+            });
             if self
                 .peers
                 .get_mut(&peer)
-                .is_some_and(|state| state.game_event_budget.consume(Instant::now()))
+                .is_some_and(|state| state.game_event_budget.consume(limit, 1.0, Instant::now()))
             {
                 self.route_game_event(source, body);
             } else {
-                self.reject(peer, "Reliable netGameEvent overflow.");
+                self.reject_with_reason(
+                    peer,
+                    "Reliable netGameEvent overflow.",
+                    drop_reason::NET_GAME_EVENT_RATE_LIMIT,
+                );
             }
         } else if let Some(onesync) = &mut self.onesync {
             if kind == packet_type("msgRoute") {
@@ -101,7 +114,11 @@ impl GameHost {
                     body,
                 );
                 if decision == state_bag_ingress::PacketDecision::Disconnect {
-                    self.reject(peer, "Reliable state bag packet overflow.");
+                    self.reject_with_reason(
+                        peer,
+                        "Reliable state bag packet overflow.",
+                        drop_reason::STATE_BAG_RATE_LIMIT,
+                    );
                 }
             }
         }
@@ -149,7 +166,9 @@ impl GameHost {
                 .waiting
                 .as_ref()
                 .is_some_and(|waiting| waiting.started.elapsed() >= HOST_WAIT_TIMEOUT);
-            if waiting_timed_out || state.last_packet.elapsed() >= PEER_TIMEOUT {
+            if waiting_timed_out
+                || state.last_packet.elapsed() >= crate::server::sessions::PEER_TIMEOUT
+            {
                 expired.push((peer, waiting_timed_out));
             } else if state.player.is_some()
                 && (style_changed || state.last_frame.elapsed() >= FRAME_INTERVAL)
@@ -160,13 +179,9 @@ impl GameHost {
         for (peer, waiting_timed_out) in expired {
             if waiting_timed_out {
                 self.reject(peer, "Timed out waiting for the game host.");
-            } else if let Some(state) = self.peers.get(&peer) {
-                let elapsed = state.last_packet.elapsed().as_millis();
-                self.reject_with_reason(
-                    peer,
-                    &format!("Server->client connection timed out. Last seen {elapsed} msec ago."),
-                    5,
-                );
+            } else {
+                let reason = self.timeout_reason(peer);
+                self.reject_with_reason(peer, &reason, drop_reason::CONNECTION_TIMED_OUT);
             }
         }
         self.sessions
@@ -214,6 +229,14 @@ impl GameHost {
             let started = Instant::now();
             let now = control::clock_millis();
             onesync.prune_arrays();
+            if onesync.fog_enabled() {
+                for (&peer, state) in &self.peers {
+                    if let Some(player) = &state.player {
+                        let ping = peer_statistics(self.host.peer(peer)).ping();
+                        onesync.report_latency(player.id, ping.try_into().unwrap_or(0));
+                    }
+                }
+            }
             let occupied = onesync.process_world(now);
             for (id, grid) in onesync.population_updates(now) {
                 if let Some(&peer) = self.player_peers.get(&id) {
@@ -236,26 +259,23 @@ impl GameHost {
                     .filter_map(|(&peer, state)| state.player.as_ref().map(|_| peer)),
                 self.next_replica,
             );
-            let frame_start = Instant::now();
-            let mut deferred = false;
-            for (position, &peer) in order.enumerate() {
+            let order: Vec<_> = order.copied().collect();
+            let players: Vec<_> = order
+                .iter()
+                .map(|peer| self.peers[peer].player.as_ref().unwrap().id)
+                .collect();
+            let deadline = Instant::now() + super::SERVICE_INTERVAL / 3;
+            let mut frames = onesync
+                .frames_for_tick(&players, now, &occupied, index.as_ref(), deadline)
+                .into_iter();
+            if let Some(&peer) = order.get(frames.len()) {
+                self.next_replica = peer;
+            }
+            for peer in order {
                 let state = self.peers.get_mut(&peer).unwrap();
                 let player = state.player.as_ref().unwrap();
                 let connection = self.host.peer_mut(peer);
-                if !deferred
-                    && onesync.big()
-                    && position > 0
-                    && position % 8 == 0
-                    && frame_start.elapsed() >= super::SERVICE_INTERVAL / 3
-                {
-                    self.next_replica = peer;
-                    deferred = true;
-                }
-                let fragments = if deferred {
-                    None
-                } else {
-                    onesync.frame_for_tick(player.id, now, &occupied, index.as_ref())
-                };
+                let fragments = frames.next().flatten();
                 if onesync.big()
                     && onesync
                         .take_slot_events(player.id)

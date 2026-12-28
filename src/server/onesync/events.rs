@@ -239,6 +239,13 @@ impl<'a> GameEvent<'a> {
         ids
     }
 
+    pub(super) fn harms(&self) -> bool {
+        matches!(
+            self.name,
+            "WEAPON_DAMAGE_EVENT" | "EXPLOSION_EVENT" | "FIRE_EVENT"
+        )
+    }
+
     pub(super) fn targets(&self, player: u16) -> bool {
         self.targets.contains(&player.to_le_bytes())
     }

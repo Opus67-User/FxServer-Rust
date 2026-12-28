@@ -141,6 +141,7 @@ impl ResourceCommand {
 #[derive(Clone, Debug)]
 pub(crate) struct ConsoleInput {
     pub(crate) name: String,
+    pub(crate) typed: String,
     pub(crate) args: Vec<String>,
     pub(crate) raw: String,
 }
@@ -152,8 +153,10 @@ impl ConsoleInput {
 
     pub(crate) fn single(raw: &str) -> Option<Self> {
         let mut tokens = tokenize(raw.trim_end_matches(['\r', '\n'])).into_iter();
+        let typed = tokens.next()?;
         Some(Self {
-            name: tokens.next()?.to_ascii_lowercase(),
+            name: typed.to_ascii_lowercase(),
+            typed,
             args: tokens.collect(),
             raw: raw.trim_end_matches(['\r', '\n']).to_owned(),
         })
@@ -162,6 +165,7 @@ impl ConsoleInput {
     fn from_args(name: &str, args: &[&str], raw: Option<&str>) -> Self {
         Self {
             name: name.to_ascii_lowercase(),
+            typed: name.to_owned(),
             args: args.iter().map(|value| (*value).to_owned()).collect(),
             raw: raw.map_or_else(
                 || {

@@ -41,7 +41,7 @@ pub(crate) struct CustomResources {
 }
 
 struct Resource {
-    archive: Bytes,
+    archive: packed::Archive,
     configuration: super::Package,
     file_bytes: usize,
 }
@@ -73,6 +73,49 @@ struct ResourceHeader {
     physical_pages: u32,
 }
 
+pub(crate) struct Preparation<'a> {
+    name: &'a str,
+    definition: &'a ResourceDefinition,
+    streams: Streams,
+    remaining: usize,
+    revision: u64,
+    index_root: Option<Arc<Path>>,
+}
+
+pub(crate) struct Prepared {
+    resource: Resource,
+    streams: Streams,
+    index: Option<IndexUpdate>,
+    remaining: usize,
+    revision: u64,
+}
+
+struct IndexUpdate {
+    location: index::Location,
+    snapshot: index::Snapshot,
+    assets: Vec<index::SavedAsset>,
+}
+
+impl Preparation<'_> {
+    pub(crate) fn build(self) -> Result<Prepared> {
+        let (resource, streams, index) = build(
+            self.name,
+            self.definition,
+            self.streams,
+            self.remaining,
+            self.index_root.as_deref(),
+        )
+        .with_context(|| format!("could not package client resource {:?}", self.name))?;
+        Ok(Prepared {
+            resource,
+            streams,
+            index,
+            remaining: self.remaining,
+            revision: self.revision,
+        })
+    }
+}
+
 impl CustomResources {
     pub(crate) fn new(server_root: &Path) -> Self {
         Self {
@@ -82,30 +125,63 @@ impl CustomResources {
     }
 
     pub(crate) fn start(&mut self, name: &str, definition: &ResourceDefinition) -> Result<()> {
-        if matches!(name, CLIENT_RESOURCE | "rust_onesync_probe")
-            || !definition.metadata.entries(b"server_only").is_empty()
-        {
-            return Ok(());
-        }
         let _profile = crate::startup_profile::Stage::Assets.start(name);
-        let streams = self
-            .streams
-            .get(name)
-            .map_or_else(Streams::default, |files| files.as_ref().clone());
-        let (resource, streams) = build(
+        match self.prepare(name, definition) {
+            Some(preparation) => {
+                let prepared = preparation.build()?;
+                self.publish(name, prepared);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn prepare<'a>(
+        &self,
+        name: &'a str,
+        definition: &'a ResourceDefinition,
+    ) -> Option<Preparation<'a>> {
+        if name == CLIENT_RESOURCE || !definition.metadata.entries(b"server_only").is_empty() {
+            return None;
+        }
+        Some(Preparation {
             name,
             definition,
+            streams: self
+                .streams
+                .get(name)
+                .map_or_else(Streams::default, |files| files.as_ref().clone()),
+            remaining: self.remaining(),
+            revision: self.stream_revision,
+            index_root: self.stream_index_root.clone(),
+        })
+    }
+
+    pub(crate) fn accepts(&self, prepared: &Prepared) -> bool {
+        prepared.revision == self.stream_revision && prepared.remaining == self.remaining()
+    }
+
+    pub(crate) fn publish(&mut self, name: &str, prepared: Prepared) {
+        let Prepared {
+            resource,
             streams,
-            self.remaining(),
-            self.stream_index_root.as_deref(),
-        )
-        .with_context(|| format!("could not package client resource {name:?}"))?;
+            index,
+            ..
+        } = prepared;
+        if let Some(IndexUpdate {
+            location,
+            snapshot,
+            assets,
+        }) = index
+        {
+            let _timer = crate::startup_profile::Stage::Streams.start(name);
+            location.save(snapshot, assets).ok();
+        }
         self.responses = Arc::default();
         self.packages.push((name.to_owned(), Arc::new(resource)));
         if !streams.entries.is_empty() {
             self.streams.insert(name.to_owned(), Arc::new(streams));
         }
-        Ok(())
     }
 
     pub(crate) fn stop(&mut self, name: &str) {
@@ -172,6 +248,12 @@ impl CustomResources {
     }
 
     #[cfg(test)]
+    pub(crate) fn archive(&self, name: &str) -> Option<Bytes> {
+        let (_, resource) = self.packages.iter().find(|(active, _)| active == name)?;
+        Some(resource.archive.bytes())
+    }
+
+    #[cfg(test)]
     fn download(&self, name: &str, file: &str) -> Option<Content> {
         Some(self.download_with_hash(name, file)?.0)
     }
@@ -189,7 +271,7 @@ impl CustomResources {
                 .files
                 .get(ARCHIVE_NAME)
                 .map(String::as_str);
-            return Some((Content::Memory(resource.archive.clone()), hash));
+            return Some((Content::Memory(resource.archive.bytes()), hash));
         }
         let entry = self.streams.get(name)?.entries.get(file)?;
         let hash = (file != ARCHIVE_NAME).then(|| entry.metadata.hash.as_str());
@@ -212,7 +294,7 @@ fn build(
     mut streams: Streams,
     budget: usize,
     index_root: Option<&Path>,
-) -> Result<(Resource, Streams)> {
+) -> Result<(Resource, Streams, Option<IndexUpdate>)> {
     let root = &definition.root;
     let mut remaining = budget;
     let stream_timer = crate::startup_profile::Stage::Streams.start(name);
@@ -377,14 +459,18 @@ fn build(
     }
     let archive = read_archive(root, files)?;
     let archive_hash = sha1_hex(&archive);
-    if let Some(((location, snapshot), assets)) = index.zip(snapshot).zip(index_update) {
-        let _timer = crate::startup_profile::Stage::Streams.start(name);
-        location.save(snapshot, assets).ok();
-    }
+    let index = index
+        .zip(snapshot)
+        .zip(index_update)
+        .map(|((location, snapshot), assets)| IndexUpdate {
+            location,
+            snapshot,
+            assets,
+        });
 
     Ok((
         Resource {
-            archive: packed::snapshot_large(archive, ARCHIVE_MAPPING_THRESHOLD),
+            archive: packed::Archive::new(archive, ARCHIVE_MAPPING_THRESHOLD),
             configuration: super::Package::new(
                 name,
                 archive_hash,
@@ -396,6 +482,7 @@ fn build(
             file_bytes: archive_budget - remaining,
         },
         streams,
+        index,
     ))
 }
 
@@ -660,15 +747,9 @@ fn missing_archive_file(root: &Path, path: &Path) -> bool {
 }
 
 fn checked_open(root: &Path, path: &Path) -> Result<fs::File> {
-    let resolved = path
-        .canonicalize()
-        .with_context(|| format!("could not resolve {}", path.display()))?;
-    ensure!(resolved.starts_with(root), "file is outside its resource");
-    ensure!(
-        resolved.metadata()?.is_file(),
-        "not a regular resource file"
-    );
-    Ok(fs::File::open(resolved)?)
+    crate::contained_file::open(root, path)
+        .with_context(|| format!("could not resolve {}", path.display()))?
+        .context("not a regular file inside its resource")
 }
 
 fn checked_read(root: &Path, path: &Path, remaining: &mut usize) -> Result<Vec<u8>> {
@@ -1142,9 +1223,9 @@ mod tests {
         let (archive, hash) = super::super::package(expected);
         let package = |limit| build("assets", definition, Streams::default(), limit, None);
         assert!(package(budget - 1).is_err());
-        let (resource, _) = package(budget)?;
+        let (resource, _, _) = package(budget)?;
         assert_eq!(resource.file_bytes, budget);
-        assert_eq!(resource.archive, archive);
+        assert_eq!(resource.archive.bytes(), archive);
         assert_eq!(resource.configuration.files[ARCHIVE_NAME], hash);
         Ok(())
     }

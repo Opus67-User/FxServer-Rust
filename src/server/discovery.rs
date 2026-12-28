@@ -12,18 +12,30 @@ use tokio::net::UdpSocket;
 use crate::config::{SharedStartupState, StartupState, console_bool};
 use crate::scripting::CommandRequest;
 
-use super::sessions::Sessions;
+use super::{event_limits::Limit, sessions::Sessions};
 
 const OOB_PREFIX: &[u8] = b"\xff\xff\xff\xff";
 const GET_STATUS: &[u8] = b"getstatus";
 const MAX_STATUS_BYTES: usize = 65_507 - OOB_PREFIX.len();
-const STATUS_BURST: f64 = 5.0;
+const INFO: Limit = Limit {
+    rate: 2.0,
+    burst: 10.0,
+};
+const STATUS: Limit = Limit {
+    rate: 1.0,
+    burst: 5.0,
+};
+const RCON: Limit = Limit {
+    rate: 0.2,
+    burst: 5.0,
+};
 const MAX_STATUS_PEERS: usize = 256;
 
 #[derive(Clone)]
 pub(super) struct Discovery {
     status: Arc<RwLock<DiscoveryStatus>>,
     sessions: Option<Sessions>,
+    info_limit: Arc<Mutex<HashMap<IpAddr, StatusQuota>>>,
     status_limit: Arc<Mutex<HashMap<IpAddr, StatusQuota>>>,
     console: Option<Arc<RemoteConsole>>,
 }
@@ -73,6 +85,7 @@ impl Discovery {
                 detailed: None,
             })),
             sessions: None,
+            info_limit: Arc::default(),
             status_limit: Arc::default(),
             console: None,
         }
@@ -118,11 +131,15 @@ impl Discovery {
         let Some((password, command)) = line.split_once([' ', '\n']) else {
             return;
         };
-        if password.is_empty()
-            || command.is_empty()
-            || line.contains('\0')
-            || !Self::take_token(&console.limits, address, Instant::now(), 0.2)
-        {
+        if password.is_empty() || command.is_empty() || line.contains('\0') {
+            return;
+        }
+        let limit = RCON.with_convars(
+            &StartupState::read(&console.state),
+            b"ratelimiter_rcon_rate",
+            b"ratelimiter_rcon_burst",
+        );
+        if !Self::take_token(&console.limits, address, Instant::now(), limit) {
             return;
         }
         let sockets = Arc::clone(sockets);
@@ -220,7 +237,7 @@ impl Discovery {
         }
         let packet = packet.strip_prefix(OOB_PREFIX)?;
         if let Some(suffix) = packet.strip_prefix(b"getinfo") {
-            if !peer.is_loopback() && !self.take_status_token(peer, Instant::now()) {
+            if !peer.is_loopback() && !self.take_info_token(peer, Instant::now()) {
                 return None;
             }
             self.info_response(suffix)
@@ -320,21 +337,47 @@ impl Discovery {
     }
 
     fn take_status_token(&self, peer: IpAddr, now: Instant) -> bool {
-        Self::take_token(&self.status_limit, peer, now, 1.0)
+        let (proxy, limit) = self.live_limit(
+            peer,
+            STATUS,
+            b"ratelimiter_getstatus_rate",
+            b"ratelimiter_getstatus_burst",
+        );
+        proxy || Self::take_token(&self.status_limit, peer, now, limit)
+    }
+
+    fn take_info_token(&self, peer: IpAddr, now: Instant) -> bool {
+        let (proxy, limit) = self.live_limit(
+            peer,
+            INFO,
+            b"ratelimiter_getinfo_rate",
+            b"ratelimiter_getinfo_burst",
+        );
+        proxy || Self::take_token(&self.info_limit, peer, now, limit)
+    }
+
+    fn live_limit(&self, peer: IpAddr, limit: Limit, rate: &[u8], burst: &[u8]) -> (bool, Limit) {
+        self.console.as_ref().map_or((false, limit), |console| {
+            let state = StartupState::read(&console.state);
+            (
+                state.is_status_proxy(peer),
+                limit.with_convars(&state, rate, burst),
+            )
+        })
     }
 
     fn take_token(
         limits: &Mutex<HashMap<IpAddr, StatusQuota>>,
         peer: IpAddr,
         now: Instant,
-        rate: f64,
+        limit: Limit,
     ) -> bool {
         let mut limits = limits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if limits.len() >= MAX_STATUS_PEERS && !limits.contains_key(&peer) {
             limits.retain(|_, quota| {
-                now.duration_since(quota.updated).as_secs_f64() * rate < STATUS_BURST
+                now.duration_since(quota.updated).as_secs_f64() * limit.rate < limit.burst
             });
             if limits.len() >= MAX_STATUS_PEERS {
                 return false;
@@ -342,11 +385,11 @@ impl Discovery {
         }
         let quota = limits.entry(peer).or_insert(StatusQuota {
             updated: now,
-            available: STATUS_BURST,
+            available: limit.burst,
         });
         quota.available = (quota.available
-            + now.duration_since(quota.updated).as_secs_f64() * rate)
-            .min(STATUS_BURST);
+            + now.duration_since(quota.updated).as_secs_f64() * limit.rate)
+            .min(limit.burst);
         quota.updated = quota.updated.max(now);
         if quota.available < 1.0 {
             return false;
@@ -425,7 +468,7 @@ mod tests {
         let packet = b"\xff\xff\xff\xffgetinfo probe";
         assert!(discovery.response(packet, peer).is_none());
         let online = discovery.with_sessions(Some(Sessions::default().with_online(true)));
-        for _ in 0..5 {
+        for _ in 0..10 {
             assert!(online.response(packet, peer).is_some());
         }
         assert!(online.response(packet, peer).is_none());

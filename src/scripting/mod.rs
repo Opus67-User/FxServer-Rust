@@ -14,6 +14,7 @@ mod node;
 mod runtime_helpers;
 mod scheduler;
 mod script_host;
+mod shared_scripts;
 mod stock_functions;
 mod system_files;
 mod tick_queue;
@@ -495,8 +496,7 @@ fn start_resource(
                     format!("@{name}/{}", file.replace('\\', "/"))
                 };
                 scripts.invalidate();
-                resolve_file(&root, &root.join(relative))
-                    .and_then(|path| exec_file(&lua, &path, &reference))
+                exec_file(&lua, &root, &root.join(relative), &reference)
             } else if let Some(host) = &mut node
                 && file.ends_with(".js")
             {
@@ -772,8 +772,16 @@ fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
     Ok(())
 }
 
-fn exec_file(lua: &Lua, path: &Path, reference: &str) -> Result<()> {
-    let source = read_source(path, "Lua", MAX_SCRIPT_SOURCE_BYTES)?;
+fn exec_file(lua: &Lua, root: &Path, path: &Path, reference: &str) -> Result<()> {
+    let file = crate::contained_file::open(root, path)
+        .with_context(|| format!("could not resolve Lua file {}", path.display()))?
+        .with_context(|| {
+            format!(
+                "Lua file {} is outside the resource directory",
+                path.display()
+            )
+        })?;
+    let source = read_file(file, path, "Lua", MAX_SCRIPT_SOURCE_BYTES)?;
     exec_source(lua, path, Some(reference), source)
 }
 
@@ -783,6 +791,11 @@ fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>)
         None => format!("@{}", path.display()),
     };
     let _entered = script_host::enter(lua);
+    if let Some(reference) = reference
+        && let Some(function) = shared_scripts::load(lua, &chunk_name, &source)
+    {
+        return run_script(lua, function, reference);
+    }
     let chunk = lua
         .load(source)
         .set_name(chunk_name)
@@ -791,16 +804,18 @@ fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>)
         chunk
             .into_function()
             .map_err(|error| parse_error(lua, reference, &error))
-            .and_then(|function| {
-                scheduler::run_immediate(lua, Value::Function(function))
-                    .map(drop)
-                    .with_context(|| format!("Error loading script {reference}"))
-            })
+            .and_then(|function| run_script(lua, function, reference))
     } else {
         chunk
             .exec()
             .with_context(|| format!("could not execute Lua file {}", path.display()))
     }
+}
+
+fn run_script(lua: &Lua, function: Function, reference: &str) -> Result<()> {
+    scheduler::run_immediate(lua, Value::Function(function))
+        .map(drop)
+        .with_context(|| format!("Error loading script {reference}"))
 }
 
 fn parse_error(lua: &Lua, reference: &str, error: &mlua::Error) -> anyhow::Error {
@@ -819,6 +834,10 @@ fn read_source(path: &Path, language: &str, limit: u64) -> Result<Vec<u8>> {
     );
     let file = File::open(path)
         .with_context(|| format!("could not open {language} file {}", path.display()))?;
+    read_file(file, path, language, limit)
+}
+
+fn read_file(file: File, path: &Path, language: &str, limit: u64) -> Result<Vec<u8>> {
     let metadata = file
         .metadata()
         .with_context(|| format!("could not inspect {language} file {}", path.display()))?;

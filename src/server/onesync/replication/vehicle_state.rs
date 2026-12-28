@@ -73,9 +73,8 @@ pub(super) fn update(mut bits: Bits<'_>, flags: &mut EntityFlags, id_width: usiz
         bits.read(32)?;
         bits.read(id_width)?;
     }
-    let has_group = bits.read(1)? != 0;
-    if has_group {
-        bits.read(26)?;
+    if bits.read(1)? != 0 {
+        bits.read(2 * id_width)?;
     }
     if bits.read(1)? != 0 {
         bits.read(id_width)?;
@@ -90,11 +89,7 @@ pub(super) fn update(mut bits: Bits<'_>, flags: &mut EntityFlags, id_width: usiz
     flags.owned_by_player = bits.read(1)? != 0;
     bits.read(8)?;
     let has_lock = bits.read(1)? != 0;
-    let locked_players = if has_lock || has_group {
-        bits.read(32)? as u32
-    } else {
-        0
-    };
+    let locked_players = if has_lock { bits.read(32)? as u32 } else { 0 };
     flags.doors.locked_for_all = has_lock && locked_players == u32::MAX;
     Some(())
 }
@@ -157,6 +152,42 @@ mod tests {
             assert_eq!(condition.sink_timer_or_resistance_active, active);
             node.len -= 1;
             assert!(boat_condition(node.reader()).is_none());
+        }
+    }
+
+    #[test]
+    fn attached_vehicle_ids_keep_lights_and_locks_aligned() {
+        for id_width in [13, 16] {
+            for (linked, locked) in [(false, true), (true, true), (true, false)] {
+                let mut output = BitOutput::default();
+                output.write(7 + 5 + 2, 0);
+                output.write(1, 1);
+                output.write(1, 0);
+                output.write(1, usize::from(linked));
+                if linked {
+                    output.write(2 * id_width, 0);
+                }
+                output.write(1, 0);
+                output.write(2, 0b10);
+                output.write(3 + 6, 0);
+                output.write(32, 0);
+                output.write(3 + 1, 0);
+                output.write(1, 1);
+                output.write(8, 0);
+                output.write(1, usize::from(locked));
+                if locked {
+                    output.write(32, u32::MAX as usize);
+                }
+                let node = NodeData {
+                    bits: output.bytes,
+                    len: output.offset,
+                };
+                let mut flags = EntityFlags::default();
+                update(node.reader(), &mut flags, id_width).unwrap();
+                assert_eq!(flags.lights, [true, false]);
+                assert!(flags.owned_by_player);
+                assert_eq!(flags.doors.locked_for_all, locked);
+            }
         }
     }
 

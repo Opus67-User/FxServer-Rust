@@ -27,6 +27,7 @@ use super::world::{
 
 use bits::{BitOutput, Bits};
 pub(crate) use collision::pack_fog_of_war;
+use motion::{Footing, Motion, Sighting};
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
     PICKUP_PLACEMENT_TREE, PICKUP_TREE, PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
@@ -40,6 +41,7 @@ mod collision;
 mod entity_data;
 mod frames;
 mod health;
+mod motion;
 mod ownership;
 mod ped_state;
 mod ped_tasks;
@@ -86,6 +88,7 @@ pub(super) struct ReplicationSettings {
     radius_frequency: bool,
     force_migration: bool,
     protect_server_entities: bool,
+    pub(super) threads: usize,
 }
 
 impl Default for ReplicationSettings {
@@ -98,6 +101,7 @@ impl Default for ReplicationSettings {
             radius_frequency: true,
             force_migration: true,
             protect_server_entities: false,
+            threads: 1,
         }
     }
 }
@@ -113,8 +117,20 @@ impl ReplicationSettings {
             radius_frequency: enabled(b"onesync_radiusfrequency"),
             force_migration: enabled(b"onesync_forcemigration"),
             protect_server_entities: enabled(b"sv_protectserverentities"),
+            threads: sync_threads(state),
         }
     }
+}
+
+fn sync_threads(state: &StartupState) -> usize {
+    static AVAILABLE: std::sync::LazyLock<usize> =
+        std::sync::LazyLock::new(|| std::thread::available_parallelism().map_or(1, usize::from));
+    state
+        .convar(b"sv_syncthreads")
+        .and_then(crate::config::console_decimal)
+        .and_then(|threads| usize::try_from(threads).ok())
+        .unwrap_or(DEFAULT_SYNC_THREADS)
+        .clamp(1, *AVAILABLE)
 }
 
 #[derive(Default)]
@@ -130,6 +146,7 @@ pub(super) struct Replication {
     script_world: Option<ScriptWorld>,
     retired_server_ids: BTreeSet<u16>,
     extended_ids: bool,
+    frame_work: std::time::Duration,
 }
 
 pub(in crate::server) struct SlotEvent {
@@ -142,6 +159,8 @@ pub(in crate::server) struct SlotEvent {
 #[derive(Default)]
 struct Player {
     fog_camera: Option<scope::FogCamera>,
+    latency: u64,
+    footing: Option<Footing>,
     arq_frames: Option<BTreeMap<u64, Vec<SentEntity>>>,
     slot: u16,
     assigned_slots: u128,
@@ -165,6 +184,8 @@ struct PreviousOwner {
     last_update: Option<u32>,
 }
 
+const DEFAULT_SYNC_THREADS: usize = 4;
+
 #[derive(Clone, Copy)]
 enum OwnerFrame {
     AtTransfer(u32),
@@ -184,6 +205,7 @@ struct Entity {
     awaiting_owner: bool,
     last_received: u64,
     server_slot: bool,
+    motion: Option<Motion>,
     tree: SyncTree,
 }
 
@@ -198,6 +220,9 @@ struct Recipient {
     hidden: Vec<u16>,
     fog_cameras: [Option<[f32; 3]>; 2],
     fog_origin: OnceCell<[f32; 3]>,
+    fog_ahead: OnceCell<Option<[f32; 3]>>,
+    motion: Option<Motion>,
+    settled: bool,
     vehicle: Option<u16>,
 }
 
@@ -210,6 +235,7 @@ struct StreamScope<'a> {
     population: Option<&'a Population>,
     occupied: &'a BTreeSet<u16>,
     index: Option<&'a SpatialIndex>,
+    now_millis: u64,
 }
 
 impl Entity {
@@ -274,9 +300,28 @@ struct Visibility {
     acknowledged_revision: Option<u64>,
     last_sync_millis: Option<u64>,
     create_frame: Option<u64>,
+    sighting: Option<Sighting>,
 }
 
 impl Visibility {
+    fn stays_in_sight(
+        &mut self,
+        position: Option<[f32; 3]>,
+        now: u64,
+        in_sight: impl FnOnce() -> bool,
+    ) -> bool {
+        match (&mut self.sighting, position) {
+            (Some(sighting), Some(position)) => sighting.stays(position, now, in_sight),
+            (sighting, position) => {
+                let seen = in_sight();
+                *sighting = position
+                    .filter(|_| seen)
+                    .map(|position| Sighting::new(position, now));
+                seen
+            }
+        }
+    }
+
     fn reset_delivery(&mut self) {
         self.last_response = self.last_response.max(self.sent_frame);
         self.sent_frame = 0;
@@ -542,6 +587,43 @@ impl Replication {
             .is_some_and(|player| player.visible.contains_key(&entity_id))
     }
 
+    pub(in crate::server::onesync) fn unseen_player_in_range(
+        &self,
+        sender: u16,
+        target: u16,
+    ) -> bool {
+        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let concealed = self.settings.fog_of_war
+            || world
+                .as_deref()
+                .is_some_and(|world| world.player_hidden(sender));
+        if !concealed || !self.players.contains_key(&target) {
+            return false;
+        }
+        let Some((object, entity)) = self
+            .player_entity_id(sender)
+            .and_then(|id| Some((id, self.entities.get(&id)?)))
+        else {
+            return false;
+        };
+        let occupied = BTreeSet::new();
+        let scope = StreamScope {
+            entities: &self.entities,
+            big: self.big,
+            settings: self.settings,
+            collision: None,
+            world: world.as_deref(),
+            population: None,
+            occupied: &occupied,
+            index: None,
+            now_millis: 0,
+        };
+        let recipient = self.recipient(target, world.as_deref(), 0);
+        !self.big
+            || !self.settings.distance_culling
+            || scope.position_allows(&recipient, object, scope.position(object, entity), true)
+    }
+
     pub(in crate::server::onesync) fn can_request_control(
         &self,
         sender: u16,
@@ -648,6 +730,7 @@ impl Replication {
             map.clear_cache();
             for player in self.players.values_mut() {
                 player.fog_camera = None;
+                player.footing = None;
             }
         }
         if self.settings.arq != settings.arq {

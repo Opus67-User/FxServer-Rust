@@ -95,6 +95,14 @@ function replaceTogether(source, replacements) {
     return markers.reduce((text, marker) => text.replace(marker, () => replacements[marker]), source);
 }
 
+function checkReadinessSooner(source) {
+    const limit = 'const tickLimit=100;let counter=0;let interval;';
+    const start = 'interval=setInterval(check,150)';
+    const count = marker => source.split(marker).length - 1;
+    if (count(limit) !== 3 || count(start) !== 3) return source;
+    return source.replaceAll(limit, limit.replace('100', '1000')).replaceAll(start, start.replace('150', '15'));
+}
+
 function privateStartup() {
     const { registerHooks } = require('node:module');
     const { pathToFileURL } = require('node:url');
@@ -106,7 +114,7 @@ function privateStartup() {
         load(url, context, nextLoad) {
             const result = nextLoad(url, context);
             if (url !== core) return result;
-            const direct = replaceTogether(result.source.toString(), {
+            const direct = replaceTogether(checkReadinessSooner(result.source.toString()), {
                 [startup]: startup.replace('getPublicIp()', 'false'),
             });
             const source = replaceTogether(direct, {
@@ -118,6 +126,9 @@ function privateStartup() {
     });
 }
 
+const nodeModule = require('node:module');
+nodeModule.enableCompileCache?.(path.join(runtime, 'node-cache'));
+setTimeout(() => nodeModule.flushCompileCache?.(), 5000).unref();
 const hook = privatePanel && privateStartup();
 try {
     require(path.join(monitor, 'entrypoint.js'));

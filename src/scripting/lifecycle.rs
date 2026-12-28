@@ -1,3 +1,4 @@
+mod advisories;
 pub(super) mod dashboard;
 mod event_loop;
 
@@ -78,6 +79,8 @@ pub(super) struct ResourceLifecycle {
     configured: Cell<bool>,
     sources: ResourceSources,
     stopping: RefCell<HashSet<String>>,
+    advisories: advisories::Checker,
+    online: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -158,6 +161,8 @@ impl ScriptRuntime {
             native_depth: Cell::default(),
             stopping: RefCell::default(),
             configured: Cell::default(),
+            advisories: advisories::Checker::new(&config.server_root),
+            online: config.online,
             sources: ResourceSources::new(config),
         });
         registry.lifecycle.replace(Rc::downgrade(&lifecycle));
@@ -171,6 +176,7 @@ impl ScriptRuntime {
             next_colshape_tick: Instant::now(),
         };
 
+        let shared = super::shared_scripts::Session::start();
         for name in &config.start_resources {
             runtime.lifecycle.start_requested(name);
             runtime.apply_commands();
@@ -190,6 +196,7 @@ impl ScriptRuntime {
             .admin
             .begin_startup(&config.startup_commands);
         runtime.run_batches();
+        drop(shared);
         runtime.registry.admin.finish_startup();
         runtime.on_initial_configuration();
         Ok(runtime)
@@ -205,6 +212,7 @@ impl ScriptRuntime {
         self.registry.state_bags.finish_startup();
         crate::config::StartupState::write(&self.state).finish_configuration();
         self.lifecycle.configured.set(true);
+        self.lifecycle.advisories.start(self.lifecycle.online);
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = String> {
@@ -335,6 +343,7 @@ impl ScriptRuntime {
         let now = Instant::now();
         self.dispatch_colshape_events(now);
         self.registry.resource_scans.deliver();
+        self.lifecycle.tick_advisories(now);
         let (resources, check_hosts) = if profiling {
             (self.lifecycle.resources.borrow().clone(), false)
         } else {
@@ -542,6 +551,10 @@ impl ResourceLifecycle {
         })
     }
 
+    pub(super) fn events(&self) -> &natives::events::Events {
+        &self.registry.events
+    }
+
     pub(super) fn run_from_script(&self, command: &ResourceCommand) -> bool {
         let deferred = match command {
             ResourceCommand::Start(_) => false,
@@ -745,6 +758,10 @@ impl ResourceLifecycle {
             None
         };
         ensure!(
+            !self.blocked_by_advisory(name, resource),
+            "blocked by a resource advisory"
+        );
+        ensure!(
             self.registry
                 .events
                 .trigger_resource(b"onResourceStarting", name)?,
@@ -849,6 +866,7 @@ impl ResourceLifecycle {
         if node.is_some() {
             scripts.invalidate();
         }
+        let mut prepared = None;
         let lua = if native_lua && node.is_none() {
             None
         } else if metadata.scripts().next().is_some()
@@ -857,15 +875,35 @@ impl ResourceLifecycle {
             || node.is_some()
             || !assemblies.is_empty()
         {
-            let lua = start_resource(
-                name,
-                &mut scripts,
-                Rc::clone(&self.registry),
-                Arc::clone(&self.state),
-                Rc::clone(&self.kvp_store),
-                node.as_mut().filter(|host| !host.after_lua),
-                native_lua,
-            )?;
+            let concurrent =
+                self.local_game && protected.is_none() && node.is_none() && assemblies.is_empty();
+            let preparation = concurrent
+                .then(|| {
+                    let packages = self.registry.client_packages.borrow();
+                    packages.prepare(name, &resource.definition)
+                })
+                .flatten();
+            let changes = crate::contained_file::changes();
+            let lua = std::thread::scope(|scope| {
+                let builder = preparation.and_then(|preparation| {
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, || preparation.build())
+                        .ok()
+                });
+                let lua = start_resource(
+                    name,
+                    &mut scripts,
+                    Rc::clone(&self.registry),
+                    Arc::clone(&self.state),
+                    Rc::clone(&self.kvp_store),
+                    node.as_mut().filter(|host| !host.after_lua),
+                    native_lua,
+                );
+                prepared = builder
+                    .and_then(|builder| builder.join().ok()?.ok())
+                    .filter(|_| crate::contained_file::changes() == changes);
+                lua
+            })?;
             if let Some(host) = node.as_mut().filter(|host| host.after_lua) {
                 host.bind(&lua, &self.registry.state_bags.world)?;
             }
@@ -881,10 +919,11 @@ impl ResourceLifecycle {
                 .start(name, &resource.definition.root, &metadata, lua)?;
         }
         if self.local_game && protected.is_none() {
-            self.registry
-                .client_packages
-                .borrow_mut()
-                .start(name, &resource.definition)?;
+            let mut packages = self.registry.client_packages.borrow_mut();
+            match prepared.filter(|prepared| packages.accepts(prepared)) {
+                Some(prepared) => packages.publish(name, prepared),
+                None => packages.start(name, &resource.definition)?,
+            }
         }
         let started = Rc::new(StartedResource {
             sample: Cell::default(),
@@ -914,6 +953,7 @@ impl ResourceLifecycle {
         if crate::console::styled() {
             crate::console::line("resources", format_args!("Started resource {name}"), false);
         }
+        self.report_started(name, resource);
         Ok(StartOutcome::Started)
     }
 

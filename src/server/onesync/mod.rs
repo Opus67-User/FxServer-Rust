@@ -177,6 +177,10 @@ impl OneSync {
         self.replication.settings.fog_of_war
     }
 
+    pub(super) fn report_latency(&mut self, id: u16, millis: u64) {
+        self.replication.report_latency(id, millis);
+    }
+
     pub(super) fn report_camera(&mut self, id: u16, payload: &[u8]) {
         self.replication.report_camera(id, payload);
     }
@@ -263,6 +267,7 @@ impl OneSync {
         if let Some(bucket) = self.replication.player_bucket(player)
             && let Some(slot) = self.replication.player_slot(player)
         {
+            self.arrays.read_limit(&self.state);
             self.arrays
                 .receive(player, slot, bucket, control::clock_millis(), body);
         }
@@ -321,8 +326,9 @@ impl OneSync {
 
     pub(super) fn read_game_event<'a>(&self, sender: u16, body: &'a [u8]) -> Option<GameEvent<'a>> {
         let mut event = GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)?;
+        let harms = event.harms();
         event.resolve_targets(|id| {
-            if !self.game_event_in_scope(sender, id) {
+            if !self.game_event_reaches(sender, id, harms) {
                 return None;
             }
             self.replication.player_entity_id(id)
@@ -360,7 +366,7 @@ impl OneSync {
         config: Option<&crate::config::StartupState>,
     ) -> bool {
         event.targets(target)
-            && self.game_event_in_scope(sender, target)
+            && self.game_event_reaches(sender, target, event.harms())
             && event.vehicle.is_none_or(|id| {
                 let setting = |name| {
                     config.and_then(|config| {
@@ -381,6 +387,14 @@ impl OneSync {
                         .unwrap_or_default(),
                 )
             })
+    }
+
+    fn game_event_reaches(&self, sender: u16, target: u16, harms: bool) -> bool {
+        self.game_event_in_scope(sender, target)
+            || (harms
+                && sender != target
+                && self.replication.peers_share_bucket(sender, target)
+                && self.replication.unseen_player_in_range(sender, target))
     }
 
     pub(super) fn game_event_in_scope(&self, sender: u16, target: u16) -> bool {
@@ -446,19 +460,23 @@ impl OneSync {
         self.replication.spatial_index()
     }
 
-    pub(super) fn frame_for_tick(
+    pub(super) fn frames_for_tick(
         &mut self,
-        player: u16,
+        players: &[u16],
         now_millis: u64,
         occupied: &BTreeSet<u16>,
         index: Option<&replication::SpatialIndex>,
-    ) -> Option<Vec<Vec<u8>>> {
-        self.replication.frame_for_tick(
-            player,
+        deadline: std::time::Instant,
+    ) -> Vec<Option<Vec<Vec<u8>>>> {
+        let deadline = self.big().then_some(deadline);
+        self.replication.frames_for_tick(
+            players,
             now_millis,
             self.population.as_ref(),
             occupied,
             index,
+            self.replication.settings.threads,
+            deadline,
         )
     }
 }

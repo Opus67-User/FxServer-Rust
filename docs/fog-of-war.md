@@ -55,7 +55,7 @@ SetCanSeePlayer(serverId, visible, bypassFOW)
 - `bypassFOW = true`: Fog of War does not apply to what this player sees. Hidden players stay hidden.
 - `bypassFOW = false` or left out: only the `bypassFOW` permission above counts.
 
-Each call sets both values, and they end when the player leaves. A vehicle disappears with the hidden player unless a visible player sits in it or its network owner is someone else. Sounds, voice and effects such as explosions are not hidden.
+Each call sets both values, and they end when the player leaves. A vehicle disappears with the hidden player unless a visible player sits in it or its network owner is someone else. Voice is not hidden. Bullet hits, explosions and fire from the hidden player still reach and hurt others. Other game events, such as sounds, do not. With Fog of War the same applies to a player behind cover.
 
 Server only. It works in Lua and JavaScript, and by hash `0x933EEA4F`.
 
@@ -112,10 +112,32 @@ Keep the raw file if you may roll back to an older server.
 ## How visibility works
 
 - It runs after the routing bucket and distance checks.
-- The client script reports its camera offset and vehicle. The server limits it to 8 m on foot and 20 m in a vehicle, and rejects cameras behind walls. Reports expire after 600 ms.
+- The client script reports its camera offset and vehicle. The server limits it (see [forged client data](#forged-client-data)) and rejects cameras behind walls. Reports expire after 600 ms.
 - Without a valid report, a OneSync camera position is used, else a point 0.65 m above the player.
-- Five points on the target body are tested, plus margins at corners and four extra points around occupied cars.
+- Five points on the target body are tested, plus four extra points around occupied cars.
+- On foot, a player who stands up to about 1.2 m behind a corner is already shown. The margin is 1.6 m for a player who is on screen.
+- The server predicts where the observer and the target will be in 250 ms plus their own ping, at most 500 ms. If they would see each other there, the target is sent early. This works on foot and in vehicles.
+- A prediction never goes through a wall. Teleports and jumps faster than 150 m/s are not predicted.
+- A target that goes behind cover stays for up to 600 ms, so it does not blink at a corner. A teleport ends this at once.
 - Hidden players are not sent. Returning players are created again. The collision map never leaves the server.
+
+## Forged client data
+
+Hooked natives, a changed `rust_client` or edited packets can send any value. The server therefore checks everything that moves the viewpoint. Nothing on the client has to be trusted for this.
+
+| Forged value | What the server does |
+| --- | --- |
+| Camera position | On foot at most 6 m away and 4.5 m up. In a car or on a bike 14 m and 8 m. In other vehicles 20 m and 14 m. A camera outside this is ignored and the player's own eyes count. |
+| Seat in a vehicle | Counts only for a vehicle that the server has already sent to this client or that the client owns. A hidden car with its driver cannot be claimed. |
+| Position | After a jump the player sees no new players for 350 ms. A jump is faster than 40 m/s on foot or 150 m/s in a vehicle, or a step over 3 m (10 m in a vehicle) through a wall. A position that switches back and forth reveals nobody. |
+| Speed and ping | The prediction counts at most 12 m/s on foot, 75 m/s in a vehicle and 500 ms, and never goes through a wall. |
+
+A real teleport by a script causes the same 350 ms wait. Players who were already visible stay for up to 600 ms.
+
+What the server cannot decide:
+
+- A cheater who really teleports and stays there sees the players at the new place. Other players see the cheater there too. An anti-cheat has to catch this.
+- The camera can turn around the player, so a cheater can combine all the views that a normal player could get by moving the mouse.
 
 ## Coverage and limits
 
@@ -125,6 +147,8 @@ Keep the raw file if you may roll back to an older server.
 - Doors, script-hidden or spawned props, original interior shells, broken objects and visual-only surfaces can differ from the map.
 - All routing buckets share one geometry. Crouching players and long vehicles can be misjudged.
 - Fast camera changes lead replication by the sampling interval plus latency.
+- The prediction and the 600 ms after cover are visible to a cheater too. Players who stand still away from corners stay hidden.
+- A player who suddenly changes direction right at a corner can still appear late.
 - Transparent glass, chain link, grilles and unknown materials let sight through. Opaque glass blocks it.
 
 ## File format
@@ -145,6 +169,27 @@ A block that fails to read or decode hides the affected player and is retried. U
 cargo test --locked --bin fxserver-rust fog_of_war
 cargo test --locked --bin fxserver-rust replication::collision
 python -B tools/verification/check_server_setup.py server-data --fog-of-war
+```
+
+### Corner timing
+
+Simulated players on the real map, December 28, 2026, Windows 11, release build without LTO, one PC. They sprint and turn at random for 15 seconds, the server ticks every 20 ms and gets a position every 60 ms. Middle of three runs. Game rendering is not included.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Players sent less than 100 ms before they come into view, 32 players | 91% | **8%** |
+| Same with 128 players | 88% | **7%** |
+| Players who disappear and return within one second, 32 players | 2,058 | **550** |
+| Tick time, 32 sprinting players | **0.92 ms** | 1.02 ms (slower) |
+| Tick time, 128 sprinting players | **2.84 ms** | 3.64 ms (slower) |
+| Tick time, 128 standing players | 0.83 ms | 0.81 ms |
+| Hidden pairs that are sent anyway, 32 sprinting players | **2.5%** | 29.6% |
+| Same with 128 standing players | **2.5%** | 3.4% |
+
+Repeat with `FX_FOG_ROOT` set to a folder with both map files:
+
+```sh
+cargo test --release --locked --bin fxserver-rust walking_players_profile -- --ignored --nocapture
 ```
 
 ### Live client checks

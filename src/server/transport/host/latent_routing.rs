@@ -56,11 +56,11 @@ fn join(game: &mut GameHost, index: u16) -> u16 {
             latent_script_budget: EventBudget::default(),
             latent: LatentPeer::default(),
             managed_blips: false,
-            game_event_budget: GameEventBudget::default(),
+            game_event_budget: Bucket::default(),
             sent_bags: SentBags::default(),
             state_bag_budget: state_bag_ingress::PeerBudget::default(),
             routes: RouteStats::default(),
-            command_budget: CommandBudget::new(),
+            command_budget: EventBudget::default(),
         },
     );
     id

@@ -44,7 +44,7 @@ pub(super) fn game_state(mut bits: Bits<'_>, id_width: usize) -> Option<GameStat
         1.0
     };
     let (max_health, max_armour) = if bits.read(1)? != 0 {
-        (bits.read(16)? as i32, bits.read(12)? as i32)
+        (bits.read(id_width)? as i32, bits.read(12)? as i32)
     } else {
         (100, 100)
     };
@@ -60,14 +60,14 @@ pub(super) fn game_state(mut bits: Bits<'_>, id_width: usize) -> Option<GameStat
     skip_optional(&mut bits, 32)?;
 
     bits.read(2)?;
-    skip_optional(&mut bits, 1)?;
+    skip_optional(&mut bits, id_width)?;
     bits.read(1)?;
     skip_optional(&mut bits, 5)?;
 
     let tutorial = bits.read(1)? != 0;
     bits.read(1)?;
     if tutorial {
-        bits.read(10)?;
+        bits.read(11)?;
     }
     bits.read(34)?;
     skip_optional(&mut bits, 16)?;
@@ -111,7 +111,7 @@ fn modifiers(mut bits: Bits<'_>, id_width: usize, air_drag: f32) -> Option<Playe
     skip_optional(&mut bits, 57)?;
     bits.skip(id_width + 16)?;
     bits.skip(4)?;
-    skip_optional(&mut bits, 3)?;
+    skip_optional(&mut bits, id_width + 2)?;
     bits.skip(8)?;
     let weapon_damage = optional_modifier(&mut bits, 10.0)?;
     let melee_damage = optional_modifier(&mut bits, 100.0)?;
@@ -156,4 +156,77 @@ fn world_position(bits: &mut Bits<'_>) -> Option<[f32; 3]> {
 fn signed(bits: &mut Bits<'_>, width: usize, scale: f32) -> Option<f32> {
     let maximum = ((1 << (width - 1)) - 1) as f32;
     Some(bits.read_signed(width)? as f32 * (maximum.recip() * scale))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::onesync::replication::{BitOutput, NodeData};
+
+    #[test]
+    fn optional_targets_keep_the_following_fields_aligned() {
+        for id_width in [13, 16] {
+            for (spectating, tutorial, locked_on) in [
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (false, false, true),
+                (true, true, true),
+            ] {
+                let mut output = BitOutput::default();
+                let optional = |output: &mut BitOutput, present: bool, width: usize| {
+                    output.write(1, usize::from(present));
+                    if present {
+                        output.write(width, (1 << width) - 1);
+                    }
+                };
+                output.write(4, 0);
+                output.write(6, 5);
+                output.write(2, 1);
+                output.write(1, 1);
+                output.write(id_width, 200);
+                output.write(12, 150);
+                output.write(4 + 1 + 10 + 2 + 2 + 2, 0);
+                optional(&mut output, spectating, id_width);
+                output.write(2, 0);
+                output.write(2, usize::from(tutorial) << 1);
+                if tutorial {
+                    output.write(11, 0x7ff);
+                }
+                output.write(34 + 3 + 1, 0);
+                output.write(19, 0);
+                output.write(1, 1);
+                output.write(2 + 2 + 2 + 9, 0);
+                output.write(8, 255);
+                output.write(8, 0);
+                output.write(1, 0);
+                output.write(id_width + 16 + 4, 0);
+                optional(&mut output, locked_on, id_width + 2);
+                output.write(8, 0);
+                output.write(1, 1);
+                output.write(10, 1023);
+                output.write(2, 0);
+                output.write(1, 1);
+                let node = NodeData {
+                    bits: output.bytes,
+                    len: output.offset,
+                };
+                let state = game_state(node.reader(), id_width).unwrap();
+                let protection = state.protection.unwrap();
+                assert!(protection.invincible);
+                assert_eq!(
+                    (
+                        protection.team,
+                        protection.max_health,
+                        protection.max_armour
+                    ),
+                    (5, 200, 150)
+                );
+                let modifiers = state.modifiers.unwrap();
+                assert_eq!(modifiers.weapon_defense, 2.0);
+                assert_eq!(modifiers.weapon_damage, 10.0);
+                assert!(modifiers.super_jump);
+            }
+        }
+    }
 }

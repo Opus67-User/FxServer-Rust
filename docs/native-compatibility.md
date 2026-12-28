@@ -78,6 +78,9 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `PerformHttpRequestInternal` with invalid JSON | Raises an error with other words. |
 | `TriggerClientEventInternal`, `TriggerLatentClientEventInternal` for a player who is not there | Return a number in place of `false` and do not check that the player ID is a number. `TriggerClientEvent` hides the result. |
 | Outgoing HTTPS with a bad certificate | Fails. Stock accepts expired certificates and wrong host names. |
+| RCON over UDP | Answered only on loopback. Stock answers any address that knows `rcon_password`. |
+| Resource advisories | Downloaded only in Online mode. In Local mode the saved list is used, and `resource_advisories refresh` downloads it. Stock always downloads it. |
+| `mumble_adminPass`, `mumble_allowExternalConnections`, `mumble_logLevel`, `mumble_maxClientsPerIP`, `con_addChannelFilter`, `con_removeChannelFilter`, `con_channelFilters`, `force_enet_disconnect` | Not available. |
 | Outgoing HTTP limits | A silent connection ends after five minutes and a redirect loop after ten steps. `HEAD` answers at once. Stock waited at least 48 seconds in the test, stops a loop after 12 seconds and never answered `HEAD`. |
 
 ## Matched with stock
@@ -121,6 +124,49 @@ Each row ran the same resources on Windows 38781 and on this server.
 cargo test --locked matches_stock
 cargo test --locked listing_and_ban_calls_match_stock_result_counts
 ```
+
+### Two live clients
+
+Two FiveM Legacy clients ran the `onesync_live_regressions` fixture over loopback on Rust (builds 3889 and 3095) and stock (3889).
+
+| Check | Result |
+| --- | --- |
+| Late join state bags, deleted bag keys | Same |
+| Vehicle after its last owner disconnects | Same |
+| Armour, health, scripted NPC kill | Same rows and order. One difference: the first NPC shot healed it to 200 on both, with attacker and weapon only in stock's row. |
+| Pistol kill of a player | Same: zero health everywhere, one death event |
+| 8,300 blips created and removed | Rust leaves none, stock left 1,697 ([`RemoveBlip`](#known-differences-from-stock)) |
+
+Rifles, melee and vehicle damage were not repeated on 3095.
+
+## Still unverified against stock
+
+| Area | Open |
+| --- | --- |
+| KVP storage | Stock uses RocksDB, this server SQLite. [Import](guide.md#import-fxserver-kvp-data) a copy and check your data. |
+| Raw Node events | Paired stock run |
+| Temporary player ID | Ping and last-message values |
+| Latent events | Incomplete transfer timeout |
+| Profiler | File interchange |
+| Commerce | No live Tebex store |
+| OneSync, voice, listing | Ownership under packet loss, live playback, directory visibility |
+
+## Checked against the source
+
+December 27, 2026, against [7ed0acb0](https://github.com/citizenfx/fivem/tree/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea). Read in the source and covered by tests here, but not run against the original server or a FiveM client.
+
+| Area | Result |
+| --- | --- |
+| Unknown commands | `rconCommand` for everyone with the right to the command, `__cfx_internal:commandFallback` for players. The bundled chat shows unknown `/commands` through the second one. |
+| Joining again after a crash | The old session ends at once with `Reconnecting` |
+| `playerDropped` reason code | 4 reconnect, 5 timeout or lost connection, 7 shutdown, 8 state bags, 9 events, 10 latent events, 11 commands, 13 game events |
+| `rateLimiter_NAME_rate` and `_burst` | Also for `netCommand`, `netCommandFlood`, `netCommandSize`, `netGameEvent`, `arrayUpdate`, `getinfo`, `getstatus`, `rcon` and `http_info` |
+| `resource_advisories` | Warns about resources with known vulnerabilities. Critical ones are blocked 7 days and high ones 30 days after publication. |
+| Records for txAdmin | `bind_error`, `hitch`, `watchdog_bark`, `watchdog_bite`, `large_event_warning` |
+| `sv_httpHandlerConnectionTimeoutSeconds` | 300 seconds by default |
+| `mumble_disableServer` | Read at startup |
+| Player state while spectating, in a tutorial session or locked on to a target | Read with the layout of builds above 3717 |
+| Vehicle lights, locks and neon with attached vehicles or crew emblems | Read with the same field widths |
 
 ## Original Lua files
 
@@ -190,6 +236,25 @@ Use a private startup CFG. The value is removed from script convars. Package loo
 ### Resource restarts
 
 Connected clients receive stop and start messages, so they get new client files without reconnecting. Not checked with a FiveM client.
+
+### Player departure
+
+`playerDropped` handlers can read the player's ped and coordinates. Read them before yielding. A player who never synchronized a ped has none. Loopback tests passed for disconnect, quit, shutdown, script kick and timeout. A live comparison is open: see [testing](../testing.md#single-client-checks).
+
+```sh
+cargo test --locked --bin fxserver-rust -- departing_ped exposes_player_sync_positions
+```
+
+### Server profile from the Cfx Portal
+
+- Stock 38781 does not load the Portal profile itself. After a stock heartbeat, Cfx returns it at `https://frontend.cfx-services.net/api/servers/single/CODE`.
+- The same heartbeat from Rust was accepted, but Cfx replaced the name with `Invalid server (internal validation failed)`.
+- So this server never sends a heartbeat to get the profile. It starts the installed original FXServer with the same key, no resources and a loopback port, reads the published profile and stops it.
+- The key is written to a temporary file that is deleted within a few seconds, once the original has read it. If Cfx rate-limits the key check (HTTP 429), the original exits and the saved profile or `server.cfg` is used.
+- A profile was still available four minutes after the last stock heartbeat and gone after eight.
+- December 26, 2026, with no published profile and no saved file: name and logo loaded 15 to 25 seconds after the start in three runs. No process or key file remained.
+
+Setup steps: [server name and logo](guide.md#server-name-and-logo).
 
 ### Client settings check
 

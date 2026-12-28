@@ -64,7 +64,7 @@ PLAYER-SYNC|free|focus|1:vector3:432.423523,-864.003296,-9.496826|1:vector3:432.
 PLAYER-SYNC|free|voice|1:vector3:3455.907715,-1151.934082,108.381226|1:vector3:3455.907715,-1151.934082,108.381226|number:2146290430
 PLAYER-SYNC|free|invincible|1:integer:1|1:integer:1|1:integer:1
 PLAYER-SYNC|free|max-armour|1:integer:1614|1:integer:1614|1:integer:1614
-PLAYER-SYNC|free|max-health|1:integer:43210|1:integer:43210|1:integer:43210
+PLAYER-SYNC|free|max-health|1:integer:4321|1:integer:4321|1:integer:4321
 PLAYER-SYNC|free|team|1:integer:37|1:integer:37|1:integer:37
 PLAYER-SYNC|free|air-drag|1:float:4143468d|1:float:4143468d|1:integer:1094928013
 PLAYER-SYNC|free|melee-damage|1:float:4297e7fa|1:float:4297e7fa|1:integer:1117251578
@@ -79,7 +79,7 @@ PLAYER-SYNC|offset|focus|1:vector3:126.371651,-208.875183,81.335663|1:vector3:12
 PLAYER-SYNC|offset|voice|1:vector3:3455.907715,-1151.934082,108.381226|1:vector3:3455.907715,-1151.934082,108.381226|number:2146290430
 PLAYER-SYNC|offset|invincible|1:integer:1|1:integer:1|1:integer:1
 PLAYER-SYNC|offset|max-armour|1:integer:1614|1:integer:1614|1:integer:1614
-PLAYER-SYNC|offset|max-health|1:integer:43210|1:integer:43210|1:integer:43210
+PLAYER-SYNC|offset|max-health|1:integer:4321|1:integer:4321|1:integer:4321
 PLAYER-SYNC|offset|team|1:integer:37|1:integer:37|1:integer:37
 PLAYER-SYNC|offset|air-drag|1:float:4143468d|1:float:4143468d|1:integer:1094928013
 PLAYER-SYNC|offset|melee-damage|1:float:4297e7fa|1:float:4297e7fa|1:integer:1117251578
@@ -94,7 +94,7 @@ PLAYER-SYNC|moved|focus|1:vector3:-89.628349,115.124825,219.335663|1:vector3:-89
 PLAYER-SYNC|moved|voice|1:vector3:3455.907715,-1151.934082,108.381226|1:vector3:3455.907715,-1151.934082,108.381226|number:2146290430
 PLAYER-SYNC|moved|invincible|1:integer:1|1:integer:1|1:integer:1
 PLAYER-SYNC|moved|max-armour|1:integer:1614|1:integer:1614|1:integer:1614
-PLAYER-SYNC|moved|max-health|1:integer:43210|1:integer:43210|1:integer:43210
+PLAYER-SYNC|moved|max-health|1:integer:4321|1:integer:4321|1:integer:4321
 PLAYER-SYNC|moved|team|1:integer:37|1:integer:37|1:integer:37
 PLAYER-SYNC|moved|air-drag|1:float:4143468d|1:float:4143468d|1:integer:1094928013
 PLAYER-SYNC|moved|melee-damage|1:float:4297e7fa|1:float:4297e7fa|1:integer:1117251578

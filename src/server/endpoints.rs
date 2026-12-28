@@ -187,12 +187,14 @@ impl Bound {
             }
             let tcp = TcpListener::bind(config.bind)
                 .await
+                .inspect_err(|_| crate::structured_trace::bind_error(config.bind))
                 .with_context(|| format!("could not bind HTTP listener to {}", config.bind))?;
             let address = tcp
                 .local_addr()
                 .context("could not read listener address")?;
             let udp = UdpSocket::bind(address)
                 .await
+                .inspect_err(|_| crate::structured_trace::bind_error(address))
                 .with_context(|| format!("could not bind UDP discovery to {address}"))?;
             return Ok(Self {
                 tcp: vec![tcp],
@@ -219,6 +221,7 @@ impl Bound {
             udp.push(
                 UdpSocket::bind(address)
                     .await
+                    .inspect_err(|_| crate::structured_trace::bind_error(*address))
                     .with_context(|| format!("could not bind UDP endpoint {address}"))?,
             );
         }

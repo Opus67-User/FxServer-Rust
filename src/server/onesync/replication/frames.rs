@@ -1,8 +1,19 @@
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
 use super::{
-    ARQ_HISTORY_FRAMES, ARQ_RETRY_MILLIS, CREATE, Entry, MAX_FRAME_PAYLOAD, MAX_PENDING_REMOVALS,
-    MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE, PLAYER_TYPE, Population, REMOVAL_RETRY_FRAMES,
-    RETRY_FRAMES, Replication, Reverse, ScriptWorld, SentEntity, ServerClone, SlotEvent,
-    StreamScope, UPDATE, Visibility, codec, control, is_vehicle,
+    ARQ_HISTORY_FRAMES, ARQ_RETRY_MILLIS, CREATE, Entity, Entry, MAX_FRAME_PAYLOAD,
+    MAX_PENDING_REMOVALS, MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE, PLAYER_TYPE, Player, Population,
+    REMOVAL_RETRY_FRAMES, RETRY_FRAMES, Recipient, Replication, ReplicationSettings, Reverse,
+    ScriptWorld, SentEntity, ServerClone, Sighting, SlotEvent, StreamScope, UPDATE, Visibility,
+    codec, collision::CollisionMap, control, is_vehicle,
 };
 
 #[cfg(test)]
@@ -31,6 +42,7 @@ impl Replication {
         )
     }
 
+    #[cfg(test)]
     pub(in crate::server::onesync) fn frame_for_tick(
         &mut self,
         net_id: u16,
@@ -39,21 +51,170 @@ impl Replication {
         occupied: &super::BTreeSet<u16>,
         index: Option<&super::SpatialIndex>,
     ) -> Option<Vec<Vec<u8>>> {
-        let world = self.script_world.as_ref().map(ScriptWorld::read);
-        #[cfg(test)]
-        let lock_start = std::time::Instant::now();
-        let recipient = self.recipient(net_id, world.as_deref());
-        let scope = StreamScope {
+        self.frames_for_tick(&[net_id], now_millis, population, occupied, index, 1, None)
+            .pop()?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::server::onesync) fn frames_for_tick(
+        &mut self,
+        order: &[u16],
+        now_millis: u64,
+        population: Option<&Population>,
+        occupied: &super::BTreeSet<u16>,
+        index: Option<&super::SpatialIndex>,
+        workers: usize,
+        deadline: Option<Instant>,
+    ) -> Vec<Option<Vec<Vec<u8>>>> {
+        let mut recipients: Vec<_> = {
+            let world = self.script_world.as_ref().map(ScriptWorld::shared);
+            order
+                .iter()
+                .map(|id| {
+                    self.players
+                        .contains_key(id)
+                        .then(|| self.recipient(*id, world.as_deref(), now_millis))
+                })
+                .collect()
+        };
+        let builder = FrameBuilder {
             entities: &self.entities,
+            table: self.entities.iter().collect(),
+            names: &self.names,
             big: self.big,
             settings: self.settings,
-            collision: self.collision.as_ref(),
-            world: world.as_deref(),
+            extended_ids: self.extended_ids,
+            script_world: self.script_world.as_ref(),
             population,
             occupied,
             index,
+            now_millis,
         };
-        let player = self.players.get_mut(&net_id)?;
+        let expired = |position: usize| {
+            position > 0
+                && position.is_multiple_of(8)
+                && deadline.is_some_and(|deadline| Instant::now() >= deadline)
+        };
+        let needed = self.frame_work.div_duration_f32(WORK_PER_THREAD).ceil() as usize;
+        let workers = workers.min(needed);
+        let started = Instant::now();
+        let mut frames = Vec::with_capacity(order.len());
+        let mut scope_events = Vec::new();
+        if workers < 2 || self.collision.is_some() {
+            for (position, (&id, recipient)) in order.iter().zip(&mut recipients).enumerate() {
+                if expired(position) {
+                    break;
+                }
+                let frame = recipient.take().and_then(|recipient| {
+                    let player = self.players.get_mut(&id)?;
+                    builder.build(id, player, &recipient, self.collision.as_ref())
+                });
+                frames.push(frame.map(|(fragments, events)| {
+                    scope_events.push((id, events));
+                    fragments
+                }));
+            }
+        } else {
+            let mut players: BTreeMap<_, _> = self.players.iter_mut().collect();
+            let jobs: Vec<_> = order
+                .iter()
+                .zip(recipients)
+                .map(|(id, recipient)| Mutex::new((players.remove(id), recipient, None)))
+                .collect();
+            let next = AtomicUsize::new(0);
+            let stopped = AtomicBool::new(false);
+            let work = || {
+                while !stopped.load(Ordering::Relaxed) {
+                    let position = next.fetch_add(1, Ordering::Relaxed);
+                    let (Some(&id), Some(job)) = (order.get(position), jobs.get(position)) else {
+                        return;
+                    };
+                    let mut job = job.lock().expect("replica job");
+                    let (player, recipient, frame) = &mut *job;
+                    *frame = Some(player.as_deref_mut().zip(recipient.as_ref()).and_then(
+                        |(player, recipient)| builder.build(id, player, recipient, None),
+                    ));
+                    if expired(position + 1) {
+                        stopped.store(true, Ordering::Relaxed);
+                    }
+                }
+            };
+            std::thread::scope(|scope| {
+                for _ in 1..workers {
+                    if std::thread::Builder::new()
+                        .name("replicas".into())
+                        .spawn_scoped(scope, work)
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                work();
+            });
+            for (&id, job) in order.iter().zip(jobs) {
+                let Some(frame) = job.into_inner().expect("replica job").2 else {
+                    break;
+                };
+                frames.push(frame.map(|(fragments, events)| {
+                    scope_events.push((id, events));
+                    fragments
+                }));
+            }
+        }
+        let work = started.elapsed() * workers.max(1) as u32;
+        self.frame_work = (self.frame_work * 7 + work) / 8;
+        if let Some(world) = &self.script_world {
+            for (observer, events) in scope_events {
+                for (player, entered) in events {
+                    world.notify_scope(observer, player, entered);
+                }
+            }
+        }
+        frames
+    }
+}
+
+const WORK_PER_THREAD: Duration = Duration::from_millis(2);
+
+type Frame = (Vec<Vec<u8>>, Vec<(u16, bool)>);
+
+struct FrameBuilder<'a> {
+    entities: &'a BTreeMap<u16, Entity>,
+    table: Vec<(&'a u16, &'a Entity)>,
+    names: &'a BTreeMap<u16, Arc<str>>,
+    big: bool,
+    settings: ReplicationSettings,
+    extended_ids: bool,
+    script_world: Option<&'a ScriptWorld>,
+    population: Option<&'a Population>,
+    occupied: &'a super::BTreeSet<u16>,
+    index: Option<&'a super::SpatialIndex>,
+    now_millis: u64,
+}
+
+impl FrameBuilder<'_> {
+    fn build(
+        &self,
+        net_id: u16,
+        player: &mut Player,
+        recipient: &Recipient,
+        collision: Option<&CollisionMap>,
+    ) -> Option<Frame> {
+        let now_millis = self.now_millis;
+        let world = self.script_world.map(ScriptWorld::shared);
+        #[cfg(test)]
+        let lock_start = std::time::Instant::now();
+        let scope = StreamScope {
+            entities: self.entities,
+            big: self.big,
+            settings: self.settings,
+            collision,
+            world: world.as_deref(),
+            population: self.population,
+            occupied: self.occupied,
+            index: self.index,
+            now_millis,
+        };
         let frame = player.server_frame + 1;
         let mut records = vec![ServerClone::Timestamp(now_millis)];
         player
@@ -62,11 +223,13 @@ impl Replication {
         let mut candidates = Vec::new();
         let mut slot_distances = Vec::new();
         let mut scope_events = Vec::new();
-        let selected = index.and_then(|index| index.select(&scope, &recipient, player));
+        let selected = scope
+            .index
+            .and_then(|index| index.select(&scope, recipient, player));
         let mut all = self.entities.iter();
         let mut subset = selected
             .as_ref()
-            .map(|ids| ids.iter().filter_map(|id| self.entities.get_key_value(id)));
+            .map(|slots| slots.iter().map(|&slot| self.table[usize::from(slot)]));
         let entities: &mut dyn Iterator<Item = _> = match &mut subset {
             Some(iter) => iter,
             None => &mut all,
@@ -89,19 +252,19 @@ impl Replication {
                 if player.pending_removals.len() < MAX_PENDING_REMOVALS
                     && player.culled_owned.insert(object_id)
                 {
-                    player.leave_scope(object_id, entity.owner, &self.names);
+                    player.leave_scope(object_id, entity.owner, self.names);
                     player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
                 }
                 continue;
             }
-            let known = player.visible.get_mut(&object_id);
+            let mut known = player.visible.get_mut(&object_id);
             let owner_notice = entity.owner == net_id
                 && (player.culled_owned.contains(&object_id)
                     || known.as_ref().is_some_and(|entry| entry.owner_notice));
             if entity.owner == net_id && !owner_notice && !entity.needs_owner_update() {
                 continue;
             }
-            let in_bucket = scope.bucket_allows(&recipient, object_id);
+            let in_bucket = scope.bucket_allows(recipient, object_id);
             if !in_bucket && known.is_none() {
                 continue;
             }
@@ -111,7 +274,18 @@ impl Replication {
                 None
             };
             let relevant = if in_bucket && entity.owner != 0 {
-                scope.relevant_in_bucket(&recipient, object_id, entity, position, known.is_some())
+                scope
+                    .in_range(recipient, object_id, entity, position, known.is_some())
+                    .filter(|_| {
+                        let in_sight =
+                            |known| scope.in_sight(recipient, object_id, entity, position, known);
+                        match &mut known {
+                            Some(known) => {
+                                known.stays_in_sight(position, now_millis, || in_sight(true))
+                            }
+                            None => in_sight(false),
+                        }
+                    })
             } else {
                 None
             };
@@ -125,7 +299,7 @@ impl Replication {
                 }
                 None => {
                     if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
-                        player.leave_scope(object_id, entity.owner, &self.names);
+                        player.leave_scope(object_id, entity.owner, self.names);
                         player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
                         if self.big && entity.entity_type == PLAYER_TYPE {
                             scope_events.push((entity.owner, false));
@@ -153,7 +327,7 @@ impl Replication {
             let (last_frame, creating) = if let Some(known) = known {
                 let creating = known.create_frame.is_none();
                 if known.sent_frame != 0 {
-                    let delay = scope.sync_delay(&recipient, entity, position, player_or_vehicle);
+                    let delay = scope.sync_delay(recipient, entity, position, player_or_vehicle);
                     let deltas = !self.settings.arq && entity.node_revisions.is_some();
                     let unchanged = known.sent_revision == entity.revision;
                     if !creating
@@ -189,7 +363,7 @@ impl Replication {
                 _ if owner_notice || entity.needs_owner_update() => 20,
                 PLAYER_TYPE => 12,
                 vehicle if is_vehicle(vehicle) => {
-                    if occupied.contains(&object_id) {
+                    if self.occupied.contains(&object_id) {
                         10
                     } else {
                         4
@@ -223,7 +397,7 @@ impl Replication {
                     break;
                 }
                 let entity = &self.entities[&id];
-                if player.leave_scope(id, entity.owner, &self.names) {
+                if player.leave_scope(id, entity.owner, self.names) {
                     player.queue_removal(id, entity.uniqifier, Some(PLAYER_TYPE));
                     scope_events.push((entity.owner, false));
                 }
@@ -296,7 +470,7 @@ impl Replication {
                 .filter(|_| entity.node_revisions.is_some() && !entity.awaiting_owner)
                 .and_then(|known| known.baseline(self.settings.arq));
             let update = if entity.owner == net_id && !creating {
-                Some(Vec::new())
+                Some(Cow::default())
             } else if let (Some((_, acknowledged)), Some(nodes)) =
                 (baseline, &entity.node_revisions)
             {
@@ -306,17 +480,22 @@ impl Replication {
                         selected |= 1 << index;
                     }
                 }
-                match index {
+                match self.index {
                     Some(index) => index.delta(object_id, entity, selected),
-                    None => entity.tree.encode_nodes(UPDATE, false, selected),
+                    None => entity
+                        .tree
+                        .encode_nodes(UPDATE, false, selected)
+                        .map(Cow::Owned),
                 }
             } else {
                 entity
                     .tree
                     .encode(UPDATE, creating)
                     .or_else(|| (!creating && entity.awaiting_owner).then(Vec::new))
+                    .map(Cow::Owned)
             };
-            let size = create.as_ref().map_or(0, Vec::len) + update.as_ref().map_or(0, Vec::len);
+            let size = create.as_ref().map_or(0, Vec::len)
+                + update.as_ref().map_or(0, |payload| payload.len());
             if payload_size + size > MAX_FRAME_PAYLOAD {
                 continue;
             }
@@ -415,6 +594,9 @@ impl Replication {
                     entry.insert(Visibility {
                         slot,
                         uniqifier: entity.uniqifier,
+                        sighting: entity
+                            .stream_position(self.entities, self.settings.fog_of_war)
+                            .map(|position| Sighting::new(position, now_millis)),
                         ..Visibility::default()
                     }),
                     true,
@@ -449,12 +631,7 @@ impl Replication {
             known.sent_revision = entity.revision;
             known.last_sync_millis = (self.settings.arq || create.is_none()).then_some(now_millis);
         }
-        if let Some(world) = &self.script_world {
-            for (player, entered) in scope_events {
-                world.notify_scope(net_id, player, entered);
-            }
-        }
-        Some(fragments)
+        Some((fragments, scope_events))
     }
 }
 

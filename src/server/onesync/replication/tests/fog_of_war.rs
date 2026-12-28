@@ -1,6 +1,7 @@
 use super::*;
 use std::fs;
 
+mod forged;
 mod profile;
 
 fn wall(x: f32, top: f32, material: u8, flags: u16) -> Vec<u8> {
@@ -156,6 +157,44 @@ fn position(id: u16, sector: usize) -> ClientClone {
     sync_update(id, &tree)
 }
 
+fn position_at(id: u16, position: [f32; 3]) -> ClientClone {
+    let mut tree = SyncTree::empty(&PLAYER_TREE);
+    place(&mut tree, 28, 29, true, position);
+    sync_update(id, &tree)
+}
+
+fn car_at(id: u16, position: [f32; 3]) -> ClientClone {
+    let mut tree = SyncTree::empty(&AUTOMOBILE_TREE);
+    place(&mut tree, 16, 17, false, position);
+    sync_update(id, &tree)
+}
+
+fn place(tree: &mut SyncTree, sector: usize, offset: usize, player: bool, [x, y, z]: [f32; 3]) {
+    let split = |value: f32, size: f32| {
+        let cell = (value / size).floor();
+        let offset = ((value / size - cell) * 4095.).round();
+        (cell as usize, offset as usize)
+    };
+    let (east, x) = split(x + 512. * 54., 54.);
+    let (north, y) = split(y + 512. * 54., 54.);
+    let (level, z) = split(z + 1700., 69.);
+    let mut cells = BitOutput::default();
+    cells.write(10, east);
+    cells.write(10, north);
+    cells.write(6, level);
+    let mut offsets = BitOutput::default();
+    offsets.write(usize::from(player), 0);
+    for value in [x, y, z] {
+        offsets.write(12, value);
+    }
+    for (index, data) in [(sector, cells), (offset, offsets)] {
+        tree.nodes[index] = Some(NodeData {
+            bits: data.bytes,
+            len: data.offset,
+        });
+    }
+}
+
 fn sync_update(id: u16, tree: &SyncTree) -> ClientClone {
     let mut bits = BitOutput::default();
     bits.write(1, 1);
@@ -183,8 +222,19 @@ fn camera_pair(root: &tempfile::TempDir) -> OneSync {
 
 fn fog_origin(sync: &OneSync, player: u16) -> Option<[f32; 3]> {
     sync.replication
-        .recipient(player, None)
+        .recipient(player, None, 0)
         .fog_origin(sync.replication.collision.as_ref()?)
+}
+
+fn receives_car(sync: &mut Replication, player: u16, car: u16) {
+    sync.players.get_mut(&player).unwrap().visible.insert(
+        car,
+        Visibility {
+            uniqifier: 14,
+            create_frame: Some(0),
+            ..Visibility::default()
+        },
+    );
 }
 
 fn sit(sync: &mut Replication, ped: u16, vehicle: usize, seat: usize) {
@@ -222,9 +272,130 @@ fn rising_camera_sees_across_a_ledge_only_in_its_own_direction() {
             .collect();
         assert!(!reverse.contains(&WireRecord::Create(65, 14)));
         sync.report_camera(2, &camera_payload(-1, [0., 0., 0.4]));
-        assert_eq!(received(&mut sync, 4), [WireRecord::Cull(1, 14)]);
+        assert!(!received(&mut sync, 4).contains(&WireRecord::Cull(1, 14)));
+        assert!(sync.game_event_in_scope(1, 2));
+        assert_eq!(received(&mut sync, 20), [WireRecord::Cull(1, 14)]);
         assert!(!sync.game_event_in_scope(1, 2));
     }
+}
+
+fn step(sync: &mut OneSync, now: u64, target: [f32; 3]) -> Vec<WireRecord> {
+    sync.replication
+        .handle_clones(1, vec![position_at(1, target)], |_| true, now);
+    sync.frame(2, now)
+        .unwrap()
+        .iter()
+        .flat_map(|packet| outbound_records(packet))
+        .collect()
+}
+
+#[test]
+fn a_running_player_appears_before_leaving_cover_and_does_not_blink_when_turning_back() {
+    for root in profiles(&wall(27., 98., 1, 0)) {
+        let mut sync = camera_pair(&root);
+        let map = collision::CollisionMap::load(root.path()).unwrap();
+        let mut now = control::clock_millis() + 1000;
+        let mut y = 0.;
+        while !step(&mut sync, now, [54., y, 94.]).contains(&WireRecord::Create(1, 14)) {
+            now += 20;
+            y += 0.14;
+            assert!(!map.visible([0., 0., 94.], [54., y, 94.]), "late at {y}");
+        }
+        assert!((1.5..3.).contains(&y), "{y}");
+        acknowledge(&mut sync, 1, &[1]);
+        let turned = now;
+        let culled = loop {
+            now += 20;
+            y = (y - 0.14).max(0.);
+            if step(&mut sync, now, [54., y, 94.]).contains(&WireRecord::Cull(1, 14)) {
+                break now - turned;
+            }
+            assert!(now - turned < 2000);
+        };
+        assert!(culled >= 500, "{culled}");
+    }
+}
+
+#[test]
+fn a_car_and_its_driver_appear_before_leaving_cover() {
+    let root = profile(&panel(27., 10., 98., 1, 0));
+    let mut sync = camera_pair(&root);
+    let map = collision::CollisionMap::load(root.path()).unwrap();
+    let mut driver = SyncTree::empty(&PLAYER_TREE);
+    driver.nodes[4] = Some(seat_node(2, 0));
+    sync.route(
+        1,
+        &clone_wire(&[
+            land_entity(2, 0, 2),
+            vehicle_position_update(Some(513)),
+            sync_update(1, &driver),
+        ]),
+    )
+    .unwrap();
+    let mut created = BTreeSet::new();
+    let mut y = 0.;
+    let start = control::clock_millis() + 1000;
+    for now in (start..).step_by(20) {
+        y += 0.6;
+        sync.replication
+            .handle_clones(1, vec![car_at(2, [54., y, 94.])], |_| true, now);
+        assert!(
+            !map.target_visible([0., 0., 94.65], [54., y, 94.], None),
+            "late at {y}"
+        );
+        for packet in sync.frame(2, now).unwrap() {
+            created.extend(outbound_records(&packet).into_iter().filter_map(
+                |record| match record {
+                    WireRecord::Create(id, _) => Some(id),
+                    _ => None,
+                },
+            ));
+        }
+        if created.contains(&1) && created.contains(&2) {
+            break;
+        }
+    }
+    assert!(y > 8., "{y}");
+}
+
+#[test]
+fn a_moving_observer_sees_around_the_corner_before_reaching_it() {
+    let root = profile(&wall(27., 98., 1, 0));
+    let mut sync = camera_pair(&root);
+    let map = collision::CollisionMap::load(root.path()).unwrap();
+    let mut y = 0.;
+    let start = control::clock_millis() + 1000;
+    for now in (start..).step_by(20) {
+        y += 0.14;
+        sync.replication
+            .handle_clones(2, vec![position_at(65, [0., y, 94.])], |_| true, now);
+        assert!(!map.visible([0., y, 94.], [54., 0., 94.]), "late at {y}");
+        if step(&mut sync, now, [54., 0., 94.]).contains(&WireRecord::Create(1, 14)) {
+            break;
+        }
+    }
+    assert!(y > 1.5, "{y}");
+}
+
+#[test]
+fn running_into_a_wall_does_not_reveal_the_player_on_its_other_side() {
+    let root = profile(&wall(27., 98., 1, 0));
+    let mut sync = camera_pair(&root);
+    let mut x = 40.;
+    let start = control::clock_millis() + 1000;
+    for now in (start..start + 3000).step_by(20) {
+        x = f32::max(x - 0.14, 27.4);
+        assert!(step(&mut sync, now, [x, 0., 94.]).is_empty(), "{x}");
+    }
+}
+
+#[test]
+fn a_player_standing_just_behind_a_corner_is_shown() {
+    let root = profile(&wall(27., 98., 1, 0));
+    let map = collision::CollisionMap::load(root.path()).unwrap();
+    let observer = [0., 0., 94.];
+    assert!(map.visible(observer, [28., 1., 94.]));
+    assert!(!map.visible(observer, [28., 0.5, 94.]));
 }
 
 #[test]
@@ -300,18 +471,18 @@ fn car_corners_keep_the_driver_in_scope_only_when_the_body_is_exposed() {
         acknowledge(&mut sync, 1, &[1, 2]);
         assert!(sync.game_event_in_scope(1, 2));
         sync.route(1, &clone_wire(&[turn_car(2047)])).unwrap();
-        let hidden = received(&mut sync, 3);
+        let hidden = received(&mut sync, 20);
         for id in [1, 2] {
             assert!(hidden.contains(&WireRecord::Cull(id, 14)), "{hidden:?}");
         }
         assert!(!sync.game_event_in_scope(1, 2));
         sync.route(1, &clone_wire(&[turn_car(1023)])).unwrap();
-        let waiting = received(&mut sync, 4);
+        let waiting = received(&mut sync, 21);
         assert_eq!(waiting, [WireRecord::Create(2, 14)]);
         assert!(!sync.game_event_in_scope(1, 2));
         acknowledge(&mut sync, 1, &[2]);
         acknowledge(&mut sync, 3, &[1]);
-        let visible = received(&mut sync, 5);
+        let visible = received(&mut sync, 22);
         assert!(visible.contains(&WireRecord::Create(1, 14)), "{visible:?}");
         assert!(!visible.contains(&WireRecord::Create(2, 14)), "{visible:?}");
         acknowledge(&mut sync, 1, &[1]);
@@ -433,6 +604,52 @@ fn hidden_players_disappear_for_everyone_and_script_bypass_ignores_cover() {
 }
 
 #[test]
+fn damage_from_an_unseen_player_reaches_the_victim_and_nothing_else_does() {
+    let world = ScriptWorld::default();
+    let mut sync = wire_pair(Some(&world));
+    for (player, object) in [(1, 1), (2, 65)] {
+        sync.route(
+            player,
+            &clone_wire(&[create(object), position(object, 512)]),
+        )
+        .unwrap();
+    }
+    world.set_player_visibility(1, false, false);
+    received(&mut sync, 1);
+    received(&mut sync, 2);
+    let event = |name: &str, target: u16| {
+        let mut body = vec![1];
+        body.extend(target.to_le_bytes());
+        body.extend(crate::hash::rage_hash(name.bytes()).to_le_bytes());
+        body.extend([1, 0, 0, 192]);
+        body.extend([0; 32]);
+        body
+    };
+    let routed = |sync: &OneSync, sender: u16, name: &str, target: u16| {
+        let body = event(name, target);
+        let event = sync.read_game_event(sender, &body).unwrap();
+        sync.can_route_game_event(sender, target, &event, None)
+    };
+    assert!(!sync.game_event_in_scope(1, 2));
+    for name in ["WEAPON_DAMAGE_EVENT", "EXPLOSION_EVENT", "FIRE_EVENT"] {
+        assert!(routed(&sync, 1, name, 2), "{name}");
+    }
+    assert!(!routed(&sync, 1, "NETWORK_PLAY_SOUND_EVENT", 2));
+
+    world.set_player_bucket(1, 7);
+    assert!(!routed(&sync, 1, "WEAPON_DAMAGE_EVENT", 2));
+    world.set_player_bucket(1, 0);
+    world.set_player_visibility(1, true, false);
+    assert!(!routed(&sync, 1, "WEAPON_DAMAGE_EVENT", 2));
+
+    world.set_player_visibility(1, false, false);
+    sync.replication.big = true;
+    assert!(routed(&sync, 1, "WEAPON_DAMAGE_EVENT", 2));
+    sync.route(1, &clone_wire(&[position(1, 700)])).unwrap();
+    assert!(!routed(&sync, 1, "WEAPON_DAMAGE_EVENT", 2));
+}
+
+#[test]
 fn indexed_seats_use_live_vehicle_coordinates_for_driver_and_passenger() {
     let root = profile(&wall(27., 98., 1, 0));
     let (mut sync, world) = big_world(128);
@@ -452,6 +669,7 @@ fn indexed_seats_use_live_vehicle_coordinates_for_driver_and_passenger() {
         513,
         false,
     );
+    receives_car(&mut sync, 2, 130);
     sit(&mut sync, 1, 130, 0);
     sit(&mut sync, 2, 130, 1);
     let index = sync.spatial_index().unwrap();
@@ -505,11 +723,11 @@ fn shared_tick_lookups_match_separate_decoding_in_small_worlds() {
                 }
             }
             let mut occupied = BTreeSet::new();
-            shared.process_tick(1, None, &mut occupied);
-            separate.process_tick(1, None, &mut BTreeSet::new());
+            let now = u64::from(step) * 1000;
+            shared.process_tick(now - 600, None, &mut occupied);
+            separate.process_tick(now - 600, None, &mut BTreeSet::new());
             assert_eq!(occupied.contains(&20), step >= 3);
             let index = shared.spatial_index().unwrap();
-            let now = u64::from(step) * 200;
             for id in 1..=8 {
                 assert_eq!(
                     shared.frame_for_tick(id, now, None, &occupied, Some(&index)),

@@ -14,7 +14,8 @@ use crate::{
 use super::voice::Voice;
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(120);
-const CONNECTED_TIMEOUT: Duration = Duration::from_secs(45);
+pub(super) const PEER_TIMEOUT: Duration = Duration::from_secs(60);
+const CONNECTED_TIMEOUT: Duration = Duration::from_secs(PEER_TIMEOUT.as_secs() + 15);
 
 #[derive(Clone)]
 pub(crate) struct Sessions {
@@ -178,6 +179,7 @@ pub(super) enum PlayerUpdate {
         reason: Vec<u8>,
         slot_index: usize,
     },
+    Replaced(PlayerSnapshot),
 }
 
 #[derive(Clone)]
@@ -201,7 +203,7 @@ impl PeerStatistics {
         self.0.get(usize::from(index)).map(|&word| word as i32)
     }
 
-    fn ping(self) -> i32 {
+    pub(super) fn ping(self) -> i32 {
         self.0[3] as i32
     }
 }
@@ -346,6 +348,28 @@ impl Sessions {
 
     pub(super) fn capacity(&self) -> u16 {
         self.capacity
+    }
+
+    pub(super) fn replace(&self, guid: u64) {
+        let mut entries = self.live_entries();
+        let Some(&index) = entries.by_guid.get(&guid) else {
+            return;
+        };
+        let session = entries.slots[index]
+            .as_ref()
+            .expect("indexed GUID has a session");
+        let player = session.peer.and(session.id).map(|id| session.snapshot(id));
+        match player {
+            Some(_) if session.dropping => {}
+            Some(player) => entries
+                .player_updates
+                .push_back(PlayerUpdate::Replaced(player)),
+            None => entries.remove(index),
+        }
+    }
+
+    pub(super) fn has_guid(&self, guid: u64) -> bool {
+        self.live_entries().by_guid.contains_key(&guid)
     }
 
     pub(super) fn reserve_connecting(

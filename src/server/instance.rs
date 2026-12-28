@@ -77,7 +77,10 @@ fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
     if requested_fog && !server.onesync.as_ref().is_some_and(OneSync::fog_enabled) {
         skip_fog_assignments(config);
     }
-    server.voice = config.local_voice.then(Voice::default);
+    let voice_disabled = crate::config::console_bool(
+        &StartupState::read(&server.state).text_convar("mumble_disableServer"),
+    );
+    server.voice = (config.local_voice && !voice_disabled).then(Voice::default);
     let commerce = super::commerce::Service::configured(&config.tebex)?;
     server.sessions = config.local_game.then(|| {
         Sessions::new(config.max_clients())
