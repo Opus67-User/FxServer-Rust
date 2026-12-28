@@ -24,7 +24,7 @@ Set the name, tagline, description, tags, language, banner and logo in the [Cfx 
 - The console shows `Loaded the server profile from the Cfx Portal`, usually within a minute of the first start.
 - This works in txAdmin and with `FXServer.exe --escrow`. A plain `+exec server.cfg` start ignores the license key.
 - Portal values replace `sv_hostname`, `sv_projectName`, `sv_projectDesc`, `tags`, `locale`, `banner_detail` and the server icon. Empty Portal fields keep the `server.cfg` values.
-- Cfx only hands out the profile of an original FXServer. If it has none, the server runs the installed original in the background for up to three minutes, on a private loopback port, then stops it ([details](fxserver-38781-audit.md#server-profile-from-the-cfx-portal)).
+- Cfx only hands out the profile of an original FXServer. If it has none, the server runs the installed original in the background for up to three minutes, on a private loopback port, then stops it ([details](native-compatibility.md#server-profile-from-the-cfx-portal)).
 - Cfx shows this background start as a private server with your slot count for a few minutes. It does not change your own server or block players from joining by address.
 - Cfx keeps a profile for a few minutes, so a change made right after a start can need one more restart.
 - The profile is saved as `cfx-profile-CODE.json` in the data folder and shown at once on later starts. Delete the file to return to `server.cfg` values.
@@ -37,7 +37,7 @@ Off by default. To turn it on, choose Online mode with `FXServer.exe --network-s
 set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"
 ```
 
-About a minute after the first heartbeat the console shows whether Cfx accepted the server. Cfx has [rejected Rust servers](fxserver-38781-audit.md#server-profile-from-the-cfx-portal) so far. Players can still join by address.
+About a minute after the first heartbeat the console shows whether Cfx accepted the server. Cfx has [rejected Rust servers](native-compatibility.md#server-profile-from-the-cfx-portal) so far. Players can still join by address.
 
 ### Missing client files
 
@@ -122,6 +122,14 @@ stream {
 | C# | Windows only. Add `add_unsafe_csharp_permission RESOURCE` to `server.cfg`. See [C# resources](csharp.md). |
 
 Use only trusted scripts.
+
+### ESX startup
+
+1. Import `legacy.sql` from the [ESX Legacy release](https://github.com/esx-framework/esx_core/releases/tag/1.16.4) into a new `utf8mb4` schema and set up [MySQL](local-mysql.md).
+2. Enable OneSync and add ESX grants for `add_ace`, `add_principal`, `remove_principal` and `stop`.
+3. Ensure `chat`, `spawnmanager`, `oxmysql`, `esx_lib`, `es_extended`, then `[core]`.
+
+The first start runs database migrations, so it is slower. Set `FXSERVER_STARTUP_PROFILE=1` to see resource stage timings. Startup was checked on Windows with ESX Legacy 1.16.4, OxMySQL 2.15.0, Node 26.15.0 and MariaDB 13.1.2, without players.
 
 ### Qbox startup
 

@@ -141,9 +141,7 @@ impl CustomResources {
         name: &'a str,
         definition: &'a ResourceDefinition,
     ) -> Option<Preparation<'a>> {
-        if matches!(name, CLIENT_RESOURCE | "rust_onesync_probe")
-            || !definition.metadata.entries(b"server_only").is_empty()
-        {
+        if name == CLIENT_RESOURCE || !definition.metadata.entries(b"server_only").is_empty() {
             return None;
         }
         Some(Preparation {

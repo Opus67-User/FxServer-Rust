@@ -18,9 +18,6 @@ license = "Apache-2.0"
 lto = "fat"
 codegen-units = 1
 
-[features]
-live-onesync-probe = []
-
 [dependencies]
 fxserver-mumble = { path = "crates/mumble" }
 anyhow = "1"

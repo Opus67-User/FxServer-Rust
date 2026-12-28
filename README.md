@@ -32,7 +32,7 @@
 | --- | --- |
 | **OneSync** | Entity sync, state bags, routing buckets and server-side entities |
 | **Scripts** | Lua, JavaScript with npm packages, and [C#](docs/csharp.md) |
-| **Frameworks** | Tested with [ESX](docs/esx-startup.md) and [Qbox](docs/guide.md#qbox-startup), including [MySQL](docs/local-mysql.md) |
+| **Frameworks** | Tested with [ESX](docs/guide.md#esx-startup) and [Qbox](docs/guide.md#qbox-startup), including [MySQL](docs/local-mysql.md) |
 | **Fog of War** | Hides players behind walls and props from cheaters ([details](docs/fog-of-war.md)) |
 | **Asset Escrow** | Runs protected resources with your own license key ([details](docs/asset-escrow.md)) |
 | **Voice** | Built-in Mumble server |

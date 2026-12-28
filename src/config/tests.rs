@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::Result;
-use std::{fs, path::Path};
+use std::fs;
 
 #[test]
 fn resolves_resources_relative_to_the_configuration() -> Result<()> {
@@ -31,7 +31,12 @@ fn accepts_the_retired_builtin_resources_setting() -> Result<()> {
 
 #[test]
 fn configures_the_local_onesync_preset_for_the_3889_executable() -> Result<()> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("server.local-onesync.toml");
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("server.toml");
+    fs::write(
+        &path,
+        "local_game = true\nlocal_onesync = true\nlocal_onesync_big = true\nlocal_onesync_extended_ids = true\nlocal_onesync_population = true\nonesync_dictionary = 'onesync-dictionary.bin'\nmax_clients = 55",
+    )?;
     let config = ServerConfig::load(&path)?;
     assert!(config.local_onesync);
     assert!(config.local_onesync_population);
@@ -73,7 +78,7 @@ fn preserves_explicit_local_onesync_build_settings() -> Result<()> {
 #[test]
 fn opts_into_extended_ids_without_changing_the_local_session_limit() -> Result<()> {
     let config: ServerConfig = toml::from_str(
-        "local_game = true\nlocal_onesync = true\nlocal_onesync_extended_ids = true\nonesync_dictionary = 'dictionary.bin'\nmax_clients = 55",
+        "local_game = true\nlocal_onesync = true\nlocal_onesync_big = true\nlocal_onesync_extended_ids = true\nonesync_dictionary = 'dictionary.bin'\nmax_clients = 55",
     )?;
     config.validate()?;
     let settings = config.onesync_settings().unwrap();
