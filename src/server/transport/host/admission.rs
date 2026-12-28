@@ -159,7 +159,11 @@ impl GameHost {
             let host = self.host_player.as_ref().map(|host| host.net_id);
             eprintln!("FiveM peer admitted: player={id} host={host:?} onesync_slot={slot:?}");
         }
-        self.send_frame(peer);
+        let strict_lockdown = self
+            .onesync
+            .as_ref()
+            .is_some_and(|onesync| onesync.strict_players().contains(&id));
+        self.send_frame(peer, strict_lockdown);
         if let Some(convars) = &self.convars {
             let values = StartupState::read(&convars.state).replicated_convars();
             let _ = self
@@ -355,12 +359,14 @@ impl GameHost {
         if self.script_events.is_some()
             && let Some(snapshot) = self.sessions.begin_transport_drop(player.id, state.address)
         {
+            let ped = self.onesync.as_ref().and_then(|sync| {
+                sync.keep_dropped_player(player.id);
+                sync.snapshot_player_ped(player.id)
+            });
             self.pending_drops.push_back(PlayerDrop::new(
                 self.sessions.clone(),
                 snapshot,
-                self.onesync
-                    .as_ref()
-                    .and_then(|sync| sync.snapshot_player_ped(player.id)),
+                ped,
                 reason.to_owned(),
                 resource,
                 code,
@@ -399,7 +405,7 @@ impl GameHost {
             self.pending_drops.clear();
             return;
         };
-        while !self.pending_drops.is_empty() && self.deferred_game_events.is_empty() {
+        while !self.pending_drops.is_empty() && self.deferred_script_events.is_empty() {
             match events.incoming.try_reserve() {
                 Ok(permit) => {
                     let drop = self.pending_drops.pop_front().expect("pending drop");

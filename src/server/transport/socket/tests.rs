@@ -22,3 +22,15 @@ fn rejects_other_initial_commands_and_duplicate_admission_fields() {
     );
     assert_eq!(connect_fields(b"token=abc&guid=42&token=def"), None);
 }
+
+#[test]
+fn receive_errors_stop_the_transport_only_when_they_persist() {
+    let sessions = Sessions::new(1);
+    let discovery = Discovery::new("Test", "", "", "1".into(), 0);
+    let mut socket = GameSocket::new(Arc::from([]), discovery, sessions);
+    let failure = || io::Error::from(ErrorKind::OutOfMemory);
+    for _ in 0..MAX_RECEIVE_FAILURES {
+        assert!(socket.count_receive_failure(failure()).is_ok());
+    }
+    assert!(socket.count_receive_failure(failure()).is_err());
+}

@@ -545,6 +545,10 @@ impl Replication {
             .collect()
     }
 
+    pub(super) fn script_world(&self) -> Option<&ScriptWorld> {
+        self.script_world.as_ref()
+    }
+
     pub(super) fn snapshot_player_ped(&self, player: u16) -> Option<Arc<super::ScriptEntity>> {
         self.script_world.as_ref()?.snapshot_player_ped(player)
     }

@@ -98,7 +98,7 @@ end)
     let state = StartupState::new(&config);
     let mut sync = OneSync::for_test_with_state(2, false, state.clone());
     let world = sync.create_script_world();
-    let (incoming, mut events) = mpsc::channel(crate::server::INCOMING_EVENT_CAPACITY);
+    let (incoming, mut events) = mpsc::channel(crate::server::QUEUE_CAPACITY);
     let (send, outgoing) = mpsc::channel(16);
     let (_commands, commands) = mpsc::channel(1);
     let (output, _output) = mpsc::channel(1);

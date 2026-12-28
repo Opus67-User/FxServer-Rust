@@ -20,7 +20,7 @@ use crate::server::transport::packets::{DATA_CHANNEL, GAME_CHANNEL, client_event
 
 const MAX_DEFERRED_ENTITIES: usize = 1024;
 const MAX_DEFERRED_RPCS_PER_ENTITY: usize = 256;
-const MAX_DEFERRED_GAME_EVENTS: usize = 4096;
+const MAX_DEFERRED_SCRIPT_EVENTS: usize = 4096;
 
 impl GameHost {
     pub(super) async fn next_server_event(&mut self) -> Option<ServerEvent> {
@@ -176,15 +176,11 @@ impl GameHost {
             }
             return;
         }
-        if let Some(events) = &self.script_events {
-            let _ = events
-                .incoming
-                .try_send(IncomingEvent::Resource(ClientEvent {
-                    source,
-                    name: name.to_vec(),
-                    payload: payload.to_vec(),
-                }));
-        }
+        self.queue_script_event(IncomingEvent::Resource(ClientEvent {
+            source,
+            name: name.to_vec(),
+            payload: payload.to_vec(),
+        }));
     }
 
     pub(super) fn latent_events_enabled(&self) -> bool {
@@ -254,13 +250,11 @@ impl GameHost {
                 drop(settings);
                 match decision {
                     ResourceEventDecision::Accept => {
-                        let _ = events
-                            .incoming
-                            .try_send(IncomingEvent::Resource(ClientEvent {
-                                source,
-                                name,
-                                payload,
-                            }));
+                        self.queue_script_event(IncomingEvent::Resource(ClientEvent {
+                            source,
+                            name,
+                            payload,
+                        }));
                     }
                     ResourceEventDecision::Flood => {
                         self.reject_with_reason(
@@ -313,7 +307,7 @@ impl GameHost {
         if self.script_events.is_some()
             && let Some((name, arguments)) = event.lua_callback(source)
         {
-            self.queue_game_event(IncomingEvent::Game {
+            self.queue_script_event(IncomingEvent::Game {
                 name,
                 arguments,
                 relay,
@@ -323,38 +317,41 @@ impl GameHost {
         }
     }
 
-    fn queue_game_event(&mut self, event: IncomingEvent) {
-        if self.deferred_game_events.len() < MAX_DEFERRED_GAME_EVENTS {
-            self.deferred_game_events.push_back(event);
-            self.flush_game_events();
+    fn queue_script_event(&mut self, event: IncomingEvent) {
+        if self.script_events.is_none() {
             return;
         }
-        if self.game_event_overflow == 0 {
+        if self.deferred_script_events.len() < MAX_DEFERRED_SCRIPT_EVENTS {
+            self.deferred_script_events.push_back(event);
+            self.flush_script_events();
+            return;
+        }
+        if self.script_event_overflow == 0 {
             crate::console::error!(
-                "Scripts are not keeping up with game events. Dropping new game events until the queue drains."
+                "Scripts are not keeping up with player events. Dropping new events until the queue drains."
             );
         }
-        self.game_event_overflow += 1;
+        self.script_event_overflow += 1;
     }
 
-    pub(super) fn flush_game_events(&mut self) {
+    pub(super) fn flush_script_events(&mut self) {
         let Some(events) = &self.script_events else {
             return;
         };
-        while !self.deferred_game_events.is_empty() {
+        while !self.deferred_script_events.is_empty() {
             match events.incoming.try_reserve() {
                 Ok(permit) => permit.send(
-                    self.deferred_game_events
+                    self.deferred_script_events
                         .pop_front()
-                        .expect("deferred game event"),
+                        .expect("deferred script event"),
                 ),
                 Err(TrySendError::Full(())) => return,
-                Err(TrySendError::Closed(())) => self.deferred_game_events.clear(),
+                Err(TrySendError::Closed(())) => self.deferred_script_events.clear(),
             }
         }
-        let dropped = std::mem::take(&mut self.game_event_overflow);
+        let dropped = std::mem::take(&mut self.script_event_overflow);
         if dropped != 0 {
-            crate::console::error!("Dropped {dropped} game events while scripts were busy.");
+            crate::console::error!("Dropped {dropped} player events while scripts were busy.");
         }
     }
 
@@ -382,8 +379,8 @@ impl GameHost {
 }
 
 #[cfg(test)]
-#[path = "game_event_queue.rs"]
-mod game_event_queue;
+#[path = "script_event_queue.rs"]
+mod script_event_queue;
 
 #[cfg(test)]
 #[path = "latent_routing.rs"]

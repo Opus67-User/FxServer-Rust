@@ -132,12 +132,13 @@ impl GameHost {
         }
     }
 
-    pub(super) fn send_frame(&mut self, peer: PeerID) {
+    pub(super) fn send_frame(&mut self, peer: PeerID, strict_lockdown: bool) {
         let style = u8::from(self.onesync.as_ref().is_some_and(OneSync::arq));
-        let frame = message("msgFrame", &[&[0; 5], &[style]]);
+        let frame = message("msgFrame", &[&[0; 4], &[u8::from(strict_lockdown), style]]);
         let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &frame);
         if let Some(state) = self.peers.get_mut(&peer) {
             state.last_frame = Instant::now();
+            state.strict_lockdown = strict_lockdown;
         }
     }
 
@@ -156,6 +157,11 @@ impl GameHost {
         let change = (previous_fog != fog).then(|| fog_status(fog));
         let mut expired = Vec::new();
         let mut frames = Vec::new();
+        let strict_players = self
+            .onesync
+            .as_ref()
+            .map(OneSync::strict_players)
+            .unwrap_or_default();
         for (&peer, state) in &self.peers {
             if state.player.is_some()
                 && let Some(packet) = &change
@@ -170,10 +176,14 @@ impl GameHost {
                 || state.last_packet.elapsed() >= crate::server::sessions::PEER_TIMEOUT
             {
                 expired.push((peer, waiting_timed_out));
-            } else if state.player.is_some()
-                && (style_changed || state.last_frame.elapsed() >= FRAME_INTERVAL)
-            {
-                frames.push(peer);
+            } else if let Some(player) = &state.player {
+                let strict_lockdown = strict_players.contains(&player.id);
+                if style_changed
+                    || strict_lockdown != state.strict_lockdown
+                    || state.last_frame.elapsed() >= FRAME_INTERVAL
+                {
+                    frames.push((peer, strict_lockdown));
+                }
             }
         }
         for (peer, waiting_timed_out) in expired {
@@ -190,8 +200,8 @@ impl GameHost {
                 let statistics = peer_statistics(self.host.peer(peer));
                 Some((player.id, state.address, statistics))
             }));
-        for peer in frames {
-            self.send_frame(peer);
+        for (peer, strict_lockdown) in frames {
+            self.send_frame(peer, strict_lockdown);
         }
         let enabled = self.latent_events_enabled();
         let now = Instant::now();

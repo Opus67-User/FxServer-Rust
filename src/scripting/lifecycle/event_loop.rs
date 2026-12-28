@@ -76,6 +76,9 @@ impl ScriptRuntime {
                 dispatch();
             }
         }
+        if let Some(world) = &self.registry.world {
+            world.forget_dropped_player(notice.net_id());
+        }
     }
 
     pub(crate) async fn run(

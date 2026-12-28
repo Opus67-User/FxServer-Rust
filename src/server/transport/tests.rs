@@ -10,6 +10,7 @@ mod replication;
 mod resource_events;
 mod rpc_comparison;
 mod rpc_peer;
+mod session_state;
 mod state_bags;
 
 use std::{

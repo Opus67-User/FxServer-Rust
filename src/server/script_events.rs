@@ -71,6 +71,10 @@ impl PlayerDrop {
     pub(crate) fn source(&self) -> Option<u16> {
         self.player.id()
     }
+
+    pub(crate) fn net_id(&self) -> u16 {
+        self.player.net_id()
+    }
 }
 
 impl Drop for PlayerDrop {

@@ -52,6 +52,7 @@ fn join(game: &mut GameHost, index: u16) -> u16 {
             waiting: None,
             last_packet: Instant::now(),
             last_frame: Instant::now(),
+            strict_lockdown: false,
             script_budget: EventBudget::default(),
             latent_script_budget: EventBudget::default(),
             latent: LatentPeer::default(),
@@ -102,4 +103,26 @@ async fn targets_paces_and_reuses_disconnected_id() {
     assert_eq!(due(&mut game, 0, now), 1);
     assert_eq!(due(&mut game, 2, now), 0);
     assert_eq!(due(&mut game, 3, now), 2);
+}
+
+#[tokio::test]
+async fn events_from_two_players_wait_in_order_for_a_busy_script_thread() {
+    let mut game = fixture(2).await;
+    let (incoming, mut scripts) = mpsc::channel(16);
+    game.script_events.as_mut().unwrap().incoming = incoming;
+    for index in 0..200_u8 {
+        let mut body = 6_u16.to_le_bytes().to_vec();
+        body.extend_from_slice(b"event\0");
+        body.extend([0x91, 0xcc, index]);
+        for (peer, source) in [(0, 1), (1, 2)] {
+            game.receive_server_event(PeerID(peer), source, &body);
+        }
+    }
+    let mut delivered = [Vec::new(), Vec::new()];
+    while let Ok(IncomingEvent::Resource(event)) = scripts.try_recv() {
+        delivered[usize::from(event.source) - 1].push(event.payload[2]);
+        game.flush_script_events();
+    }
+    let expected: Vec<_> = (0..200).collect();
+    assert_eq!(delivered, [expected.clone(), expected]);
 }

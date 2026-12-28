@@ -650,6 +650,46 @@ fn damage_from_an_unseen_player_reaches_the_victim_and_nothing_else_does() {
 }
 
 #[test]
+fn an_unseen_player_can_still_use_the_vehicle_of_another_player() {
+    let world = ScriptWorld::default();
+    let mut sync = wire_pair(Some(&world));
+    for (player, object) in [(1, 1), (2, 65)] {
+        let mut records = vec![create(object), position(object, 512)];
+        if player == 2 {
+            records.push(automobile(66, 100, 7, 0));
+        }
+        sync.route(player, &clone_wire(&records)).unwrap();
+    }
+    for object in [1, 65, 66] {
+        world.resolve_creation(world.entity_for_object(object).unwrap().handle, true);
+    }
+    for frame in 1..=2 {
+        for player in [1, 2] {
+            sync.frame(player, frame * 60).unwrap();
+        }
+    }
+    let routed = |sync: &OneSync, name: &str| {
+        let mut body = vec![1, 2, 0];
+        body.extend(crate::hash::rage_hash(name.bytes()).to_le_bytes());
+        body.extend([1, 0, 0]);
+        body.extend(((66_u16) << 3).to_be_bytes());
+        body.extend([0; 32]);
+        let event = sync.read_game_event(1, &body).unwrap();
+        sync.can_route_game_event(1, 2, &event, None)
+    };
+    let names = ["REQUEST_CONTROL_EVENT", "VEHICLE_COMPONENT_CONTROL_EVENT"];
+    let visible = names.map(|name| routed(&sync, name));
+    world.set_player_visibility(1, false, false);
+    for frame in 3..=4 {
+        for player in [1, 2] {
+            sync.frame(player, frame * 60).unwrap();
+        }
+    }
+    let hidden = names.map(|name| routed(&sync, name));
+    assert_eq!((visible, hidden), ([true; 2], [true; 2]));
+}
+
+#[test]
 fn indexed_seats_use_live_vehicle_coordinates_for_driver_and_passenger() {
     let root = profile(&wall(27., 98., 1, 0));
     let (mut sync, world) = big_world(128);

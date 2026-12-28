@@ -52,7 +52,7 @@ use crate::{
     watchdog::{Lane, Monitor},
 };
 
-const INCOMING_EVENT_CAPACITY: usize = 256;
+pub(crate) const QUEUE_CAPACITY: usize = 65_536;
 
 struct HttpEndpoint {
     incoming: mpsc::Sender<IncomingEvent>,
@@ -116,8 +116,8 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     };
     #[cfg(windows)]
     let mdns_port = mdns::game_port(config, &StartupState::read(&state), primary_tcp);
-    let (incoming, mut client_events) = mpsc::channel(INCOMING_EVENT_CAPACITY);
-    let (server_events, outgoing) = mpsc::channel(INCOMING_EVENT_CAPACITY);
+    let (incoming, mut client_events) = mpsc::channel(QUEUE_CAPACITY);
+    let (server_events, outgoing) = mpsc::channel(QUEUE_CAPACITY);
     let (change_sender, resource_changes) = mpsc::unbounded_channel();
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
         incoming: incoming.clone(),
@@ -282,7 +282,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
 
     let (command_tx, commands) = read_resource_console(&state)?;
     let discovery = discovery.with_console(command_tx.clone(), state.clone());
-    let (output_tx, output_rx) = mpsc::channel(32);
+    let (output_tx, output_rx) = mpsc::channel(QUEUE_CAPACITY);
     let game_shutdown = shutdown.subscribe();
     let network_watchdog = Arc::clone(&watchdog);
     let started = started_resources.len();
@@ -495,7 +495,7 @@ fn read_resource_console(
     );
     static ACTIVE: std::sync::Mutex<Option<Console>> = std::sync::Mutex::new(None);
 
-    let (sender, receiver) = mpsc::channel(32);
+    let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
     let mut active = ACTIVE.lock().unwrap();
     if active.is_none() {
         thread::Builder::new()

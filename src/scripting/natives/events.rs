@@ -760,6 +760,28 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_of_client_events_waits_for_a_busy_network_thread() -> anyhow::Result<()> {
+        let lua = crate::scripting::test_vm()?;
+        let globals = lua.globals();
+        let events = Rc::new(Events::default());
+        let (sender, mut receiver) = mpsc::channel(crate::server::QUEUE_CAPACITY);
+        register(
+            &lua,
+            &globals,
+            &events,
+            Some(sender),
+            StartupState::new(&crate::config::ServerConfig::default()),
+        )?;
+        lua.load("for i = 1, 5000 do TriggerClientEvent('chat:addSuggestion', 1, i) end")
+            .exec()?;
+        for _ in 0..5000 {
+            assert!(receiver.try_recv().is_ok());
+        }
+        assert!(receiver.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn client_events_validate_payloads_after_final_disconnect() -> anyhow::Result<()> {
         let lua = crate::scripting::test_vm()?;
         let globals = lua.globals();

@@ -5,7 +5,7 @@ use std::{
     ops::Bound,
 };
 
-const MAX_KEYS: usize = 4096;
+const MAX_KEYS_PER_BAG: usize = 4096;
 const MAX_KEY: usize = 1024;
 const MAX_VALUE: usize = 8 * 1024 * 1024;
 const MAX_DATA: usize = 256 * 1024 * 1024;
@@ -46,7 +46,6 @@ impl BagId {
 #[derive(Default)]
 pub(super) struct Bags {
     entries: BTreeMap<BagId, Bag>,
-    keys: usize,
     bytes: usize,
     revision: u64,
     changes: VecDeque<(BagId, Vec<u8>)>,
@@ -184,6 +183,10 @@ impl Bags {
             .map(|entry| entry.local.as_slice())
     }
 
+    fn key_count(&self, id: BagId) -> usize {
+        self.entries.get(&id).map_or(0, |bag| bag.values.len())
+    }
+
     pub(super) fn keys(&self, id: BagId) -> Vec<Vec<u8>> {
         self.entries
             .get(&id)
@@ -212,7 +215,7 @@ impl Bags {
             self.record_change(id, key);
             return true;
         }
-        if existing.is_none() && self.keys >= MAX_KEYS {
+        if existing.is_none() && self.key_count(id) >= MAX_KEYS_PER_BAG {
             return false;
         }
         let old_local = existing.map_or(0, |entry| entry.local.len());
@@ -229,9 +232,6 @@ impl Bags {
             return false;
         }
         self.bytes = bytes;
-        if existing.is_none() {
-            self.keys += 1;
-        }
         self.record_change(id, key);
         let revision = self.revision;
         let entry = self
@@ -278,7 +278,6 @@ impl Bags {
             return;
         };
         if let Some(entry) = bag.values.remove(key) {
-            self.keys -= 1;
             self.bytes -= entry.local.len() + entry.replicated.map_or(0, |(_, data)| data.len());
         }
         if bag.values.is_empty() {
@@ -299,7 +298,6 @@ impl Bags {
             })
             .sum();
         Self {
-            keys: bag.values.len(),
             bytes,
             entries: BTreeMap::from([(id, bag)]),
             ..Self::default()
@@ -307,7 +305,6 @@ impl Bags {
     }
 
     pub(super) fn release(&mut self, detached: &Self) {
-        self.keys -= detached.keys;
         self.bytes -= detached.bytes;
     }
 
@@ -508,6 +505,31 @@ impl Bags {
 mod tests {
     use super::*;
 
+    fn total_keys(bags: &Bags) -> usize {
+        bags.entries.values().map(|bag| bag.values.len()).sum()
+    }
+
+    #[test]
+    fn two_hundred_entities_with_thirty_keys_fit() {
+        let mut bags = Bags::default();
+        let mut refused = 0;
+        for entity in 1..=200 {
+            for key in 1..=30 {
+                refused += u32::from(!bags.set(BagId::Entity(entity), &[key], &[1], true));
+            }
+        }
+        assert_eq!(refused, 0, "of 6000 writes were refused");
+    }
+
+    #[test]
+    fn one_players_keys_do_not_block_other_bags() {
+        let mut bags = Bags::default();
+        for key in 1..=5000_u32 {
+            bags.set(BagId::Player(1), format!("k{key}").as_bytes(), &[1], true);
+        }
+        assert!(bags.set(BagId::Global, b"weather", &[1], true));
+    }
+
     #[test]
     fn fixed_slot_initial_delivery_does_not_pin_deleted_player_keys() {
         let mut bags = Bags::default();
@@ -522,7 +544,7 @@ mod tests {
         assert!(bags.set(id, b"temporary", &[0xc0], true));
         assert!(bags.updates(&mut sent, initial, |_| true).is_empty());
         bags.reap_deletions([&sent].into_iter());
-        assert_eq!(bags.keys, 0);
+        assert_eq!(total_keys(&bags), 0);
         assert_eq!(bags.bytes, 0);
     }
 
@@ -631,7 +653,7 @@ mod tests {
             bags.deletions.len()
         );
         assert_eq!(delivered, [Some(2); 2]);
-        assert_eq!(bags.keys, 32);
+        assert_eq!(total_keys(&bags), 32);
         for sent in &mut recipients {
             assert!(bags.updates(sent, u64::MAX, |_| true).is_empty());
         }
@@ -643,7 +665,7 @@ mod tests {
         let mut first = SentBags::default();
         let mut second = SentBags::default();
         let mut fresh = SentBags::default();
-        for index in 0..=MAX_KEYS {
+        for index in 0..=MAX_KEYS_PER_BAG {
             let key = format!("temporary-{index}");
             let key = key.as_bytes();
             assert!(bags.set(BagId::Global, key, &[0xc3], true));
@@ -658,12 +680,12 @@ mod tests {
             assert_eq!(update.payload.last(), Some(&0xc0));
             update.mark_sent(&mut first);
             bags.reap_deletions([&first, &second].into_iter());
-            assert_eq!(bags.keys, 1);
+            assert_eq!(total_keys(&bags), 1);
             let update = bags.updates(&mut second, u64::MAX, |_| true).pop().unwrap();
             assert_eq!(update.payload.last(), Some(&0xc0));
             update.mark_sent(&mut second);
             bags.reap_deletions([&first, &second].into_iter());
-            assert_eq!(bags.keys, 0);
+            assert_eq!(total_keys(&bags), 0);
             assert_eq!(bags.bytes, 0);
         }
     }
@@ -671,7 +693,7 @@ mod tests {
     #[test]
     fn deleting_missing_and_local_keys_does_not_consume_state_bag_capacity() {
         let mut bags = Bags::default();
-        for index in 0..=MAX_KEYS {
+        for index in 0..=MAX_KEYS_PER_BAG {
             let key = format!("temporary-{index}");
             let key = key.as_bytes();
             assert!(bags.set(BagId::Global, key, &[0xc0], true));
@@ -679,7 +701,7 @@ mod tests {
             assert!(bags.set(BagId::Global, key, &[0xc0], false));
         }
         assert!(bags.keys(BagId::Global).is_empty());
-        assert_eq!(bags.keys, 0);
+        assert_eq!(total_keys(&bags), 0);
         assert_eq!(bags.bytes, 0);
         assert!(
             bags.updates(&mut SentBags::default(), u64::MAX, |_| true)
@@ -734,6 +756,6 @@ mod tests {
         assert!(deliver(&bags, &mut existing).is_empty());
         assert_eq!(deliver(&bags, &mut late), [(b"hidden".to_vec(), 0xc0)]);
         bags.reap_deletions([&existing, &late].into_iter());
-        assert_eq!((bags.keys, bags.bytes), (0, 0));
+        assert_eq!((total_keys(&bags), bags.bytes), (0, 0));
     }
 }

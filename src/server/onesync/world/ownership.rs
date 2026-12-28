@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use super::{
     CloneState, EntityLockdown, OrphanMode, RequestControlFilter, ScriptWorld, VehicleSeat,
@@ -74,6 +74,17 @@ impl ScriptWorld {
         }
         entity.ignores_control_filter = ignore;
         true
+    }
+
+    pub(in crate::server::onesync) fn strict_players(&self) -> BTreeSet<u16> {
+        let default = self.default_lockdown();
+        let world = self.shared();
+        world
+            .players
+            .iter()
+            .filter(|(_, player)| world.control_requests_locked(player.bucket, default))
+            .map(|(&id, _)| id)
+            .collect()
     }
 
     pub(in crate::server::onesync) fn allows_control_request(

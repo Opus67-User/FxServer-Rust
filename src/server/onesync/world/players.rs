@@ -1,6 +1,6 @@
 use super::{
-    Arc, BagId, CameraFocus, Entity, Player, PlayerModifiers, PlayerProtection, PlayerWanted,
-    ScriptWorld,
+    Arc, BagId, CameraFocus, DroppedPlayer, Entity, Player, PlayerModifiers, PlayerProtection,
+    PlayerWanted, ScriptWorld,
 };
 
 impl ScriptWorld {
@@ -56,6 +56,23 @@ impl ScriptWorld {
             });
             world.next_player_generation += 1;
         }
+        world.dropped_players.remove(&id);
+    }
+
+    pub(in crate::server::onesync) fn keep_dropped_player(&self, id: u16) {
+        let mut world = self.read();
+        let Some(bucket) = world.player_bucket(id) else {
+            return;
+        };
+        let bags = world.bags.detach(BagId::Player(id));
+        world.bags.release(&bags);
+        world
+            .dropped_players
+            .insert(id, DroppedPlayer { bucket, bags });
+    }
+
+    pub(crate) fn forget_dropped_player(&self, id: u16) {
+        self.read().dropped_players.remove(&id);
     }
 
     pub(in crate::server::onesync) fn remove_player(&self, id: u16) {
@@ -139,7 +156,12 @@ impl ScriptWorld {
     }
 
     pub(crate) fn player_bucket(&self, player: u16) -> Option<i32> {
-        self.shared().player_bucket(player)
+        let world = self.shared();
+        world
+            .dropped_players
+            .get(&player)
+            .map(|dropped| dropped.bucket)
+            .or_else(|| world.player_bucket(player))
     }
 
     pub(crate) fn player_wanted(&self, player: u16) -> Option<PlayerWanted> {
