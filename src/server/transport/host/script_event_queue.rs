@@ -53,12 +53,16 @@ async fn game_events_wait_in_order_when_the_script_queue_is_full() {
         MAX_DEFERRED_SCRIPT_EVENTS
     );
     assert_eq!(game.script_event_overflow, 3);
-    for expected in 0..accepted {
-        let Some(IncomingEvent::Game { arguments, .. }) = scripts.recv().await else {
+    for expected in (0..accepted).chain([accepted + 3]) {
+        let Ok(IncomingEvent::Game { arguments, .. }) = scripts.try_recv() else {
             panic!("missing game event {expected}");
         };
         assert_eq!(arguments, expected.to_le_bytes());
-        game.flush_script_events();
+        if expected == 0 {
+            game.queue_script_event(event(&source, accepted + 3));
+        } else {
+            game.flush_script_events();
+        }
     }
     assert!(scripts.try_recv().is_err());
     assert_eq!(game.script_event_overflow, 0);

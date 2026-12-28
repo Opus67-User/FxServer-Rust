@@ -33,8 +33,7 @@ use crate::{
             state_bags::{SentBags, ingress as state_bag_ingress},
         },
         script_events::{
-            EntityRpc, EventBudget, EventLimits, GameEvents, IncomingEvent, PlayerDrop,
-            ResourceEventDecision,
+            EntityRpc, EventBudget, EventLimits, GameEvents, IncomingEvent, ResourceEventDecision,
         },
         sessions::{PeerStatistics, PlayerSnapshot, Sessions},
     },
@@ -199,7 +198,6 @@ struct GameHost {
     game_event_limit: Option<Limit>,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
-    pending_drops: VecDeque<PlayerDrop>,
     deferred_script_events: VecDeque<IncomingEvent>,
     script_event_overflow: u64,
     deferred_entity_rpcs: BTreeMap<i32, Vec<EntityRpc>>,
@@ -314,7 +312,6 @@ impl GameHost {
             game_event_limit: None,
             host_player: None,
             waiting_order: VecDeque::new(),
-            pending_drops: VecDeque::new(),
             deferred_script_events: VecDeque::new(),
             script_event_overflow: 0,
             deferred_entity_rpcs: BTreeMap::new(),
@@ -379,7 +376,6 @@ impl GameHost {
             }
         }
         self.flush_script_events();
-        self.flush_player_drops();
         self.release_waiters();
         Ok(())
     }

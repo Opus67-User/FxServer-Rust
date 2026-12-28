@@ -321,6 +321,9 @@ impl GameHost {
         if self.script_events.is_none() {
             return;
         }
+        if self.deferred_script_events.len() >= MAX_DEFERRED_SCRIPT_EVENTS {
+            self.flush_script_events();
+        }
         if self.deferred_script_events.len() < MAX_DEFERRED_SCRIPT_EVENTS {
             self.deferred_script_events.push_back(event);
             self.flush_script_events();
@@ -336,6 +339,7 @@ impl GameHost {
 
     pub(super) fn flush_script_events(&mut self) {
         let Some(events) = &self.script_events else {
+            self.deferred_script_events.clear();
             return;
         };
         while !self.deferred_script_events.is_empty() {

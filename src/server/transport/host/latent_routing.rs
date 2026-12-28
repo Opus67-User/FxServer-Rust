@@ -106,6 +106,31 @@ async fn targets_paces_and_reuses_disconnected_id() {
 }
 
 #[tokio::test]
+async fn player_dropped_keeps_its_place_between_queued_player_events() {
+    let mut game = fixture(2).await;
+    let (incoming, mut scripts) = mpsc::channel(1);
+    game.script_events.as_mut().unwrap().incoming = incoming;
+    let body = b"\x06\x00event\0\x90";
+    game.receive_server_event(PeerID(0), 1, body);
+    game.receive_server_event(PeerID(0), 1, body);
+    game.remove(PeerID(0), "bye", "test", 2);
+    game.receive_server_event(PeerID(1), 2, body);
+
+    for _ in 0..2 {
+        assert!(
+            matches!(scripts.try_recv(), Ok(IncomingEvent::Resource(event)) if event.source == 1)
+        );
+        game.flush_script_events();
+    }
+    assert!(
+        matches!(scripts.try_recv(), Ok(IncomingEvent::PlayerDropped(notice)) if notice.source() == Some(1))
+    );
+    assert_eq!(join(&mut game, 0), 1);
+    game.flush_script_events();
+    assert!(matches!(scripts.try_recv(), Ok(IncomingEvent::Resource(event)) if event.source == 2));
+}
+
+#[tokio::test]
 async fn events_from_two_players_wait_in_order_for_a_busy_script_thread() {
     let mut game = fixture(2).await;
     let (incoming, mut scripts) = mpsc::channel(16);
