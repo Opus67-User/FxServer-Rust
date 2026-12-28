@@ -533,7 +533,7 @@ impl Replication {
     }
 
     pub(in crate::server::onesync) fn active_buckets(&self) -> BTreeSet<i32> {
-        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let world = self.script_world.as_ref().map(ScriptWorld::shared);
         self.players
             .keys()
             .map(|&player| {
@@ -569,7 +569,7 @@ impl Replication {
 
     pub(in crate::server::onesync) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {
         self.script_world.as_ref().is_none_or(|world| {
-            let world = world.read();
+            let world = world.shared();
             world.player_bucket(sender) == world.player_bucket(target)
         })
     }
@@ -592,7 +592,7 @@ impl Replication {
         sender: u16,
         target: u16,
     ) -> bool {
-        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let world = self.script_world.as_ref().map(ScriptWorld::shared);
         let concealed = self.settings.fog_of_war
             || world
                 .as_deref()
@@ -635,7 +635,7 @@ impl Replication {
                 && entity.entity_type != PLAYER_TYPE
                 && self.has_seen_entity(sender, id)
                 && self.script_world.as_ref().is_none_or(|world| {
-                    let world = world.read();
+                    let world = world.shared();
                     world.player_bucket(sender).is_some_and(|bucket| {
                         world.player_bucket(owner) == Some(bucket)
                             && world.entity_in_scope(id, bucket)

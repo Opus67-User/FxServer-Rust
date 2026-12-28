@@ -4,7 +4,7 @@ use super::{CloneState, Entity, ScriptWorld, VehicleSeat};
 
 impl ScriptWorld {
     pub(crate) fn entity_coordinates(&self, handle: i32) -> Option<[f32; 3]> {
-        let world = self.read();
+        let world = self.shared();
         let entity = world.script_entity(handle)?;
         Some(world.entity_position(entity))
     }
@@ -20,7 +20,7 @@ impl ScriptWorld {
         if !(1..=3).contains(&kind) {
             return Vec::new();
         }
-        let world = self.read();
+        let world = self.shared();
         let limit = radius * radius;
         let [ox, oy, oz] = origin;
         let mut matches = Vec::with_capacity(world.entities.len().min(128));
@@ -53,7 +53,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn colshape_samples(&self) -> Vec<(i32, u8, [f32; 3])> {
-        self.read()
+        self.shared()
             .entities
             .values()
             .filter(|entity| entity.state == CloneState::Visible && entity.coordinates.has_position)
@@ -62,7 +62,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn entity_marked_as_no_longer_needed(&self, handle: i32) -> Option<bool> {
-        let world = self.read();
+        let world = self.shared();
         if world.pending_removed_handles.contains(&handle) {
             return Some(true);
         }
@@ -73,7 +73,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn entity_exists(&self, handle: i32) -> bool {
-        let world = self.read();
+        let world = self.shared();
         world.live_entity(handle).is_some()
             || world
                 .departing
@@ -82,11 +82,11 @@ impl ScriptWorld {
     }
 
     pub(crate) fn entity_for_handle(&self, handle: i32) -> Option<Entity> {
-        self.read().rpc_entity(handle)
+        self.shared().rpc_entity(handle)
     }
 
     pub(crate) fn script_entity(&self, handle: i32) -> Option<Entity> {
-        self.read().script_entity(handle).copied()
+        self.shared().script_entity(handle).copied()
     }
 
     pub(crate) fn ped_vehicle(&self, ped: Entity, last: bool) -> Option<i32> {
@@ -100,7 +100,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn seat_ped(&self, vehicle: Entity, seat: u8, last: bool) -> Option<i32> {
-        let world = self.read();
+        let world = self.shared();
         let occupants = world.vehicle_seats.get(&VehicleSeat {
             vehicle: vehicle.object_id,
             index: seat,
@@ -115,7 +115,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn entity_for_object(&self, object_id: u16) -> Option<Entity> {
-        self.read()
+        self.shared()
             .entity(object_id)
             .filter(|entity| entity.state != CloneState::Removed)
     }

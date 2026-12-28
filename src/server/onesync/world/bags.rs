@@ -15,17 +15,20 @@ impl ScriptWorld {
 
     pub(crate) fn state_bag_value(&self, name: &[u8], key: &[u8]) -> Option<Vec<u8>> {
         let id = BagId::parse(name)?;
-        self.read().script_bags(id).get(id, key).map(<[u8]>::to_vec)
+        self.shared()
+            .script_bags(id)
+            .get(id, key)
+            .map(<[u8]>::to_vec)
     }
 
     pub(crate) fn state_bag_keys(&self, name: &[u8]) -> Vec<Vec<u8>> {
-        BagId::parse(name).map_or_else(Vec::new, |id| self.read().script_bags(id).keys(id))
+        BagId::parse(name).map_or_else(Vec::new, |id| self.shared().script_bags(id).keys(id))
     }
 
     pub(crate) fn entity_from_state_bag_name(&self, name: &[u8]) -> Option<Entity> {
         let id = crate::config::console_decimal(name.strip_prefix(b"entity:")?)?;
         let id = u16::try_from(id).ok()?;
-        let world = self.read();
+        let world = self.shared();
         world
             .removing_bag(BagId::Entity(id))
             .map(|removed| removed.entity)
@@ -38,7 +41,7 @@ impl ScriptWorld {
 
     pub(crate) fn can_set_state_bag(&self, name: &[u8], key: &[u8], value: &[u8]) -> bool {
         Bags::valid_write(key, value)
-            && BagId::parse(name).is_some_and(|id| self.read().has_bag(id))
+            && BagId::parse(name).is_some_and(|id| self.shared().has_bag(id))
     }
 
     pub(crate) fn set_state_bag(
@@ -96,7 +99,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn can_apply_client_state_bag_write(&self, update: &ClientStateBagWrite) -> bool {
-        self.read().client_bag_stamp(update.player, update.bag) == Some(update.stamp)
+        self.shared().client_bag_stamp(update.player, update.bag) == Some(update.stamp)
     }
 
     pub(crate) fn apply_client_state_bag_write(&self, update: &ClientStateBagWrite) -> bool {

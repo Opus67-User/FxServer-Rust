@@ -120,7 +120,7 @@ impl Replication {
                 let kept = self
                     .script_world
                     .as_ref()
-                    .is_some_and(|world| world.read().kept_entity(object_id));
+                    .is_some_and(|world| world.shared().kept_entity(object_id));
                 if kept {
                     let entity = self.entities.get_mut(&object_id).expect("owned clone");
                     if !entity.server_slot {
@@ -479,7 +479,7 @@ impl Replication {
         owner: u16,
         bucket: i32,
     ) -> Option<Vec<u16>> {
-        let world = world.read();
+        let world = world.shared();
         let mut chain = Vec::new();
         let mut visited = BTreeSet::new();
         let mut id = engine;
@@ -527,7 +527,7 @@ impl Replication {
         occupied: &mut BTreeSet<u16>,
     ) -> Vec<(u16, u16, u16)> {
         *occupied = self.occupied_vehicles();
-        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let world = self.script_world.as_ref().map(ScriptWorld::shared);
         let scope = StreamScope {
             entities: &self.entities,
             big: self.big,

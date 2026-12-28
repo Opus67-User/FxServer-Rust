@@ -35,7 +35,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn object_id_counts(&self) -> (ObjectIdCounts, BTreeMap<u16, ObjectIdCounts>) {
-        let world = self.read();
+        let world = self.shared();
         let objects = self.0.objects.lock().expect("OneSync object ID lock");
         let mut global = ObjectIdCounts {
             used: world.entities.len(),
