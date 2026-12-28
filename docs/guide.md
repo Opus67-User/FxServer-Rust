@@ -149,6 +149,7 @@ Startup was checked on Windows with Node 26.14.0, OneSync, OxMySQL and MariaDB 1
 | Event sent to a client | 32 MiB |
 | Event sent by a client | 384 KiB, latent 8 MiB |
 | State bag value | 8 MiB |
+| Keys in one state bag | 4,096 |
 | Memory per resource | 4 GiB |
 | Memory of a manifest | 16 MiB |
 | Instructions of a manifest | 1 million |
