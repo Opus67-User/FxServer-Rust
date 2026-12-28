@@ -59,14 +59,15 @@ impl Output {
     }
 
     fn send_head(&mut self, status: StatusCode, headers: HeaderMap) {
-        if let Some(head) = self.head.take() {
-            let _ = head.send(Some((status, headers)));
+        if let Some(head) = self.head.take()
+            && head.send(Some((status, headers))).is_ok()
+        {
+            self.expires = Instant::now() + self.timeout;
         }
     }
 
     fn write(&mut self, chunk: Option<LuaString>) -> mlua::Result<()> {
         self.send_head(StatusCode::OK, HeaderMap::new());
-        self.expires = Instant::now() + self.timeout;
         if let Some(chunk) = chunk {
             let chunk = chunk.as_bytes();
             if chunk.len() > RESPONSE_BYTES - self.bytes {
@@ -75,9 +76,10 @@ impl Output {
             }
             if !chunk.is_empty()
                 && let Some(stream) = &self.stream
+                && stream.send(Bytes::copy_from_slice(&chunk)).is_ok()
             {
                 self.bytes += chunk.len();
-                let _ = stream.send(Bytes::copy_from_slice(&chunk));
+                self.expires = Instant::now() + self.timeout;
             }
         }
         Ok(())
@@ -390,4 +392,40 @@ pub(super) fn register(
         .call::<Function>((raw.clone(), get_reference.clone()))?;
     globals.raw_set("SetHttpHandler", named)?;
     Ok(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_sent_headers_and_body_chunks_restart_the_timeout() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let (head, mut headers) = oneshot::channel();
+        let (stream, mut chunks) = mpsc::unbounded_channel();
+        let timeout = Duration::from_secs(30);
+        let now = Instant::now();
+        let output = Rc::new(RefCell::new(Output {
+            head: Some(head),
+            stream: Some(stream),
+            bytes: 0,
+            timeout,
+            expires: now + Duration::from_secs(1),
+        }));
+        let response = response_table(&lua, &output)?;
+        let write_head = response.get::<Function>("writeHead")?;
+        write_head.call::<()>(202)?;
+        assert_eq!(headers.try_recv().unwrap().unwrap().0, StatusCode::ACCEPTED);
+        assert!(output.borrow().expires >= now + timeout);
+        let deadline = now + Duration::from_secs(1);
+        output.borrow_mut().expires = deadline;
+        write_head.call::<()>(200)?;
+        let write = response.get::<Function>("write")?;
+        write.call::<()>("")?;
+        assert_eq!(output.borrow().expires, deadline);
+        write.call::<()>("body")?;
+        assert_eq!(chunks.try_recv().unwrap(), "body");
+        assert!(output.borrow().expires >= now + timeout);
+        Ok(())
+    }
 }
