@@ -250,7 +250,6 @@ fn build(server_root: &Path, assets: &[Asset], resources: usize) -> Result<MapLa
     let directory = tempfile::Builder::new().prefix("fx-fog-maps-").tempdir()?;
     let raw = directory.path().join("raw.bin");
     let mut writer = RawWriter::create(&raw)?;
-    let mut files = 0;
     for (name, file) in &models.bounds {
         let Some(data) = load(&file.path, &mut issues) else {
             continue;
@@ -265,7 +264,6 @@ fn build(server_root: &Path, assets: &[Asset], resources: usize) -> Result<MapLa
                 break;
             }
         }
-        files += 1;
     }
     for (&hash, transforms) in &models.static_models(library.as_ref()) {
         let path = &models.drawables[&hash];
@@ -281,7 +279,6 @@ fn build(server_root: &Path, assets: &[Asset], resources: usize) -> Result<MapLa
                 break;
             }
         }
-        files += 1;
     }
     let (count, skipped) = writer.finish()?;
     issues.report();
@@ -290,17 +287,13 @@ fn build(server_root: &Path, assets: &[Asset], resources: usize) -> Result<MapLa
             "^3Warning: Fog of War skipped {skipped} invalid or excess map triangles.^7"
         );
     }
-    if let Some(props) = &props {
-        crate::console::info!("Fog of War added {} props.", props.len());
-    }
     if count == 0 {
         return Ok(MapLayers { map: None, props });
     }
     let packed = directory.path().join("fog-of-war.bin");
     pack::pack(&raw, &packed)?;
     fs::remove_file(&raw)?;
-    let map = CollisionMap::open(directory.path())?;
-    crate::console::info!("Fog of War added {count} triangles from {files} resource map files.");
+    let map = CollisionMap::load(directory.path())?;
     Ok(MapLayers {
         map: Some(map),
         props,

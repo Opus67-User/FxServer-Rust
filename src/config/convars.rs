@@ -109,6 +109,7 @@ const CONVAR_NAMES: &[&str] = &[
     "sv_exposePlayerIdentifiersInHttpEndpoint",
     "sv_httpFileServerProxyOnly",
     "sv_maxClientEndpointRequestSize",
+    "sv_monitorEditWarning",
     "sv_netEventReassemblyMaxPendingEvents",
     "sv_netEventReassemblyUnlimitedPendingEvents",
     "sv_proxyIPRanges",

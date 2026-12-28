@@ -286,6 +286,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     let game_shutdown = shutdown.subscribe();
     let network_watchdog = Arc::clone(&watchdog);
     let started = started_resources.len();
+    crate::scripting::txadmin::warn_about_edits(&state);
     let mut game = JoinSet::new();
     if let Some(sessions) = sessions {
         game.spawn_blocking(move || {

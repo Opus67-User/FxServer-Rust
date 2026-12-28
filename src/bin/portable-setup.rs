@@ -5,6 +5,18 @@ mod transfer;
 
 mod console {
     pub(crate) use std::println as info;
+
+    pub(crate) fn live() -> bool {
+        false
+    }
+
+    pub(crate) fn colors_enabled() -> bool {
+        false
+    }
+
+    pub(crate) fn terminal_width() -> usize {
+        80
+    }
 }
 
 #[path = "../portable/setup.rs"]
@@ -29,7 +41,11 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if mode.as_deref() == Some("dashboard-resources".as_ref()) {
-        return dashboard_resources(&root.join("txRuntime"));
+        let edited = dashboard_resources(&root.join("txRuntime"))?;
+        if !edited.is_empty() {
+            println!("Monitor resource was edited: {}", edited.join(", "));
+        }
+        return Ok(());
     }
     if mode.as_deref() == Some("txadmin".as_ref()) {
         let port = env::args()

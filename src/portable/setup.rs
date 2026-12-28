@@ -1,4 +1,6 @@
-use super::transfer::{Progress, hex};
+use super::transfer::{Progress, Status, hex};
+#[path = "progress_line.rs"]
+mod progress_line;
 use crate::network::NetworkMode;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -10,6 +12,7 @@ use std::{
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::Command,
+    sync::{Mutex, PoisonError},
     time::Instant,
 };
 
@@ -40,12 +43,33 @@ const WMIC_URL: &str =
 const WMIC_HASH: &str = "6b968f0ae8fbb166e7bbf28544099cc002c03c9138de3e25b7c02dc2853b1009";
 
 fn setup_status(text: &str) {
-    #[cfg(fxserver_bundle)]
-    if crate::console::colors_enabled() {
-        println!("  \x1b[96mFXSERVER\x1b[0m  /  \x1b[97m{text}\x1b[0m");
-        return;
+    if crate::console::live() {
+        progress_line::print(text);
+    } else {
+        println!("  FXSERVER  /  {text}");
     }
-    println!("  FXSERVER  /  {text}");
+}
+
+fn setup_detail(text: &str) {
+    if !crate::console::live() {
+        setup_status(text);
+    }
+}
+
+fn setup_progress(status: &Status<'_>) {
+    if crate::console::live() {
+        progress_line::report(status);
+    } else {
+        setup_status(&status.to_string());
+    }
+}
+
+fn setup_complete(started: Instant, next: &str) {
+    let mark = if crate::console::live() { "" } else { "[OK] " };
+    setup_status(&format!(
+        "{mark}Setup complete in {:.2}s{next}",
+        started.elapsed().as_secs_f64()
+    ));
 }
 
 fn digest(path: &Path, name: &str) -> Result<String> {
@@ -53,7 +77,7 @@ fn digest(path: &Path, name: &str) -> Result<String> {
 }
 
 fn file_digest(file: &mut fs::File, name: &str) -> Result<String> {
-    super::transfer::file_digest(file, name, setup_status)
+    super::transfer::file_digest(file, name, setup_progress)
 }
 
 fn system(name: &str) -> Result<Command> {
@@ -64,6 +88,12 @@ fn system(name: &str) -> Result<Command> {
 }
 
 fn phase<T>(name: &str, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    if crate::console::live() {
+        progress_line::begin(name);
+        let result = action();
+        progress_line::end(name);
+        return result;
+    }
     let start = Instant::now();
     setup_status(&format!("[..] {name}"));
     let result = action();
@@ -87,7 +117,7 @@ fn download(url: &str, path: &Path) -> Result<()> {
 }
 
 fn transfer(url: &str, path: &Path, name: &str) -> Result<()> {
-    super::transfer::transfer(url, path, name, None, setup_status)
+    super::transfer::transfer(url, path, name, None, setup_progress)
 }
 
 fn unpack_runtime(target: &Path) -> Result<()> {
@@ -133,13 +163,17 @@ fn unpack_cached_runtime(
 
 struct ExtractReader<'a, 'b> {
     reader: &'a mut dyn Read,
-    progress: &'a mut Progress<'b>,
+    progress: &'a Mutex<Progress<'b>>,
+    total: u64,
 }
 
 impl Read for ExtractReader<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let count = self.reader.read(buf)?;
-        self.progress.advance(count, None);
+        self.progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .advance(count, Some(self.total));
         Ok(count)
     }
 }
@@ -168,6 +202,11 @@ fn extract_blocks(file: &mut fs::File, target: &Path) -> Result<()> {
             default_entry_extract_fn(entry, &mut std::io::empty(), &path)?;
         }
     }
+    let total = archive.files.iter().map(|entry| entry.size()).sum();
+    let progress = Mutex::new(Progress::new("Extract Cfx runtime", 0, setup_progress));
+    let extract = |index, source: &mut dyn ReadSeek, workers| {
+        extract_block(&archive, index, source, workers, target, &progress, total)
+    };
     if threads >= 2 && archive.blocks.len() == 2 && archive.pack_sizes().len() == 2 {
         let length =
             sevenz_rust2::SIGNATURE_HEADER_SIZE + archive.pack_pos() + archive.pack_sizes()[0];
@@ -176,38 +215,46 @@ fn extract_blocks(file: &mut fs::File, target: &Path) -> Result<()> {
         file.take(length).read_to_end(&mut first)?;
         parallel_setup(
             "Cfx block",
-            || extract_block(&archive, 0, std::io::Cursor::new(first), 1, target),
-            || extract_block(&archive, 1, file, (threads - 1) as u32, target),
-        )
+            || extract(0, &mut std::io::Cursor::new(first), 1),
+            || extract(1, file, (threads - 1) as u32),
+        )?;
     } else {
         for index in 0..archive.blocks.len() {
-            extract_block(&archive, index, &mut *file, threads as u32, target)?;
+            extract(index, file, threads as u32)?;
         }
-        Ok(())
     }
+    progress
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .report(Some(total));
+    Ok(())
 }
+
+trait ReadSeek: Read + Seek {}
+
+impl<T: Read + Seek> ReadSeek for T {}
 
 fn extract_block(
     archive: &sevenz_rust2::Archive,
     index: usize,
-    mut source: impl Read + Seek,
+    mut source: &mut dyn ReadSeek,
     workers: u32,
     target: &Path,
+    progress: &Mutex<Progress<'_>>,
+    total: u64,
 ) -> Result<()> {
     use sevenz_rust2::{BlockDecoder, Password, default_entry_extract_fn, safe_join};
     let password = Password::empty();
-    let label = format!("Extract Cfx block {}", index + 1);
-    let mut progress = Progress::new(&label, 0, setup_status);
     let decoder = BlockDecoder::new(workers, index, archive, &password, &mut source);
     decoder.for_each_entries(&mut |entry, reader| {
         let path = safe_join(target, entry.name())?;
         let mut reader = ExtractReader {
             reader,
-            progress: &mut progress,
+            progress,
+            total,
         };
         default_entry_extract_fn(entry, &mut reader, &path)
     })?;
-    progress.report(None);
     Ok(())
 }
 
@@ -225,6 +272,7 @@ fn unpack_zip(url: &str, hash: &str, target: &Path) -> Result<()> {
 fn extract_zip(file: &Path, target: &Path) -> Result<()> {
     let script = powershell_encoded(
         "$ErrorActionPreference = 'Stop'\n\
+         $ProgressPreference = 'SilentlyContinue'\n\
          Add-Type -AssemblyName System.IO.Compression.FileSystem\n\
          [IO.Compression.ZipFile]::ExtractToDirectory($env:FXSERVER_ZIP, $env:FXSERVER_STAGE)",
     );
@@ -423,15 +471,6 @@ fn monitor_file(root: &Path, file: &str, limit: u64, installed: bool) -> Result<
     Ok(Some(fs::read(path)?))
 }
 
-fn report_edits(edited: &[&str]) {
-    if !edited.is_empty() {
-        setup_status(&format!(
-            "WARNING: Monitor resource was edited! Using the changed files in txRuntime: {}",
-            edited.join(", ")
-        ));
-    }
-}
-
 fn panel_assets(
     runtime: &Path,
     destination: &Path,
@@ -538,7 +577,7 @@ fn upgrade_monitor_script(path: &Path, backup: &Path, data: &[u8], expected: &st
     Ok(())
 }
 
-pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
+pub(crate) fn dashboard_resources(runtime: &Path) -> Result<Vec<&'static str>> {
     const MENU: &[&str] = &[
         "resource/cl_playerlist.lua",
         "resource/menu/client/cl_webpipe.lua",
@@ -761,8 +800,7 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
     } else if !existing {
         fs::rename(stage.path(), target)?;
     }
-    report_edits(&edited);
-    Ok(())
+    Ok(edited)
 }
 
 #[cfg(any(test, fxserver_bundle))]
@@ -1026,6 +1064,8 @@ fn dashboard_command(
         .env("TXHOST_DATA_PATH", root.join("txData"))
         .env_remove("TXHOST_INTERFACE")
         .env_remove("FXSERVER_PRIVATE_PANEL")
+        .env_remove("FXSERVER_MENU_EDITS")
+        .env_remove("FXSERVER_PANEL_EDITED")
         .env("TXHOST_TXA_PORT", port.to_string());
     if mode != NetworkMode::OnlineWithDashboard {
         command.env("TXHOST_INTERFACE", "127.0.0.1");
@@ -1036,11 +1076,12 @@ fn dashboard_command(
     command
 }
 
-fn prepare_dashboard(runtime: &Path, binary: impl Host) -> Result<()> {
-    phase("Dashboard resources", || dashboard_resources(runtime))?;
+fn prepare_dashboard(runtime: &Path, binary: impl Host) -> Result<Vec<&'static str>> {
+    let edited = phase("Dashboard resources", || dashboard_resources(runtime))?;
     phase("Game host", || {
         install_host(binary, runtime, "FXServer.exe")
-    })
+    })?;
+    Ok(edited)
 }
 
 pub(crate) fn dashboard(
@@ -1052,7 +1093,7 @@ pub(crate) fn dashboard(
     ensure!(port > 0, "Invalid txAdmin port");
     let mode = network_setup(root, port, false)?;
     let started = Instant::now();
-    setup_status("FXSERVER-RUST  |  txAdmin setup");
+    setup_detail("FXSERVER-RUST  |  txAdmin setup");
     let runtime = root.join("txRuntime");
     let paired = match env::var("FXSERVER_SETUP_WORKERS") {
         Ok(value) if value == "2" => true,
@@ -1060,18 +1101,22 @@ pub(crate) fn dashboard(
         Err(env::VarError::NotPresent) => false,
         _ => anyhow::bail!("FXSERVER_SETUP_WORKERS must be 2 or 3"),
     };
-    setup_status(if paired {
+    setup_detail(if paired {
         "[..] Dashboard worker limit 2"
     } else {
         "[..] Dashboard worker limit 3"
     });
+    let mut edited = Vec::new();
     dashboard_base(
         root,
         &runtime,
         HOST_HASH,
         unpack_runtime,
         || runtime_dependencies(root, paired),
-        |path| prepare_dashboard(path, binary),
+        |path| {
+            edited = prepare_dashboard(path, binary)?;
+            Ok(())
+        },
     )?;
     #[cfg(not(fxserver_bundle))]
     if use_cfx && let Err(error) = prepare_wmic() {
@@ -1079,13 +1124,12 @@ pub(crate) fn dashboard(
             "WMIC setup did not complete. Starting txAdmin with limited process statistics. {error:#}"
         );
     }
-    setup_status(&format!(
-        "[OK] Setup complete in {:.2}s  |  Starting txAdmin...",
-        started.elapsed().as_secs_f64()
-    ));
-    let status = dashboard_command(root, &runtime, port, use_cfx, mode)
-        .status()
-        .context("Failed to start txAdmin")?;
+    setup_complete(started, "  |  Starting txAdmin...");
+    let mut command = dashboard_command(root, &runtime, port, use_cfx, mode);
+    if !edited.is_empty() {
+        command.env("FXSERVER_MENU_EDITS", edited.join(", "));
+    }
+    let status = command.status().context("Failed to start txAdmin")?;
     ensure!(status.success(), "txAdmin exited with {status}");
     Ok(())
 }
@@ -1110,7 +1154,7 @@ fn install_dependencies(
 
 pub(crate) fn base(root: &Path) -> Result<()> {
     let started = Instant::now();
-    setup_status("FXSERVER-RUST  |  Standalone setup");
+    setup_detail("FXSERVER-RUST  |  Standalone setup");
     phase("Base resources", || {
         resources(root, |target| {
             unpack_zip(
@@ -1121,10 +1165,7 @@ pub(crate) fn base(root: &Path) -> Result<()> {
         })
     })?;
     runtime_dependencies(root, false)?;
-    setup_status(&format!(
-        "[OK] Setup complete in {:.2}s",
-        started.elapsed().as_secs_f64()
-    ));
+    setup_complete(started, "");
     Ok(())
 }
 
@@ -1550,7 +1591,7 @@ mod tests {
             HOST_HASH,
             unpack_runtime,
             || Ok(()),
-            |stage| prepare_dashboard(stage, b"game".to_vec()),
+            |stage| prepare_dashboard(stage, b"game".to_vec()).map(drop),
         )?;
         println!("Dashboard prepared in {} ms", started.elapsed().as_millis());
         assert_eq!(fs::read(runtime.join("FXServer.exe"))?, b"game");
@@ -1605,7 +1646,7 @@ mod tests {
                             stage.join("citizen/system_resources/monitor/nui/index.html"),
                         )?;
                     }
-                    prepare_dashboard(stage, b"game".to_vec())
+                    prepare_dashboard(stage, b"game".to_vec()).map(drop)
                 },
             )
         };
