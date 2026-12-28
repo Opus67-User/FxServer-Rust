@@ -112,7 +112,7 @@ Keep the raw file if you may roll back to an older server.
 ## How visibility works
 
 - It runs after the routing bucket and distance checks.
-- The client script reports its camera offset and vehicle. The server limits it to 8 m on foot and 20 m in a vehicle, and rejects cameras behind walls. Reports expire after 600 ms.
+- The client script reports its camera offset and vehicle. The server limits it (see [forged client data](#forged-client-data)) and rejects cameras behind walls. Reports expire after 600 ms.
 - Without a valid report, a OneSync camera position is used, else a point 0.65 m above the player.
 - Five points on the target body are tested, plus four extra points around occupied cars.
 - On foot, a player who stands up to about 1.2 m behind a corner is already shown. The margin is 1.6 m for a player who is on screen.
@@ -120,6 +120,24 @@ Keep the raw file if you may roll back to an older server.
 - A prediction never goes through a wall. Teleports and jumps faster than 150 m/s are not predicted.
 - A target that goes behind cover stays for up to 600 ms, so it does not blink at a corner. A teleport ends this at once.
 - Hidden players are not sent. Returning players are created again. The collision map never leaves the server.
+
+## Forged client data
+
+Hooked natives, a changed `rust_client` or edited packets can send any value. The server therefore checks everything that moves the viewpoint. Nothing on the client has to be trusted for this.
+
+| Forged value | What the server does |
+| --- | --- |
+| Camera position | On foot at most 6 m away and 4.5 m up. In a car or on a bike 14 m and 8 m. In other vehicles 20 m and 14 m. A camera outside this is ignored and the player's own eyes count. |
+| Seat in a vehicle | Counts only for a vehicle that the server has already sent to this client or that the client owns. A hidden car with its driver cannot be claimed. |
+| Position | After a jump the player sees no new players for 350 ms. A jump is faster than 40 m/s on foot or 150 m/s in a vehicle, or a step over 3 m (10 m in a vehicle) through a wall. A position that switches back and forth reveals nobody. |
+| Speed and ping | The prediction counts at most 12 m/s on foot, 75 m/s in a vehicle and 500 ms, and never goes through a wall. |
+
+A real teleport by a script causes the same 350 ms wait. Players who were already visible stay for up to 600 ms.
+
+What the server cannot decide:
+
+- A cheater who really teleports and stays there sees the players at the new place. Other players see the cheater there too. An anti-cheat has to catch this.
+- The camera can turn around the player, so a cheater can combine all the views that a normal player could get by moving the mouse.
 
 ## Coverage and limits
 

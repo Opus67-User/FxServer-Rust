@@ -153,7 +153,7 @@ impl Replication {
             .keys()
             .copied()
             .filter(|&id| self.can_receive_group(id, owner, &group))
-            .map(|id| (id, self.recipient(id, None).focus));
+            .map(|id| (id, self.focus(id, self.trusted_vehicle(id))));
         self.closest_candidate(position, candidates)
     }
 
@@ -317,6 +317,7 @@ impl Replication {
         population: Option<&Population>,
         occupied: &mut BTreeSet<u16>,
     ) -> Vec<(u16, u16, u16)> {
+        self.follow_players(now);
         let Some(world) = self.script_world.clone() else {
             return self.update_ownership(now, population, occupied);
         };
@@ -481,7 +482,7 @@ impl Replication {
             .iter()
             .filter(|(_, player)| player.entity_id.is_some())
             .map(|(&id, player)| {
-                let recipient = self.recipient(id, world.as_deref());
+                let recipient = self.recipient(id, world.as_deref(), now);
                 (id, (recipient, player.owned.len()))
             })
             .collect();

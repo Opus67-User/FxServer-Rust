@@ -27,7 +27,7 @@ use super::world::{
 
 use bits::{BitOutput, Bits};
 pub(crate) use collision::pack_fog_of_war;
-use motion::{Motion, Sighting};
+use motion::{Footing, Motion, Sighting};
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
     PICKUP_PLACEMENT_TREE, PICKUP_TREE, PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
@@ -160,6 +160,7 @@ pub(in crate::server) struct SlotEvent {
 struct Player {
     fog_camera: Option<scope::FogCamera>,
     latency: u64,
+    footing: Option<Footing>,
     arq_frames: Option<BTreeMap<u64, Vec<SentEntity>>>,
     slot: u16,
     assigned_slots: u128,
@@ -221,6 +222,7 @@ struct Recipient {
     fog_origin: OnceCell<[f32; 3]>,
     fog_ahead: OnceCell<Option<[f32; 3]>>,
     motion: Option<Motion>,
+    settled: bool,
     vehicle: Option<u16>,
 }
 
@@ -616,7 +618,7 @@ impl Replication {
             index: None,
             now_millis: 0,
         };
-        let recipient = self.recipient(target, world.as_deref());
+        let recipient = self.recipient(target, world.as_deref(), 0);
         !self.big
             || !self.settings.distance_culling
             || scope.position_allows(&recipient, object, scope.position(object, entity), true)
@@ -728,6 +730,7 @@ impl Replication {
             map.clear_cache();
             for player in self.players.values_mut() {
                 player.fog_camera = None;
+                player.footing = None;
             }
         }
         if self.settings.arq != settings.arq {

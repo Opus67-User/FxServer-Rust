@@ -4,6 +4,7 @@ Finished roadmap items, newest first. Open work is in [TODO.md](TODO.md). An ite
 
 ## December 28, 2026
 
+- [x] **Fog of War against forged client data.** A forged camera, seat, position or speed no longer shows players behind cover ([details](docs/fog-of-war.md#forged-client-data)). Tested with simulated attacks.
 - [x] **Fog of War at corners.** Players are sent before they come around a corner and do not blink when they step back. The server predicts the movement from speed and ping ([details](docs/fog-of-war.md#how-visibility-works)). Tested with simulated players.
 
 ## December 27, 2026

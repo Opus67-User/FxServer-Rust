@@ -96,7 +96,7 @@ fn compare(rounds: usize, indexed: bool) {
     };
     let mut cases = Vec::new();
     for id in 1..=256 {
-        let [x, y, z] = sync.recipient(id, Some(&state)).focus.unwrap();
+        let [x, y, z] = sync.recipient(id, Some(&state), 0).focus.unwrap();
         let edge = (x + 8192.).div_euclid(450.) * 450. - 8192.;
         let neighbor = if id == 256 { 255 } else { id + 1 };
         let [nx, ny, _] = index.position(neighbor).unwrap();
@@ -108,7 +108,7 @@ fn compare(rounds: usize, indexed: bool) {
             (edge - 1., y),
             (edge + 1., y),
         ] {
-            let mut recipient = sync.recipient(id, Some(&state));
+            let mut recipient = sync.recipient(id, Some(&state), 0);
             recipient.focus = Some([focus, y, z]);
             let expected = visibility(&sync, &scope, &index, &recipient, false);
             assert_eq!(

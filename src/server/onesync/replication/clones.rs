@@ -243,9 +243,10 @@ impl Replication {
                                     || is_vehicle(entity.entity_type))
                                 && let Some(position) = entity.position_3d()
                             {
+                                let driving = entity.entity_type != PLAYER_TYPE;
                                 entity
                                     .motion
-                                    .get_or_insert_with(|| Motion::new(position, now))
+                                    .get_or_insert_with(|| Motion::new(position, now, driving))
                                     .track(position, now, player.latency);
                             }
                             if let Some(nodes) = &mut entity.node_revisions {

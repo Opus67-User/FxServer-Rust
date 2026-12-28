@@ -263,7 +263,7 @@ fn received(sync: &mut OneSync, frame: u64) -> Vec<WireRecord> {
         .collect()
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum WireRecord {
     Create(u16, u16),
     Update(u16, u16, u64, Vec<u8>),

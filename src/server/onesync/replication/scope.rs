@@ -4,12 +4,33 @@ use std::{
 };
 
 use super::{
-    BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, Motion, OBJECT_TYPE, Ordering, PLAYER_TYPE,
-    Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope, World,
-    collision::CollisionMap, is_vehicle, player_sync,
+    BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, Footing, Motion, OBJECT_TYPE, Ordering,
+    PLAYER_TYPE, Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope,
+    World, collision::CollisionMap, is_vehicle, player_sync,
 };
 
 const TICK_MILLIS: u64 = 20;
+
+struct CameraReach {
+    distance: f32,
+    height: f32,
+}
+
+impl CameraReach {
+    fn of(vehicle: Option<&Entity>) -> Self {
+        let (distance, height) = match vehicle.map(|entity| entity.entity_type) {
+            None => (6.0, 4.5),
+            Some(0 | 1 | 12) => (14.0, 8.0),
+            Some(_) => (20.0, 14.0),
+        };
+        Self { distance, height }
+    }
+
+    fn allows(&self, focus: [f32; 3], camera: [f32; 3]) -> bool {
+        let [x, y, z] = std::array::from_fn(|axis| camera[axis] - focus[axis]);
+        x * x + y * y + z * z <= self.distance.powi(2) && z <= self.height
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct FogCamera {
@@ -263,9 +284,10 @@ impl StreamScope<'_> {
             return true;
         };
         (sight.vehicle.is_some() && sight.vehicle == recipient.vehicle)
-            || self
-                .exposed(recipient, object, position, sight, known)
-                .unwrap_or(false)
+            || recipient.settled
+                && self
+                    .exposed(recipient, object, position, sight, known)
+                    .unwrap_or(false)
     }
 
     fn exposed(
@@ -376,24 +398,61 @@ impl Replication {
                 sample.vehicle == vehicle && sample.received.elapsed() < Duration::from_millis(600)
             })
             .map(|sample| std::array::from_fn(|i| focus[i] + sample.offset[i]));
-        let radius: f32 = if vehicle.is_some() { 20.0 } else { 8.0 };
-        [reported, synced].map(|camera| {
-            camera.filter(|point| {
-                let distance = (0..3).map(|i| (point[i] - focus[i]).powi(2)).sum::<f32>();
-                distance <= radius.powi(2)
-            })
+        let reach = CameraReach::of(vehicle.and_then(|vehicle| self.entities.get(&vehicle)));
+        [reported, synced].map(|camera| camera.filter(|&point| reach.allows(focus, point)))
+    }
+
+    pub(super) fn trusted_vehicle(&self, id: u16) -> Option<u16> {
+        self.player_vehicle(id).filter(|&vehicle| {
+            !self.settings.fog_of_war
+                || self.entities[&vehicle].owner == id
+                || self.has_seen_entity(id, vehicle)
         })
     }
 
-    pub(super) fn recipient(&self, id: u16, world: Option<&World>) -> Recipient {
+    pub(super) fn focus(&self, id: u16, vehicle: Option<u16>) -> Option<[f32; 3]> {
+        vehicle
+            .and_then(|vehicle| self.entities.get(&vehicle))
+            .and_then(Entity::position_3d)
+            .or_else(|| {
+                self.entities
+                    .get(&self.players[&id].entity_id?)?
+                    .position_3d()
+            })
+    }
+
+    pub(super) fn follow_players(&mut self, now: u64) {
+        if !self.settings.fog_of_war {
+            return;
+        }
+        let places: Vec<_> = self
+            .players
+            .keys()
+            .filter_map(|&id| {
+                let vehicle = self.trusted_vehicle(id);
+                Some((id, vehicle.is_some(), self.focus(id, vehicle)?))
+            })
+            .collect();
+        for (id, driving, position) in places {
+            let Some(player) = self.players.get_mut(&id) else {
+                continue;
+            };
+            let map = self.collision.as_ref();
+            player
+                .footing
+                .get_or_insert_with(|| Footing::new(position, now))
+                .step(position, now, driving, |from, to| {
+                    map.is_none_or(|map| map.clear_segment(eye_position(from), eye_position(to)))
+                });
+        }
+    }
+
+    pub(super) fn recipient(&self, id: u16, world: Option<&World>, now: u64) -> Recipient {
         let player = self.players[&id]
             .entity_id
             .and_then(|object| self.entities.get(&object));
-        let vehicle = self.player_vehicle(id);
-        let focus = vehicle
-            .and_then(|vehicle| self.entities.get(&vehicle))
-            .and_then(Entity::position_3d)
-            .or_else(|| player.and_then(Entity::position_3d));
+        let vehicle = self.trusted_vehicle(id);
+        let focus = self.focus(id, vehicle);
         let camera = player.and_then(|entity| {
             let node = entity.tree.nodes[30].as_ref()?;
             player_sync::camera(node.reader())
@@ -430,6 +489,10 @@ impl Replication {
                 .and_then(|vehicle| self.entities.get(&vehicle))
                 .or(player)
                 .and_then(|entity| entity.motion),
+            settled: self.players[&id]
+                .footing
+                .as_ref()
+                .is_none_or(|footing| footing.settled(now)),
             vehicle,
         }
     }

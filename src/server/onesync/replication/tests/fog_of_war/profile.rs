@@ -218,6 +218,7 @@ fn walking_players_profile() {
         let (mut extra, mut hidden) = (0_u64, 0_u64);
         let mut ended: Vec<Option<u64>> = vec![None; pairs];
         let mut elapsed = Vec::new();
+        let mut followed = Vec::new();
         for tick in 1..=TICKS {
             let now = 1_000_000 + tick * TICK;
             for (id, walker) in (1..).zip(&mut walkers) {
@@ -227,6 +228,9 @@ fn walking_players_profile() {
                 }
             }
             let order: Vec<_> = (1..=count).collect();
+            let start = Instant::now();
+            sync.follow_players(now);
+            followed.push(start.elapsed().as_nanos());
             let start = Instant::now();
             let index = sync.spatial_index();
             let occupied = sync.occupied_vehicles();
@@ -265,9 +269,10 @@ fn walking_players_profile() {
             }
         }
         elapsed.sort_unstable();
+        followed.sort_unstable();
         let late = |limit| leads.iter().filter(|&&lead| lead < limit).count();
         println!(
-            "FOG_WALK {name} median_us={} p95_us={} max_us={} appearances={} under_100ms={} under_200ms={} missing_ticks={dropped} flickers={flickers} shown_behind_cover={:.1}%",
+            "FOG_WALK {name} median_us={} p95_us={} max_us={} appearances={} under_100ms={} under_200ms={} missing_ticks={dropped} flickers={flickers} shown_behind_cover={:.1}% follow_median_ns={}",
             elapsed[elapsed.len() / 2],
             elapsed[elapsed.len() * 95 / 100],
             elapsed[elapsed.len() - 1],
@@ -275,6 +280,7 @@ fn walking_players_profile() {
             late(100),
             late(200),
             extra as f64 * 100. / hidden.max(1) as f64,
+            followed[followed.len() / 2],
         );
     }
 }

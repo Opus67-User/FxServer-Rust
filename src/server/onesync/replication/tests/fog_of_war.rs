@@ -1,6 +1,7 @@
 use super::*;
 use std::fs;
 
+mod forged;
 mod profile;
 
 fn wall(x: f32, top: f32, material: u8, flags: u16) -> Vec<u8> {
@@ -221,8 +222,19 @@ fn camera_pair(root: &tempfile::TempDir) -> OneSync {
 
 fn fog_origin(sync: &OneSync, player: u16) -> Option<[f32; 3]> {
     sync.replication
-        .recipient(player, None)
+        .recipient(player, None, 0)
         .fog_origin(sync.replication.collision.as_ref()?)
+}
+
+fn receives_car(sync: &mut Replication, player: u16, car: u16) {
+    sync.players.get_mut(&player).unwrap().visible.insert(
+        car,
+        Visibility {
+            uniqifier: 14,
+            create_frame: Some(0),
+            ..Visibility::default()
+        },
+    );
 }
 
 fn sit(sync: &mut Replication, ped: u16, vehicle: usize, seat: usize) {
@@ -657,6 +669,7 @@ fn indexed_seats_use_live_vehicle_coordinates_for_driver_and_passenger() {
         513,
         false,
     );
+    receives_car(&mut sync, 2, 130);
     sit(&mut sync, 1, 130, 0);
     sit(&mut sync, 2, 130, 1);
     let index = sync.spatial_index().unwrap();
@@ -710,11 +723,11 @@ fn shared_tick_lookups_match_separate_decoding_in_small_worlds() {
                 }
             }
             let mut occupied = BTreeSet::new();
-            shared.process_tick(1, None, &mut occupied);
-            separate.process_tick(1, None, &mut BTreeSet::new());
+            let now = u64::from(step) * 1000;
+            shared.process_tick(now - 600, None, &mut occupied);
+            separate.process_tick(now - 600, None, &mut BTreeSet::new());
             assert_eq!(occupied.contains(&20), step >= 3);
             let index = shared.spatial_index().unwrap();
-            let now = u64::from(step) * 200;
             for id in 1..=8 {
                 assert_eq!(
                     shared.frame_for_tick(id, now, None, &occupied, Some(&index)),

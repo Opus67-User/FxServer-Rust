@@ -73,7 +73,7 @@ impl Replication {
                 .map(|id| {
                     self.players
                         .contains_key(id)
-                        .then(|| self.recipient(*id, world.as_deref()))
+                        .then(|| self.recipient(*id, world.as_deref(), now_millis))
                 })
                 .collect()
         };
