@@ -1,7 +1,9 @@
+mod channel;
+
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    io::{BufReader, Read, Write},
+    io::{self, BufReader, Read, Write},
     path::Path,
     process::Child,
     rc::{Rc, Weak},
@@ -11,6 +13,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use mlua::{Error, Function, Lua, MultiValue, Table, Value, WeakLua};
 
+use self::channel::Channel;
 use super::{
     messagepack,
     natives::{
@@ -27,6 +30,7 @@ const TICK: Duration = Duration::from_millis(15);
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 const MAX_UNFINISHED_LINE: usize = 64 * 1024;
 const MISSING: u32 = u32::MAX;
+const TICK_MESSAGE: u8 = b'T';
 const REGISTER_EVENT: u64 = 0xd233_a168;
 const HOST_NATIVES: &[&str] = &[
     "DeleteFunctionReference",
@@ -232,6 +236,30 @@ impl Drop for Process {
     }
 }
 
+struct Connection {
+    channel: Option<Channel>,
+    process: Process,
+}
+
+impl Connection {
+    fn write(&mut self, message: &[u8]) -> io::Result<()> {
+        match &mut self.channel {
+            Some(channel) => channel.write_all(message),
+            None => self.process.input.write_all(message),
+        }
+    }
+
+    fn read(&mut self, busy: bool) -> io::Result<Vec<u8>> {
+        match &mut self.channel {
+            Some(channel) => {
+                channel.spin(busy);
+                read_packet(channel, MAX_MESSAGE)
+            }
+            None => read_packet(&mut self.process.output, MAX_MESSAGE),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Hosts(RefCell<Vec<Weak<Host>>>);
 
@@ -254,7 +282,6 @@ pub(super) struct Script<'a> {
     pub(super) runs: bool,
 }
 
-#[derive(Clone)]
 struct Vm {
     lua: WeakLua,
     invoke: Function,
@@ -276,8 +303,8 @@ pub(super) struct Host {
     events: Rc<Events>,
     references: Rc<References>,
     signatures: HashMap<u64, Signature>,
-    process: RefCell<Option<Process>>,
-    vms: RefCell<HashMap<Rc<str>, Vm>>,
+    process: RefCell<Option<Connection>>,
+    vms: RefCell<HashMap<Rc<str>, Rc<Vm>>>,
     started: RefCell<HashSet<Rc<str>>>,
     released: RefCell<Vec<ForeignReference>>,
     generation: Cell<u64>,
@@ -321,8 +348,7 @@ impl Host {
         message.0[..4].copy_from_slice(&size.to_le_bytes());
         let mut process = self.process.borrow_mut();
         let process = process.as_mut().with_context(|| self.stopped())?;
-        process.input.write_all(&message.0)?;
-        Ok(())
+        Ok(process.write(&message.0)?)
     }
 
     fn send(&self, message: Message) -> Result<()> {
@@ -342,12 +368,13 @@ impl Host {
     }
 
     fn request(&self, message: Message) -> Result<Vec<u8>> {
-        let result = self.send(message).and_then(|()| self.wait());
+        let busy = message.0[4] != TICK_MESSAGE;
+        let result = self.send(message).and_then(|()| self.wait(busy));
         if result.is_err()
-            && let Some(mut process) = self.process.borrow_mut().take()
+            && let Some(mut connection) = self.process.borrow_mut().take()
         {
             std::thread::sleep(Duration::from_millis(100));
-            if let Some(child) = &mut process.child
+            if let Some(child) = &mut connection.process.child
                 && let Ok(Some(status)) = child.try_wait()
             {
                 return result.with_context(|| format!("{} host {status}", self.label));
@@ -356,14 +383,16 @@ impl Host {
         result
     }
 
-    fn wait(&self) -> Result<Vec<u8>> {
+    fn wait(&self, mut busy: bool) -> Result<Vec<u8>> {
         loop {
             let mut message = {
                 let mut process = self.process.borrow_mut();
                 let process = process.as_mut().with_context(|| self.stopped())?;
-                read_packet(&mut process.output, MAX_MESSAGE)
+                process
+                    .read(busy)
                     .with_context(|| format!("the {} host stopped", self.label))?
             };
+            busy = true;
             let mut reader = Reader(&message);
             let kind = reader.byte()?;
             let host_waits = !matches!(kind, b'L' | b'd' | b'x');
@@ -445,7 +474,11 @@ impl Host {
             let vms = self.vms.borrow();
             vms.get(&resource).or_else(|| vms.values().next()).cloned()
         };
-        let Some((vm, lua)) = vm.and_then(|vm| vm.lua.try_upgrade().map(|lua| (vm, lua))) else {
+        let running = vm.and_then(|vm| {
+            let lua = vm.lua.try_upgrade()?;
+            Some((vm, lua))
+        });
+        let Some((vm, lua)) = running else {
             return Ok(failure("The resource is not running"));
         };
         let _caller =
@@ -572,8 +605,19 @@ impl Host {
             return Ok(());
         }
         let process = (self.launch)()?;
-        self.process.replace(Some(process));
+        self.process.replace(Some(Connection {
+            channel: None,
+            process,
+        }));
         self.generation.set(0);
+        let shared = self.share();
+        if shared.is_err() {
+            self.process.take();
+        }
+        shared.with_context(|| format!("connecting to the {} host", self.label))
+    }
+
+    fn share(&self) -> Result<()> {
         let mut natives = Message::new(b'H').number(self.signatures.len() as u32);
         for (hash, signature) in &self.signatures {
             natives = natives
@@ -583,7 +627,17 @@ impl Host {
         }
         natives.0.remove(4);
         self.write(natives)?;
-        self.wait().map(drop)
+        let worker = Reader(&self.wait(false)?).number()?;
+        let (channel, handles) = Channel::open(worker).context("sharing memory")?;
+        let message = handles.iter().fold(Message::new(b'M'), |message, handle| {
+            message.raw(&handle.to_le_bytes())
+        });
+        self.write(message)?;
+        self.wait(false)?;
+        if let Some(connection) = &mut *self.process.borrow_mut() {
+            connection.channel = Some(channel);
+        }
+        Ok(())
     }
 
     pub(super) fn library(&self, name: &str, root: &Path) -> Result<()> {
@@ -600,7 +654,9 @@ impl Host {
         let _watch = crate::watchdog::resource(name, || format!("{} start", self.label));
         self.connect()?;
         if let Some(lua) = lua {
-            self.vms.borrow_mut().insert(Rc::from(name), Vm::new(lua)?);
+            self.vms
+                .borrow_mut()
+                .insert(Rc::from(name), Rc::new(Vm::new(lua)?));
         }
         let mut message = Message::new(b'S')
             .bytes(name.as_bytes())
@@ -645,7 +701,7 @@ impl Host {
         }
         self.next_tick.set(now + TICK);
         let _watch = crate::watchdog::resource("script host", || format!("{} tick", self.label));
-        let Err(error) = self.request(Message::new(b'T')) else {
+        let Err(error) = self.request(Message::new(TICK_MESSAGE)) else {
             return Vec::new();
         };
         crate::console::error!("{} resources stopped: {error:#}", self.label);
