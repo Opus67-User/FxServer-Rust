@@ -67,12 +67,11 @@ local release = 0xadf2267c
 record('release.zero', invoke, release, pointer(0))
 record('release.zero.always', invoke, release, pointer(0), always)
 record('release.invalid', invoke, release, pointer(12345678))
-for name, entity in pairs({car = car}) do
-    record('release.' .. name, invoke, release, pointer(entity))
-    record('release.' .. name .. '.after', function()
-        return DoesEntityExist(entity), GetEntityScript(entity), HasEntityBeenMarkedAsNoLongerNeeded(entity)
-    end)
-end
+record('release.nil', invoke, release)
+record('release.car', invoke, release, pointer(car))
+record('release.car.after', function()
+    return DoesEntityExist(car), GetEntityScript(car), HasEntityBeenMarkedAsNoLongerNeeded(car)
+end)
 record('release.cone', invoke, release, pointer(cone), always)
 record('release.cone.after', function() return DoesEntityExist(cone), GetEntityScript(cone) end)
 

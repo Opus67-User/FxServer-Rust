@@ -913,10 +913,12 @@ impl Administration {
                 self.update_convar(caller, name, value, ConvarMode::Plain);
             }
             (_, []) if convar => {
-                self.console_output(&format!(
-                    "\"{name}\" is \"{}\"\n",
-                    StartupState::read(&self.state).text_convar(name)
-                ));
+                let line = {
+                    let state = StartupState::read(&self.state);
+                    let value = state.text_convar(name);
+                    format!("\"{}\" is \"{value}\"\n", state.display_name(name))
+                };
+                self.console_output(&line);
             }
             _ => {}
         }

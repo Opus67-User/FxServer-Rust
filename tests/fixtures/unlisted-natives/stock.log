@@ -26,6 +26,7 @@ UNLISTED|cone|boolean=true|vector3=vec3(-0.039574, -0.039601, -0.039601)|float=3
 UNLISTED|release.zero|boolean=true|integer=0
 UNLISTED|release.zero.always|boolean=true|boolean=false|integer=0
 UNLISTED|release.invalid|boolean=false|"native 00000000adf2267c: Tried to access invalid entity: 12345678"
+UNLISTED|release.nil|boolean=false|"native 00000000adf2267c: Argument at index 0 was null."
 UNLISTED|release.car|boolean=true|integer=0
 UNLISTED|release.car.after|boolean=true|integer=1|nil=nil|boolean=false
 UNLISTED|release.cone|boolean=true|boolean=false|integer=0

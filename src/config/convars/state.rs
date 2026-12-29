@@ -397,6 +397,14 @@ impl StartupState {
         self.convar(CONSOLE_INPUT_DISABLED.as_bytes()) != Some(b"true")
     }
 
+    pub(crate) fn display_name(&self, name: &str) -> String {
+        let known = self.convar_names.get(name.to_ascii_lowercase().as_bytes());
+        known.map_or_else(
+            || name.to_owned(),
+            |name| String::from_utf8_lossy(name).into_owned(),
+        )
+    }
+
     pub(crate) fn named_convars(&self) -> impl Iterator<Item = (String, String)> {
         self.convars
             .iter()

@@ -22,7 +22,7 @@ const SET_RAW_KVP_NO_SYNC: i64 = 0x0b1c_a958;
 
 pub(super) const BINDINGS: [(i64, &str, &str); 8] = [
     (CREATE_AUTOMOBILE, "CREATE_AUTOMOBILE", "iffff"),
-    (RELEASE_ENTITY, "SET_ENTITY_AS_NO_LONGER_NEEDED", "p"),
+    (RELEASE_ENTITY, "SET_ENTITY_AS_NO_LONGER_NEEDED", "P"),
     (SET_LOCKDOWN, "SET_SYNC_ENTITY_LOCKDOWN_MODE", "s"),
     (GET_KVP, "GET_RESOURCE_KVP", "s"),
     (GET_KVP_PROPERTY, "GET_RESOURCE_KVP_PROPERTY", "s"),
@@ -63,7 +63,11 @@ fn entities(
         },
     )?;
     let write = world.cloned();
-    let release = lua.create_function(move |_, output: Table| {
+    let release = lua.create_function(move |_, output: Option<Table>| {
+        let Some(output) = output else {
+            let message = super::arguments::null_argument_message(RELEASE_ENTITY, 0);
+            return Err(Error::runtime(message));
+        };
         let handle = match output.raw_get(2)? {
             Value::Integer(handle) => handle as i32,
             Value::Number(bits) => (bits as f32).to_bits() as i32,

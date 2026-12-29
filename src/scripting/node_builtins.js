@@ -336,8 +336,8 @@ function resourceFilesystem(resourceRoot, context, folders) {
             if (path.dirname(folder) === folder) denied();
         }
     }
-    function denied() {
-        throw Object.assign(Error('Access to this API has been restricted. Use --allow-fs-read to manage permissions.'), { code: 'ERR_ACCESS_DENIED' });
+    function denied(flag = '--allow-fs-read') {
+        throw Object.assign(Error(`Access to this API has been restricted. Use ${flag} to manage permissions.`), { code: 'ERR_ACCESS_DENIED' });
     }
     function childPath(parent, name) {
         if (/[. ]$/.test(name) || name.includes(':')) denied();
