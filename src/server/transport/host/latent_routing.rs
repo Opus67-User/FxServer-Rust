@@ -61,6 +61,7 @@ fn join(game: &mut GameHost, index: u16) -> u16 {
             sent_bags: SentBags::default(),
             state_bag_budget: state_bag_ingress::PeerBudget::default(),
             routes: RouteStats::default(),
+            routed: false,
             command_budget: EventBudget::default(),
         },
     );

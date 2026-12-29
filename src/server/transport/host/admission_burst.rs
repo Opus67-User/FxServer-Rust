@@ -46,6 +46,7 @@ fn prepare(game: &mut GameHost, index: usize) -> String {
             sent_bags: SentBags::default(),
             state_bag_budget: state_bag_ingress::PeerBudget::default(),
             routes: RouteStats::default(),
+            routed: false,
             command_budget: EventBudget::default(),
         },
     );

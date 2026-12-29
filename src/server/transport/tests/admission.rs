@@ -234,6 +234,67 @@ async fn routes_between_two_real_enet_peers_and_allows_host_migration() {
 }
 
 #[tokio::test]
+async fn enough_votes_replace_the_legacy_host() {
+    let local = Ipv4Addr::LOCALHOST;
+    let server = UdpSocket::bind((local, 0)).await.unwrap();
+    let server_address = server.local_addr().unwrap();
+    let sessions = Sessions::new(4);
+    let server_task = tokio::spawn(Transport::new(sessions.clone()).run(
+        server,
+        Discovery::new("Test", "Test", "Test", "4".into(), 0),
+    ));
+    let mut clients = Vec::new();
+    for ticket in 42..46 {
+        let token = sessions.admit(local.into(), ticket, "Voter".into());
+        let (mut client, peer) = connect_client(server_address, &token.unwrap(), ticket).await;
+        next_kind(&mut client, HANDSHAKE).await;
+        if ticket == 42 {
+            claim_host(&mut client, peer, 1);
+            assert_host_change(&mut client, 1, 1).await;
+        }
+        clients.push((client, peer));
+    }
+    for (index, (client, peer)) in clients.iter_mut().enumerate() {
+        let target = if index == 0 { 2_u16 } else { 1 };
+        let route = message("msgRoute", &[&target.to_le_bytes(), &[0, 0], b"route"]);
+        client.peer_mut(*peer).send(DATA_CHANNEL, &route).unwrap();
+        client.flush();
+    }
+    for _ in 1..4 {
+        next_kind(&mut clients[0].0, packet_type("msgRoute")).await;
+    }
+    next_kind(&mut clients[1].0, packet_type("msgRoute")).await;
+
+    let vote = |(client, peer): &mut (Host<StdUdpSocket>, PeerID), id: u32, base: u32| {
+        let vote = message("msgHeHost", &[&id.to_le_bytes(), &base.to_le_bytes()]);
+        client.peer_mut(*peer).send(GAME_CHANNEL, &vote).unwrap();
+        client.flush();
+    };
+    for id in [1, 9, u32::MAX, 2] {
+        vote(&mut clients[2], id, 5);
+        vote(&mut clients[2], id, 5);
+        if id != 2 {
+            let (client, peer) = &mut clients[2];
+            let sync = message("msgTimeSyncReq", &[&[0; 8]]);
+            client.peer_mut(*peer).send(GAME_CHANNEL, &sync).unwrap();
+            client.flush();
+            next_kind(client, packet_type("msgTimeSync")).await;
+            assert_eq!(sessions.legacy_host_id(), Some(1));
+        }
+    }
+    for (client, _) in &mut clients {
+        assert_host_change(client, 2, 5).await;
+    }
+    assert_eq!(sessions.legacy_host_id(), Some(2));
+    vote(&mut clients[3], 3, 7);
+    assert_eq!(sessions.legacy_host_id(), Some(2));
+    vote(&mut clients[1], 3, 7);
+    assert_host_change(&mut clients[3].0, 3, 7).await;
+    assert_eq!(sessions.legacy_host_id(), Some(3));
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn promotes_waiters_in_order_when_the_first_peer_quits_before_election() {
     let local = Ipv4Addr::LOCALHOST;
     let server = UdpSocket::bind((local, 0)).await.unwrap();

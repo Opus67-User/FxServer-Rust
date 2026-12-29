@@ -197,6 +197,7 @@ struct GameHost {
     command_limits: Option<EventLimits>,
     game_event_limit: Option<Limit>,
     host_player: Option<HostPlayer>,
+    host_votes: BTreeMap<u16, usize>,
     waiting_order: VecDeque<PeerID>,
     deferred_script_events: VecDeque<IncomingEvent>,
     script_event_overflow: u64,
@@ -237,6 +238,7 @@ struct GamePeer {
     sent_bags: SentBags,
     state_bag_budget: state_bag_ingress::PeerBudget,
     routes: RouteStats,
+    routed: bool,
     command_budget: EventBudget,
 }
 
@@ -311,6 +313,7 @@ impl GameHost {
             command_limits: None,
             game_event_limit: None,
             host_player: None,
+            host_votes: BTreeMap::new(),
             waiting_order: VecDeque::new(),
             deferred_script_events: VecDeque::new(),
             script_event_overflow: 0,
@@ -363,6 +366,7 @@ impl GameHost {
                             sent_bags: SentBags::default(),
                             state_bag_budget: state_bag_ingress::PeerBudget::default(),
                             routes: RouteStats::default(),
+                            routed: false,
                             command_budget: EventBudget::default(),
                         },
                     );
@@ -435,8 +439,13 @@ impl GameHost {
             self.receive_onesync(peer, source, kind, body, packet.data());
         } else if kind == packet_type("msgIHost") {
             self.elect_host(peer, body);
+        } else if kind == packet_type("msgHeHost") {
+            self.vote_for_host(body);
         } else if kind == packet_type("msgRoute") {
             let forwarded = self.route(source, body);
+            if let Some(state) = self.peers.get_mut(&peer) {
+                state.routed |= forwarded.is_some();
+            }
             if self.trace_enabled
                 && let Some(state) = self.peers.get_mut(&peer)
                 && let Some(destination) = state.routes.record(forwarded)
