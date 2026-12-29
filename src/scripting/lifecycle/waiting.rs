@@ -282,6 +282,15 @@ impl ResourceLifecycle {
             starting.retain(|(name, _)| seen.insert(Rc::clone(name)));
             resources.append(&mut starting);
         }
+        let streams = resources
+            .iter()
+            .filter(|(_, resource)| self.streams(resource))
+            .map(|(_, resource)| resource.definition.root.clone())
+            .collect();
+        self.registry
+            .client_packages
+            .borrow_mut()
+            .begin_startup(streams);
         self.boot_nodes(&resources, false);
     }
 

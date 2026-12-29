@@ -212,6 +212,11 @@ impl ScriptRuntime {
             .admin
             .begin_startup(&config.startup_commands);
         runtime.run_batches();
+        runtime
+            .registry
+            .client_packages
+            .borrow_mut()
+            .finish_startup();
         for boot in runtime.lifecycle.booted_nodes.take().into_values() {
             boot.discard();
         }

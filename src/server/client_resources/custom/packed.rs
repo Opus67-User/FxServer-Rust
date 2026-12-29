@@ -17,7 +17,7 @@ use sha1::{Digest, Sha1};
 
 use super::{MAX_FILE_BYTES, StreamFile, StreamMetadata, checked_open, index};
 
-const PACK_THRESHOLD: u64 = 32 * 1024 * 1024;
+pub(super) const PACK_THRESHOLD: u64 = 32 * 1024 * 1024;
 const PACK_FILE_THRESHOLD: usize = 512;
 const PACK_BUFFER_BYTES: usize = 512 * 1024;
 const MAX_PACK_BYTES: u64 = 32 * 1024 * 1024 * 1024;
@@ -1196,6 +1196,7 @@ mod tests {
                 startup.as_ref().clone(),
                 budget,
                 Some(directory.path()),
+                None,
             )
         };
         let budget = PACK_FILE_THRESHOLD - 1 + MANIFEST.len();
