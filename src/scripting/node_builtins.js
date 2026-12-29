@@ -323,18 +323,25 @@ function resourceFilesystem(resourceRoot, context, folders) {
     }
     const folderKey = process.platform === 'win32' ? folder => folder.toLowerCase() : folder => folder;
     const places = new Map();
-    for (const [folder, display] of [[resourceRoot, displayPath], ...folders]) {
+    function addPlace([folder, display]) {
         const place = path.resolve(stripPrefix(folder));
         for (const name of [place, path.resolve(stripPrefix(display))]) {
             if (!places.has(folderKey(name))) places.set(folderKey(name), place);
         }
     }
-    function locate(target) {
+    addPlace([resourceRoot, displayPath]);
+    function find(target) {
         for (let folder = target; ; folder = path.dirname(folder)) {
             const place = places.get(folderKey(folder));
             if (place) return { place, relative: path.relative(folder, target) };
-            if (path.dirname(folder) === folder) denied();
+            if (path.dirname(folder) === folder) return;
         }
+    }
+    function locate(target) {
+        const own = find(target);
+        if (own) return own;
+        folders.splice(0).forEach(addPlace);
+        return find(target) ?? denied();
     }
     function denied(flag = '--allow-fs-read') {
         throw Object.assign(Error(`Access to this API has been restricted. Use ${flag} to manage permissions.`), { code: 'ERR_ACCESS_DENIED' });
