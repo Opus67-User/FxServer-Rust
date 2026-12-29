@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) use client_resources::CustomResources;
+pub(crate) use client_resources::{CustomResources, Prepared};
 pub(crate) use onesync::{
     ClientStateBagWrite, ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection,
     PlayerWanted, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent, pack_fog_of_war,
@@ -361,7 +361,8 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                         let names = scripts.names().collect::<Vec<_>>();
                         resource_status
                             .publish(&names.iter().map(String::as_str).collect::<Vec<_>>());
-                        package_sender.send_replace(scripts.client_packages());
+                        let replaced = package_sender.send_replace(scripts.client_packages());
+                        tokio::task::spawn_blocking(move || drop(replaced));
                         for change in scripts.take_client_changes() {
                             let _ = change_sender.send(change);
                         }

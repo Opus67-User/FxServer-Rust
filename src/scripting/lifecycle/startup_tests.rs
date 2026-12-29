@@ -766,3 +766,51 @@ async fn an_http_handler_may_take_as_long_as_the_setting_allows() -> Result<()> 
     assert_eq!(status, Some(504));
     Ok(())
 }
+
+#[test]
+fn resources_with_stream_files_start_one_by_one_while_the_server_keeps_running() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resources = directory.path().join("resources");
+    for name in ["[clothes]/first", "[clothes]/second", "[clothes]/third"] {
+        let stream = resources.join(name).join("stream");
+        std::fs::create_dir_all(&stream)?;
+        std::fs::write(
+            resources.join(name).join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\n",
+        )?;
+        std::fs::write(stream.join("hat.ydd"), name)?;
+    }
+    let mut config = ServerConfig::default();
+    config.server_root = directory.path().to_path_buf();
+    config.local_game = true;
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(&resources)?, &config)?;
+    let metrics = crate::metrics::Metrics::default();
+    runtime.resource_command(ResourceCommand::Ensure("[clothes]".into()), Vec::new());
+    runtime.resource_command(ResourceCommand::Stop("second".into()), Vec::new());
+    assert_eq!(runtime.names().count(), 0);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut history = vec![Vec::new()];
+    while !runtime.waiting.is_empty() {
+        ensure!(Instant::now() < deadline, "unfinished: {history:?}");
+        runtime.tick(&metrics);
+        let names: Vec<_> = runtime.names().collect();
+        if history.last() != Some(&names) {
+            history.push(names);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        history,
+        [
+            vec![],
+            vec!["first"],
+            vec!["first", "second"],
+            vec!["first", "second", "third"],
+            vec!["first", "third"],
+        ]
+    );
+    let packages = runtime.client_packages();
+    assert!(packages.archive("third").is_some());
+    Ok(())
+}

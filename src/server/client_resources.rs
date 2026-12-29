@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use sha1::{Digest, Sha1};
 
-pub(crate) use custom::{Content, CustomResources};
+pub(crate) use custom::{Content, CustomResources, Prepared};
 
 type Archive = (Bytes, String);
 type Script = (&'static str, &'static [u8]);

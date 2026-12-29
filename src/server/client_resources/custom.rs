@@ -76,9 +76,8 @@ struct ResourceHeader {
 pub(crate) struct Preparation<'a> {
     name: &'a str,
     definition: &'a ResourceDefinition,
-    streams: Streams,
+    base: Option<Arc<Streams>>,
     remaining: usize,
-    revision: u64,
     index_root: Option<Arc<Path>>,
 }
 
@@ -86,8 +85,7 @@ pub(crate) struct Prepared {
     resource: Resource,
     streams: Streams,
     index: Option<IndexUpdate>,
-    remaining: usize,
-    revision: u64,
+    base: Option<Arc<Streams>>,
 }
 
 struct IndexUpdate {
@@ -101,7 +99,7 @@ impl Preparation<'_> {
         let (resource, streams, index) = build(
             self.name,
             self.definition,
-            self.streams,
+            self.base.as_deref().cloned().unwrap_or_default(),
             self.remaining,
             self.index_root.as_deref(),
         )
@@ -110,8 +108,7 @@ impl Preparation<'_> {
             resource,
             streams,
             index,
-            remaining: self.remaining,
-            revision: self.revision,
+            base: self.base,
         })
     }
 }
@@ -147,18 +144,34 @@ impl CustomResources {
         Some(Preparation {
             name,
             definition,
-            streams: self
-                .streams
-                .get(name)
-                .map_or_else(Streams::default, |files| files.as_ref().clone()),
+            base: self.streams.get(name).cloned(),
             remaining: self.remaining(),
-            revision: self.stream_revision,
             index_root: self.stream_index_root.clone(),
         })
     }
 
-    pub(crate) fn accepts(&self, prepared: &Prepared) -> bool {
-        prepared.revision == self.stream_revision && prepared.remaining == self.remaining()
+    pub(crate) fn prepare_stopped<'a>(
+        &self,
+        name: &'a str,
+        definition: &'a ResourceDefinition,
+    ) -> Option<Preparation<'a>> {
+        Some(Preparation {
+            base: None,
+            remaining: MAX_RESOURCE_BYTES,
+            ..self.prepare(name, definition)?
+        })
+    }
+
+    pub(crate) fn accepts(&self, name: &str, prepared: &Prepared) -> bool {
+        let current = self.streams.get(name);
+        let unchanged = match (&prepared.base, current) {
+            (None, None) => true,
+            (Some(base), Some(current)) => Arc::ptr_eq(base, current),
+            _ => false,
+        };
+        let counted = current.map_or(0, |streams| streams.file_bytes);
+        let needed = prepared.resource.file_bytes + prepared.streams.file_bytes;
+        unchanged && needed <= self.remaining() + counted
     }
 
     pub(crate) fn publish(&mut self, name: &str, prepared: Prepared) {

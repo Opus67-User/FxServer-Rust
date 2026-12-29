@@ -56,6 +56,8 @@ Packaging still fails for a missing manifest, invalid paths, files outside the r
 
 Asset Escrow staging has separate limits. Keep free space for `.fxserver-stream-index-v1` in the server root, about the size of the packed assets. Rebuilds need extra temporary space. No configuration is needed.
 
+While the server is running, `start`, `ensure` and `restart` from the console or txAdmin package resources with a `stream` folder in the background. The server keeps running, and a category starts one resource at a time. Later resource commands wait their turn. `StartResource` and script calls to `ExecuteCommand` for a single resource still finish before they return, so a large resource can cause a hitch there. Protected resources, and resources with JavaScript or C# server files, are also packaged while they start.
+
 ### nginx and other proxies
 
 The server reads `X-Real-IP` (or `X-Forwarded-For`) only from peers in `sv_proxyIPRanges`. The default is `10.0.0.0/8 127.0.0.0/8 192.168.0.0/16 172.16.0.0/12`.

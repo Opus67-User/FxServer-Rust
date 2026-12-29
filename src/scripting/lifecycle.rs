@@ -1,6 +1,7 @@
 mod advisories;
 pub(super) mod dashboard;
 mod event_loop;
+mod waiting;
 
 use std::{
     cell::{Cell, RefCell},
@@ -52,6 +53,7 @@ pub(crate) struct ScriptRuntime {
     outbound_replies: mpsc::UnboundedReceiver<natives::outbound_http::Completed>,
     quit_reason: Option<String>,
     next_colshape_tick: Instant,
+    waiting: waiting::Commands,
 }
 
 pub(super) struct ResourceLifecycle {
@@ -80,6 +82,7 @@ pub(super) struct ResourceLifecycle {
     stopping: RefCell<HashSet<String>>,
     advisories: advisories::Checker,
     online: bool,
+    prepared: RefCell<waiting::Packages>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,6 +164,7 @@ impl ScriptRuntime {
             configured: Cell::default(),
             advisories: advisories::Checker::new(&config.server_root),
             online: config.online,
+            prepared: RefCell::default(),
             sources: ResourceSources::new(config),
         });
         registry.lifecycle.replace(Rc::downgrade(&lifecycle));
@@ -172,6 +176,7 @@ impl ScriptRuntime {
             outbound_replies,
             quit_reason: None,
             next_colshape_tick: Instant::now(),
+            waiting: waiting::Commands::default(),
         };
 
         let shared = super::shared_scripts::Session::start();
@@ -268,13 +273,7 @@ impl ScriptRuntime {
         for _ in 0..1024 {
             match self.registry.admin.take_effect() {
                 Some(Effect::Resource(command, principals)) => {
-                    let result = self
-                        .registry
-                        .admin
-                        .run_as(principals, || self.lifecycle.command(&command));
-                    if let Err(error) = result {
-                        crate::console::error!("{error:#}");
-                    }
+                    self.resource_command(command, principals);
                 }
                 Some(Effect::Quit(reason)) => {
                     self.quit_reason = Some(reason);
@@ -323,6 +322,7 @@ impl ScriptRuntime {
 
     fn tick(&mut self, metrics: &crate::metrics::Metrics) {
         self.registry.events.reap_connections();
+        self.run_waiting_resource_command();
         if let (Some(world), Some(send)) = (&self.registry.world, &self.registry.server_events) {
             world.flush_blip_removals(send);
         }
@@ -598,21 +598,7 @@ impl ResourceLifecycle {
             && name.ends_with(']')
             && !matches!(command, ResourceCommand::Restart(_))
         {
-            let resources = self
-                .registry
-                .registry
-                .borrow()
-                .entries
-                .iter()
-                .filter(|(_, resource)| {
-                    resource
-                        .definition
-                        .categories
-                        .iter()
-                        .any(|category| category == name)
-                })
-                .map(|(name, _)| Rc::clone(name))
-                .collect::<BTreeSet<_>>();
+            let resources = self.category(name);
             ensure!(
                 !resources.is_empty(),
                 "Couldn't find resource category {name}."
@@ -625,6 +611,23 @@ impl ResourceLifecycle {
             return Ok(());
         }
         self.command_resource(command, name)
+    }
+
+    fn category(&self, name: &str) -> BTreeSet<Rc<str>> {
+        self.registry
+            .registry
+            .borrow()
+            .entries
+            .iter()
+            .filter(|(_, resource)| {
+                resource
+                    .definition
+                    .categories
+                    .iter()
+                    .any(|category| category == name)
+            })
+            .map(|(name, _)| Rc::clone(name))
+            .collect()
     }
 
     fn command_resource(&self, command: &ResourceCommand, requested: &str) -> Result<()> {
@@ -867,8 +870,11 @@ impl ResourceLifecycle {
             || node.is_some()
             || !assemblies.is_empty()
         {
-            let concurrent =
-                self.local_game && protected.is_none() && node.is_none() && assemblies.is_empty();
+            let concurrent = self.local_game
+                && protected.is_none()
+                && node.is_none()
+                && assemblies.is_empty()
+                && !self.prepared.borrow().contains(name);
             let preparation = concurrent
                 .then(|| {
                     let packages = self.registry.client_packages.borrow();
@@ -908,8 +914,9 @@ impl ResourceLifecycle {
                 .start(name, &resource.definition.root, &metadata, lua)?;
         }
         if self.local_game && protected.is_none() {
+            let prepared = prepared.or_else(|| self.prepared.borrow_mut().take(name));
             let mut packages = self.registry.client_packages.borrow_mut();
-            match prepared.filter(|prepared| packages.accepts(prepared)) {
+            match prepared.filter(|prepared| packages.accepts(name, prepared)) {
                 Some(prepared) => packages.publish(name, prepared),
                 None => packages.start(name, &resource.definition)?,
             }

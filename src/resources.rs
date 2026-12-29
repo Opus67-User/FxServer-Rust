@@ -43,7 +43,7 @@ pub(crate) struct ResourceScan {
     pub(crate) messages: Vec<ScanMessage>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ResourceDefinition {
     pub(crate) root: PathBuf,
     pub(crate) metadata: Manifest,
