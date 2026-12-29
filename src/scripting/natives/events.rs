@@ -17,6 +17,7 @@ use crate::{
 
 use super::{
     arguments::{c_string, convert_string, scalar_argument, sized_buffer, string_argument},
+    players::{player_id, strict_integer},
     references::References,
 };
 use crate::scripting::{
@@ -516,7 +517,7 @@ fn warn_large_event(name: &[u8], size: usize) {
     );
 }
 
-fn trigger_result(allowed: bool) -> Value {
+pub(super) fn trigger_result(allowed: bool) -> Value {
     if allowed {
         Value::Integer(VOID_RESULT_SENTINEL)
     } else {
@@ -601,7 +602,7 @@ pub(super) fn register(
                     payload,
                     None,
                 )?;
-                Ok(Value::Integer(VOID_RESULT_SENTINEL))
+                Ok(false)
             },
         )?,
     )?;
@@ -612,7 +613,7 @@ pub(super) fn register(
         move |_, (event, target, payload, length, bps): (Value, Value, Value, Value, Value)| {
             if !StartupState::read(&state).latent_events_enabled() {
                 crate::console::error!("TRIGGER_LATENT_CLIENT_EVENT_INTERNAL requires setr sv_enableNetEventReassembly true");
-                return Ok(Value::Integer(VOID_RESULT_SENTINEL));
+                return Ok(false);
             }
             let name = convert_string(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
             let target = convert_string(&stringify, target, TRIGGER_LATENT_CLIENT, 1)?;
@@ -627,7 +628,7 @@ pub(super) fn register(
                 data,
                 Some(bps),
             )?;
-            Ok(Value::Integer(VOID_RESULT_SENTINEL))
+            Ok(false)
         },
     )?;
     globals.raw_set("TriggerLatentClientEventInternal", latent)?;
@@ -676,13 +677,18 @@ fn send_client_event(
     let target = if target == b"-1" {
         None
     } else {
-        let Some(id) = std::str::from_utf8(target)
-            .ok()
-            .and_then(|value| value.parse::<u16>().ok())
-        else {
-            return Ok(());
+        let player = if latent_bps.is_some() {
+            match strict_integer(target, TRIGGER_LATENT_CLIENT)? {
+                -1 => None,
+                id => Some(u16::try_from(id).ok()),
+            }
+        } else {
+            Some(player_id(target))
         };
-        Some(id)
+        match player {
+            Some(None) => return Ok(()),
+            player => player.flatten(),
+        }
     };
     if let Some(transmit) = transmit {
         let name = name.to_vec();
@@ -737,6 +743,41 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("client event large is"), "{error}");
+        }
+    }
+
+    #[test]
+    fn client_event_targets_are_read_like_c_numbers() {
+        let (transmit, mut receive) = mpsc::channel(4);
+        for (target, latent, expected) in [
+            ("5.0", false, Some(Some(5))),
+            (" 12x", false, Some(Some(12))),
+            ("-1", false, Some(None)),
+            ("99999999999", false, None),
+            ("5.0", true, Some(Some(5))),
+            ("-1.0", true, Some(None)),
+            ("-5", true, None),
+        ] {
+            let bps = latent.then_some(1000);
+            send_client_event(Some(&transmit), b"x", target.as_bytes(), b"\x90", bps).unwrap();
+            let sent = receive.try_recv().ok().map(|event| match event {
+                ServerEvent::Resource { target, .. } | ServerEvent::Latent { target, .. } => target,
+                _ => unreachable!(),
+            });
+            assert_eq!(sent, expected, "{target} latent={latent}");
+        }
+        for (target, reason) in [
+            ("abc", "invalid stoi argument"),
+            ("", "invalid stoi argument"),
+            ("99999999999", "stoi argument out of range"),
+        ] {
+            let error = send_client_event(Some(&transmit), b"x", target.as_bytes(), b"", Some(1))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("native 0000000070b35890: {reason}")),
+                "{error}"
+            );
         }
     }
 

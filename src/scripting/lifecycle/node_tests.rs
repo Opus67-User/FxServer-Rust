@@ -1651,3 +1651,56 @@ fn a_node_process_that_fails_to_start_reports_its_error_once() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn numbers_that_are_not_finite_reach_lua() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("probe");
+    std::fs::create_dir(&root)?;
+    std::fs::write(
+        root.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'test.lua', 'test.js'}",
+    )?;
+    std::fs::write(
+        root.join("test.lua"),
+        r#"
+seen = {}
+local function text(value)
+    if value ~= value then return 'nan' end
+    if type(value) == 'table' then return text(value.x) .. '/' .. text(value[1]) end
+    return math.type(value) == 'float' and ('%.1f'):format(value) or tostring(value)
+end
+local function record(...)
+    local values = table.pack(...)
+    for i = 1, values.n do values[i] = text(values[i]) end
+    seen[#seen + 1] = table.concat(values, ' ')
+end
+AddEventHandler('probe:numbers', record)
+exports('numbers', record)
+"#,
+    )?;
+    std::fs::write(
+        root.join("test.js"),
+        r#"
+const values = [NaN, Infinity, -Infinity, { x: NaN }, [-Infinity], 2 ** 31, 5];
+emit('probe:numbers', ...values);
+exports.probe.numbers(...values);
+emit('probe:numbers', new Uint8Array([1]).buffer, NaN);
+GlobalState.number = Infinity;
+"#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["probe".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    let lua = runtime.lifecycle.resources.borrow()[0].test_lua().clone();
+    let line = "nan inf -inf nan/nil nil/-inf 2147483648.0 5";
+    assert_eq!(
+        lua.globals().get::<Vec<String>>("seen")?,
+        [line, line, "\u{1} nan"]
+    );
+    assert!(lua.load("return GlobalState.number == math.huge").eval()?);
+    assert!(BROKEN_SCRIPTS.take().is_empty());
+    Ok(())
+}

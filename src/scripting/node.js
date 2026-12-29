@@ -321,7 +321,7 @@ async function main() {
             function scalar(value) {
                 if (typeof value === 'string') return wellFormed(value);
                 if (value === undefined) return null;
-                if (Number.isInteger(value) && (value > 0xffffffff || value < -0x80000000)) {
+                if (Number.isInteger(value) && (value > 0x7fffffff || value < -0x80000000)) {
                     return Math.abs(value) < 1e21 && JSON.rawJSON ? JSON.rawJSON(value + 'e0') : value;
                 }
                 return typeof value === 'object' && isDate(value) ? {} : value;
@@ -355,11 +355,16 @@ async function main() {
                     else parent = parent[key];
                 }
             }
-            function outgoing(values) {
+            const nonFinite = value => typeof value === 'number' && !Number.isFinite(value);
+            function outgoing(values, functions = true) {
                 const packet = { callbacks: [], count: values.length };
                 packet.values = project(values, (value, path) => {
                     if (value instanceof ArrayBuffer) packet.binary = true;
-                    if (typeof value !== 'function') return value;
+                    if (nonFinite(value)) {
+                        packet.callbacks.push([[...path], String(value)]);
+                        return null;
+                    }
+                    if (typeof value !== 'function' || !functions) return value;
                     if (packet.callbacks.length >= 512) throw Error('Node callback limit exceeded');
                     callbacks.set(++nextCallback, value);
                     if (callbacks.size > maxCallbacks) callbacks.delete(callbacks.keys().next().value);
@@ -400,8 +405,9 @@ async function main() {
             }
             function emit(event, ...args) {
                 const packet = outgoing(args);
-                if (!packet.callbacks.length && (packet.binary || rawEmitter.listenerCount(event))) {
-                    call('emitPacked', event, packHex(packet.values));
+                const functions = packet.callbacks.some(([, id]) => typeof id === 'number');
+                if (!functions && (packet.binary || rawEmitter.listenerCount(event))) {
+                    call('emitPacked', event, packHex(args));
                 } else {
                     call('emit', event, packet);
                 }
@@ -551,10 +557,11 @@ async function main() {
             function packHex(value) {
                 const paths = [];
                 const data = project(value, (child, path) => {
-                    if (!(child instanceof ArrayBuffer)) return child;
-                    if (paths.length >= 512) throw Error('Node binary value limit exceeded');
+                    const number = nonFinite(child);
+                    if (!number && !(child instanceof ArrayBuffer)) return child;
+                    if (paths.length >= 16384) throw Error('Node binary value limit exceeded');
                     paths.push([...path]);
-                    return toHex(new Uint8Array(child));
+                    return number ? String(child) : toHex(new Uint8Array(child));
                 });
                 return call('pack', data, paths);
             }
@@ -615,8 +622,7 @@ async function main() {
                 if (handle) handle.close();
                 else removeTimer(Number(key));
             }
-            const plain = args => project(args, value => value);
-            function emitNet(...args) { call('client', ...plain(args)); }
+            function emitNet(event, target, ...args) { call('client', event, target, outgoing(args, false)); }
             function onNet(event, fn) { subscribe(event, fn, true); }
             let frames = [];
             Object.assign(globalThis, {
@@ -701,7 +707,7 @@ async function main() {
                 RemoveEventHandler: removeEventListener, RegisterNetEvent: registerNetwork,
                 RegisterServerEvent: registerNetwork, addNetEventListener: onNet, onNet,
                 emitNet, TriggerClientEvent: emitNet,
-                TriggerLatentClientEvent(...args) { call('latent', ...plain(args)); },
+                TriggerLatentClientEvent(event, target, bps, ...args) { call('latent', event, target, bps, outgoing(args, false)); },
                 IsPlayerAceAllowed: (...args) => call('ace', ...args),
                 setImmediate: (fn, ...args) => schedule(fn, 0, false, args),
                 clearImmediate: cancel,

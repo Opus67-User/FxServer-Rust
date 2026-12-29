@@ -15,7 +15,9 @@ source directory as an input so Cargo recompiles these files after edits.
 In `lua-5.4.9/lgc.c`, `__gc` of a table runs only when script code or
 `collectgarbage` triggers the collector. Rust code can hold borrows while
 it allocates, so its collections put the table back for the next cycle.
-Table finalizers do not run when the VM closes.
+Table finalizers do not run when the VM closes. The server calls them
+itself when a resource stops: `lua_finalizabletables` puts every table
+that has a finalizer into a list, in the order of the original.
 
 `lua_getcaller` in `ldebug.c` moves a `lua_Debug` to the calling frame.
 A walk over a deep stack stays linear, since `lua_getstack` starts at

@@ -846,3 +846,73 @@ fn resources_with_stream_files_start_one_by_one_while_the_server_keeps_running()
     assert!(packages.archive("third").is_some());
     Ok(())
 }
+
+#[test]
+fn table_finalizers_run_once_when_a_resource_stops_or_restarts_and_at_shutdown() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let scripts = [
+        (
+            "watch",
+            "steps = {} AddEventHandler('step', function(name) steps[#steps + 1] = name end)",
+        ),
+        (
+            "closing",
+            r#"
+local function add(name, run)
+    _G[name] = setmetatable({}, {__gc = function(object)
+        TriggerEvent('step', name)
+        if run then run(object) end
+    end})
+end
+add('first')
+add('created', function() setmetatable({}, {__gc = function() TriggerEvent('step', 'never') end}) end)
+add('again', function(object) setmetatable(object, getmetatable(object)) end)
+add('broken', function() error('broken') end)
+add('waits', function() Wait(0) TriggerEvent('step', 'never') end)
+add('own', function() TriggerEvent('closing:own') end)
+add('last', function() CreateThread(function() Wait(0) TriggerEvent('step', 'never') end) end)
+AddEventHandler('closing:own', function() TriggerEvent('step', 'never') end)
+AddEventHandler('onResourceStop', function(name)
+    if name == GetCurrentResourceName() then TriggerEvent('step', 'stop') end
+end)
+"#,
+        ),
+    ];
+    for (name, script) in scripts {
+        let root = directory.path().join(name);
+        std::fs::create_dir(&root)?;
+        std::fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+        )?;
+        std::fs::write(root.join("server.lua"), script)?;
+    }
+    let mut config = ServerConfig::default();
+    config.start_resources = vec!["watch".into(), "closing".into()];
+    let resources = directory.path().canonicalize()?;
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(&resources)?, &config)?;
+    let watch = runtime.lifecycle.resources.borrow()[0].test_lua().clone();
+    let globals = watch.globals();
+    let take = || -> Result<Vec<String>> {
+        let steps = globals.get("steps")?;
+        globals.set("steps", Vec::<String>::new())?;
+        Ok(steps)
+    };
+    let expected = [
+        "stop", "last", "own", "waits", "broken", "again", "created", "first",
+    ];
+    let metrics = crate::metrics::Metrics::default();
+    for command in [
+        ResourceCommand::Restart("closing".into()),
+        ResourceCommand::Stop("closing".into()),
+    ] {
+        runtime.resource_command(command, Vec::new());
+        assert_eq!(take()?, expected);
+        runtime.tick(&metrics);
+        assert!(take()?.is_empty());
+    }
+    runtime.resource_command(ResourceCommand::Start("closing".into()), Vec::new());
+    runtime.stop_all();
+    assert_eq!(take()?, expected);
+    Ok(())
+}

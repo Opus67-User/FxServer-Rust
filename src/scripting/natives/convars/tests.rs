@@ -168,6 +168,8 @@ assert(GetConvar(setmetatable({}, {__tostring = function() return "case_test" en
 
 assert(GetConvarInt("YES", 5) == 1)
 assert(GetConvarInt("no", 5) == 0)
+assert(GetConvarInt("mumble_maxClientsPerIP", 5) == 5)
+assert(GetConvar("sv_debugLatentEventAcks", "hidden") == "hidden")
 assert(GetConvarInt("prefix", 5) == -22)
 assert(GetConvarInt("max", 5) == 2147483647)
 assert(GetConvarInt("min", 5) == -2147483648)

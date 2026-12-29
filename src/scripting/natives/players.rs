@@ -82,6 +82,10 @@ pub(super) fn player_id(bytes: &[u8]) -> Option<u16> {
 }
 
 pub(super) fn strict_player_id(bytes: &[u8], hash: u32) -> mlua::Result<Option<u16>> {
+    Ok(u16::try_from(strict_integer(bytes, hash)?).ok())
+}
+
+pub(super) fn strict_integer(bytes: &[u8], hash: u32) -> mlua::Result<i32> {
     let text = String::from_utf8_lossy(c_string(bytes)).into_owned();
     let text = text.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
     let sign = usize::from(text.starts_with(['+', '-']));
@@ -90,10 +94,9 @@ pub(super) fn strict_player_id(bytes: &[u8], hash: u32) -> mlua::Result<Option<u
     if digits == 0 {
         return Err(error("invalid stoi argument"));
     }
-    let id = text[..sign + digits]
-        .parse::<i32>()
-        .map_err(|_| error("stoi argument out of range"))?;
-    Ok(u16::try_from(id).ok())
+    text[..sign + digits]
+        .parse()
+        .map_err(|_| error("stoi argument out of range"))
 }
 
 fn script_player_id(bytes: &[u8]) -> Option<u32> {

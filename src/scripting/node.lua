@@ -218,16 +218,25 @@ local function exportResult(reply)
     if reply.packet then return (incoming(reply.packet)) end
     return reply.value
 end
+local nonFinite = {
+    NaN = (("<d"):unpack("\1\0\0\0\0\0\xf0\x7f")),
+    Infinity = math.huge,
+    ["-Infinity"] = -math.huge,
+}
 function incoming(packet)
     local values = packet.values
     for _, pair in ipairs(packet.callbacks) do
         local path, id = pair[1], pair[2]
         local parent = values
         for i = 1, #path - 1 do parent = parent[path[i]] end
-        local lease = leaseCallback(id)
-        parent[path[#path]] = function(...)
-            local data, refs = arguments(nil, ...)
-            return exportResult(decode(dispatch(encode({{callback = lease()}, data, refs}), request)))
+        if type(id) == "string" then
+            parent[path[#path]] = nonFinite[id]
+        else
+            local lease = leaseCallback(id)
+            parent[path[#path]] = function(...)
+                local data, refs = arguments(nil, ...)
+                return exportResult(decode(dispatch(encode({{callback = lease()}, data, refs}), request)))
+            end
         end
     end
     flushReleased()
@@ -350,9 +359,9 @@ request = function(input)
     elseif op == "mute" then
         MumbleSetPlayerMuted(key, value)
     elseif op == "client" then
-        TriggerClientEvent(unpack(args, 2))
+        TriggerClientEvent(key, value, incoming(args[4]))
     elseif op == "latent" then
-        TriggerLatentClientEvent(unpack(args, 2))
+        TriggerLatentClientEvent(key, value, args[4], incoming(args[5]))
     elseif op == "ace" then
         return encode(not not IsPlayerAceAllowed(key, value))
     elseif op == "emitPacked" then

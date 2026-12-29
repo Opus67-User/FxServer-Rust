@@ -408,6 +408,20 @@ pub(super) fn register(lua: &Lua, name: &str, instance: i32, generation: u64) ->
         held: RefCell::default(),
     });
     lua.set_app_data(Rc::clone(&host));
+    let channel = format!("script:{name}:warning");
+    let warning = RefCell::new(String::new());
+    lua.set_warning_function(move |_, text, more| {
+        warning.borrow_mut().push_str(text);
+        if !more {
+            let text = warning.take();
+            crate::console::line(
+                &channel,
+                format_args!("Warning: {}", text.trim_end_matches('\n')),
+                true,
+            );
+        }
+        Ok(())
+    });
     HOSTS.with_borrow_mut(|hosts| {
         hosts.retain(|host| host.strong_count() > 0);
         hosts.push(Rc::downgrade(&host));

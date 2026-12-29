@@ -680,7 +680,12 @@ fn restore_binary(value: &mut rmpv::Value, path: &[serde_json::Value]) -> Option
             _ => return None,
         };
     }
-    *target = Value::Binary(packet_bytes(target.as_str()?)?);
+    *target = match target.as_str()? {
+        "NaN" => Value::F64(f64::from_bits(0x7ff0_0000_0000_0001)),
+        "Infinity" => Value::F64(f64::INFINITY),
+        "-Infinity" => Value::F64(f64::NEG_INFINITY),
+        hex => Value::Binary(packet_bytes(hex)?),
+    };
     Some(())
 }
 
@@ -745,7 +750,7 @@ fn messagepack(operation: &str, request: &serde_json::Value) -> Option<String> {
     let value = &request[1];
     if operation == "pack" {
         let paths = request[2].as_array()?;
-        if paths.len() > 512 {
+        if paths.len() > 16_384 {
             return None;
         }
         let bytes = if paths.is_empty() {

@@ -1095,6 +1095,15 @@ impl ResourceLifecycle {
             }
             stopped.node.take();
             if let Some(lua) = &stopped.lua {
+                self.unregister(name);
+                let finalized = {
+                    let _entered = super::script_host::enter(lua);
+                    let _watched = crate::watchdog::resource(name, || "__gc".to_owned());
+                    super::native_functions::finalize_tables(lua)
+                };
+                if let Err(error) = finalized {
+                    crate::console::error!("Could not run the finalizers of {name}: {error:#}");
+                }
                 scheduler::cancel_all(lua);
             }
             self.unregister(name);

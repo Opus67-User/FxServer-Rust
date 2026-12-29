@@ -62,7 +62,7 @@ pub(super) fn register(
         move |lua, (name, default): (LuaString, Option<LuaString>)| {
             let name = name.as_bytes();
             let state = StartupState::read(&string_state);
-            if let Some(value) = state.script_convar(&owner, c_string(&name)) {
+            if let Some(value) = visible_convar(&state, &owner, c_string(&name)) {
                 return lua.create_string(c_string(value)).map(Some);
             }
             drop(state);
@@ -83,8 +83,7 @@ pub(super) fn register(
     let owner = Rc::clone(&writes.owner);
     let get_int = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         let state = StartupState::read(&int_state);
-        Ok(state
-            .script_convar(&owner, c_string(&name.as_bytes()))
+        Ok(visible_convar(&state, &owner, c_string(&name.as_bytes()))
             .and_then(parse_integer)
             .unwrap_or(default))
     })?;
@@ -107,8 +106,7 @@ pub(super) fn register(
     let owner = Rc::clone(&writes.owner);
     let get_bool = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         let state = StartupState::read(&bool_state);
-        let value = state
-            .script_convar(&owner, c_string(&name.as_bytes()))
+        let value = visible_convar(&state, &owner, c_string(&name.as_bytes()))
             .and_then(parse_integer)
             .map_or(default as u8, |value| u8::from(value != 0));
         Ok(if value == 0 {
@@ -173,11 +171,30 @@ return strings(wrap(get_string, "000000006ccd2564", native_string), get_string, 
     ))
 }
 
+const HIDDEN_DEFAULTS: [(&str, &str); 5] = [
+    ("mumble_allowExternalConnections", "false"),
+    ("mumble_disableServer", "false"),
+    ("mumble_logLevel", "0"),
+    ("mumble_maxClientsPerIP", "32"),
+    ("sv_debugLatentEventAcks", "false"),
+];
+
+fn visible_convar<'a>(state: &'a StartupState, owner: &str, name: &[u8]) -> Option<&'a [u8]> {
+    state.script_convar(owner, name).filter(|value| {
+        !HIDDEN_DEFAULTS.iter().any(|(hidden, default)| {
+            name.eq_ignore_ascii_case(hidden.as_bytes()) && *value == default.as_bytes()
+        })
+    })
+}
+
 fn read_float_bits(state: &SharedStartupState, owner: &str, name: &LuaString, default: i32) -> u32 {
-    StartupState::read(state)
-        .script_convar(owner, c_string(&name.as_bytes()))
-        .and_then(parse_float)
-        .map_or(default as u32, f32::to_bits)
+    visible_convar(
+        &StartupState::read(state),
+        owner,
+        c_string(&name.as_bytes()),
+    )
+    .and_then(parse_float)
+    .map_or(default as u32, f32::to_bits)
 }
 
 fn register_setters(lua: &Lua, globals: &Table, writes: Writes) -> mlua::Result<()> {

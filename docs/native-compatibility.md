@@ -58,12 +58,11 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `wait` | Accepts up to 2,147,483,647 ms. Stock stops responding on a larger number. RCON commands do not queue behind a console `wait`. |
 | `sv_threadedClientHttp`, `sv_useAccurateSends`, `onesync_workaround763185` | Keep their value only. HTTP always runs on its own threads. The source of stock does not use the third one. |
 | `onesync_logFile` | Writes the main events only, and only inside the server data folder. |
-| `mumble_adminPass`, `mumble_allowExternalConnections`, `mumble_logLevel`, `mumble_maxClientsPerIP`, `sv_debugLatentEventAcks` | Visible with `GetConvar`, except the password. In stock they are hidden from scripts. |
+| `mumble_adminPass` | Never visible with `GetConvar`. Stock shows it after a script has set it. The other `mumble_*` settings and `sv_debugLatentEventAcks` are hidden as in stock, but also when they are set to their default value. |
 | `SET_RESOURCE_RAW_KVP`, `SET_RESOURCE_RAW_KVP_NO_SYNC` | Store the value. Stock fails with `string too long`. |
 | `GET_RESOURCE_KVP_PROPERTY` | Knows only `rocksdb.estimate-num-keys`. The values are kept in SQLite, not in RocksDB. |
-| `__gc` of a table | Runs when a script or `collectgarbage` triggers the collector, not when the resource stops. |
 | `os.remove`, `os.rename`, `os.createdir` | Work in the own resource and in resources with a write grant. Stock also lets `os.createdir` use other resources and the server folder. |
-| `os.microtime`, `os.nanotime` | Count from the server start. Stock counts from the computer start. |
+| `os.microtime`, `os.nanotime` on Linux | Count from the server start. On Windows they count from the computer start, as in stock. |
 | `rawequal` of two equal matrices | False. Stock compares the values. |
 | JavaScript `print`, `read`, `readbuffer` | Missing. On stock `print` ends the server. |
 | `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | `snap` writes `snap.heapsnapshot` into the resource, stock writes it into the server folder. The two profiling functions do nothing. |
@@ -72,22 +71,21 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | State bag limits | 4,096 keys per bag and 256 MiB in total for keys, local values and replicated values. A full bag is reported once in the console. No limit was found in the source of stock. |
 | Script HTTP bodies | Up to 8 MiB for a request and for a response. |
 | Voice channels | Scripts can create any number. Clients can create up to 256 temporary ones. |
-| Empty `SetStateBagValue` payload | Ignored. Stock stores a key that reads as `nil`. |
+| Empty `SetStateBagValue` payload | Ignored. Stock does the same while a resource has a state bag change handler. Without one it stores a key that reads as `nil`. |
 | Whole numbers as JavaScript coordinates | Exact. Stock adds 0.0000001. |
 | `GetEntityCoords` of a missing entity | Zeros. Stock returns arbitrary numbers. |
 | An empty `POST /client` | Answers with `missing method`. Stock never answers. |
-| Error text | Some bitwise and arithmetic errors omit the constant or variable name. The `msgpack` option and packer functions omit the file, the line or the expected type. |
+| Error text | An operation with a vector on one side omits the constant or variable name of the other side. The `msgpack` option and packer functions omit the file, the line or the expected type. A stack trace inside `__gc` at a resource stop shows the function in place of `metamethod '__gc'`. |
 | Function references sent by a client | Arrive as in stock, but calling one always fails. Stock would call a server function if the client guessed its number. |
 | Node listener order | Runs the promise continuation before the immediate callback, as Node.js does. Stock does the reverse. |
 | Commerce natives with `use_experimental_fxv2_oal` for a player who is not there | Return `false`. Stock returns `true` for any text. |
 | JavaScript `process` | Reports its own identity: `pid` and `ppid` are 0, `title` is `node`, `argv` is empty, and the version is that of the bundled Node.js. `binding`, `getBuiltinModule` and `exit` are not available, `kill` and `dlopen` throw `ERR_ACCESS_DENIED`. |
 | Relative SQLite paths in JavaScript, such as `ox.db` of ox_lib | Point into the resource folder. Stock uses the server folder. |
-| `NaN` and `Infinity` from JavaScript to Lua | Arrive as `nil`. The other direction works as in stock. |
+| `NaN` and `Infinity` from JavaScript | Reach Lua as in stock. As an argument of a native, or inside a `Float32Array` or `Float64Array`, they arrive as `nil` or 0. |
 | JavaScript network answers on Linux | Handled at the next server tick, up to 15 ms later. On Windows they are handled at once. |
 | JavaScript error stacks | Leave out the server's own frames. Stock lists its `main.js` and `timer.js`. |
 | A script that stops or restarts its own resource with `ExecuteCommand` | Happens after the call returns. Stock crashes. |
 | `PerformHttpRequestInternal` with invalid JSON | Raises an error with other words. |
-| `TriggerClientEventInternal`, `TriggerLatentClientEventInternal` for a player who is not there | Return a number in place of `false` and do not check that the player ID is a number. `TriggerClientEvent` hides the result. |
 | Outgoing HTTPS with a bad certificate | Fails. Stock accepts expired certificates and wrong host names. |
 | RCON over UDP | Answered only on loopback. Stock answers any address that knows `rcon_password`. |
 | Resource advisories | Downloaded only in Online mode. In Local mode the saved list is used, and `resource_advisories refresh` downloads it. Stock always downloads it. |
