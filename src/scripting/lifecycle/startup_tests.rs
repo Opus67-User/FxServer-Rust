@@ -135,7 +135,7 @@ fn tick_queue_tracks_nested_timers_and_restart_order() -> Result<()> {
         lifecycle
             .ticks
             .borrow()
-            .ready(Instant::now())
+            .ready(Instant::now(), u64::MAX)
             .into_iter()
             .map(|r| r.name.to_string())
             .collect::<Vec<_>>()

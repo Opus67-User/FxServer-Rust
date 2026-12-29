@@ -260,7 +260,7 @@ impl ResourceLifecycle {
         for (name, resource) in starting {
             let mut scripts = StartupScripts::new(&resource.definition);
             if self.runs_node(resource)
-                && let Ok(Some(boot)) = self.boot_node(name, &mut scripts, None)
+                && let Ok(Some(boot)) = self.boot_node(name, &mut scripts, None, true)
             {
                 booted.insert(name.to_string(), boot);
             }

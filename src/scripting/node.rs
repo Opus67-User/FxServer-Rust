@@ -178,6 +178,7 @@ pub(super) struct Runtime<'a> {
     pub(super) versions: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
     pub(super) permissions: Permissions,
     pub(super) wake: &'a Arc<Notify>,
+    pub(super) ahead: bool,
 }
 
 #[derive(Clone, Copy, Default, serde::Serialize)]
@@ -366,12 +367,14 @@ pub(super) fn start(
         "\n}\n",
         include_str!("node.js")
     );
+    let mut options = vec![if runtime.ahead { "ahead" } else { "now" }];
+    options.extend(selected.map(|(version, _)| version.as_str()));
     let worker = launch(
         command,
         name,
         Arc::clone(&input),
         module_tree,
-        selected.map(|(version, _)| version.as_str()),
+        &options,
         runner,
         Arc::clone(runtime.wake),
     )?;
@@ -435,13 +438,13 @@ fn launch(
     name: &str,
     input: Arc<Vec<u8>>,
     module_tree: Option<ModuleTree>,
-    version: Option<&str>,
+    options: &[&str],
     runner: &'static str,
     wake: Arc<Notify>,
 ) -> Result<Worker> {
     command.args(["-e", include_str!("node_bootstrap.js")]);
     command.arg(runner.len().to_string());
-    command.args(version);
+    command.args(options);
     let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1154,7 +1157,7 @@ impl Drop for Worker {
             if matches!(self.child.try_wait(), Ok(Some(_))) {
                 return;
             }
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(1));
         }
         let _ = self.child.kill();
         let _ = self.child.wait();

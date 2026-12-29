@@ -65,6 +65,7 @@ fn node_restarts_from_the_console_use_the_newest_files() -> Result<()> {
             ensure!(Instant::now() < deadline, "the resource did not restart");
             runtime.tick(&metrics);
         }
+        assert!(runtime.lifecycle.notifications.borrow().is_empty());
         assert!(!old.active.get());
         assert!(runtime.lifecycle.booted_nodes.borrow().is_empty());
         let started = runtime.lifecycle.resources.borrow()[0].clone();

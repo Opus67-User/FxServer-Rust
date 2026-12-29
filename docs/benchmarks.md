@@ -193,11 +193,11 @@ December 29, 2026, same PC and build type, OxMySQL 2.15.0 without a database, 80
 
 | Workload | Before | After |
 | --- | ---: | ---: |
-| `ensure oxmysql` | 218 to 253 ms | **120 to 122 ms** |
+| `ensure oxmysql`, 20 restarts after | 218 to 253 ms | **95 to 117 ms** |
 | A script starts a stopped 2 GB resource, `StartResource` | 2,202 ms | **41 ms** |
 | A script starts a stopped resource with 400 small stream files | 2,114 ms | **79 ms** |
 
-- The new Node.js process starts, compiles the scripts and gets its native names while the old one still runs. Running the OxMySQL script takes about 70 of the remaining 120 ms.
+- The new Node.js process starts, compiles the scripts and gets its native names while the old one still runs. Running the OxMySQL script takes about half of the remaining time. Compiling everything ahead uses about 3 MB more memory after such a restart.
 - The stream files of stopped resources are read in the background after the server starts. Before that is done, `StartResource` takes as long as before.
 
 ## HTTP and downloads

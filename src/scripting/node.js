@@ -88,6 +88,7 @@ function loadNativeFunctions(keepPermission) {
     return typeof module.exports === 'function' ? module.exports : undefined;
 }
 async function main() {
+    const ahead = process.argv.splice(1, 1)[0] === 'ahead';
     Object.defineProperty(process, 'stdout', { configurable: true, get: () => process.stderr });
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
@@ -871,7 +872,10 @@ async function main() {
     builtins.installLoader(loader);
     matchNodeGlobals(context, run);
     let loadError;
+    const { setFlagsFromString } = require('node:v8');
+    if (ahead) setFlagsFromString('--no-lazy');
     for (const script of scripts) script[1] = esModules.prepareScript(script[1], script[0].replaceAll('\\', '/'));
+    if (ahead) setFlagsFromString('--lazy');
     async function loadScript(index) {
         const [filename, runScript] = scripts[index];
         scripts[index] = undefined;
@@ -919,7 +923,8 @@ for (const event of ['unhandledRejection', 'uncaughtException'])
     process.on(event, error => input === null || console.error('SCRIPT ERROR in promise or callback:', error));
 main().then(async () => {
     while (process.getActiveResourcesInfo().some(name => /Req|Write/.test(name))) await new Promise(setImmediate);
-    process.exit();
+    process.emit('exit', process.exitCode ?? 0);
+    process.kill(process.pid, 'SIGKILL');
 }, error => {
     console.error(error);
     process.exit(1);

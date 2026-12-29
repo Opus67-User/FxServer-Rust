@@ -325,6 +325,7 @@ impl ScriptRuntime {
 
     fn tick(&mut self, metrics: &crate::metrics::Metrics) {
         self.registry.events.reap_connections();
+        let newest = self.lifecycle.ticks.borrow().next_id();
         self.run_waiting_resource_command();
         self.read_changed_streams();
         if let (Some(world), Some(send)) = (&self.registry.world, &self.registry.server_events) {
@@ -350,7 +351,7 @@ impl ScriptRuntime {
             (self.lifecycle.resources.borrow().clone(), false)
         } else {
             let ticks = self.lifecycle.ticks.borrow();
-            (ticks.ready(now), ticks.has_hosts())
+            (ticks.ready(now, newest), ticks.has_hosts())
         };
         for name in self.registry.csharp.tick(now) {
             if let Err(error) = self.lifecycle.stop_one(&name) {
@@ -707,6 +708,7 @@ impl ResourceLifecycle {
         name: &str,
         scripts: &mut super::StartupScripts<'_>,
         boot: Option<super::node::Boot>,
+        ahead: bool,
     ) -> Result<Option<super::node::Boot>> {
         super::node::start(
             self.node_executable
@@ -717,6 +719,7 @@ impl ResourceLifecycle {
                     versions: &self.node_versions,
                     permissions: self.registry.node_permissions(name),
                     wake: &self.wake,
+                    ahead,
                 }),
             self.node_module_sha256.get(name).map(String::as_str),
             name,
@@ -874,7 +877,7 @@ impl ResourceLifecycle {
         let assemblies = self.assemblies(name, &mut scripts)?;
         let boot = self.booted_nodes.borrow_mut().remove(name);
         let mut node = self
-            .boot_node(name, &mut scripts, boot)?
+            .boot_node(name, &mut scripts, boot, false)?
             .map(|boot| boot.host);
         if node.is_some() {
             scripts.invalidate();
