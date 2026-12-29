@@ -38,6 +38,7 @@ const FAILURE_WAIT: Duration = Duration::from_secs(1);
 const PROFILE_PREFIX: &str = "fx-profile-";
 const PROFILE_LIFETIME: Duration = Duration::from_secs(600);
 const RESOURCE_PREFIX: &str = "fx-resource-";
+pub(crate) const CSHARP_PREFIX: &str = "fx-csharp-";
 const RESOURCE_LIFETIME: Duration = Duration::from_secs(60);
 
 pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
@@ -247,7 +248,7 @@ fn fatal_error(errors: impl Read + Send + 'static) -> mpsc::Receiver<String> {
     reason
 }
 
-fn remove_folder(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_folder(path: &Path) -> io::Result<()> {
     let mut attempts = 0;
     loop {
         match std::fs::remove_dir_all(path) {
@@ -388,7 +389,7 @@ pub(crate) fn remove_abandoned_folders(temp: &Path) {
         let name = name.to_string_lossy();
         let lifetime = if name.starts_with(PROFILE_PREFIX) {
             PROFILE_LIFETIME
-        } else if name.starts_with(RESOURCE_PREFIX) {
+        } else if name.starts_with(RESOURCE_PREFIX) || name.starts_with(CSHARP_PREFIX) {
             RESOURCE_LIFETIME
         } else {
             continue;
@@ -814,7 +815,7 @@ mod tests {
             std::fs::write(path.join("server.cfg"), "key").unwrap();
             path
         };
-        let own = [folder("fx-profile-one"), folder("fx-resource-one")];
+        let own = ["fx-profile-one", "fx-resource-one", "fx-csharp-one"].map(folder);
         let other = folder("other");
         remove_abandoned_folders(temp.path());
         assert!(own.iter().chain([&other]).all(|path| path.exists()));

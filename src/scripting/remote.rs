@@ -24,7 +24,7 @@ use super::{
     },
     script_host,
 };
-use crate::escrow::read_packet;
+use crate::escrow::{read_packet, remove_folder};
 
 const TICK: Duration = Duration::from_millis(15);
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
@@ -232,7 +232,9 @@ impl Drop for Process {
             let _ = child.kill();
             let _ = child.wait();
         }
-        self.scratch.take();
+        if let Some(scratch) = &self.scratch {
+            let _ = remove_folder(scratch.path());
+        }
     }
 }
 

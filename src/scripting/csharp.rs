@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use super::{manifest::Manifest, remote::Process};
-use crate::escrow::{isolated, read_packet};
+use crate::escrow::{CSHARP_PREFIX, isolated, read_packet, remove_abandoned_folders};
 
 pub(super) fn assembly(path: &str) -> bool {
     path.ends_with(".net.dll")
@@ -47,7 +47,8 @@ fn host_executable() -> Result<PathBuf> {
 }
 
 pub(super) fn launch(root: &Path) -> Result<Process> {
-    let scratch = tempfile::Builder::new().prefix("fx-csharp-").tempdir()?;
+    std::thread::spawn(|| remove_abandoned_folders(&std::env::temp_dir()));
+    let scratch = tempfile::Builder::new().prefix(CSHARP_PREFIX).tempdir()?;
     let mut child = isolated(&host_executable()?)
         .arg("--cfx-csharp-worker")
         .arg(scratch.path())
