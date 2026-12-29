@@ -194,6 +194,10 @@ async fn serve(config: ServerConfig, citizen: Option<&std::path::Path>) -> Resul
             crate::console::error!(
                 "The public server list needs Online mode and a public address. Run FXServer.exe --network-setup to change it."
             );
+        } else if config.online {
+            crate::console::info!(
+                "sv_master1 is empty, so this server does not ask for a public entry. Remove that line from server.cfg to change it. A private entry at Cfx belongs to the original FXServer that loads the Portal name and logo."
+            );
         }
         let portal_state = state.clone();
         let portal_shutdown = shutdown.subscribe();
