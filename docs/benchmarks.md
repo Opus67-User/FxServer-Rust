@@ -169,6 +169,25 @@ Windows 11, 12 logical processors, release builds, one PC. 150 Lua resources in 
 - txAdmin checks every 15 ms instead of 150 ms whether it is ready. Its compiled code is kept in `txRuntime/node-cache`, which can be deleted at any time.
 - The `onResourceStart` handlers of all running resources took about 240 ms of the total. They run in the original scheduler and did not change.
 
+### December 29, 2026
+
+Windows 11, Ryzen 5 5500, SATA SSD, release builds, Node 26.15. Time from launch to the open HTTP port, median of 5 runs in alternating order. No players and no txAdmin. "Before" is Beta 32.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| 120 Lua resources | 1,008 ms | **889 ms** |
+| 4 JavaScript resources, one of them OxMySQL | 652 ms | **453 ms** |
+| 24 resources with stream files | 354 ms | **216 ms** |
+| All of them together | 1,819 ms | **1,287 ms** |
+| 21 real clothing packs with 25 GB, repeated start | 630 ms | **370 ms** |
+| All of them together, limited to 2 cores (4 runs) | 1,762 ms | **1,419 ms** |
+| All of them together, limited to 1 core with 2 threads (3 runs) | 1,973 ms | **1,814 ms** |
+
+- Before, each start launched one more Node.js process only to ask which permissions it supports, and then started the Node.js processes one after the other. The answer is now saved, and the processes start side by side.
+- Up to 8 resources have their stream files read ahead, and up to 3 scripts are compiled ahead. The results are used only when the files are still the same.
+- The first start after a reboot reads from a cold disk cache and takes several seconds with large packs. It was not measured before and after.
+- Peak memory was 154 → 150 MB with the Lua resources and 233 → 248 MB with the stream files, measured with an earlier build.
+
 ### Stream files
 
 December 29, 2026. Windows 11, Ryzen 5 5500, SATA SSD, release builds without LTO, no players. Two generated resources with 6,600 stream files and 2.6 GB. "Before" is Beta 29 plus five later commits.
@@ -233,6 +252,27 @@ Latest paired run, December 25, 2026, one Windows PC, times in ms.
 | Files | 129.553 | 135.063 |
 
 Registry and files were 5% and 4% slower. It is a single comparison, so no speedup is claimed. Keep-alive HTTP with 32 connections stayed at 15,012 → 15,014 requests/s.
+
+### Events, JSON and waiting threads
+
+December 29, 2026. Windows 11, Ryzen 5 5500, release builds, 86 resources, median of 6 launches in alternating order. "Before" is Beta 32. The table is a player with 20 items and one `vector3`.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| `TriggerEvent` with the table | 71.4 µs | **22.1 µs** |
+| `TriggerClientEvent` with the table | 36.8 µs | **7.9 µs** |
+| `GlobalState` read of the table | 25.5 µs | **9.7 µs** |
+| `json.encode` | 23.8 µs | **8.6 µs** |
+| `json.decode` | 28.4 µs | **10.9 µs** |
+| `msgpack.pack` | 34.4 µs | **6.9 µs** |
+| `msgpack.unpack` | 25.0 µs | **8.3 µs** |
+| One `Wait` in a loop, CPU cycles | 7,262 | **1,552** |
+| 85 resources with 20 waiting threads each, CPU of one core | 16.3% | **7.2%** |
+
+- One vector, function or metatable in a table used to send the whole table through the slower general code. Now only that value goes there.
+- On Windows, every `Wait` and every error in Lua unwound all frames of the call. The [Lua changes](../vendor/lua-src/README.md) explain why that is not needed.
+- Exports, natives, KVP, files and single state values stayed within about 2%. `IsPrincipalAceAllowed` went from 0.45 to 0.47 µs, although its code did not change.
+- 256 and 512 synthetic players got the same number of updates with the same delays and CPU use.
 
 ### Obfuscated scripts
 
