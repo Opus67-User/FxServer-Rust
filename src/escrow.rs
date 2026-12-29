@@ -29,6 +29,8 @@ const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_STARTUP_REPLY: usize = 8192;
+const PROFILE_PREFIX: &str = "fx-profile-";
+const PROFILE_LIFETIME: Duration = Duration::from_secs(600);
 
 pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
     ensure!(
@@ -331,6 +333,32 @@ impl Drop for OriginalServer {
     }
 }
 
+pub(crate) fn remove_abandoned_profiles(temp: &Path) {
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let abandoned = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(PROFILE_PREFIX)
+            && entry
+                .metadata()
+                .is_ok_and(|data| data.is_dir() && old_enough(&data));
+        if abandoned && let Err(error) = std::fs::remove_dir_all(entry.path()) {
+            crate::console::error!(
+                "Could not delete {}, which can hold your license key: {error}. Delete the folder yourself.",
+                entry.path().display()
+            );
+        }
+    }
+}
+
+fn old_enough(data: &std::fs::Metadata) -> bool {
+    data.modified()
+        .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > PROFILE_LIFETIME))
+}
+
 fn original_runtime(executable: &Path) -> Option<std::path::PathBuf> {
     let runtime = executable.parent()?;
     [runtime.to_owned(), runtime.with_file_name("txRuntime")]
@@ -367,7 +395,7 @@ impl Service {
             return Ok(None);
         };
         let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-        let root = tempfile::Builder::new().prefix("fx-profile-").tempdir()?;
+        let root = tempfile::Builder::new().prefix(PROFILE_PREFIX).tempdir()?;
         std::fs::create_dir(root.path().join("resources"))?;
         let config = profile_config(&self.key, address, slots);
         std::fs::write(root.path().join("server.cfg"), config.as_bytes())?;
@@ -722,6 +750,36 @@ impl Drop for Asset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_old_profile_folders_with_a_key_are_deleted() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let path = temp.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("server.cfg"), "key").unwrap();
+            path
+        };
+        let running = folder("fx-profile-running");
+        let other = folder("other");
+        remove_abandoned_profiles(temp.path());
+        assert!(running.exists() && other.exists());
+
+        let old = std::time::SystemTime::now() - PROFILE_LIFETIME * 2;
+        for path in [&running, &other] {
+            let mut options = std::fs::OpenOptions::new();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.write(true).custom_flags(0x0200_0000);
+            }
+            #[cfg(not(windows))]
+            options.read(true);
+            options.open(path).unwrap().set_modified(old).unwrap();
+        }
+        remove_abandoned_profiles(temp.path());
+        assert!(!running.exists() && other.exists());
+    }
 
     #[test]
     fn portal_profile_start_reports_the_real_slots_and_stays_unlisted() {

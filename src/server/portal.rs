@@ -127,6 +127,9 @@ impl Profile {
 }
 
 pub(super) async fn run(state: SharedStartupState) {
+    tokio::task::spawn_blocking(|| {
+        crate::escrow::remove_abandoned_profiles(&std::env::temp_dir());
+    });
     let deadline = Instant::now() + REGISTRATION_TIMEOUT;
     let code = loop {
         if let Some(code) = StartupState::read(&state).join_code() {
@@ -187,6 +190,7 @@ enum Visibility {
     Public,
     Private,
     Refused(String),
+    Original,
     Unknown,
 }
 
@@ -195,7 +199,7 @@ impl Visibility {
         let listed = body.and_then(|body| serde_json::from_slice::<Listed>(body).ok());
         match listed.map(|listed| listed.data) {
             Some(server) if server.hostname.starts_with(REJECTED) => Self::Refused(server.hostname),
-            Some(server) if !server.server.starts_with(crate::server::NAME) => Self::Unknown,
+            Some(server) if !server.server.starts_with(crate::server::NAME) => Self::Original,
             Some(server) if server.private => Self::Private,
             Some(_) => Self::Public,
             None => Self::Unknown,
@@ -217,7 +221,7 @@ pub(super) async fn report_listing(state: SharedStartupState) {
                 return;
             }
             Visibility::Refused(_) => break,
-            Visibility::Private | Visibility::Unknown => {}
+            Visibility::Private | Visibility::Original | Visibility::Unknown => {}
         }
     }
     match seen {
@@ -226,6 +230,9 @@ pub(super) async fn report_listing(state: SharedStartupState) {
         ),
         Visibility::Private => crate::console::info!(
             "Cfx lists this server as private. Players can still join by address."
+        ),
+        Visibility::Original => crate::console::error!(
+            "Cfx does not list this server yet. The private entry on its page belongs to the original FXServer that loads the Portal name and logo. Check that the TCP and UDP port of this server is open to the internet. Players can still join by address."
         ),
         Visibility::Public | Visibility::Unknown => crate::console::error!(
             "Cfx does not show this server in the public list. Check that its TCP and UDP port is open to the internet. Players can still join by address."
@@ -315,7 +322,7 @@ mod tests {
         assert_eq!(entry(&own, "My server", false), Visibility::Public);
         assert_eq!(entry(&own, "My server", true), Visibility::Private);
         let original = "FXServer-master v1.0.0.38790 win32";
-        assert_eq!(entry(original, "My server", false), Visibility::Unknown);
+        assert_eq!(entry(original, "My server", true), Visibility::Original);
         let refused = "Invalid server (internal validation failed)";
         assert_eq!(
             entry("", refused, false),

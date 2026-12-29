@@ -45,6 +45,7 @@ Cfx checks the server over the internet, so forward TCP and UDP port 30120 to th
 | `Cfx could not check this server: ...` | Cfx could not reach it. Check the port forwarding and the firewall. |
 | `Cfx refused this server in the public list: ...` | Cfx does not accept it. |
 | `Cfx does not show this server in the public list` | No entry after ten minutes. |
+| `Cfx does not list this server yet. The private entry ...` | The page at Cfx still shows the original FXServer, marked as private. Your own server has no entry. Check the port forwarding. |
 
 Cfx has [refused Rust servers](native-compatibility.md#server-profile-from-the-cfx-portal) so far. This server gives its real name, `FxServer-Rust`, and does not pretend to be FXServer. Players can still join by address.
 
