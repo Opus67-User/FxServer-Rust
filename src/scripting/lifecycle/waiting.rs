@@ -9,7 +9,11 @@ use crate::{
     config::ResourceCommand,
     contained_file,
     resources::ResourceDefinition,
-    scripting::{ResourceState, ScriptResource, StartupScripts, node::Boot},
+    scripting::{
+        ResourceState, ScriptResource, StartupScripts,
+        node::{self, Boot},
+        shared_scripts,
+    },
     server::{ChangedStreams, CustomResources, Prepared},
 };
 
@@ -291,6 +295,24 @@ impl ResourceLifecycle {
             .client_packages
             .borrow_mut()
             .begin_startup(streams);
+        let scripts = resources
+            .iter()
+            .filter(|(_, resource)| !resource.definition.root.join(".fxap").exists())
+            .map(|(name, resource)| shared_scripts::Upcoming {
+                name: name.to_string(),
+                root: resource.definition.root.clone(),
+                scripts: resource
+                    .definition
+                    .metadata
+                    .scripts()
+                    .filter_map(|script| std::str::from_utf8(script).ok())
+                    .filter(|script| !script.starts_with('@') && !node::javascript(script))
+                    .map(str::to_owned)
+                    .collect(),
+            })
+            .filter(|resource| !resource.scripts.is_empty())
+            .collect();
+        shared_scripts::compile_ahead(scripts);
         self.boot_nodes(&resources, false);
     }
 

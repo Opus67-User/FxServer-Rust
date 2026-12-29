@@ -435,8 +435,6 @@ fn start_resource(
     runtime_helpers::register(&lua)?;
     json::register(&lua)?;
     stock_functions::install(&lua)?;
-    lua.set_memory_limit(MAX_LUA_MEMORY)?;
-    lua.gc_restart();
     drop(registration);
     let direct_natives = !definition
         .metadata
@@ -448,6 +446,8 @@ fn start_resource(
     }
     native_functions::install(&lua)?;
     natives::lazy::install(&lua, direct_natives)?;
+    lua.set_memory_limit(MAX_LUA_MEMORY)?;
+    lua.gc_restart();
     system_files::NATIVES_LOADER.run(&lua)?;
     system_files::run_scheduler(&lua)?;
     system_files::run_graph(&lua)?;
@@ -494,7 +494,7 @@ fn start_resource(
                 let reference = if script.starts_with('@') {
                     script.to_owned()
                 } else {
-                    format!("@{name}/{}", file.replace('\\', "/"))
+                    shared_scripts::local_reference(name, relative)
                 };
                 scripts.invalidate();
                 exec_file(&lua, &root, &root.join(relative), &reference)
@@ -774,6 +774,11 @@ fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
 }
 
 fn exec_file(lua: &Lua, root: &Path, path: &Path, reference: &str) -> Result<()> {
+    let source = read_script(root, path)?;
+    exec_source(lua, path, Some(reference), source)
+}
+
+fn read_script(root: &Path, path: &Path) -> Result<Vec<u8>> {
     let file = crate::contained_file::open(root, path)
         .with_context(|| format!("could not resolve Lua file {}", path.display()))?
         .with_context(|| {
@@ -782,8 +787,7 @@ fn exec_file(lua: &Lua, root: &Path, path: &Path, reference: &str) -> Result<()>
                 path.display()
             )
         })?;
-    let source = read_file(file, path, "Lua", MAX_SCRIPT_SOURCE_BYTES)?;
-    exec_source(lua, path, Some(reference), source)
+    read_file(file, path, "Lua", MAX_SCRIPT_SOURCE_BYTES)
 }
 
 fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>) -> Result<()> {
