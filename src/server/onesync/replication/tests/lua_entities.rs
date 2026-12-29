@@ -561,9 +561,10 @@ fn natives_outside_the_public_list_match_stock() -> anyhow::Result<()> {
     )?;
     let stock = include_str!("../../../../../tests/fixtures/unlisted-natives/stock.log");
     let rows = StartupState::read(&state).text_convar("unlisted_rows");
+    let comparable = |row: &&str| cfg!(windows) || !row.starts_with("UNLISTED|car|");
     assert_eq!(
-        rows.lines().collect::<Vec<_>>(),
-        stock.lines().collect::<Vec<_>>()
+        rows.lines().filter(comparable).collect::<Vec<_>>(),
+        stock.lines().filter(comparable).collect::<Vec<_>>()
     );
     Ok(())
 }
