@@ -1,10 +1,4 @@
-use std::{
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{Mutex, OnceLock},
-};
+use std::{fs, path::PathBuf, process::Command, sync::OnceLock};
 
 use sha2::{Digest, Sha256};
 
@@ -33,27 +27,14 @@ fn install() -> Option<PathBuf> {
         .then_some(path)
 }
 
-fn can_drop_permission(executable: &Path) -> bool {
-    static KNOWN: Mutex<Option<HashMap<PathBuf, bool>>> = Mutex::new(None);
-    let mut known = KNOWN.lock().unwrap_or_else(|error| error.into_inner());
-    let known = known.get_or_insert_default();
-    if let Some(answer) = known.get(executable) {
-        return *answer;
-    }
-    let answer = super::node_command(executable).is_ok_and(|mut command: Command| {
-        command
-            .args(["-p", "typeof process.permission.drop"])
-            .output()
-            .is_ok_and(|output| output.stdout.starts_with(b"function"))
-    });
-    known.insert(executable.to_owned(), answer);
-    answer
-}
-
-pub(super) fn allow(command: &mut Command, executable: &Path, permissions: super::Permissions) {
+pub(super) fn allow(
+    command: &mut Command,
+    drops_permissions: bool,
+    permissions: super::Permissions,
+) {
     static INSTALLED: OnceLock<Option<PathBuf>> = OnceLock::new();
     let workers_could_load_libraries = permissions.worker && !permissions.child_process;
-    if workers_could_load_libraries || !can_drop_permission(executable) {
+    if workers_could_load_libraries || !drops_permissions {
         return;
     }
     if let Some(path) = INSTALLED.get_or_init(install) {

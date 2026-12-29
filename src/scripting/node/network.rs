@@ -1,10 +1,10 @@
 use std::{
-    cell::RefCell,
-    collections::HashMap,
+    collections::BTreeMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
+    sync::Mutex,
     thread,
     time::SystemTime,
 };
@@ -13,6 +13,7 @@ use anyhow::{Context, Result, ensure};
 use ring::digest::{self, SHA256};
 
 use super::{node_command, script_digest};
+use crate::config::ServerConfig;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Stamp {
@@ -28,56 +29,93 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
-pub(super) fn allow(command: &mut Command, server_root: &Path) -> Result<()> {
-    thread_local! {
-        static FLAGS: RefCell<HashMap<PathBuf, (Stamp, bool)>> = RefCell::default();
-    }
-    let executable = Path::new(command.get_program());
-    let supported = FLAGS.with_borrow_mut(|flags| -> Result<bool> {
-        let Some(current) = stamp(executable) else {
-            return probe(executable);
-        };
-        if let Some(&(saved, value)) = flags.get(executable)
-            && saved == current
-        {
-            return Ok(value);
-        }
-        let value = if cfg!(windows)
-            && server_root.is_absolute()
-            && executable
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
-            let key = script_digest(executable.as_os_str().as_encoded_bytes());
-            let path = server_root.join(format!(".fxserver-node-flag-v1-{key}"));
-            cached_flag(executable, &path, current, || probe(executable))?
-        } else {
-            probe(executable)?
-        };
-        flags.insert(executable.to_owned(), (current, value));
-        Ok(value)
-    })?;
-    if supported {
-        command.arg("--allow-net");
-    }
-    Ok(())
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Support {
+    network: bool,
+    pub(super) drops_permissions: bool,
 }
 
-fn probe(executable: &Path) -> Result<bool> {
+impl Support {
+    const ALL: [Self; 4] = [
+        Self::new(false, false),
+        Self::new(false, true),
+        Self::new(true, false),
+        Self::new(true, true),
+    ];
+
+    const fn new(network: bool, drops_permissions: bool) -> Self {
+        Self {
+            network,
+            drops_permissions,
+        }
+    }
+}
+
+fn record_path(executable: &Path, server_root: &Path) -> Option<PathBuf> {
+    let recorded = cfg!(windows)
+        && server_root.is_absolute()
+        && executable
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    recorded.then(|| {
+        let key = script_digest(executable.as_os_str().as_encoded_bytes());
+        server_root.join(format!(".fxserver-node-flag-v1-{key}"))
+    })
+}
+
+pub(crate) fn check_ahead(config: &ServerConfig) {
+    let Some(executable) = config.node_executable.clone() else {
+        return;
+    };
+    let server_root = config.server_root.clone();
+    if record_path(&executable, &server_root).is_some_and(|path| path.is_file()) {
+        let _ = thread::Builder::new().spawn(move || support(&executable, &server_root));
+    }
+}
+
+fn support(executable: &Path, server_root: &Path) -> Result<Support> {
+    static KNOWN: Mutex<BTreeMap<PathBuf, (Stamp, Support)>> = Mutex::new(BTreeMap::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(current) = stamp(executable) else {
+        return probe(executable);
+    };
+    if let Some(&(saved, value)) = known.get(executable)
+        && saved == current
+    {
+        return Ok(value);
+    }
+    let value = match record_path(executable, server_root) {
+        Some(path) => cached_flag(executable, &path, current, || probe(executable))?,
+        None => probe(executable)?,
+    };
+    known.insert(executable.to_owned(), (current, value));
+    Ok(value)
+}
+
+pub(super) fn allow(command: &mut Command, server_root: &Path) -> Result<Support> {
+    let supported = support(Path::new(command.get_program()), server_root)?;
+    if supported.network {
+        command.arg("--allow-net");
+    }
+    Ok(supported)
+}
+
+fn probe(executable: &Path) -> Result<Support> {
     let output = node_command(executable)?
         .args([
             "-p",
-            "process.allowedNodeEnvironmentFlags.has('--allow-net')",
+            "`${process.allowedNodeEnvironmentFlags.has('--allow-net')} ${typeof process.permission?.drop}`",
         ])
         .output()
         .context("checking Node network permission support")?;
-    let flag = String::from_utf8(output.stdout)?;
+    let answer = String::from_utf8(output.stdout)?;
+    let (network, drop) = answer.trim().split_once(' ').unwrap_or_default();
     ensure!(
-        output.status.success() && matches!(flag.trim(), "true" | "false"),
+        output.status.success() && matches!(network, "true" | "false"),
         "cannot determine network flags for {}",
         executable.display()
     );
-    Ok(flag.trim() == "true")
+    Ok(Support::new(network == "true", drop == "function"))
 }
 
 fn fingerprint(executable: &Path) -> std::io::Result<digest::Context> {
@@ -93,8 +131,11 @@ fn fingerprint(executable: &Path) -> std::io::Result<digest::Context> {
     }
 }
 
-fn record(mut hash: digest::Context, supported: bool) -> digest::Digest {
-    hash.update(&[u8::from(supported)]);
+fn record(mut hash: digest::Context, supported: Support) -> digest::Digest {
+    hash.update(&[
+        u8::from(supported.network),
+        u8::from(supported.drops_permissions),
+    ]);
     hash.finish()
 }
 
@@ -109,8 +150,8 @@ fn cached_flag(
     executable: &Path,
     path: &Path,
     current: Stamp,
-    probe: impl FnOnce() -> Result<bool>,
-) -> Result<bool> {
+    probe: impl FnOnce() -> Result<Support>,
+) -> Result<Support> {
     let saved = match path.symlink_metadata() {
         Ok(meta) if !meta.is_file() => return probe(),
         Ok(meta) if meta.len() == 32 => {
@@ -126,7 +167,7 @@ fn cached_flag(
         let Ok(hash) = fingerprint(executable) else {
             return probe();
         };
-        let hit = [false, true]
+        let hit = Support::ALL
             .into_iter()
             .find(|&value| record(hash.clone(), value).as_ref() == saved);
         match hit {
@@ -160,10 +201,11 @@ fn network_flag_cache_tracks_content_and_does_not_save_failures() -> Result<()> 
     let cache = directory.path().join("flag");
     fs::write(&executable, b"v022")?;
     let first = stamp(&executable).unwrap();
-    assert!(!cached_flag(&executable, &cache, first, || Ok(false))?);
-    assert!(!cached_flag(&executable, &cache, first, || panic!(
-        "unexpected probe"
-    ))?);
+    let old = Support::new(false, true);
+    let new = Support::new(true, false);
+    assert_eq!(cached_flag(&executable, &cache, first, || Ok(old))?, old);
+    let saved = cached_flag(&executable, &cache, first, || panic!("unexpected probe"))?;
+    assert_eq!(saved, old);
     fs::write(&executable, b"v026")?;
     fs::File::options()
         .write(true)
@@ -171,10 +213,9 @@ fn network_flag_cache_tracks_content_and_does_not_save_failures() -> Result<()> 
         .set_modified(first.modified)?;
     let current = stamp(&executable).unwrap();
     assert!(first == current);
-    assert!(cached_flag(&executable, &cache, current, || Ok(true))?);
-    assert!(cached_flag(&executable, &cache, current, || panic!(
-        "unexpected probe"
-    ))?);
+    assert_eq!(cached_flag(&executable, &cache, current, || Ok(new))?, new);
+    let saved = cached_flag(&executable, &cache, current, || panic!("unexpected probe"))?;
+    assert_eq!(saved, new);
     fs::write(&cache, [0; 32])?;
     assert!(
         cached_flag(&executable, &cache, current, || anyhow::bail!(
@@ -183,25 +224,22 @@ fn network_flag_cache_tracks_content_and_does_not_save_failures() -> Result<()> 
         .is_err()
     );
     assert_eq!(fs::read(&cache)?, [0; 32]);
-    assert!(cached_flag(&executable, &cache, current, || Ok(true))?);
+    assert_eq!(cached_flag(&executable, &cache, current, || Ok(new))?, new);
     fs::write(&cache, b"short")?;
     assert!(
         cached_flag(&executable, &cache, current, || {
             fs::write(&executable, b"replacement")?;
-            Ok(true)
+            Ok(new)
         })
         .is_err()
     );
     assert_eq!(fs::read(&cache)?, b"short");
     let current = stamp(&executable).unwrap();
-    assert!(cached_flag(&executable, directory.path(), current, || Ok(
-        true
-    ))?);
-    assert!(cached_flag(
-        &executable,
-        &directory.path().join("absent/flag"),
-        current,
-        || Ok(true)
-    )?);
+    for path in [
+        directory.path().to_owned(),
+        directory.path().join("absent/flag"),
+    ] {
+        assert_eq!(cached_flag(&executable, &path, current, || Ok(new))?, new);
+    }
     Ok(())
 }

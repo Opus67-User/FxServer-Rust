@@ -182,6 +182,7 @@ impl ScriptRuntime {
         };
 
         let shared = super::shared_scripts::Session::start();
+        runtime.lifecycle.prepare_startup(&config.start_resources);
         for name in &config.start_resources {
             runtime.lifecycle.start_requested(name);
             runtime.apply_commands();
@@ -189,18 +190,31 @@ impl ScriptRuntime {
                 return Ok(runtime);
             }
         }
+        let mut starting = Vec::new();
         for command in StartupCommand::flatten(&config.startup_commands) {
-            if let StartupCommand::Assign(input) = command
-                && let [resource] = input.args.as_slice()
-            {
-                runtime.registry.admin.grant(&input.name, &[resource]);
+            match command {
+                StartupCommand::Assign(input) => {
+                    if let [resource] = input.args.as_slice() {
+                        runtime.registry.admin.grant(&input.name, &[resource]);
+                    }
+                }
+                StartupCommand::Console(input)
+                    if matches!(input.name.as_str(), "start" | "ensure") =>
+                {
+                    starting.extend(input.args.first());
+                }
+                _ => {}
             }
         }
+        runtime.lifecycle.prepare_startup(starting);
         runtime
             .registry
             .admin
             .begin_startup(&config.startup_commands);
         runtime.run_batches();
+        for boot in runtime.lifecycle.booted_nodes.take().into_values() {
+            boot.discard();
+        }
         drop(shared);
         runtime.registry.admin.finish_startup();
         runtime.on_initial_configuration();

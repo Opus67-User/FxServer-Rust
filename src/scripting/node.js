@@ -93,8 +93,9 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, sources, discover, resourceRoot, permissions, known] = JSON.parse(read());
+    const [name, scripts, sources, discover, resourceRoot, permissions, known, names] = JSON.parse(read());
     answers = known;
+    if (names) answers['["names"]'] = names;
     const makeNative = loadNativeFunctions(permissions.child_process);
     const context = vm.createContext({ resourceName: name });
     function run(source, filename = 'resource-host') {

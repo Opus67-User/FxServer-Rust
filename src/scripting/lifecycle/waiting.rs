@@ -91,7 +91,7 @@ impl ScriptRuntime {
                 return;
             };
             let starting = self.lifecycle.starting(command);
-            self.lifecycle.boot_nodes(&starting);
+            self.lifecycle.boot_nodes(&starting, true);
             let resources: Vec<_> = starting
                 .into_iter()
                 .filter(|(_, resource)| self.lifecycle.streams(resource))
@@ -255,12 +255,12 @@ impl ResourceLifecycle {
             && !definition.root.join(".fxap").exists()
     }
 
-    fn boot_nodes(&self, starting: &[(Rc<str>, Rc<ScriptResource>)]) {
+    fn boot_nodes(&self, starting: &[(Rc<str>, Rc<ScriptResource>)], ahead: bool) {
         let mut booted = self.booted_nodes.borrow_mut();
         for (name, resource) in starting {
             let mut scripts = StartupScripts::new(&resource.definition);
             if self.runs_node(resource)
-                && let Ok(Some(boot)) = self.boot_node(name, &mut scripts, None, true)
+                && let Ok(Some(boot)) = self.boot_node(name, &mut scripts, None, ahead)
             {
                 booted.insert(name.to_string(), boot);
             }
@@ -274,10 +274,25 @@ impl ResourceLifecycle {
             .all(Boot::finished)
     }
 
+    pub(super) fn prepare_startup<'a>(&self, names: impl IntoIterator<Item = &'a String>) {
+        let mut seen = BTreeSet::new();
+        let mut resources = Vec::new();
+        for name in names {
+            let mut starting = self.with_dependencies(&ResourceCommand::Start(name.clone()));
+            starting.retain(|(name, _)| seen.insert(Rc::clone(name)));
+            resources.append(&mut starting);
+        }
+        self.boot_nodes(&resources, false);
+    }
+
     fn starting(&self, command: &ResourceCommand) -> Vec<(Rc<str>, Rc<ScriptResource>)> {
         if !self.configured.get() || matches!(command, ResourceCommand::Stop(_)) {
             return Vec::new();
         }
+        self.with_dependencies(command)
+    }
+
+    fn with_dependencies(&self, command: &ResourceCommand) -> Vec<(Rc<str>, Rc<ScriptResource>)> {
         let restarts = !matches!(command, ResourceCommand::Start(_));
         let mut found = Vec::new();
         let mut seen = BTreeSet::new();

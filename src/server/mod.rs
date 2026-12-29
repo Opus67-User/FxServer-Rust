@@ -75,6 +75,7 @@ pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
 }
 
 pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>) -> Result<()> {
+    crate::scripting::check_node_ahead(&config);
     let (
         instance::ServerInstance {
             config,

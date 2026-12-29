@@ -33,6 +33,7 @@ pub(super) struct Host {
 pub(super) struct Boot {
     pub(super) host: Host,
     input: Arc<Vec<u8>>,
+    sources: usize,
     started: Instant,
 }
 
@@ -41,6 +42,10 @@ impl Boot {
         self.host.worker.pipe.booted.load(Ordering::Acquire)
             || self.host.exited()
             || self.started.elapsed() > BOOT_LIMIT
+    }
+
+    pub(super) fn discard(mut self) {
+        let _ = self.host.worker.child.kill();
     }
 }
 
@@ -172,6 +177,8 @@ pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &st
     Ok(())
 }
 
+pub(crate) use network::check_ahead;
+
 pub(super) struct Runtime<'a> {
     pub(super) server_root: &'a Path,
     pub(super) default: &'a Path,
@@ -285,13 +292,10 @@ pub(super) fn start(
     }
     let runtime = runtime.context("missing node_executable")?;
     let permissions = runtime.permissions;
-    let mut answers = std::collections::BTreeMap::from([(
+    let answers = std::collections::BTreeMap::from([(
         serde_json::to_string(&("native", "GetResourcePath", name))?,
         serde_json::to_string(&definition.display_path)?,
     )]);
-    if let Some(names) = NATIVE_NAMES.with_borrow(Option::clone) {
-        answers.insert(serde_json::to_string(&["names"])?, names);
-    }
     let mut input = serde_json::to_vec(&(
         name,
         &scripts,
@@ -301,12 +305,19 @@ pub(super) fn start(
         permissions,
         answers,
     ))?;
-    input.push(b'\n');
-    if let Some(mut boot) = boot.filter(|boot| *boot.input == input)
-        && !boot.host.exited()
-    {
-        return Ok(Some(boot));
+    input.pop();
+    let sources = input.len();
+    if let Some(mut boot) = boot {
+        if boot.input[..boot.sources] == input && !boot.host.exited() {
+            return Ok(Some(boot));
+        }
+        boot.discard();
     }
+    if let Some(names) = NATIVE_NAMES.with_borrow(Option::clone) {
+        input.push(b',');
+        serde_json::to_writer(&mut input, &names)?;
+    }
+    input.extend(b"]\n");
     let input = Arc::new(input);
     let selected = definition
         .metadata
@@ -324,8 +335,8 @@ pub(super) fn start(
     command.current_dir(path);
     command.arg(format!("--allow-fs-read={path}"));
     command.arg(format!("--allow-fs-write={path}"));
-    network::allow(&mut command, runtime.server_root)?;
-    functions::allow(&mut command, executable, permissions);
+    let support = network::allow(&mut command, runtime.server_root)?;
+    functions::allow(&mut command, support.drops_permissions, permissions);
     if permissions.worker {
         command.arg("--allow-worker");
     }
@@ -384,6 +395,7 @@ pub(super) fn start(
             scripts: scripts.into_iter().map(|(name, _)| Some(name)).collect(),
         },
         input,
+        sources,
         started: Instant::now(),
     }))
 }

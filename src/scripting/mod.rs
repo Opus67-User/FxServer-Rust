@@ -66,6 +66,7 @@ struct InstructionBudget(Cell<u32>);
 
 pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
+pub(crate) use node::check_ahead as check_node_ahead;
 
 struct StartedResource {
     sample: Cell<lifecycle::dashboard::Sample>,
