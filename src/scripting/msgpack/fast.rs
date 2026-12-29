@@ -3,6 +3,7 @@ use std::{cell::Cell, ffi::c_int};
 use mlua::{Function, LightUserData, Lua, Result, Table, Value, ffi};
 
 use super::{extensions, options::Options};
+use crate::scripting::{library, messagepack};
 
 unsafe extern "C-unwind" {
     fn fxserver_msgpack_pack(state: *mut ffi::lua_State) -> c_int;
@@ -38,11 +39,16 @@ pub(super) fn install(lua: &Lua, module: &Table) -> Result<()> {
         ("pack_args", true, fxserver_msgpack_pack),
         ("unpack", false, fxserver_msgpack_unpack),
     ];
+    let nested = lua.create_function(|lua, (value, depth): (Value, usize)| {
+        let bytes = messagepack::pack_nested(lua, value, depth)
+            .map_err(|error| library::located(lua, error))?;
+        lua.create_string(bytes)
+    })?;
     for (name, array, function) in functions {
         let general = module.raw_get::<Function>(name)?;
         let direct: Function = unsafe {
-            lua.exec_raw((general, flag, array), |state| {
-                ffi::lua_pushcclosure(state, function, 3);
+            lua.exec_raw((general, flag, array, &nested), |state| {
+                ffi::lua_pushcclosure(state, function, 4);
             })?
         };
         module.raw_set(name, direct)?;

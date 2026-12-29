@@ -252,3 +252,63 @@ fn direct_and_general_paths_give_the_same_bytes_and_values() -> Result<()> {
         assert(m.unpack('\x01\x02') == 1 and select('#', m.unpack('')) == 0)
     "#)
 }
+
+#[test]
+fn nested_vectors_functions_and_extensions_match_the_general_path() -> Result<()> {
+    let lua = Lua::new();
+    register(&lua)?;
+    crate::scripting::natives::vectors::register(&lua)?;
+    lua.load(
+        r#"
+        local m = msgpack
+        local function general(fn, ...)
+            m.setoption('ignore_invalid', true)
+            local result = table.pack(pcall(fn, ...))
+            m.setoption('ignore_invalid', false)
+            assert(result[1], result[2])
+            return table.unpack(result, 2, result.n)
+        end
+        local function line(message) return tostring(message):match('^[^\n]*') end
+        local codec = {__ext = 5, __unpack = function(bytes) return {wrapped = bytes} end}
+        codec.__pack = function(v) return v.wrapped or m.pack(v.x) end
+        m.extend(codec)
+        m.settype('function', m.extend({
+            __ext = 10,
+            __pack = function(_, tag) return 'ref' .. #m.pack({tag, vector2(1, 2)}) end,
+            __unpack = function(bytes) return setmetatable({__cfx_functionReference = bytes}, m.extend_get(10)) end
+        }))
+        local nested = {
+            vector3(1, 2, 3), vector2(-0.0, 4), {vector4(1, 2, 3, 4), quat(1, 2, 3, 4)}, print,
+            setmetatable({x = 1}, codec), setmetatable({x = {vector3(1, 2, 0 / 0)}}, codec),
+            setmetatable({a = print, b = {5}}, {__index = {}}), {__cfx_functionReference = 'x'}, m.null
+        }
+        for _ = 1, 18 do nested[#nested + 1] = {nested[#nested], setmetatable({{}}, {})} end
+        for round = 1, #nested do
+            local v = {name = 'value', at = nested[round], after = {round, nested[1]}}
+            local bytes = m.pack(v)
+            assert(bytes == general(m.pack, v), round)
+            assert(m.pack_args(print, v) == general(m.pack_args, print, v), round)
+            assert(m.pack(m.unpack(bytes)) == general(function() return m.pack(m.unpack(bytes)) end), round)
+            assert(rawequal(m.unpack(bytes).after[2], nested[1]), round)
+        end
+        for _, bad in ipairs({setmetatable({}, {__ext = 99}), setmetatable({}, {__pack = print}),
+            setmetatable({}, {__pack = function() error('inner') end})}) do
+            local function try() return pcall(function() m.pack({1, {bad}}) end) end
+            local ok, message = try()
+            local expected, second = general(try)
+            assert(not ok and not expected and line(message) == line(second), message)
+            assert(m.pack({1, {2}}) == '\x92\x01\x91\x02')
+        end
+        local ok, message = pcall(m.pack, {{coroutine.create(print)}})
+        assert(not ok and tostring(message):find("type <thread> cannot be msgpack'd", 1, true), message)
+        for _, bytes in ipairs({'\xc7\x04\x15abcd', '\x91\xd6\x15ab', '\xd4', '\xc7', '\x92\xd4\x63a',
+            '\x92\xd4\x63ab', '\xc7\x00\x63', '\xc9\xff\xff\xff\xff\x15'}) do
+            local ok, value = pcall(m.unpack, bytes)
+            local expected, second = general(pcall, m.unpack, bytes)
+            assert(ok == expected and (ok or line(value) == line(second)), value)
+        end
+        assert(m.unpack('\xc7\x00\x63') == '' and m.unpack('\x92\xd4\x63ab')[1] == 'a')
+    "#,
+    )
+    .exec()
+}

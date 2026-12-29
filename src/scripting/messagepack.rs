@@ -262,18 +262,28 @@ fn pack_in(mut writer: Writer<'_>, args: MultiValue) -> mlua::Result<Vec<u8>> {
     Ok(writer.bytes)
 }
 
+fn resource_writer(lua: &Lua) -> Writer<'_> {
+    Writer {
+        bytes: Vec::with_capacity(128),
+        lua: Some(lua),
+        resource: Some(Options::current(lua)),
+        ..Writer::default()
+    }
+}
+
+pub(super) fn pack_nested(lua: &Lua, value: Value, depth: usize) -> mlua::Result<Vec<u8>> {
+    let mut writer = resource_writer(lua);
+    writer.value(value, depth)?;
+    Ok(writer.bytes)
+}
+
 pub(super) fn pack_resource(lua: &Lua, args: MultiValue, array: bool) -> mlua::Result<Vec<u8>> {
     if !array && args.is_empty() {
         return Err(Error::runtime(
             "bad argument #0 to 'pack' (MessagePack pack needs input)",
         ));
     }
-    let mut writer = Writer {
-        bytes: Vec::with_capacity(128),
-        lua: Some(lua),
-        resource: Some(Options::current(lua)),
-        ..Writer::default()
-    };
+    let mut writer = resource_writer(lua);
     if array {
         return pack_in(writer, args);
     }
