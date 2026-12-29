@@ -1,9 +1,9 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, ffi::c_int};
 
-use mlua::{Error, Lua, Table, Value};
+use mlua::{Error, Lua, Table, Value, ffi};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{MAX_DEPTH, set_metatable};
+use super::MAX_DEPTH;
 
 pub(super) enum Document<'a> {
     Null,
@@ -95,43 +95,74 @@ impl Document<'_> {
         lua: &Lua,
         null: &Value,
         metas: (&Table, &Table),
-        depth: usize,
     ) -> mlua::Result<Value> {
-        if depth >= MAX_DEPTH {
+        let mut complete = false;
+        let value = unsafe {
+            lua.exec_raw((null, metas.0, metas.1), |state| {
+                complete = self.push(state, 0);
+                ffi::lua_replace(state, 1);
+                ffi::lua_settop(state, 1);
+            })
+        }?;
+        if !complete {
             return Err(Error::runtime("maximum table nesting depth exceeded"));
         }
-        Ok(match self {
-            Self::Null => null.clone(),
-            Self::Boolean(value) => Value::Boolean(value),
-            Self::Integer(value) => Value::Integer(value),
-            Self::Number(value) => Value::Number(value),
-            Self::Text(value) => Value::String(lua.create_string(value.as_bytes())?),
-            Self::Array(values) => {
-                let table = lua.create_table_with_capacity(values.len(), 0)?;
-                for (index, value) in values.into_iter().enumerate() {
-                    table.raw_set(index + 1, value.into_lua(lua, null, metas, depth + 1)?)?;
-                }
-                set_metatable(&table, Some(metas.1))?;
-                Value::Table(table)
+        Ok(value)
+    }
+
+    unsafe fn push(&self, state: *mut ffi::lua_State, depth: usize) -> bool {
+        unsafe {
+            if depth >= MAX_DEPTH || ffi::lua_checkstack(state, 4) == 0 {
+                ffi::lua_pushnil(state);
+                return false;
             }
-            Self::Object(fields) => {
-                let table = lua.create_table_with_capacity(0, fields.len())?;
-                for (key, value) in fields {
-                    table.raw_set(key.as_ref(), value.into_lua(lua, null, metas, depth + 1)?)?;
+            match self {
+                Self::Null => ffi::lua_pushvalue(state, 1),
+                Self::Boolean(value) => ffi::lua_pushboolean(state, c_int::from(*value)),
+                Self::Integer(value) => ffi::lua_pushinteger(state, *value),
+                Self::Number(value) => ffi::lua_pushnumber(state, *value),
+                Self::Text(value) => push_text(state, value),
+                Self::Array(values) => {
+                    ffi::lua_createtable(state, values.len() as c_int, 0);
+                    for (index, value) in values.iter().enumerate() {
+                        if !value.push(state, depth + 1) {
+                            return false;
+                        }
+                        ffi::lua_rawseti(state, -2, index as ffi::lua_Integer + 1);
+                    }
+                    ffi::lua_pushvalue(state, 3);
+                    ffi::lua_setmetatable(state, -2);
                 }
-                set_metatable(&table, Some(metas.0))?;
-                Value::Table(table)
+                Self::Object(fields) => {
+                    ffi::lua_createtable(state, 0, fields.len() as c_int);
+                    for (key, value) in fields {
+                        push_text(state, key);
+                        if !value.push(state, depth + 1) {
+                            return false;
+                        }
+                        ffi::lua_rawset(state, -3);
+                    }
+                    ffi::lua_pushvalue(state, 2);
+                    ffi::lua_setmetatable(state, -2);
+                }
             }
-        })
+            true
+        }
+    }
+}
+
+unsafe fn push_text(state: *mut ffi::lua_State, text: &str) {
+    unsafe {
+        ffi::lua_pushlstring(state, text.as_ptr().cast(), text.len());
     }
 }
 
 #[test]
-fn large_documents_preserve_types_duplicate_keys_and_fallbacks() -> mlua::Result<()> {
+fn documents_preserve_types_duplicate_keys_and_fallbacks() -> mlua::Result<()> {
     let lua = Lua::new();
     super::super::register(&lua)?;
     lua.load(r#"
-        local padding = string.rep(' ', 65536)
+        for _, padding in ipairs({'', string.rep(' ', 65536)}) do
         local input = padding .. [[{"a":1,"\u0061":2,"a":3,"x":[false,null,"a\nb",1,1.0,18446744073709551615]}]]
         local data, pos = json.decode(input, 1, "null")
         assert(pos == #input + 1 and data.a == 3)
@@ -141,5 +172,13 @@ fn large_documents_preserve_types_duplicate_keys_and_fallbacks() -> mlua::Result
         assert(getmetatable(data).__jsontype == "object" and getmetatable(data.x).__jsontype == "array")
         assert(json.decode(padding .. '[1,]')[1] == 1)
         assert(json.decode(padding .. '{"x":') == nil)
+        assert(json.decode(padding .. '[null,2]')[2] == 2 and #(json.decode(padding .. '[1,null]')) == 1)
+        assert(next((json.decode(padding .. '{"a":null}'))) == nil)
+        local own = {}
+        assert(getmetatable(json.decode(padding .. '{"a":[]}', 1, nil, own, nil)) == own)
+        assert(json.decode(padding .. ('['):rep(63) .. '1' .. (']'):rep(63)))
+        local ok, message = pcall(json.decode, padding .. ('['):rep(64) .. '1' .. (']'):rep(64))
+        assert(not ok and tostring(message):find('maximum table nesting depth exceeded', 1, true))
+        end
     "#).exec()
 }

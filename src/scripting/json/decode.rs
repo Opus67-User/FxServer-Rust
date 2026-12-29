@@ -56,10 +56,9 @@ pub(super) fn decode(
         b"Infinity" | b"Inf" => Value::Number(f64::INFINITY),
         b"-Infinity" | b"-Inf" => Value::Number(f64::NEG_INFINITY),
         _ if !extended
-            && input.len() >= 64 * 1024
             && let Ok(document) = serde_json::from_slice::<compact::Document>(&input) =>
         {
-            document.into_lua(lua, &null, metas, 0)?
+            document.into_lua(lua, &null, metas)?
         }
         _ => {
             let parsed = (!extended).then(|| parse_json(&input));

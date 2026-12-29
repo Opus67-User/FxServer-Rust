@@ -1,11 +1,17 @@
-use std::{borrow::Cow, collections::HashSet, rc::Rc};
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    ffi::{c_int, c_void},
+    rc::Rc,
+};
 
-use mlua::{Error, Function, Lua, Result, Table, Value};
+use mlua::{AnyUserData, Error, Function, Lua, Result, Table, Value, ffi};
 
 use super::{MAX_BYTES, MAX_DEPTH, has_type};
 use crate::scripting::natives::vectors::{Vector, type_name};
 
 const SPARSE_ARRAY_INDEX_CUTOFF: i64 = 11;
+const MAX_PLAIN_DEPTH: usize = 32;
 
 pub(super) fn register(
     lua: &Lua,
@@ -13,6 +19,12 @@ pub(super) fn register(
     settings: Table,
     return_null: Function,
 ) -> Result<()> {
+    let describe_vector = lua.create_function(|lua, data: AnyUserData| {
+        let vector = *data.borrow::<Vector>()?;
+        let mut description = vector.bytes();
+        description.push(vector.tag() as u8);
+        lua.create_string(description)
+    })?;
     json.raw_set(
         "encode",
         lua.create_function(move |lua, (value, options): (Value, Option<Table>)| {
@@ -44,7 +56,9 @@ pub(super) fn register(
                     .unwrap_or(settings.raw_get("empty_table_as_array")?),
                 with_hole: option("with_hole")?.unwrap_or(settings.raw_get("with_hole")?),
             };
-            encoder.encode(value, 0)?;
+            if !encoder.plain(&value, &describe_vector)? {
+                encoder.encode(value, 0)?;
+            }
             lua.create_string(encoder.output)
         })?,
     )
@@ -105,6 +119,179 @@ struct Encoder<'a> {
 }
 
 impl Encoder<'_> {
+    fn plain(&mut self, value: &Value, describe_vector: &Function) -> Result<bool> {
+        if self.pretty || self.sort_keys || !self.key_order.keys.is_empty() || !value.is_table() {
+            return Ok(false);
+        }
+        let null = self.null.to_pointer();
+        let mut complete = false;
+        let lua = self.lua;
+        unsafe {
+            lua.exec_raw::<()>((value, describe_vector), |state| {
+                complete = self.raw_table(state, 1, 0, null);
+                ffi::lua_settop(state, 0);
+            })?;
+        }
+        if !complete {
+            self.output.clear();
+            self.object_budget = MAX_BYTES;
+        }
+        Ok(complete)
+    }
+
+    unsafe fn raw_value(
+        &mut self,
+        state: *mut ffi::lua_State,
+        depth: usize,
+        null: *const c_void,
+    ) -> bool {
+        unsafe {
+            let index = ffi::lua_gettop(state);
+            let written = match ffi::lua_type(state, index) {
+                ffi::LUA_TNIL => self.push("null"),
+                ffi::LUA_TBOOLEAN => {
+                    self.encode(Value::Boolean(ffi::lua_toboolean(state, index) != 0), depth)
+                }
+                ffi::LUA_TNUMBER if ffi::lua_isinteger(state, index) != 0 => {
+                    self.encode(Value::Integer(ffi::lua_tointeger(state, index)), depth)
+                }
+                ffi::LUA_TNUMBER => {
+                    self.encode(Value::Number(ffi::lua_tonumber(state, index)), depth)
+                }
+                ffi::LUA_TSTRING => self.string(raw_string(state, index)),
+                ffi::LUA_TFUNCTION if ffi::lua_topointer(state, index) == null => self.push("null"),
+                ffi::LUA_TTABLE => return self.raw_table(state, index, depth, null),
+                ffi::LUA_TUSERDATA => {
+                    ffi::lua_pushvalue(state, 2);
+                    ffi::lua_pushvalue(state, index);
+                    if ffi::lua_pcall(state, 1, 1, 0) != ffi::LUA_OK {
+                        return false;
+                    }
+                    let Some(vector) = raw_string(state, -1)
+                        .split_last()
+                        .and_then(|(&tag, bytes)| Vector::from_bytes(tag as i8, bytes))
+                    else {
+                        return false;
+                    };
+                    self.vector(vector, depth)
+                }
+                _ => return false,
+            };
+            written.is_ok()
+        }
+    }
+
+    unsafe fn raw_table(
+        &mut self,
+        state: *mut ffi::lua_State,
+        index: c_int,
+        depth: usize,
+        null: *const c_void,
+    ) -> bool {
+        unsafe {
+            if depth >= MAX_PLAIN_DEPTH || ffi::lua_checkstack(state, 6) == 0 {
+                return false;
+            }
+            let mut object = false;
+            if ffi::lua_getmetatable(state, index) != 0 {
+                ffi::lua_pushstring(state, c"__jsonorder".as_ptr());
+                if ffi::lua_rawget(state, -2) != ffi::LUA_TNIL {
+                    return false;
+                }
+                ffi::lua_pushstring(state, c"__jsontype".as_ptr());
+                object = ffi::lua_rawget(state, -3) == ffi::LUA_TSTRING
+                    && raw_string(state, -1) == b"object";
+                ffi::lua_pop(state, 3);
+            }
+            let mut last = 0;
+            let mut present = 0;
+            let mut array = true;
+            ffi::lua_pushnil(state);
+            while ffi::lua_next(state, index) != 0 {
+                if ffi::lua_isinteger(state, -2) != 0 && ffi::lua_tointeger(state, -2) > 0 {
+                    last = last.max(ffi::lua_tointeger(state, -2));
+                    present += 1;
+                } else {
+                    array = false;
+                }
+                ffi::lua_pop(state, 1);
+            }
+            if array && self.is_array(last, present, object) {
+                let top = ffi::lua_gettop(state);
+                let mut separator = "[";
+                for position in 1..=last {
+                    ffi::lua_rawgeti(state, index, position);
+                    if self.push(separator).is_err() || !self.raw_value(state, depth + 1, null) {
+                        return false;
+                    }
+                    separator = ",";
+                    ffi::lua_settop(state, top);
+                }
+                return (last > 0 || self.push(separator).is_ok()) && self.push("]").is_ok();
+            }
+            let mut separator = "{";
+            ffi::lua_pushnil(state);
+            while ffi::lua_next(state, index) != 0 {
+                let value = ffi::lua_gettop(state);
+                if self.push(separator).is_err()
+                    || !self.raw_key(state, value - 1)
+                    || self.push(":").is_err()
+                    || !self.raw_value(state, depth + 1, null)
+                {
+                    return false;
+                }
+                separator = ",";
+                ffi::lua_settop(state, value - 1);
+            }
+            (separator == "," || self.push(separator).is_ok()) && self.push("}").is_ok()
+        }
+    }
+
+    unsafe fn raw_key(&mut self, state: *mut ffi::lua_State, index: c_int) -> bool {
+        unsafe {
+            let key = match ffi::lua_type(state, index) {
+                ffi::LUA_TSTRING => Cow::Borrowed(raw_string(state, index)),
+                ffi::LUA_TNUMBER if ffi::lua_isinteger(state, index) != 0 => {
+                    Cow::Owned(ffi::lua_tointeger(state, index).to_string().into_bytes())
+                }
+                ffi::LUA_TNUMBER => {
+                    Cow::Owned(ffi::lua_tonumber(state, index).to_string().into_bytes())
+                }
+                _ => return false,
+            };
+            let Some(budget) = self.object_budget.checked_sub(key.len() + 32) else {
+                return false;
+            };
+            self.object_budget = budget;
+            self.string(&key).is_ok()
+        }
+    }
+
+    fn is_array(&self, last: i64, present: i64, object: bool) -> bool {
+        if last == 0 {
+            return self.empty_table_as_array && !object;
+        }
+        last == present
+            || (self.with_hole && (last < SPARSE_ARRAY_INDEX_CUTOFF || present >= last / 2))
+    }
+
+    fn vector(&mut self, vector: Vector, depth: usize) -> Result<()> {
+        self.check_depth(depth)?;
+        let components = vector
+            .components()
+            .map(|component| Value::Number(f64::from(component)));
+        if self.vector_arrays {
+            return self.array(components.map(Ok), depth);
+        }
+        self.push("{")?;
+        for (index, (key, component)) in
+            ["x", "y", "z", "w"].into_iter().zip(components).enumerate()
+        {
+            self.member(index, key.as_bytes(), component, depth)?;
+        }
+        self.end_object(depth, true)
+    }
+
     fn push(&mut self, text: &str) -> Result<()> {
         self.push_bytes(text.as_bytes())
     }
@@ -174,20 +361,7 @@ impl Encoder<'_> {
             Value::Table(table) => self.table(table, depth),
             Value::UserData(data) if data.is::<Vector>() => {
                 let vector = *data.borrow::<Vector>()?;
-                self.check_depth(depth)?;
-                let components = vector
-                    .components()
-                    .map(|component| Value::Number(f64::from(component)));
-                if self.vector_arrays {
-                    return self.array(components.map(Ok), depth);
-                }
-                self.push("{")?;
-                for (index, (key, component)) in
-                    ["x", "y", "z", "w"].into_iter().zip(components).enumerate()
-                {
-                    self.member(index, key.as_bytes(), component, depth)?;
-                }
-                self.end_object(depth, true)
+                self.vector(vector, depth)
             }
             value => Err(Error::runtime(format!(
                 "type '{}' is not supported by JSON",
@@ -248,14 +422,7 @@ impl Encoder<'_> {
             }
             Ok(())
         })?;
-        let encode_as_array = array
-            && if last == 0 {
-                self.empty_table_as_array && !has_type(&table, "object")?
-            } else {
-                last == present
-                    || (self.with_hole && (last < SPARSE_ARRAY_INDEX_CUTOFF || present >= last / 2))
-            };
-        if encode_as_array {
+        if array && self.is_array(last, present, has_type(&table, "object")?) {
             return self.array((1..=last).map(|index| table.raw_get(index)), depth);
         }
 
@@ -343,6 +510,14 @@ impl Encoder<'_> {
     }
 }
 
+unsafe fn raw_string<'a>(state: *mut ffi::lua_State, index: c_int) -> &'a [u8] {
+    unsafe {
+        let mut length = 0;
+        let text = ffi::lua_tolstring(state, index, &mut length);
+        std::slice::from_raw_parts(text.cast(), length)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,6 +539,63 @@ mod tests {
             assert(json.encode(fits .. "\0") == '"' .. fits .. [[\u0000"]])
             local ok, err = pcall(json.encode, fits .. "x\0")
             assert(not ok and tostring(err):find("JSON output exceeds the byte limit", 1, true))
+            "#,
+        )
+        .exec()
+    }
+
+    #[test]
+    fn plain_and_general_paths_write_the_same_json() -> Result<()> {
+        let lua = Lua::new();
+        super::super::register(&lua)?;
+        crate::scripting::natives::vectors::register(&lua)?;
+        lua.load(
+            r#"
+            local wraps = 33
+            local function general(value)
+                for _ = 1, wraps do value = {value} end
+                local text = json.encode(value)
+                return text:sub(wraps + 1, -wraps - 1)
+            end
+            local seed = 11
+            local function random(n) seed = (seed * 1103515245 + 12345) % 2147483648 return seed % n end
+            local leaves = {0, -7, math.maxinteger, 1.0, 0.1, -0.0, 1e300, 0/0, 1/0, -1/0, true, false, '',
+                'text', 'a"\\\n\1\255', json.null, vector2(1, 2.5), vector3(-1, 0, 3), vector4(1, 2, 3, 4),
+                quat(1, 2, 3, 4), {}, json.object({}), json.array({}), json.decode('{"b":[1,{"c":null}],"a":{}}')}
+            local function value(depth)
+                local kind = random(depth > 3 and 3 or 8)
+                if kind < 3 then return leaves[random(#leaves) + 1] end
+                local t = {}
+                for i = 1, random(14) do
+                    if kind < 5 then t[i] = value(depth + 1)
+                    elseif kind == 5 then t['k' .. random(30)] = value(depth + 1)
+                    elseif kind == 6 then t[random(16) + 1] = value(depth + 1)
+                    else t[random(2) == 0 and i - 3 or i + 0.5] = value(depth + 1) end
+                end
+                return t
+            end
+            for _, empty in ipairs({true, false}) do
+                for _, holes in ipairs({true, false}) do
+                    json.setoption('empty_table_as_array', empty)
+                    json.setoption('with_hole', holes)
+                    for round = 1, 300 do
+                        local v = {value(0), random(3)}
+                        assert(json.encode(v) == general(v), round)
+                    end
+                end
+            end
+            json.setoption('vectorarray', true)
+            assert(json.encode({vector3(1, 2, 3), {vector2(1, 2), 5}}) == '[[1.0,2.0,3.0],[[1.0,2.0],5]]')
+            local ordered = setmetatable({b = 1, a = 2, c = 3}, {__jsonorder = {'c', 'a'}})
+            assert(json.encode({ordered}) == '[{"c":3,"a":2,"b":1}]')
+            for _, bad in ipairs({print, coroutine.create(print), {[{}] = 1}, {[true] = 1}}) do
+                local ok, message = pcall(json.encode, {{bad}})
+                local expected, second = pcall(general, {{bad}})
+                assert(not ok and not expected)
+                assert(tostring(message):match('^[^\n]*') == tostring(second):match('^[^\n]*'), message)
+            end
+            local cycle = {} cycle[1] = cycle
+            assert(not pcall(json.encode, cycle) and json.encode({{1}}) == '[[1]]')
             "#,
         )
         .exec()
