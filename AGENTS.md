@@ -51,7 +51,7 @@ FxServer-Rust is a FiveM server written in Rust. The goal is to behave like the 
 | Console commands and permissions | `src/scripting/administration.rs` |
 | JavaScript | `src/scripting/node.rs`, `src/scripting/node.js` |
 | Native functions for JavaScript | `src/scripting/node/functions.c`, `src/scripting/node/functions.rs` |
-| C# and protected scripts in another process | `src/scripting/remote.rs`, `src/scripting/csharp.rs`, `src/components/script_host.cpp` |
+| C# and protected scripts in another process | `src/scripting/remote.rs`, `src/scripting/remote/channel.rs`, `src/scripting/csharp.rs`, `src/components/script_host.cpp` |
 | Players and packets | `src/server/transport/` |
 | OneSync and Fog of War | `src/server/onesync/` |
 | HTTP | `src/server/mod.rs`, `src/server/status.rs` |

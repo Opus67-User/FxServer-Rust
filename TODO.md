@@ -4,11 +4,7 @@ Open bugs and missing features, most important first. Measured results are in [c
 
 ## Public server list
 
-- [ ] **Listing.** The server asks to be listed, but Cfx has refused it so far ([details](docs/guide.md#public-server-list)). Not yet tried with a server that Cfx can reach from the internet. Players can join by address. This may need the approval of Cfx.
-
-## Asset Escrow
-
-- [ ] **Temporary folder stays behind.** Sometimes a stopped server leaves `fx-resource-...` with about 0.4 MB in the Windows temp folder. The delete in `src/escrow.rs` fails while Windows still holds the DLL of the ended process. The folder holds no license key.
+- [ ] **Listing.** Cfx refuses the entry, although the heartbeat differs from the original only in the name of the program ([comparison](docs/native-compatibility.md#public-server-list)). Needs the approval of Cfx. Not yet tried with a server that Cfx can reach from the internet. Players can join by address.
 
 ## Commands and settings
 

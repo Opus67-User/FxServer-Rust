@@ -118,7 +118,7 @@ exec @vMenu.Enhanced/config/configuration.cfg
 
 `[fxserver-rust]` is the server, `[resources]` marks starts and stops, `[script:NAME]` is script output. `^7` resets colors. Set `NO_COLOR` to disable colors.
 
-Selecting text in a Windows console window pauses every program that writes to it. This froze txAdmin (`txAdmin was frozen`, `monitor request failed: Timeout`) and can stop the game server too. The server therefore turns off selection by dragging. Copy text from the txAdmin live console. **Mark** in the window menu still pauses the server until you press Esc.
+Selecting text in a Windows console window pauses every program that writes to it. This froze txAdmin (`txAdmin was frozen`, `monitor request failed: Timeout`) and can stop the game server too. The server therefore turns off selection by dragging. Copy text from the txAdmin live console. **Mark** in the window menu works too: the server keeps running, and the window shows the waiting lines when you press Esc. After a long pause, one line says how many were left out.
 
 ## Public server list
 

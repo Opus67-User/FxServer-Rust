@@ -24,7 +24,7 @@ escrow_lua_resources = ["tuff-hud"]
 
 The scripts run in a separate process and work with the rest of the server: events, exports and callbacks in both directions, players, entities, state bags, commands, HTTP, KVP and files. Other resources stay in the server. Libraries such as `ox_lib` do not have to be listed, also when the protected resource loads one of their files with `@ox_lib/init.lua`.
 
-- Each native call takes about 0.03 ms, because it goes to another process. Inside the server it takes less than 0.001 ms.
+- In a loop, a native call takes 0.001 to 0.004 ms, because it goes to another process. On FXServer it takes 0.0001 to 0.001 ms. The first call after a pause takes about 0.05 ms. Exports and events take about 0.02 ms, twice as long as on FXServer.
 - The folder name must not contain spaces.
 - JavaScript files of the resource run in the server.
 - Callbacks between a protected resource and a [C# resource](csharp.md) are not supported.
