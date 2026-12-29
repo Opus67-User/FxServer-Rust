@@ -1,6 +1,8 @@
 pub(crate) mod filters;
+pub(crate) mod output;
 
 use std::{
+    borrow::Cow,
     io::{self, IsTerminal, Write},
     sync::OnceLock,
 };
@@ -20,6 +22,7 @@ pub(crate) fn init(dashboard: bool) {
         #[cfg(windows)]
         disable_quick_edit();
         let live = terminal && enable_colors();
+        output::init();
         Output {
             styled: dashboard || terminal,
             colors: std::env::var_os("NO_COLOR").is_none() && (dashboard || live),
@@ -95,9 +98,9 @@ pub(crate) use error;
 pub(crate) fn game_ready(started: usize) {
     let colors = OUTPUT.get().is_some_and(|out| out.colors);
     let banner = join_banner(started, terminal_width());
-    let mut output = io::BufWriter::new(io::stdout().lock());
-    let _ = write_lines(&mut output, b"", banner.as_bytes(), colors, false);
-    let _ = output.flush();
+    let mut text = Vec::new();
+    let _ = write_lines(&mut text, b"", banner.as_bytes(), colors, false);
+    let _ = output::write(output::Stream::Output, &text);
 }
 
 pub(crate) fn terminal_width() -> usize {
@@ -158,17 +161,22 @@ pub(crate) fn write(channel: &str, message: &[u8], error: bool) -> io::Result<()
     if filters::visibility(channel) != filters::Visibility::Shown {
         return Ok(());
     }
-    if !styled() && error {
-        return io::stderr().lock().write_all(message);
-    }
-    let mut output = io::stdout().lock();
-    if let Some(out) = OUTPUT.get().filter(|out| out.styled) {
-        let mut writer = io::BufWriter::new(output);
-        render(&mut writer, channel, message, out.colors, error)?;
-        writer.flush()
+    let stream = if !styled() && error {
+        output::Stream::Error
     } else {
-        output.write_all(message)?;
-        output.flush()
+        output::Stream::Output
+    };
+    output::write(stream, &rendered(channel, message, error))
+}
+
+fn rendered<'a>(channel: &str, message: &'a [u8], error: bool) -> Cow<'a, [u8]> {
+    match OUTPUT.get().filter(|out| out.styled) {
+        Some(out) => {
+            let mut text = Vec::with_capacity(message.len() + 64);
+            let _ = render(&mut text, channel, message, out.colors, error);
+            text.into()
+        }
+        None => message.into(),
     }
 }
 

@@ -1,7 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
     future::{Future, poll_fn},
-    io::{self, Write},
     pin::pin,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard,
@@ -13,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use crate::config::WatchdogSettings;
+use crate::{config::WatchdogSettings, console::output};
 
 const EXIT_STALLED: i32 = 70;
 const STDERR_GRACE: Duration = Duration::from_millis(25);
@@ -29,9 +28,7 @@ static OUTPUT: LazyLock<Option<mpsc::SyncSender<Report>>> = LazyLock::new(|| {
         .name("watchdog-stderr".into())
         .spawn(move || {
             for report in receiver {
-                let mut error = io::stderr().lock();
-                let _ = error.write_all(report.message.as_bytes());
-                let _ = error.flush();
+                let _ = output::write(output::Stream::Error, report.message.as_bytes());
                 if let Some(flushed) = report.flushed {
                     let _ = flushed.send(());
                 }
@@ -343,6 +340,7 @@ fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: b
     if fatal {
         crate::diagnostics::report(loop_name, None);
         let _ = completion.recv_timeout(STDERR_GRACE);
+        output::flush(Duration::from_secs(1));
         crate::structured_trace::shutdown();
         std::process::exit(EXIT_STALLED);
     }

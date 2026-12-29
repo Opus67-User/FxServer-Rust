@@ -14,6 +14,20 @@ mod diagnostics {
     pub fn report(_: &str, _: Option<&str>) {}
 }
 
+mod console {
+    pub mod output {
+        pub enum Stream {
+            Error,
+        }
+
+        pub fn write(_: Stream, text: &[u8]) -> std::io::Result<()> {
+            std::io::Write::write_all(&mut std::io::stderr(), text)
+        }
+
+        pub fn flush(_: std::time::Duration) {}
+    }
+}
+
 struct CountingAllocator;
 
 #[global_allocator]

@@ -123,11 +123,13 @@ fn line() -> MutexGuard<'static, Line> {
 fn redraw(change: impl FnOnce(&mut Line)) {
     let mut line = line();
     change(&mut line);
+    let mut output = Vec::new();
     let _ = line.draw(
-        &mut io::stdout().lock(),
+        &mut output,
         crate::console::terminal_width(),
         crate::console::colors_enabled(),
     );
+    print!("{}", String::from_utf8_lossy(&output));
 }
 
 pub(super) fn begin(name: &str) {
@@ -149,12 +151,15 @@ pub(super) fn report(status: &Status<'_>) {
 }
 
 pub(super) fn print(text: &str) {
-    let _ = line().print(
-        &mut io::stdout().lock(),
+    let mut line = line();
+    let mut output = Vec::new();
+    let _ = line.print(
+        &mut output,
         text,
         crate::console::terminal_width(),
         crate::console::colors_enabled(),
     );
+    print!("{}", String::from_utf8_lossy(&output));
 }
 
 #[cfg(test)]

@@ -1,3 +1,28 @@
+#[cfg(not(test))]
+macro_rules! print {
+    ($($arg:tt)*) => {
+        $crate::console::output::print(
+            $crate::console::output::Stream::Output,
+            format_args!($($arg)*),
+        )
+    };
+}
+#[cfg(not(test))]
+macro_rules! println {
+    ($($arg:tt)*) => {
+        print!("{}\n", format_args!($($arg)*))
+    };
+}
+#[cfg(not(test))]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        $crate::console::output::print(
+            $crate::console::output::Stream::Error,
+            format_args!("{}\n", format_args!($($arg)*)),
+        )
+    };
+}
+
 #[cfg(any(
     test,
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
@@ -28,7 +53,12 @@ mod startup_profile;
 mod structured_trace;
 mod watchdog;
 
-use std::{env, sync::LazyLock, time::Instant};
+use std::{
+    env,
+    process::ExitCode,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 
@@ -39,9 +69,22 @@ const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR | --cfx-init | -
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SERVER_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     LazyLock::force(&SERVER_START);
+    console::output::install_panic_hook();
     diagnostics::install();
+    let code = match start() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error:?}");
+            ExitCode::FAILURE
+        }
+    };
+    console::output::flush(Duration::from_secs(5));
+    code
+}
+
+fn start() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.first().is_some_and(|flag| flag == "--pack-fog-of-war") {
         let [_, input, output] = args.as_slice() else {
