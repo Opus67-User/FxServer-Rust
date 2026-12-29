@@ -71,7 +71,12 @@
 
 /* ISO C handling with long jumps */
 #define LUAI_THROW(L,c)		longjmp((c)->b, 1)
+#if defined(_MSC_VER) && defined(_M_X64)
+#define LUAI_TRY(L,c,a) \
+	if (setjmp((c)->b) == 0) { ((_JUMP_BUFFER *)(c)->b)->Frame = 0; a }
+#else
 #define LUAI_TRY(L,c,a)		if (setjmp((c)->b) == 0) { a }
+#endif
 #define luai_jmpbuf		jmp_buf
 
 #endif							/* } */

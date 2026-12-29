@@ -91,3 +91,10 @@ MSVC builds place the integer loop helper, the VM loop and the functions
 between them in a `.luavm` section. Their relative alignment then stays
 the same when unrelated code changes. The tight integer loop ran 32%
 slower when the linker placed it 48 bytes past a cache line.
+
+On 64-bit Windows, `LUAI_TRY` in `ldo.c` clears the frame that `setjmp`
+stores. `longjmp` then restores the registers directly, as it does on
+Linux. With a frame, Windows walks and unwinds every C and Rust frame in
+between for each yield and each error, which took most of the time of a
+`Wait`. Rust destructors therefore do not run in frames that a Lua error
+jumps over, so such frames must not own anything that needs one.
