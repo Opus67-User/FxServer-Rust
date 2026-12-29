@@ -1537,3 +1537,70 @@ exports('number', () => 1766700000000);
     assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_scripts_read_every_resource_and_write_where_the_server_allows_it() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resources = directory.path().canonicalize()?;
+    std::fs::write(resources.join("private.cfg"), "secret")?;
+    for name in ["probe", "[group]/open", "other", "other2"] {
+        let root = resources.join(name);
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script '*.js'",
+        )?;
+        std::fs::write(root.join("data.json"), "{\"a\":1}")?;
+    }
+    std::fs::write(
+        resources.join("probe/test.js"),
+        r"
+const fs = require('fs');
+const own = GetResourcePath('probe'), open = GetResourcePath('open'), other = GetResourcePath('other');
+const attempt = action => { try { const value = action(); return value === undefined ? 'done' : value; } catch (error) { return error.code; } };
+SetConvar('file_results', JSON.stringify([
+    attempt(() => fs.writeFileSync(own + '/own.txt', 'x')),
+    attempt(() => fs.readFileSync(other + '/data.json', 'utf8')),
+    attempt(() => fs.readdirSync(GetResourcePath('other2'))),
+    attempt(() => fs.statSync(open + '/data.json').isFile()),
+    attempt(() => fs.writeFileSync(open + '/new.txt', 'x')),
+    attempt(() => fs.renameSync(open + '/new.txt', open + '/newer.txt')),
+    attempt(() => fs.writeFileSync(other + '/new.txt', 'x')),
+    attempt(() => fs.unlinkSync(other + '/data.json')),
+    attempt(() => fs.closeSync(fs.openSync(other + '/data.json', 'r+'))),
+    attempt(() => fs.readFileSync(own + '/../private.cfg', 'utf8')),
+    attempt(() => fs.readdirSync(own + '/..')),
+]));
+",
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["probe".into()];
+    config
+        .resource_write_permissions
+        .insert("probe".into(), vec!["open".into()]);
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(&resources)?, &config)?;
+    let denied = "ERR_ACCESS_DENIED";
+    let expected = serde_json::json!([
+        "done",
+        "{\"a\":1}",
+        ["data.json", "fxmanifest.lua"],
+        true,
+        "done",
+        "done",
+        denied,
+        denied,
+        denied,
+        denied,
+        denied,
+    ]);
+    let results = crate::config::StartupState::read(&runtime.state).text_convar("file_results");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&results)?,
+        expected
+    );
+    assert!(resources.join("[group]/open/newer.txt").is_file());
+    assert!(!resources.join("other/new.txt").exists());
+    Ok(())
+}

@@ -93,7 +93,7 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, sources, discover, resourceRoot, permissions, known, names] = JSON.parse(read());
+    const [name, scripts, sources, discover, resourceRoot, permissions, folders, known, names] = JSON.parse(read());
     answers = known;
     if (names) answers['["names"]'] = names;
     const makeNative = loadNativeFunctions(permissions.child_process);
@@ -829,7 +829,7 @@ async function main() {
         return host[method](argument);
     }
     nested = input => enter('nested', input);
-    const builtins = installBuiltins(context, resourceRoot, permissions);
+    const builtins = installBuiltins(context, resourceRoot, permissions, folders);
     const lazy = run(`((name, load) => Object.defineProperty(globalThis, name, {
         configurable: true,
         get() { delete globalThis[name]; load(); return globalThis[name]; },

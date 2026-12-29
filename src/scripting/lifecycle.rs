@@ -743,6 +743,7 @@ impl ResourceLifecycle {
                     server_root: &self.server_root,
                     versions: &self.node_versions,
                     permissions: self.registry.node_permissions(name),
+                    files: self.registry.node_files(name),
                     wake: &self.wake,
                     ahead,
                 }),

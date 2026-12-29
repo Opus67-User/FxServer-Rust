@@ -342,6 +342,23 @@ impl ScriptResources {
         self.admin.grants().node(resource)
     }
 
+    fn node_files(&self, caller: &str) -> node::FileAccess {
+        let registry = self.registry.borrow();
+        let grants = self.admin.grants();
+        let mut files = node::FileAccess::default();
+        for name in registry.order.names().filter(|name| *name != caller) {
+            if let Some(resource) = registry.entries.get(name) {
+                let root = &resource.definition.root;
+                let display = resource.definition.display_path.clone();
+                files.read.push((root.clone(), display));
+                if grants.can_write(caller, name) {
+                    files.write.push(root.clone());
+                }
+            }
+        }
+        files
+    }
+
     fn write_granted(&self, caller: &str, target: &str) -> bool {
         self.admin.grants().can_write(caller, target)
     }

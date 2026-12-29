@@ -33,6 +33,7 @@ pub(super) struct Host {
 pub(super) struct Boot {
     pub(super) host: Host,
     input: Arc<Vec<u8>>,
+    files: Vec<String>,
     sources: usize,
     started: Instant,
 }
@@ -89,6 +90,7 @@ const SOURCE_TOTAL_LIMIT: usize = 8 * 1024 * 1024;
 const SOURCE_COUNT_LIMIT: usize = 256;
 const PACKAGE_FILE_LIMIT: u64 = 32 * 1024 * 1024;
 const PACKAGE_TOTAL_LIMIT: usize = 256 * 1024 * 1024;
+const FILE_ARGUMENTS_LIMIT: usize = 24 * 1024;
 const PACKAGE_COUNT_LIMIT: usize = 16_384;
 const PACKAGE_LOOKUP_LIMIT: usize = 262_144;
 
@@ -184,8 +186,55 @@ pub(super) struct Runtime<'a> {
     pub(super) default: &'a Path,
     pub(super) versions: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
     pub(super) permissions: Permissions,
+    pub(super) files: FileAccess,
     pub(super) wake: &'a Arc<Notify>,
     pub(super) ahead: bool,
+}
+
+#[derive(Default)]
+pub(super) struct FileAccess {
+    pub(super) read: Vec<(PathBuf, String)>,
+    pub(super) write: Vec<PathBuf>,
+}
+
+impl FileAccess {
+    fn arguments(&self, own: &Path) -> Result<Vec<String>> {
+        let read = "--allow-fs-read";
+        let write = "--allow-fs-write";
+        let mut arguments = vec![allow(read, own)?, allow(write, own)?];
+        for folder in &self.write {
+            arguments.push(allow(write, folder)?);
+        }
+        let roots = self.read.iter().map(|(root, _)| root.as_path());
+        let folders = roots.clone().filter_map(Path::parent);
+        let readable = |folders: &mut dyn Iterator<Item = &Path>| {
+            let entries: Vec<_> = folders
+                .map(|folder| allow(read, folder))
+                .collect::<Result<_>>()?;
+            let length = entries.iter().map(|entry| entry.len() + 3).sum::<usize>();
+            anyhow::Ok((length <= FILE_ARGUMENTS_LIMIT).then_some(entries))
+        };
+        let entries = match readable(&mut roots.clone())? {
+            Some(entries) => Some(entries),
+            None => readable(
+                &mut folders
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter(),
+            )?,
+        };
+        arguments.extend(entries.context("too many resource folders for JavaScript file access")?);
+        Ok(arguments)
+    }
+}
+
+fn allow(option: &str, folder: &Path) -> Result<String> {
+    let folder = folder.to_str().context("non-UTF-8 resource path")?;
+    let folder = folder.strip_prefix(r"\\?\").unwrap_or(folder);
+    ensure!(
+        !folder.contains('*'),
+        "a resource folder contains '*': {folder}"
+    );
+    Ok(format!("{option}={folder}"))
 }
 
 #[derive(Clone, Copy, Default, serde::Serialize)]
@@ -303,12 +352,16 @@ pub(super) fn start(
         discover,
         &definition.root,
         permissions,
+        &runtime.files.read,
         answers,
     ))?;
     input.pop();
     let sources = input.len();
+    let root = definition.root.canonicalize()?;
+    ensure!(root == definition.root, "Node resource root changed");
+    let files = runtime.files.arguments(&root)?;
     if let Some(mut boot) = boot {
-        if boot.input[..boot.sources] == input && !boot.host.exited() {
+        if boot.input[..boot.sources] == input && boot.files == files && !boot.host.exited() {
             return Ok(Some(boot));
         }
         boot.discard();
@@ -327,14 +380,9 @@ pub(super) fn start(
         .and_then(|version| runtime.versions.get_key_value(version));
     let executable = selected.map_or(runtime.default, |(_, path)| path.as_path());
     let mut command = node_command(executable)?;
-    let root = definition.root.canonicalize()?;
-    ensure!(root == definition.root, "Node resource root changed");
     let path = root.to_str().context("non-UTF-8 Node resource path")?;
-    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-    ensure!(!path.contains('*'), "invalid Node permission path");
-    command.current_dir(path);
-    command.arg(format!("--allow-fs-read={path}"));
-    command.arg(format!("--allow-fs-write={path}"));
+    command.current_dir(path.strip_prefix(r"\\?\").unwrap_or(path));
+    command.args(&files);
     let support = network::allow(&mut command, runtime.server_root)?;
     functions::allow(&mut command, support.drops_permissions, permissions);
     if permissions.worker {
@@ -395,6 +443,7 @@ pub(super) fn start(
             scripts: scripts.into_iter().map(|(name, _)| Some(name)).collect(),
         },
         input,
+        files,
         sources,
         started: Instant::now(),
     }))

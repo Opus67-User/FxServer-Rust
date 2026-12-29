@@ -171,7 +171,7 @@ function createOs(root) {
     });
 }
 
-function installBuiltins(context, resourceRoot, permissions) {
+function installBuiltins(context, resourceRoot, permissions, folders) {
     const path = require('node:path');
     const { fileURLToPath } = require('node:url');
     const root = path.resolve(resourceRoot.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, ''));
@@ -184,7 +184,7 @@ function installBuiltins(context, resourceRoot, permissions) {
     ]);
     const system = createProcess(context, root, permissions);
     const builtin = context.require;
-    const files = resourceFilesystem(resourceRoot, context);
+    const files = resourceFilesystem(resourceRoot, context, folders);
     const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = context;
     const local = new Map(Object.entries({
         process: system,
@@ -305,7 +305,7 @@ function installBuiltins(context, resourceRoot, permissions) {
     return { names, host, installLoader };
 }
 
-function resourceFilesystem(resourceRoot, context) {
+function resourceFilesystem(resourceRoot, context, folders) {
     const path = require('node:path');
     const { isUtf8 } = require('node:buffer');
     const { fileURLToPath } = require('node:url');
@@ -321,8 +321,20 @@ function resourceFilesystem(resourceRoot, context) {
             return value === displayPath ? canonical : value;
         };
     }
-    function outside(relative) {
-        return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
+    const folderKey = process.platform === 'win32' ? folder => folder.toLowerCase() : folder => folder;
+    const places = new Map();
+    for (const [folder, display] of [[resourceRoot, displayPath], ...folders]) {
+        const place = path.resolve(stripPrefix(folder));
+        for (const name of [place, path.resolve(stripPrefix(display))]) {
+            if (!places.has(folderKey(name))) places.set(folderKey(name), place);
+        }
+    }
+    function locate(target) {
+        for (let folder = target; ; folder = path.dirname(folder)) {
+            const place = places.get(folderKey(folder));
+            if (place) return { place, relative: path.relative(folder, target) };
+            if (path.dirname(folder) === folder) denied();
+        }
     }
     function denied() {
         throw Object.assign(Error('Access to this API has been restricted. Use --allow-fs-read to manage permissions.'), { code: 'ERR_ACCESS_DENIED' });
@@ -343,12 +355,9 @@ function resourceFilesystem(resourceRoot, context) {
         if (typeof file !== 'string') denied();
         file = stripPrefix(file);
         if (!path.isAbsolute(file) || file.includes('\0')) denied();
-        const target = path.resolve(file);
-        let relative = path.relative(root, target);
-        if (outside(relative) && displayRoot !== root) relative = path.relative(displayRoot, target);
-        if (!relative) return allowRoot ? root : denied();
-        if (outside(relative)) denied();
-        let current = root;
+        const { place, relative } = locate(path.resolve(file));
+        if (!relative) return allowRoot ? place : denied();
+        let current = place;
         for (const part of relative.split(path.sep)) {
             current = childPath(current, part);
             try {
