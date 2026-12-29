@@ -1,6 +1,7 @@
 mod arrays;
 mod codec;
 pub(super) mod control;
+mod event_log;
 mod events;
 mod population;
 mod replication;

@@ -5,6 +5,8 @@ use super::{
     is_vehicle,
 };
 
+use crate::server::onesync::event_log::event_log;
+
 impl Replication {
     pub(in crate::server::onesync) fn handle(
         &mut self,
@@ -111,6 +113,7 @@ impl Replication {
                     creation_token,
                     payload,
                 } => {
+                    event_log!("ProcessCloneCreate: cl {net_id}, id {object_id}");
                     let player = self.players.get_mut(&net_id)?;
                     let result = if !((1..=control::max_object_id(self.extended_ids))
                         .contains(&object_id)
@@ -209,6 +212,10 @@ impl Replication {
                     uniqifier,
                     payload,
                 } => {
+                    event_log!(
+                        "process sync packet for entity {object_id} of length {}",
+                        payload.len()
+                    );
                     let late = !is_stale
                         && self.entities.get(&object_id).is_some_and(|entity| {
                             entity.uniqifier == uniqifier

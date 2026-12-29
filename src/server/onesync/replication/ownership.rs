@@ -7,6 +7,8 @@ use super::{
     control, is_vehicle, ped_state,
 };
 
+use crate::server::onesync::event_log::event_log;
+
 #[cfg(test)]
 mod tests;
 
@@ -281,6 +283,7 @@ impl Replication {
     }
 
     fn set_owner(&mut self, id: u16, owner: u16, target: u16) {
+        event_log!("reassigning entity {id} from {owner} to {target}");
         let entity = self.entities.get_mut(&id).expect("transferred clone");
         entity.owner_frame = self.players.get_mut(&target).and_then(|next| {
             next.owned.insert(id);
@@ -322,6 +325,10 @@ impl Replication {
         let Some(entity) = self.entities.remove(&object_id) else {
             return;
         };
+        event_log!(
+            "deleting [obj:{object_id}:{}] because it's deleting",
+            entity.uniqifier
+        );
         if let Some(map) = &mut self.collision {
             map.restore_prop(object_id);
         }

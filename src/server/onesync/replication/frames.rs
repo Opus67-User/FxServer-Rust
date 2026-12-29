@@ -16,6 +16,8 @@ use super::{
     codec, collision::CollisionMap, control, is_vehicle,
 };
 
+use crate::server::onesync::event_log::{self, event_log};
+
 #[cfg(test)]
 pub(super) static WORLD_HOLD_NS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
@@ -170,6 +172,7 @@ impl Replication {
                 }
             }
         }
+        event_log::flush();
         frames
     }
 }
@@ -299,6 +302,10 @@ impl FrameBuilder<'_> {
                 }
                 None => {
                     if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
+                        event_log!(
+                            "destroying entity {object_id}:{} for client {net_id} due to scope exit",
+                            entity.uniqifier
+                        );
                         player.leave_scope(object_id, entity.owner, self.names);
                         player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
                         if self.big && entity.entity_type == PLAYER_TYPE {
@@ -437,6 +444,7 @@ impl FrameBuilder<'_> {
         }
         removals.sort_unstable();
         for &(_, (object_id, uniqifier), still_alive) in &removals {
+            event_log!("Tick: deleting object {object_id}@{uniqifier} for {net_id}");
             records.push(ServerClone::Remove {
                 object_id,
                 uniqifier,
@@ -527,6 +535,7 @@ impl FrameBuilder<'_> {
         }
         for (object_id, entity, create, update, _, dependent_frame) in &written {
             if let Some(payload) = create {
+                event_log!("creating entity {object_id} for client {net_id}");
                 records.push(ServerClone::Create {
                     object_id: *object_id,
                     client_id: entity.owner,
@@ -556,6 +565,11 @@ impl FrameBuilder<'_> {
         }
 
         let fragments = codec::encode_clones(frame, &records, self.extended_ids)?;
+        if event_log::enabled() {
+            let size = fragments.iter().map(Vec::len).sum::<usize>();
+            event_log!("flushBuffer: sending {size} bytes to {net_id}");
+            event_log!("Tick completed for cl {net_id}.");
+        }
         player.server_frame = frame;
         for (_, key, _) in removals {
             if let Some(pending) = player.pending_removals.get_mut(&key) {

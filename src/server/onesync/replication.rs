@@ -438,6 +438,7 @@ pub(super) struct CloneAckBatch {
 
 impl Replication {
     pub(super) fn initialize_settings(&mut self, state: &mut StartupState) -> Result<()> {
+        super::event_log::configure(state);
         let mut settings = ReplicationSettings::from_state(state);
         if settings.fog_of_war {
             match collision::CollisionMap::load(&state.server_root) {
@@ -497,6 +498,7 @@ impl Replication {
     }
 
     pub(super) fn refresh_settings(&mut self, state: &SharedStartupState) {
+        super::event_log::configure(&StartupState::read(state));
         let mut settings = ReplicationSettings::from_state(&StartupState::read(state));
         if settings.fog_of_war && self.collision.is_none() {
             settings.fog_of_war = false;
