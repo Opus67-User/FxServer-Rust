@@ -8,11 +8,13 @@ Open bugs and missing features, most important first. Measured results are in [c
 
 ## Public server list
 
-- [ ] **Listing.** The server asks to be listed, but Cfx has refused it so far ([details](docs/guide.md#public-server-list)). Players can join by address. This may need the approval of Cfx.
+- [ ] **Listing.** The server asks to be listed, but Cfx has refused it so far ([details](docs/guide.md#public-server-list)). Not yet tried with a server that Cfx can reach from the internet. Players can join by address. This may need the approval of Cfx.
 
 ## OneSync
 
 - [ ] **Rotation and speed of objects and pickups.** `GetEntityRotation`, `GetEntityHeading`, `GetEntityVelocity`, `GetEntityRotationVelocity` and `GetEntitySpeed` always return 0 for them. The original reads the real values. The place is `entity_data` in `src/server/onesync/replication/entity_data.rs`.
+- [ ] **Entity lockdown.** `no_dummy` can be set but blocks nothing. The original blocks new map objects from clients there. `strict` and `relaxed` also reject destroyed map objects, such as exploded gas pumps, and parachutes, which the original allows. The check is in `add_entity` in `src/server/onesync/world/entities.rs`.
+- [ ] **`GetEntityAttachedTo` for pickups.** It always returns 0, because their attachment is read from the wrong field.
 - [ ] **Host vote without OneSync.** `msgHeHost`, with which clients vote for a new host, is ignored.
 
 ## Scripts
@@ -23,7 +25,7 @@ Open bugs and missing features, most important first. Measured results are in [c
 ## Commands and settings
 
 - [ ] **`sv_pure_verify_client_settings`.** The value and its timeout are kept, but clients are not checked. The original check runs inside the closed Cfx client and server components ([details](docs/native-compatibility.md#client-settings-check)). Needs a supported way to use them.
-- [ ] **Smaller settings and commands.** `mumble_adminPass`, `mumble_allowExternalConnections`, `mumble_logLevel`, `mumble_maxClientsPerIP`, `onesync_logFile`, `onesync_workaround763185`, `sv_debugLatentEventAcks`, `con_addChannelFilter`, `con_removeChannelFilter`, `con_channelFilters` and `force_enet_disconnect` are missing.
+- [ ] **Smaller settings and commands.** `mumble_adminPass`, `mumble_allowExternalConnections`, `mumble_logLevel`, `mumble_maxClientsPerIP`, `onesync_logFile`, `onesync_workaround763185`, `sv_debugLatentEventAcks`, `con_addChannelFilter`, `con_removeChannelFilter`, `con_channelFilters`, `force_enet_disconnect` and the `script_log` records for txAdmin are missing.
 
 ## Linux
 
