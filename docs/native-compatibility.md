@@ -169,6 +169,7 @@ December 27, 2026, against [7ed0acb0](https://github.com/citizenfx/fivem/tree/7e
 | `rateLimiter_NAME_rate` and `_burst` | Also for `netCommand`, `netCommandFlood`, `netCommandSize`, `netGameEvent`, `arrayUpdate`, `getinfo`, `getstatus`, `rcon` and `http_info` |
 | `resource_advisories` | Warns about resources with known vulnerabilities. Critical ones are blocked 7 days and high ones 30 days after publication. |
 | Records for txAdmin | `bind_error`, `hitch`, `watchdog_bark`, `watchdog_bite`, `large_event_warning` |
+| Hitch warnings | Same limits and text. This server adds the callback that took most of the time. |
 | `sv_httpHandlerConnectionTimeoutSeconds` | 300 seconds by default. Sending the response headers or a body chunk restarts the timer. |
 | Connection queue | A deferral has no time limit. The player waits until the script finishes or the client leaves. |
 | Joining with a large download | Each file and each part of a file keeps the session for another 120 seconds |

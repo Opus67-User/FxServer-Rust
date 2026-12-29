@@ -768,6 +768,37 @@ async fn an_http_handler_may_take_as_long_as_the_setting_allows() -> Result<()> 
 }
 
 #[test]
+fn stream_files_of_stopped_resources_are_read_ahead() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let stream = directory.path().join("resources/clothes/stream");
+    std::fs::create_dir_all(&stream)?;
+    std::fs::write(
+        stream.with_file_name("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\n",
+    )?;
+    std::fs::File::create(stream.join("hat.ydd"))?.set_len(33 * 1024 * 1024)?;
+    let mut config = ServerConfig::default();
+    config.server_root = directory.path().to_path_buf();
+    config.local_game = true;
+    let catalog = ResourceCatalog::discover(&directory.path().join("resources"))?;
+    let runtime = ScriptRuntime::start(&catalog, &config)?;
+    let saved = || {
+        std::fs::read_dir(directory.path().join(".fxserver-stream-index-v1"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|name| name == "pack"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !saved() {
+        ensure!(Instant::now() < deadline, "the stream files were not read");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(runtime.names().count(), 0);
+    Ok(())
+}
+
+#[test]
 fn resources_with_stream_files_start_one_by_one_while_the_server_keeps_running() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let resources = directory.path().join("resources");

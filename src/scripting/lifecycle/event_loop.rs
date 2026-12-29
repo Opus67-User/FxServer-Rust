@@ -409,7 +409,7 @@ impl ScriptRuntime {
     }
 
     fn run_waiting_commands(&mut self) {
-        if self.registry.admin.begin_frame(Instant::now()) {
+        if !self.waiting.holds_console() && self.registry.admin.begin_frame(Instant::now()) {
             self.run_batches();
         }
     }

@@ -785,6 +785,7 @@ async fn download(
         Ok(content) => send_in_pieces(content.serve(request.headers(), hash.as_deref()), sending),
         Err(error) => {
             crate::console::error!("Could not send {resource}/{file} to a player: {error:#}");
+            state.custom_resources.borrow().report_changed(&resource);
             StatusCode::NOT_FOUND.into_response()
         }
     }

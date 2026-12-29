@@ -30,10 +30,23 @@ pub(super) struct Host {
     scripts: Vec<Option<String>>,
 }
 
+pub(super) struct Boot {
+    pub(super) host: Host,
+    input: Arc<Vec<u8>>,
+    started: Instant,
+}
+
+impl Boot {
+    pub(super) fn finished(&mut self) -> bool {
+        self.host.worker.pipe.booted.load(Ordering::Acquire)
+            || self.host.exited()
+            || self.started.elapsed() > BOOT_LIMIT
+    }
+}
+
 struct Worker {
     child: Child,
     pipe: Rc<Pipe>,
-    initial: Option<Vec<u8>>,
     callbacks: Option<(Function, Function)>,
 }
 
@@ -41,6 +54,7 @@ struct Pipe {
     started: mpsc::Receiver<ChildStdin>,
     input: RefCell<Option<ChildStdin>>,
     output: mpsc::Receiver<Vec<u8>>,
+    booted: Arc<AtomicBool>,
     awake: Arc<AtomicBool>,
     poll: Cell<bool>,
     next_timer: Cell<Option<Instant>>,
@@ -51,11 +65,16 @@ struct Pipe {
     resource: String,
 }
 
+thread_local! {
+    static NATIVE_NAMES: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
 #[cfg(test)]
 thread_local! {
     pub(super) static BROKEN_SCRIPTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+const BOOT_LIMIT: Duration = Duration::from_secs(10);
 const REPLY_MARKER: u8 = 1;
 const WAKE: &[u8] = b"[\"wake\"]\n";
 const CALLBACK_RELEASE_BATCH: usize = 128;
@@ -175,7 +194,8 @@ pub(super) fn start(
     name: &str,
     plan: &mut StartupScripts<'_>,
     resources: &ScriptResources,
-) -> Result<Option<Host>> {
+    boot: Option<Boot>,
+) -> Result<Option<Boot>> {
     let definition = plan.definition;
     let mut scripts = Vec::new();
     let mut bytes = 0;
@@ -264,14 +284,29 @@ pub(super) fn start(
     }
     let runtime = runtime.context("missing node_executable")?;
     let permissions = runtime.permissions;
-    let input = serde_json::to_vec(&(
+    let mut answers = std::collections::BTreeMap::from([(
+        serde_json::to_string(&("native", "GetResourcePath", name))?,
+        serde_json::to_string(&definition.display_path)?,
+    )]);
+    if let Some(names) = NATIVE_NAMES.with_borrow(Option::clone) {
+        answers.insert(serde_json::to_string(&["names"])?, names);
+    }
+    let mut input = serde_json::to_vec(&(
         name,
         &scripts,
         modules,
         discover,
         &definition.root,
         permissions,
+        answers,
     ))?;
+    input.push(b'\n');
+    if let Some(mut boot) = boot.filter(|boot| *boot.input == input)
+        && !boot.host.exited()
+    {
+        return Ok(Some(boot));
+    }
+    let input = Arc::new(input);
     let selected = definition
         .metadata
         .entries(b"node_version")
@@ -334,15 +369,19 @@ pub(super) fn start(
     let worker = launch(
         command,
         name,
-        input,
+        Arc::clone(&input),
         module_tree,
         selected.map(|(version, _)| version.as_str()),
         runner,
         Arc::clone(runtime.wake),
     )?;
-    Ok(Some(Host {
-        worker,
-        scripts: scripts.into_iter().map(|(name, _)| Some(name)).collect(),
+    Ok(Some(Boot {
+        host: Host {
+            worker,
+            scripts: scripts.into_iter().map(|(name, _)| Some(name)).collect(),
+        },
+        input,
+        started: Instant::now(),
     }))
 }
 
@@ -394,7 +433,7 @@ fn stop_with_server(child: &Child) -> Result<()> {
 fn launch(
     mut command: Command,
     name: &str,
-    input: Vec<u8>,
+    input: Arc<Vec<u8>>,
     module_tree: Option<ModuleTree>,
     version: Option<&str>,
     runner: &'static str,
@@ -414,12 +453,14 @@ fn launch(
     let (started_tx, started) = mpsc::sync_channel(1);
     let (output_tx, output) = mpsc::sync_channel(1);
     let awake = Arc::new(AtomicBool::new(false));
+    let booted = Arc::new(AtomicBool::new(false));
     let mut host = Worker {
         child,
         pipe: Rc::new(Pipe {
             started,
             input: RefCell::new(None),
             output,
+            booted: Arc::clone(&booted),
             awake: Arc::clone(&awake),
             poll: Cell::new(false),
             next_timer: Cell::new(None),
@@ -429,7 +470,6 @@ fn launch(
             modules: module_tree,
             resource: name.to_owned(),
         }),
-        initial: Some(input),
         callbacks: None,
     };
     let mut stdin = host.child.stdin.take().context("missing Node input")?;
@@ -439,7 +479,11 @@ fn launch(
     let error_channel = channel.clone();
     thread::Builder::new().spawn(move || print_output(BufReader::new(stderr), &error_channel))?;
     thread::Builder::new().spawn(move || {
-        if stdin.write_all(runner.as_bytes()).is_err() || started_tx.send(stdin).is_err() {
+        let sent = stdin
+            .write_all(runner.as_bytes())
+            .and_then(|()| stdin.write_all(&input));
+        drop(input);
+        if sent.is_err() || started_tx.send(stdin).is_err() {
             return;
         }
         while let Some(line) = read_reply(&mut stdout, &channel) {
@@ -447,7 +491,10 @@ fn launch(
             awake.store(asked, Ordering::Release);
             if asked {
                 wake.notify_one();
-            } else if output_tx.send(line).is_err() {
+                continue;
+            }
+            booted.store(true, Ordering::Release);
+            if output_tx.send(line).is_err() {
                 break;
             }
         }
@@ -711,8 +758,10 @@ impl Pipe {
 
     fn run(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
         loop {
-            message.push(b'\n');
-            self.send(&message).context("sending Node input")?;
+            if !message.is_empty() {
+                message.push(b'\n');
+                self.send(&message).context("sending Node input")?;
+            }
             let response = self
                 .output
                 .recv()
@@ -776,7 +825,12 @@ impl Pipe {
                 _ => {}
             }
             message = match handler.call::<String>(request) {
-                Ok(reply) if !reply.is_empty() => reply.into_bytes(),
+                Ok(reply) if !reply.is_empty() => {
+                    if operation == "names" {
+                        NATIVE_NAMES.set(Some(reply.clone()));
+                    }
+                    reply.into_bytes()
+                }
                 _ => b"!Resource callback failed".to_vec(),
             };
         }
@@ -979,13 +1033,11 @@ fn project_callbacks(lua: &Lua, (values, null): (Value, Function)) -> mlua::Resu
 impl Worker {
     fn bind(&mut self, lua: &Lua, world: &ScriptWorld, natives: &Table) -> Result<()> {
         let pipe = Rc::downgrade(&self.pipe);
-        let initial = Cell::new(self.initial.take());
         let dispatch = lua.create_function(move |_, (message, request): (String, Function)| {
             let pipe = pipe
                 .upgrade()
                 .ok_or_else(|| mlua::Error::runtime("Node host stopped"))?;
-            let message = initial.take().unwrap_or_else(|| message.into_bytes());
-            pipe.exchange(message, &request)
+            pipe.exchange(message.into_bytes(), &request)
                 .map_err(mlua::Error::external)
         })?;
         let world = world.clone();

@@ -21,6 +21,69 @@ fn node_and_lua_files_run_in_manifest_order_past_broken_files() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_restarts_from_the_console_use_the_newest_files() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("probe");
+    std::fs::create_dir(&root)?;
+    std::fs::write(
+        root.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'test.js', 'test.lua'}",
+    )?;
+    std::fs::write(root.join("test.lua"), "path = GetResourcePath('probe')")?;
+    let script = |version: u32| {
+        std::fs::write(
+            root.join("test.js"),
+            format!(
+                "exports('probe', () => [{version}, GetResourcePath('probe'), typeof GetPlayerName])"
+            ),
+        )
+    };
+    script(1)?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["probe".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    let metrics = crate::metrics::Metrics::default();
+    for (before, during) in [(2, None), (3, Some(4))] {
+        script(before)?;
+        runtime.resource_command(ResourceCommand::Ensure("probe".into()), Vec::new());
+        let old = runtime.lifecycle.resources.borrow()[0].clone();
+        assert!(old.active.get());
+        runtime.tick(&metrics);
+        assert!(
+            runtime
+                .lifecycle
+                .booted_nodes
+                .borrow()
+                .contains_key("probe")
+        );
+        if let Some(version) = during {
+            script(version)?;
+        }
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !runtime.waiting.is_empty() {
+            ensure!(Instant::now() < deadline, "the resource did not restart");
+            runtime.tick(&metrics);
+        }
+        assert!(!old.active.get());
+        assert!(runtime.lifecycle.booted_nodes.borrow().is_empty());
+        let started = runtime.lifecycle.resources.borrow()[0].clone();
+        let lua = started.test_lua().clone();
+        let _entered = crate::scripting::script_host::enter(&lua);
+        let (version, matches): (u32, bool) = lua
+            .load(
+                "local r = exports.probe:probe() return r[1], r[2] == path and r[3] == 'function'",
+            )
+            .eval()?;
+        assert_eq!(version, during.unwrap_or(before));
+        assert!(matches);
+    }
+    assert!(BROKEN_SCRIPTS.take().is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn citizen_functions_are_native_and_add_ons_stay_locked() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("probe");
@@ -919,6 +982,7 @@ fn node_resource_lifecycle() -> Result<()> {
     )?;
     let config = ServerConfig::load(&config_path)?;
     let mut runtime = ScriptRuntime::start(&catalog, &config)?;
+    let metrics = crate::metrics::Metrics::default();
     for command in ["restart demo", "stop demo"] {
         assert_eq!(catalog.names().collect::<Vec<_>>(), ["demo", "provider"]);
         assert!(runtime.names().eq(catalog.registry_names()));
@@ -935,6 +999,9 @@ fn node_resource_lifecycle() -> Result<()> {
             runtime.registry.admin.terminal(input);
         }
         runtime.apply_commands();
+        while !runtime.waiting.is_empty() {
+            runtime.tick(&metrics);
+        }
         assert!(old.node.borrow().is_none());
     }
     assert_eq!(runtime.names().collect::<Vec<_>>(), ["provider"]);
@@ -952,7 +1019,6 @@ fn node_resource_lifecycle() -> Result<()> {
         "#,
     )?;
     runtime.lifecycle.start_one("demo", 0)?;
-    let metrics = crate::metrics::Metrics::default();
     for _ in 0..10 {
         std::thread::sleep(Duration::from_millis(10));
         runtime.tick(&metrics);

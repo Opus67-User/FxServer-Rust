@@ -186,7 +186,19 @@ December 29, 2026. Windows 11, Ryzen 5 5500, SATA SSD, release builds without LT
 - Downloads open the original file each time, which takes about 0.1 to 0.4 ms more per request.
 - With 25 GB of real clothing packs, the disk is the limit. One 5.4 GB pack took 144 s before and 35 s after. Later starts with all 21 packs took 2.8 to 9.8 s.
 - While the large resource was read, 1,168 UDP status requests were answered within 0.5 ms.
-- `ensure oxmysql` on a running server still takes about 250 ms and prints a hitch warning. Node needs most of that time to start and load the script.
+
+### Restarts on a running server
+
+December 29, 2026, same PC and build type, OxMySQL 2.15.0 without a database, 80 Lua resources, Node 26.15. The time is the longest gap in the server loop. FXServer and this server warn above 150 ms.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| `ensure oxmysql` | 218 to 253 ms | **120 to 122 ms** |
+| A script starts a stopped 2 GB resource, `StartResource` | 2,202 ms | **41 ms** |
+| A script starts a stopped resource with 400 small stream files | 2,114 ms | **79 ms** |
+
+- The new Node.js process starts, compiles the scripts and gets its native names while the old one still runs. Running the OxMySQL script takes about 70 of the remaining 120 ms.
+- The stream files of stopped resources are read in the background after the server starts. Before that is done, `StartResource` takes as long as before.
 
 ## HTTP and downloads
 

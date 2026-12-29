@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) use client_resources::{CustomResources, Prepared};
+pub(crate) use client_resources::{ChangedStreams, CustomResources, Prepared};
 pub(crate) use onesync::{
     ClientStateBagWrite, ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection,
     PlayerWanted, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent, pack_fog_of_war,

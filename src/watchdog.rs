@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     future::{Future, poll_fn},
     io::{self, Write},
     pin::pin,
@@ -61,6 +61,11 @@ struct Activity {
     label: Option<Label>,
 }
 
+struct Slowest {
+    time: Duration,
+    label: Label,
+}
+
 #[derive(Clone)]
 enum Label {
     Sync,
@@ -70,6 +75,8 @@ enum Label {
 
 thread_local! {
     static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
+    static NESTED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    static SLOWEST: RefCell<Option<Slowest>> = const { RefCell::new(None) };
 }
 
 pub(crate) struct Monitor {
@@ -175,13 +182,24 @@ impl Drop for ActivePoll<'_> {
 pub(crate) struct Scope {
     active: Active,
     previous: Option<Label>,
+    started: Instant,
+    nested: Duration,
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        if let Some(activity) = lock(&self.active.lanes)[self.active.lane as usize].as_mut() {
-            activity.label = self.previous.take();
-        }
+        let total = self.started.elapsed();
+        let time = total.saturating_sub(NESTED.replace(self.nested + total));
+        let label = lock(&self.active.lanes)[self.active.lane as usize]
+            .as_mut()
+            .and_then(|activity| std::mem::replace(&mut activity.label, self.previous.take()));
+        SLOWEST.with_borrow_mut(|slowest| {
+            if let Some(label) = label
+                && slowest.as_ref().is_none_or(|slowest| slowest.time < time)
+            {
+                *slowest = Some(Slowest { time, label });
+            }
+        });
     }
 }
 
@@ -228,6 +246,8 @@ fn label(build: impl FnOnce() -> Label) -> Option<Scope> {
         Some(Scope {
             active: active.clone(),
             previous,
+            started: Instant::now(),
+            nested: NESTED.replace(Duration::ZERO),
         })
     })
 }
@@ -255,6 +275,7 @@ impl Hitch {
 
     pub(crate) fn tick(&mut self, now: Instant) -> Option<String> {
         let interval = now.duration_since(std::mem::replace(&mut self.last, now));
+        let slowest = SLOWEST.take();
         if interval <= self.limit {
             return None;
         }
@@ -264,26 +285,39 @@ impl Hitch {
         } else {
             "network"
         };
+        let cause = slowest
+            .filter(|slowest| slowest.time * 2 > interval)
+            .map(|slowest| {
+                let time = slowest.time.as_millis();
+                format!(" ({} took {time} ms)", slowest.label.describe())
+            })
+            .unwrap_or_default();
         Some(format!(
-            "{name} thread hitch warning: timer interval of {} milliseconds\n",
+            "{name} thread hitch warning: timer interval of {} milliseconds{cause}\n",
             interval.as_millis()
         ))
     }
 }
 
+impl Label {
+    fn describe(&self) -> String {
+        match self {
+            Self::Tick(resource) => format!("resource {resource:?}, callback \"tick\""),
+            Self::Sync => "OneSync replication".to_owned(),
+            Self::Resource { resource, callback } => {
+                format!("resource {resource:?}, callback {callback:?}")
+            }
+        }
+    }
+}
+
 fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: bool) {
-    let (loop_name, context) = match label {
-        Some(Label::Tick(resource)) => (
-            default_loop,
-            format!("resource {resource:?}, callback \"tick\""),
-        ),
-        Some(Label::Sync) => ("svSync", "OneSync replication".to_owned()),
-        Some(Label::Resource { resource, callback }) => (
-            default_loop,
-            format!("resource {resource:?}, callback {callback:?}"),
-        ),
-        None => (default_loop, "server loop work".to_owned()),
+    let loop_name = if matches!(label, Some(Label::Sync)) {
+        "svSync"
+    } else {
+        default_loop
     };
+    let context = label.map_or_else(|| "server loop work".to_owned(), Label::describe);
     if fatal {
         crate::structured_trace::watchdog_bite(loop_name);
     } else {
@@ -375,6 +409,36 @@ mod tests {
             Some("server thread hitch warning: timer interval of 151 milliseconds\n")
         );
         assert_eq!(hitch.tick(start + Duration::from_millis(350)), None);
+    }
+
+    #[test]
+    fn a_hitch_names_the_innermost_callback_that_took_most_of_the_time() -> Result<()> {
+        let monitor = Monitor::start(WatchdogSettings {
+            warn_after_ms: 60_000,
+            shutdown_after_ms: 0,
+        })?;
+        let name: Arc<str> = "outer".into();
+        let mut hitch = Hitch::new("svMain");
+        let start = hitch.last;
+        let after = |ms| start + Duration::from_millis(ms);
+        monitor.run(Lane::Main, || {
+            let _tick = tick(&name);
+            let _event = resource("inner", || "event:test".into());
+            thread::sleep(Duration::from_millis(120));
+        });
+        let warning = hitch.tick(after(200)).unwrap();
+        let cause = warning
+            .strip_prefix("server thread hitch warning: timer interval of 200 milliseconds (")
+            .and_then(|text| text.strip_prefix(r#"resource "inner", callback "event:test" took "#));
+        assert!(
+            cause.is_some_and(|text| text.ends_with(" ms)\n")),
+            "{warning}"
+        );
+        assert_eq!(
+            hitch.tick(after(400)).as_deref(),
+            Some("server thread hitch warning: timer interval of 200 milliseconds\n")
+        );
+        Ok(())
     }
 
     #[test]

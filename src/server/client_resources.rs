@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use sha1::{Digest, Sha1};
 
-pub(crate) use custom::{Asset, CustomResources, Prepared};
+pub(crate) use custom::{Asset, ChangedStreams, CustomResources, Prepared};
 
 type Archive = (Bytes, String);
 type Script = (&'static str, &'static [u8]);
@@ -156,12 +156,20 @@ impl Configuration {
 
 impl Package {
     fn new(name: &str, hash: String, streams: Box<RawValue>) -> Self {
-        let text: Box<str> = streams.into();
         Self {
             file_server: None,
             files: BTreeMap::from([(ARCHIVE_NAME, hash)]),
             name: name.to_owned(),
+            stream_files: Bytes::new(),
+        }
+        .with_streams(streams)
+    }
+
+    fn with_streams(&self, streams: Box<RawValue>) -> Self {
+        let text: Box<str> = streams.into();
+        Self {
             stream_files: custom::snapshot_bytes(Bytes::from(String::from(text))),
+            ..self.clone()
         }
     }
 }

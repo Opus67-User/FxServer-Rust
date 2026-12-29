@@ -83,6 +83,7 @@ pub(super) struct ResourceLifecycle {
     advisories: advisories::Checker,
     online: bool,
     prepared: RefCell<waiting::Packages>,
+    booted_nodes: RefCell<BTreeMap<String, super::node::Boot>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,6 +166,7 @@ impl ScriptRuntime {
             advisories: advisories::Checker::new(&config.server_root),
             online: config.online,
             prepared: RefCell::default(),
+            booted_nodes: RefCell::default(),
             sources: ResourceSources::new(config),
         });
         registry.lifecycle.replace(Rc::downgrade(&lifecycle));
@@ -215,6 +217,7 @@ impl ScriptRuntime {
         self.registry.state_bags.finish_startup();
         crate::config::StartupState::write(&self.state).finish_configuration();
         self.lifecycle.configured.set(true);
+        self.lifecycle.read_stopped_streams();
         self.lifecycle.advisories.start(self.lifecycle.online);
     }
 
@@ -323,6 +326,7 @@ impl ScriptRuntime {
     fn tick(&mut self, metrics: &crate::metrics::Metrics) {
         self.registry.events.reap_connections();
         self.run_waiting_resource_command();
+        self.read_changed_streams();
         if let (Some(world), Some(send)) = (&self.registry.world, &self.registry.server_events) {
             world.flush_blip_removals(send);
         }
@@ -698,6 +702,30 @@ impl ResourceLifecycle {
         Ok(assemblies)
     }
 
+    fn boot_node(
+        &self,
+        name: &str,
+        scripts: &mut super::StartupScripts<'_>,
+        boot: Option<super::node::Boot>,
+    ) -> Result<Option<super::node::Boot>> {
+        super::node::start(
+            self.node_executable
+                .as_deref()
+                .map(|default| super::node::Runtime {
+                    default,
+                    server_root: &self.server_root,
+                    versions: &self.node_versions,
+                    permissions: self.registry.node_permissions(name),
+                    wake: &self.wake,
+                }),
+            self.node_module_sha256.get(name).map(String::as_str),
+            name,
+            scripts,
+            &self.registry,
+            boot,
+        )
+    }
+
     fn start_attempt(
         &self,
         requested: &str,
@@ -844,21 +872,10 @@ impl ResourceLifecycle {
         };
         let mut scripts = super::StartupScripts::new(&resource.definition);
         let assemblies = self.assemblies(name, &mut scripts)?;
-        let mut node = super::node::start(
-            self.node_executable
-                .as_deref()
-                .map(|default| super::node::Runtime {
-                    default,
-                    server_root: &self.server_root,
-                    versions: &self.node_versions,
-                    permissions: self.registry.node_permissions(name),
-                    wake: &self.wake,
-                }),
-            self.node_module_sha256.get(name).map(String::as_str),
-            name,
-            &mut scripts,
-            &self.registry,
-        )?;
+        let boot = self.booted_nodes.borrow_mut().remove(name);
+        let mut node = self
+            .boot_node(name, &mut scripts, boot)?
+            .map(|boot| boot.host);
         if node.is_some() {
             scripts.invalidate();
         }
@@ -1089,6 +1106,9 @@ impl ResourceLifecycle {
         self.registry
             .events
             .trigger_empty(b"onResourceListRefresh")?;
+        if self.configured.get() {
+            self.read_stopped_streams();
+        }
         crate::console::info!("Refreshed resources.");
         Ok(true)
     }

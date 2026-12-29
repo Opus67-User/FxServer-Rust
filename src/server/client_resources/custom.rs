@@ -32,6 +32,7 @@ const MAX_BUFFERED_FILE_BYTES: usize = 64 * 1024;
 const ARCHIVE_MAPPING_THRESHOLD: usize = 128 * 1024;
 const MAX_STREAM_FILES: usize = 65_536;
 const MAX_DEPTH: usize = 32;
+const READERS: usize = 4;
 
 #[derive(Clone, Default)]
 pub(crate) struct CustomResources {
@@ -40,6 +41,7 @@ pub(crate) struct CustomResources {
     streams: BTreeMap<String, Arc<Streams>>,
     stream_revision: u64,
     stream_index_root: Option<Arc<Path>>,
+    changed: Arc<Mutex<BTreeMap<String, bool>>>,
 }
 
 struct Resource {
@@ -88,6 +90,18 @@ pub(crate) struct Prepared {
     streams: Streams,
     index: Option<IndexUpdate>,
     base: Option<Arc<Streams>>,
+}
+
+struct PreparedStreams {
+    streams: Streams,
+    listed: Option<BTreeSet<String>>,
+    remaining: usize,
+    index: Option<IndexUpdate>,
+}
+
+pub(crate) struct ChangedStreams {
+    streams: Streams,
+    listed: Box<serde_json::value::RawValue>,
 }
 
 struct IndexUpdate {
@@ -153,6 +167,99 @@ impl CustomResources {
         })
     }
 
+    pub(crate) fn read_ahead(&self, resources: Vec<(String, ResourceDefinition)>) {
+        let Some(server_root) = self.stream_index_root.clone() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("stream-reader".into())
+            .spawn(move || {
+                #[cfg(windows)]
+                unsafe {
+                    use windows_sys::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+                    };
+                    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+                }
+                for (name, definition) in resources {
+                    let _ = prepare_streams(
+                        &name,
+                        &definition.root,
+                        Streams::default(),
+                        MAX_RESOURCE_BYTES,
+                        Some(&server_root),
+                        1,
+                    );
+                }
+            });
+    }
+
+    pub(in crate::server) fn report_changed(&self, name: &str) {
+        let mut changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
+        changed.entry(name.to_owned()).or_insert(true);
+    }
+
+    pub(crate) fn take_changed(&self) -> Vec<String> {
+        let mut changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
+        changed
+            .iter_mut()
+            .filter_map(|(name, fresh)| std::mem::take(fresh).then(|| name.clone()))
+            .collect()
+    }
+
+    fn settle_changed(&self, name: &str) {
+        let mut changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
+        changed.remove(name);
+    }
+
+    pub(crate) fn read_changed(
+        &self,
+        name: &str,
+        definition: &ResourceDefinition,
+    ) -> Result<ChangedStreams> {
+        let prepared = prepare_streams(
+            name,
+            &definition.root,
+            Streams::default(),
+            MAX_RESOURCE_BYTES,
+            self.stream_index_root.as_deref(),
+            READERS,
+        )?;
+        Ok(ChangedStreams {
+            listed: prepared.configuration()?,
+            streams: prepared.streams,
+        })
+    }
+
+    pub(crate) fn replace_streams(&mut self, name: &str, changed: ChangedStreams) -> bool {
+        let Some((_, resource)) = self.packages.iter_mut().find(|(active, _)| active == name)
+        else {
+            return false;
+        };
+        let replaceable = self.streams.get(name).is_some_and(|current| {
+            current.file_bytes == 0
+                && changed.streams.file_bytes == 0
+                && current
+                    .entries
+                    .keys()
+                    .all(|file| changed.streams.entries.contains_key(file))
+        });
+        if !replaceable {
+            return false;
+        }
+        *resource = Arc::new(Resource {
+            archive: resource.archive.clone(),
+            configuration: resource.configuration.with_streams(changed.listed),
+            file_bytes: resource.file_bytes,
+        });
+        self.streams
+            .insert(name.to_owned(), Arc::new(changed.streams));
+        self.stream_revision = self.stream_revision.wrapping_add(1);
+        self.responses = Arc::default();
+        self.settle_changed(name);
+        true
+    }
+
     pub(crate) fn prepare_stopped<'a>(
         &self,
         name: &'a str,
@@ -193,6 +300,7 @@ impl CustomResources {
             let _timer = crate::startup_profile::Stage::Streams.start(name);
             location.save(snapshot, assets).ok();
         }
+        self.settle_changed(name);
         self.responses = Arc::default();
         self.packages.push((name.to_owned(), Arc::new(resource)));
         if !streams.entries.is_empty() {
@@ -305,39 +413,41 @@ impl CustomResources {
     }
 }
 
-fn build(
+impl PreparedStreams {
+    fn configuration(&self) -> Result<Box<serde_json::value::RawValue>> {
+        Ok(serde_json::value::to_raw_value(&StreamConfiguration(
+            &self.streams,
+            self.listed.as_ref(),
+        ))?)
+    }
+}
+
+fn scan_streams(root: &Path) -> Result<(Vec<PathBuf>, Option<index::Snapshot>)> {
+    let mut candidates = Vec::new();
+    let mut paths = Vec::new();
+    find_streams(root, &root.join("stream"), 0, &mut candidates, &mut paths)?;
+    candidates.sort();
+    paths.sort();
+    let snapshot =
+        (paths.len() <= index::MAX_SNAPSHOT_FILES).then(|| index::Snapshot::from_entries(paths));
+    Ok((candidates, snapshot))
+}
+
+fn prepare_streams(
     name: &str,
-    definition: &ResourceDefinition,
+    root: &Path,
     mut streams: Streams,
     budget: usize,
     index_root: Option<&Path>,
-) -> Result<(Resource, Streams, Option<IndexUpdate>)> {
-    let root = &definition.root;
+    readers: usize,
+) -> Result<PreparedStreams> {
     let mut remaining = budget;
-    let stream_timer = crate::startup_profile::Stage::Streams.start(name);
-    let mut candidates = Vec::new();
-    let mut snapshot_paths = Vec::new();
-    find_streams(
-        root,
-        &root.join("stream"),
-        0,
-        &mut candidates,
-        &mut snapshot_paths,
-    )?;
-    let client_files = [
-        b"file".as_slice(),
-        b"client_script",
-        b"shared_script",
-        b"map",
-    ];
-    candidates.sort();
-    snapshot_paths.sort();
+    let _timer = crate::startup_profile::Stage::Streams.start(name);
+    let (candidates, snapshot) = scan_streams(root)?;
     let index = index_root.and_then(|server_root| index::Location::new(server_root, root));
-    let snapshot = (snapshot_paths.len() <= index::MAX_SNAPSHOT_FILES)
-        .then(|| index::Snapshot::from_entries(snapshot_paths));
     let packed = match index.as_ref().zip(snapshot.as_ref()) {
         Some((location, snapshot)) => {
-            match packed::prepare(root, &candidates, location, snapshot, remaining) {
+            match packed::prepare(root, &candidates, location, snapshot, remaining, readers) {
                 Ok(packed) => packed,
                 Err(_) if snapshot.stream_size()? <= remaining as u64 => packed::Packed::new(),
                 Err(error) => return Err(error),
@@ -355,7 +465,7 @@ fn build(
                 stream_name(path).is_ok_and(|name| restored.configuration.contains(name))
             })
         });
-    let (stream_configuration, index_update) = if let Some(RestoredStreams {
+    let (listed, index_update) = if let Some(RestoredStreams {
         streams: restored,
         configuration,
         remaining: budget,
@@ -408,9 +518,40 @@ fn build(
         (Some(configuration), assets)
     };
     streams.pending_paths.clear();
-    drop(stream_timer);
-    let archive_budget = remaining;
+    let index = index
+        .zip(snapshot)
+        .zip(index_update)
+        .map(|((location, snapshot), assets)| IndexUpdate {
+            location,
+            snapshot,
+            assets,
+        });
+    Ok(PreparedStreams {
+        streams,
+        listed,
+        remaining,
+        index,
+    })
+}
 
+fn build(
+    name: &str,
+    definition: &ResourceDefinition,
+    streams: Streams,
+    budget: usize,
+    index_root: Option<&Path>,
+) -> Result<(Resource, Streams, Option<IndexUpdate>)> {
+    let root = &definition.root;
+    let readers = std::thread::available_parallelism().map_or(1, usize::from);
+    let prepared = prepare_streams(name, root, streams, budget, index_root, readers)?;
+    let archive_budget = prepared.remaining;
+    let mut remaining = archive_budget;
+    let client_files = [
+        b"file".as_slice(),
+        b"client_script",
+        b"shared_script",
+        b"map",
+    ];
     let manifest = if definition.metadata.entries(b"is_cfxv2").is_empty() {
         "__resource.lua"
     } else {
@@ -476,30 +617,15 @@ fn build(
     }
     let archive = read_archive(root, files)?;
     let archive_hash = sha1_hex(&archive);
-    let index = index
-        .zip(snapshot)
-        .zip(index_update)
-        .map(|((location, snapshot), assets)| IndexUpdate {
-            location,
-            snapshot,
-            assets,
-        });
 
     Ok((
         Resource {
             archive: packed::Archive::new(archive, ARCHIVE_MAPPING_THRESHOLD),
-            configuration: super::Package::new(
-                name,
-                archive_hash,
-                serde_json::value::to_raw_value(&StreamConfiguration(
-                    &streams,
-                    stream_configuration.as_ref(),
-                ))?,
-            ),
+            configuration: super::Package::new(name, archive_hash, prepared.configuration()?),
             file_bytes: archive_budget - remaining,
         },
-        streams,
-        index,
+        prepared.streams,
+        prepared.index,
     ))
 }
 
@@ -1123,6 +1249,56 @@ mod tests {
             bulk.headers()[axum::http::header::CONTENT_LENGTH],
             "33554432"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn changed_streams_replace_the_old_ones_without_touching_the_scripts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("clothes");
+        let stream = root.join("stream");
+        fs::create_dir_all(&stream)?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nclient_script 'client.lua'",
+        )?;
+        fs::write(root.join("client.lua"), "old()")?;
+        fs::File::create(stream.join("bulk.ytd"))?.set_len(32 * 1024 * 1024)?;
+        fs::write(stream.join("shirt.ytd"), b"old")?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let definition = catalog.resource("clothes").unwrap();
+        let mut custom = CustomResources::new(directory.path());
+        custom.start("clothes", definition)?;
+        let archive = custom.archive("clothes").unwrap();
+        fs::write(root.join("client.lua"), "new()")?;
+        fs::write(stream.join("shirt.ytd"), b"changed")?;
+        fs::write(stream.join("hat.ytd"), b"hat")?;
+
+        for _ in 0..2 {
+            custom.report_changed("clothes");
+        }
+        assert_eq!(custom.take_changed(), ["clothes"]);
+        custom.report_changed("clothes");
+        assert!(custom.take_changed().is_empty());
+
+        let revision = custom.stream_revision();
+        let changed = custom.read_changed("clothes", definition)?;
+        assert!(custom.replace_streams("clothes", changed));
+        assert_ne!(custom.stream_revision(), revision);
+        let config = serde_json::to_value(custom.configuration(&[]).next().unwrap())?;
+        assert_eq!(config["streamFiles"].as_object().unwrap().len(), 3);
+        assert_eq!(
+            config["streamFiles"]["shirt.ytd"]["hash"],
+            sha1_hex(b"changed")
+        );
+        assert_eq!(config["files"][ARCHIVE_NAME], sha1_hex(&archive));
+        assert_eq!(custom.archive("clothes").unwrap(), archive);
+        custom.report_changed("clothes");
+        assert_eq!(custom.take_changed(), ["clothes"]);
+
+        fs::remove_file(stream.join("shirt.ytd"))?;
+        let changed = custom.read_changed("clothes", definition)?;
+        assert!(!custom.replace_streams("clothes", changed));
         Ok(())
     }
 

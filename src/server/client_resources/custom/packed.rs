@@ -228,7 +228,7 @@ impl SourceDirectory {
         let file = checked_open(&self.root, &self.path.join(name))?;
         ensure!(
             file.metadata()?.len() == size as u64,
-            "the file changed after its resource started, restart the resource"
+            "the file changed after its resource started"
         );
         let mut open = self.lock();
         if let Some(file) = reader(&open) {
@@ -320,6 +320,7 @@ pub(in crate::server::client_resources) fn snapshot_bytes(bytes: Bytes) -> Bytes
     snapshot_large(bytes, DOWNLOAD_CHUNK_BYTES)
 }
 
+#[derive(Clone)]
 pub(super) struct Archive(Arc<Mutex<Bytes>>);
 
 impl Archive {
@@ -491,6 +492,7 @@ pub(super) fn prepare(
     location: &index::Location,
     snapshot: &index::Snapshot,
     remaining: usize,
+    workers: usize,
 ) -> Result<Packed> {
     let size = snapshot.stream_size()?;
     let resident = size < PACK_THRESHOLD.min(remaining as u64);
@@ -502,7 +504,6 @@ pub(super) fn prepare(
         "stream pack needs {size} bytes, limit is {MAX_PACK_BYTES} per resource"
     );
     let path = location.pack_path()?;
-    let parallelism = std::thread::available_parallelism().map_or(1, usize::from);
     if size < 256 * 1024 * 1024 || candidates.len() < BUCKETS {
         return prepare_file(
             root,
@@ -511,10 +512,10 @@ pub(super) fn prepare(
             &path,
             size,
             resident,
-            parallelism.min(4),
+            workers.min(4),
         );
     }
-    prepare_buckets(root, candidates, snapshot, &path, parallelism)
+    prepare_buckets(root, candidates, snapshot, &path, workers)
 }
 
 fn prepare_buckets(
@@ -703,8 +704,12 @@ fn prepare_file(
     })?;
     let table = tables.into_iter().flatten().collect::<Vec<_>>();
     temporary.seek(SeekFrom::Start(if resident { size } else { 0 }))?;
-    let file = save(temporary, path, &key, &table)?;
-    entries(root, candidates, resident.then_some(file), table, size)
+    let file = match save(temporary, path, &key, &table) {
+        Ok(file) => resident.then_some(file),
+        Err(error) if resident => return Err(error),
+        Err(_) => None,
+    };
+    entries(root, candidates, file, table, size)
 }
 
 fn save(
@@ -1107,7 +1112,7 @@ mod tests {
         drop(readers);
         fs::write(definition.root.join("stream/2.ytd"), b"longer")?;
         let error = asset("2.ytd").open("2.ytd").await.err().unwrap();
-        assert!(format!("{error:#}").contains("restart the resource"));
+        assert!(format!("{error:#}").contains("changed after its resource started"));
         Ok(())
     }
 

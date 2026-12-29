@@ -20,6 +20,7 @@ function write(line) {
 }
 const freeRunning = process.platform === 'win32';
 let nested, input, resume;
+let answers = {};
 let serverWaits = true, asked = false, listening = false;
 function wake() {
     if (serverWaits || asked) return;
@@ -53,6 +54,11 @@ function bridge(request, logs) {
         const [operation, method] = JSON.parse(request);
         if (operation === 'now') return JSON.stringify(performance.now());
         if (operation === 'normalize') return JSON.stringify(path.normalize(method));
+        if (Object.hasOwn(answers, request)) {
+            const answer = answers[request];
+            delete answers[request];
+            return answer;
+        }
         if (!serverWaits) {
             wake();
             grant(read());
@@ -86,7 +92,8 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, sources, discover, resourceRoot, permissions] = JSON.parse(read());
+    const [name, scripts, sources, discover, resourceRoot, permissions, known] = JSON.parse(read());
+    answers = known;
     const makeNative = loadNativeFunctions(permissions.child_process);
     const context = vm.createContext({ resourceName: name });
     function run(source, filename = 'resource-host') {
@@ -864,11 +871,12 @@ async function main() {
     builtins.installLoader(loader);
     matchNodeGlobals(context, run);
     let loadError;
+    for (const script of scripts) script[1] = esModules.prepareScript(script[1], script[0].replaceAll('\\', '/'));
     async function loadScript(index) {
-        const [filename, source] = scripts[index];
+        const [filename, runScript] = scripts[index];
         scripts[index] = undefined;
         try {
-            await settle(esModules.runScript(source, filename.replaceAll('\\', '/')), filename);
+            await settle(runScript(), filename);
             await new Promise(resolve => setImmediate(resolve));
         } catch (error) {
             const parsing = error?.unparsed;
@@ -877,7 +885,9 @@ async function main() {
                 : `Error loading script ${filename.replaceAll('\\', '/')} in resource ${name}: ${error}\nstack:\n${error?.stack ?? error}`;
             loadError = text.slice(0, 65536);
         }
-        if (!scripts.some(Boolean)) globalThis.gc();
+        if (scripts.some(Boolean)) return;
+        if (freeRunning) setTimeout(globalThis.gc, 100).unref();
+        else globalThis.gc();
     }
     try {
         await new Promise(resolve => setImmediate(resolve));

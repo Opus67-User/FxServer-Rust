@@ -9,19 +9,27 @@ use crate::{
     config::ResourceCommand,
     contained_file,
     resources::ResourceDefinition,
-    scripting::ResourceState,
-    server::{CustomResources, Prepared},
+    scripting::{ResourceState, ScriptResource, StartupScripts, node::Boot},
+    server::{ChangedStreams, CustomResources, Prepared},
 };
+
+type Changed = Vec<(String, Option<ChangedStreams>)>;
 
 #[derive(Default)]
 pub(super) struct Commands {
     queue: VecDeque<(ResourceCommand, Vec<String>)>,
+    preparing: bool,
     packaging: Option<JoinHandle<BTreeMap<String, Prepared>>>,
+    changed: Option<JoinHandle<Changed>>,
 }
 
 impl Commands {
     pub(super) fn is_empty(&self) -> bool {
         self.queue.is_empty()
+    }
+
+    pub(super) fn holds_console(&self) -> bool {
+        !self.is_empty() && self.packaging.is_none()
     }
 }
 
@@ -64,7 +72,12 @@ fn package(
 
 impl ScriptRuntime {
     pub(super) fn resource_command(&mut self, command: ResourceCommand, principals: Vec<String>) {
-        if self.waiting.is_empty() && self.lifecycle.streaming(&command).is_empty() {
+        let starting = || self.lifecycle.starting(&command);
+        if self.waiting.is_empty()
+            && !starting().iter().any(|(_, resource)| {
+                self.lifecycle.streams(resource) || self.lifecycle.runs_node(resource)
+            })
+        {
             self.run_resource_command(&command, principals);
         } else {
             self.waiting.queue.push_back((command, principals));
@@ -72,32 +85,83 @@ impl ScriptRuntime {
     }
 
     pub(super) fn run_waiting_resource_command(&mut self) {
-        if let Some(worker) = self.waiting.packaging.take_if(|w| w.is_finished()) {
-            let ready = worker.join().unwrap_or_default();
-            self.lifecycle.prepared.replace(Packages::new(ready));
-        } else if self.waiting.packaging.is_some() {
-            return;
-        } else {
+        if !self.waiting.preparing {
             self.split_waiting_category();
             let Some((command, _)) = self.waiting.queue.front() else {
                 return;
             };
-            let resources = self.lifecycle.streaming(command);
+            let starting = self.lifecycle.starting(command);
+            self.lifecycle.boot_nodes(&starting);
+            let resources: Vec<_> = starting
+                .into_iter()
+                .filter(|(_, resource)| self.lifecycle.streams(resource))
+                .map(|(name, resource)| (name.to_string(), resource.definition.as_ref().clone()))
+                .collect();
             if !resources.is_empty() {
                 let packages = self.client_packages();
-                let worker = thread::Builder::new()
+                self.waiting.packaging = thread::Builder::new()
                     .name("resource-packages".into())
-                    .spawn(move || package(&packages, resources));
-                if let Ok(worker) = worker {
-                    self.waiting.packaging = Some(worker);
-                    return;
-                }
+                    .spawn(move || package(&packages, resources))
+                    .ok();
             }
+            self.waiting.preparing = true;
         }
+        let packaging = self.waiting.packaging.as_ref();
+        if packaging.is_some_and(|worker| !worker.is_finished()) || !self.lifecycle.nodes_booted() {
+            return;
+        }
+        if let Some(worker) = self.waiting.packaging.take() {
+            let ready = worker.join().unwrap_or_default();
+            self.lifecycle.prepared.replace(Packages::new(ready));
+        }
+        self.waiting.preparing = false;
         if let Some((command, principals)) = self.waiting.queue.pop_front() {
             self.run_resource_command(&command, principals);
         }
         self.lifecycle.prepared.take();
+        self.lifecycle.booted_nodes.take();
+    }
+
+    pub(super) fn read_changed_streams(&mut self) {
+        if let Some(worker) = self.waiting.changed.take_if(|w| w.is_finished()) {
+            let mut packages = self.registry.client_packages.borrow_mut();
+            for (name, streams) in worker.join().unwrap_or_default() {
+                if streams.is_some_and(|streams| packages.replace_streams(&name, streams)) {
+                    crate::console::info!(
+                        "Players who join from now on get the changed stream files of {name}."
+                    );
+                } else {
+                    crate::console::error!(
+                        "The changed stream files of {name} need a restart of the resource: restart {name}"
+                    );
+                }
+            }
+        }
+        if self.waiting.changed.is_some() {
+            return;
+        }
+        let resources: Vec<_> = self
+            .registry
+            .client_packages
+            .borrow()
+            .take_changed()
+            .into_iter()
+            .filter_map(|name| {
+                let resource = self.registry.exact(&name)?;
+                Some((name, resource.definition.as_ref().clone()))
+            })
+            .collect();
+        if !resources.is_empty() {
+            let packages = self.client_packages();
+            let read = move |(name, definition): (String, ResourceDefinition)| {
+                let streams = packages.read_changed(&name, &definition).ok();
+                (name, streams)
+            };
+            self.waiting.changed = thread::Builder::new()
+                .name("changed-streams".into())
+                .spawn(move || resources.into_iter().map(read).collect())
+                .ok();
+        }
     }
 
     fn split_waiting_category(&mut self) {
@@ -155,9 +219,63 @@ impl ResourceLifecycle {
         }
     }
 
-    fn streaming(&self, command: &ResourceCommand) -> Vec<(String, ResourceDefinition)> {
-        if !self.local_game || !self.configured.get() || matches!(command, ResourceCommand::Stop(_))
-        {
+    fn streams(&self, resource: &ScriptResource) -> bool {
+        let definition = &resource.definition;
+        self.local_game
+            && definition.metadata.entries(b"server_only").is_empty()
+            && definition.root.join("stream").is_dir()
+            && !definition.root.join(".fxap").exists()
+    }
+
+    pub(super) fn read_stopped_streams(&self) {
+        let resources: Vec<_> = self
+            .registry
+            .registry
+            .borrow()
+            .entries
+            .iter()
+            .filter(|(_, resource)| {
+                resource.status.state.get() == ResourceState::Stopped && self.streams(resource)
+            })
+            .map(|(name, resource)| (name.to_string(), resource.definition.as_ref().clone()))
+            .collect();
+        if !resources.is_empty() {
+            let packages = self.registry.client_packages.borrow();
+            packages.read_ahead(resources);
+        }
+    }
+
+    fn runs_node(&self, resource: &ScriptResource) -> bool {
+        let definition = &resource.definition;
+        self.node_executable.is_some()
+            && definition
+                .metadata
+                .scripts()
+                .any(|script| script.ends_with(b".js"))
+            && !definition.root.join(".fxap").exists()
+    }
+
+    fn boot_nodes(&self, starting: &[(Rc<str>, Rc<ScriptResource>)]) {
+        let mut booted = self.booted_nodes.borrow_mut();
+        for (name, resource) in starting {
+            let mut scripts = StartupScripts::new(&resource.definition);
+            if self.runs_node(resource)
+                && let Ok(Some(boot)) = self.boot_node(name, &mut scripts, None)
+            {
+                booted.insert(name.to_string(), boot);
+            }
+        }
+    }
+
+    fn nodes_booted(&self) -> bool {
+        self.booted_nodes
+            .borrow_mut()
+            .values_mut()
+            .all(Boot::finished)
+    }
+
+    fn starting(&self, command: &ResourceCommand) -> Vec<(Rc<str>, Rc<ScriptResource>)> {
+        if !self.configured.get() || matches!(command, ResourceCommand::Stop(_)) {
             return Vec::new();
         }
         let restarts = !matches!(command, ResourceCommand::Start(_));
@@ -185,12 +303,7 @@ impl ResourceLifecycle {
                     .filter(|entry| !entry.starts_with(b"/"))
                     .filter_map(|entry| Some((std::str::from_utf8(entry).ok()?.to_owned(), false))),
             );
-            if definition.metadata.entries(b"server_only").is_empty()
-                && definition.root.join("stream").is_dir()
-                && !definition.root.join(".fxap").exists()
-            {
-                found.push((name.to_string(), definition.as_ref().clone()));
-            }
+            found.push((name, resource));
         }
         found
     }
