@@ -99,16 +99,17 @@ impl MapCollision {
 }
 
 fn find_assets(server_root: &Path, resources: &[PathBuf]) -> Vec<Asset> {
+    let folders = resources
+        .iter()
+        .map(|root| root.join("stream"))
+        .chain([server_root.join(EXTRA_DIRECTORY)]);
     let mut assets = Vec::new();
-    for (index, root) in resources.iter().enumerate() {
-        visit(&root.join("stream"), index, 0, &mut assets);
+    let mut index = 0;
+    for folder in folders {
+        let before = assets.len();
+        visit(&folder, index, 0, &mut assets);
+        index += usize::from(assets.len() > before);
     }
-    visit(
-        &server_root.join(EXTRA_DIRECTORY),
-        resources.len(),
-        0,
-        &mut assets,
-    );
     assets.sort_by(|a, b| (a.resource, &a.path).cmp(&(b.resource, &b.path)));
     assets
 }

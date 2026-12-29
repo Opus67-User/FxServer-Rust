@@ -497,6 +497,26 @@ fn a_moved_prop_stops_hiding_players_until_the_game_puts_it_back() {
     assert!(blocked_along_x(&map, [200., 0., 30.]));
 }
 
+#[test]
+fn restarting_a_script_resource_does_not_load_the_maps_again() {
+    let server = Server::new();
+    server.write("resources/map/stream/hall.ybn", &ybn([900., 0., 0.], 1));
+    server.write("fog-of-war-maps/tower.ybn", &ybn([700., 0., 0.], 1));
+    let root = server.root.path();
+    let resources = ["first", "map", "last"].map(|name| root.join("resources").join(name));
+    let [first, map, last] = &resources;
+    let mut maps = MapCollision::default();
+    assert!(maps.update(root, &resources).is_some());
+    for started in [
+        vec![map.clone(), last.clone()],
+        vec![map.clone(), last.clone(), first.clone()],
+        vec![map.clone()],
+    ] {
+        assert!(maps.update(root, &started).is_none(), "{started:?}");
+    }
+    assert!(maps.update(root, &[]).is_some());
+}
+
 fn map_object(object_id: u16, owned_by: usize, [x, y, z]: Point) -> ClientClone {
     let mut creation = BitOutput::default();
     creation.write(13, 98);
