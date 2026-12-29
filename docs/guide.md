@@ -68,9 +68,13 @@ Packaging still fails for a missing manifest, invalid paths, files outside the r
 
 Asset Escrow staging has separate limits.
 
-Resources with 32 MiB or more of stream files are sent straight from their folder, like in FXServer. The first start reads every file once for its checksum and saves the result in `.fxserver-stream-index-v1` in the server root. Later starts read only changed files. After an update from Beta 30 or older, the first start replaces the large copies in that folder with small lists.
+Stream files are sent straight from their folder, like in FXServer. The first start reads every file once for its checksum and saves the result in `.fxserver-stream-index-v1` in the server root. Later starts only list the folders and read changed files. After an update from Beta 30 or older, the first start replaces the large copies in that folder with small lists.
 
-If you replace a stream file of such a resource while it runs, the server notices it at the next download when the size changed. It reads the changed files in the background, and players who join from then on get the new ones. Players who are already connected need `restart NAME`, like in FXServer. A deleted file always needs it.
+After the start, the server makes a hard link for each stream file in the `.links` folders inside `.fxserver-stream-index-v1`, like the `stream_cache` folders of FXServer. They take no extra space, although Explorer counts them and a copy of the folder contains full files. You can delete them while the server is stopped. They need a drive with hard links (NTFS), and both folders must be on it.
+
+If you delete a stream file while its resource runs, or replace it with a new file (as Git and many FTP programs do), all players keep getting the old one until `restart NAME`, like in FXServer. The space of the old file is free again after that restart.
+
+If a program writes into the existing file instead, the old contents are gone. The server notices it at the next download and reads the changed files in the background. Players who join from then on get the new ones, and connected players need `restart NAME`.
 
 While the server is running, `start`, `ensure` and `restart` from the console or txAdmin package resources with a `stream` folder in the background. The server keeps running, and a category starts one resource at a time. Later resource commands wait their turn. For a resource with JavaScript server files, the new Node.js process starts in the background while the old one still runs. Console lines wait for it, so their order stays the same.
 
