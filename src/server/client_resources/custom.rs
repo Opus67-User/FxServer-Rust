@@ -18,7 +18,9 @@ use super::{ARCHIVE_NAME, CLIENT_RESOURCE, SECTOR_SIZE, StreamHash, rpf2_header,
 
 mod index;
 mod packed;
-pub(crate) use packed::Content;
+pub(crate) use packed::Asset;
+#[cfg(test)]
+pub(super) use packed::Content;
 pub(super) use packed::snapshot_bytes;
 
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -55,7 +57,7 @@ struct Streams {
 
 #[derive(Clone)]
 struct StreamFile {
-    bytes: Content,
+    bytes: Asset,
     metadata: StreamMetadata,
 }
 
@@ -115,6 +117,7 @@ impl Preparation<'_> {
 
 impl CustomResources {
     pub(crate) fn new(server_root: &Path) -> Self {
+        index::remove_abandoned(server_root);
         Self {
             stream_index_root: Some(Arc::from(server_root)),
             ..Self::default()
@@ -268,14 +271,15 @@ impl CustomResources {
 
     #[cfg(test)]
     fn download(&self, name: &str, file: &str) -> Option<Content> {
-        Some(self.download_with_hash(name, file)?.0)
+        let (asset, _) = self.download_with_hash(name, file)?;
+        asset.open_blocking(file).ok()
     }
 
     pub(in crate::server) fn download_with_hash(
         &self,
         name: &str,
         file: &str,
-    ) -> Option<(Content, Option<&str>)> {
+    ) -> Option<(Asset, Option<&str>)> {
         if file == ARCHIVE_NAME
             && let Some((_, resource)) = self.packages.iter().find(|(active, _)| active == name)
         {
@@ -284,7 +288,7 @@ impl CustomResources {
                 .files
                 .get(ARCHIVE_NAME)
                 .map(String::as_str);
-            return Some((Content::Memory(resource.archive.bytes()), hash));
+            return Some((Asset::Memory(resource.archive.bytes()), hash));
         }
         let entry = self.streams.get(name)?.entries.get(file)?;
         let hash = (file != ARCHIVE_NAME).then(|| entry.metadata.hash.as_str());
@@ -581,7 +585,7 @@ fn restore_streams(
             let file = match (packed.get(relative_path.as_path()), saved_metadata) {
                 (Some(file), _) => file.claim(&mut remaining)?,
                 (_, Some(metadata)) => StreamFile {
-                    bytes: Content::Memory(packed::snapshot_bytes(
+                    bytes: Asset::Memory(packed::snapshot_bytes(
                         checked_read(root, &path, &mut remaining)?.into(),
                     )),
                     metadata,
@@ -796,7 +800,7 @@ impl StreamFile {
         let bytes = checked_read(root, path, budget)?;
         Ok(Self {
             metadata: StreamMetadata::read(root, path, &bytes)?,
-            bytes: Content::Memory(packed::snapshot_bytes(bytes.into())),
+            bytes: Asset::Memory(packed::snapshot_bytes(bytes.into())),
         })
     }
 }
@@ -1068,7 +1072,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn packed_streams_survive_restart_source_edits_and_rebuild() -> Result<()> {
+    async fn large_streams_survive_restarts_and_never_mix_old_and_new_contents() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().join("clothes");
         let stream = root.join("stream");
@@ -1101,9 +1105,10 @@ mod tests {
         assert_eq!(files["duplicate.ytd"]["hash"], sha1_hex(b"first"));
         assert_eq!(files["bulk.ytd"]["size"], 32 * 1024 * 1024);
         let original = warm.download("clothes", "duplicate.ytd").unwrap();
-        fs::write(selected, b"new contents")?;
-        let rebuilt = start()?;
         assert_eq!(original.bytes().await?.as_ref(), b"first");
+        fs::write(selected, b"new contents")?;
+        assert!(warm.download("clothes", "duplicate.ytd").is_none());
+        let rebuilt = start()?;
         assert_eq!(
             rebuilt
                 .download("clothes", "duplicate.ytd")
@@ -1143,9 +1148,9 @@ mod tests {
             let streams = &custom.streams["assets"];
             assert!(streams.pending_paths.is_empty());
             assert_eq!(streams.file_bytes, bytes.len());
-            let (content, validator) = custom.download_with_hash("assets", "model.ydr").unwrap();
+            let (asset, validator) = custom.download_with_hash("assets", "model.ydr").unwrap();
             assert_eq!(validator, Some(hash.as_str()));
-            downloads.push(content);
+            downloads.push(asset.open_blocking("model.ydr")?);
             custom.stop("assets");
         }
         fs::write(&path, b"replacement")?;
@@ -1182,6 +1187,7 @@ mod tests {
         custom.start("assets", definition)?;
         let (original, hash) =
             super::super::download_with_hash("assets", ARCHIVE_NAME, false, &custom).unwrap();
+        let original = original.open_blocking(ARCHIVE_NAME)?;
         let hash = hash.unwrap().to_owned();
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(axum::http::header::RANGE, "bytes=0-3".parse()?);
@@ -1197,6 +1203,7 @@ mod tests {
         let (first, validator) =
             super::super::download_with_hash("assets", ARCHIVE_NAME, false, &custom).unwrap();
         assert_eq!(validator, Some(hash.as_str()));
+        let first = first.open_blocking(ARCHIVE_NAME)?;
         assert_eq!(sha1_hex(&first.bytes().await?), hash);
         custom.stop("assets");
         custom.start("assets", definition)?;
@@ -1204,6 +1211,7 @@ mod tests {
             super::super::download_with_hash("assets", ARCHIVE_NAME, false, &custom).unwrap();
         assert!(current.resident_bytes() < 1024 * 1024);
         assert_ne!(validator.unwrap(), hash);
+        let current = current.open_blocking(ARCHIVE_NAME)?;
         assert_eq!(current.serve(&headers, validator).status(), 200);
         assert_eq!(sha1_hex(&original.bytes().await?), hash);
         Ok(())

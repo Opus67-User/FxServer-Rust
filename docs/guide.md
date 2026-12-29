@@ -50,11 +50,15 @@ Packaging still fails for a missing manifest, invalid paths, files outside the r
 | Limit per resource | Value |
 | --- | --- |
 | Recognized stream files | 65,536 |
-| Packed stream data | 32 GiB |
+| Stream data | 32 GiB |
 | One file | 64 MiB |
 | Client archive files | 4,096 |
 
-Asset Escrow staging has separate limits. Keep free space for `.fxserver-stream-index-v1` in the server root, about the size of the packed assets. Rebuilds need extra temporary space. No configuration is needed.
+Asset Escrow staging has separate limits.
+
+Resources with 32 MiB or more of stream files are sent straight from their folder, like in FXServer. The first start reads every file once for its checksum and saves the result in `.fxserver-stream-index-v1` in the server root. Later starts read only changed files. After an update from Beta 30 or older, the first start replaces the large copies in that folder with small lists.
+
+If you change a stream file, run `restart NAME`. Until then, players cannot download a file whose size changed, and the console names it.
 
 While the server is running, `start`, `ensure` and `restart` from the console or txAdmin package resources with a `stream` folder in the background. The server keeps running, and a category starts one resource at a time. Later resource commands wait their turn. `StartResource` and script calls to `ExecuteCommand` for a single resource still finish before they return, so a large resource can cause a hitch there. Protected resources, and resources with JavaScript or C# server files, are also packaged while they start.
 
@@ -156,7 +160,7 @@ Startup was checked on Windows with Node 26.14.0, OneSync, OxMySQL and MariaDB 1
 | Memory of a manifest | 16 MiB |
 | Instructions of a manifest | 1 million |
 
-These are Rust host limits. Scripts may run as long as they need. If one never returns, the [watchdog](custom-commands.md) names the resource after 45 seconds and stops the server after 5 minutes.
+These are Rust host limits. Scripts may run as long as they need. If one never returns, the [watchdog](custom-commands.md) names the resource after 45 seconds and stops the server after 5 minutes. During startup, each resource and each stream file that was read restarts this time.
 
 ### Node.js verification
 

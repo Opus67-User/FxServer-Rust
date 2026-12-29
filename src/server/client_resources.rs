@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use sha1::{Digest, Sha1};
 
-pub(crate) use custom::{Content, CustomResources, Prepared};
+pub(crate) use custom::{Asset, CustomResources, Prepared};
 
 type Archive = (Bytes, String);
 type Script = (&'static str, &'static [u8]);
@@ -262,8 +262,9 @@ fn download(
     file: &str,
     onesync: bool,
     custom: &CustomResources,
-) -> Option<Content> {
-    Some(download_with_hash(resource, file, onesync, custom)?.0)
+) -> Option<custom::Content> {
+    let (asset, _) = download_with_hash(resource, file, onesync, custom)?;
+    asset.open_blocking(file).ok()
 }
 
 pub(super) fn download_with_hash<'a>(
@@ -271,7 +272,7 @@ pub(super) fn download_with_hash<'a>(
     file: &str,
     onesync: bool,
     custom: &'a CustomResources,
-) -> Option<(Content, Option<&'a str>)> {
+) -> Option<(Asset, Option<&'a str>)> {
     if let Some(content) = custom.download_with_hash(resource, file) {
         return Some(content);
     }
@@ -279,7 +280,7 @@ pub(super) fn download_with_hash<'a>(
         return None;
     }
     let (bytes, hash) = built_in_archive(resource, onesync)?;
-    Some((Content::Memory(bytes.clone()), Some(hash)))
+    Some((Asset::Memory(bytes.clone()), Some(hash)))
 }
 
 fn built_in_archive(resource: &str, onesync: bool) -> Option<&'static Archive> {
@@ -885,7 +886,10 @@ assert(next(active)==nil)
                 headers.insert(header::IF_RANGE, condition.parse().unwrap());
                 let (content, hash) =
                     download_with_hash(CLIENT_RESOURCE, ARCHIVE_NAME, true, &custom).unwrap();
-                let response = content.serve(&headers, hash);
+                let response = content
+                    .open_blocking(ARCHIVE_NAME)
+                    .unwrap()
+                    .serve(&headers, hash);
                 assert_eq!(response.status(), status);
                 assert_eq!(response.headers()[header::ETAG], tag);
                 let body = axum::body::to_bytes(response.into_body(), usize::MAX)

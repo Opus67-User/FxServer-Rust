@@ -15,6 +15,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Join interruption: cancel a download, rejoin, try an incompatible build.
 - [ ] Signed vehicle: `signed_vehicle`, owner edits and delete time.
 - [ ] Large resource lists: 256+ client packages, cold and warm cache.
+- [ ] Large clothing packs: join with 1 GB or more of stream files, then run `restart` on the pack in the console while connected. The clothes load, and nobody freezes during the restart.
 
 ## Two clients and a late join
 

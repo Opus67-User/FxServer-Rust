@@ -169,6 +169,25 @@ Windows 11, 12 logical processors, release builds, one PC. 150 Lua resources in 
 - txAdmin checks every 15 ms instead of 150 ms whether it is ready. Its compiled code is kept in `txRuntime/node-cache`, which can be deleted at any time.
 - The `onResourceStart` handlers of all running resources took about 240 ms of the total. They run in the original scheduler and did not change.
 
+### Stream files
+
+December 29, 2026. Windows 11, Ryzen 5 5500, SATA SSD, release builds without LTO, no players. Two generated resources with 6,600 stream files and 2.6 GB. "Before" is Beta 29 plus five later commits.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| First start, 2 runs each | 46.2 and 60.0 s | **1.2 and 5.7 s** |
+| First start after the update, with the old copies | | 0.2 s |
+| Files in `.fxserver-stream-index-v1` | 2,641 MB | **1 MB** |
+| `ensure` of the 2.4 GB resource on a running server | 17.5 s hitch | **no hitch** |
+| `ensure` of the 240 MB resource on a running server | up to 10.4 s hitch | **no hitch** |
+| 2,000 downloads, 1,000 files | 0.75 s | 0.92 s |
+
+- Before, the server copied every stream file into its cache. Now it only reads the files for their checksums and sends the originals. Background packaging removed the hitches of `ensure`.
+- Downloads open the original file each time, which takes about 0.1 to 0.4 ms more per request.
+- With 25 GB of real clothing packs, the disk is the limit. One 5.4 GB pack took 144 s before and 35 s after. Later starts with all 21 packs took 2.8 to 9.8 s.
+- While the large resource was read, 1,168 UDP status requests were answered within 0.5 ms.
+- `ensure oxmysql` on a running server still takes about 250 ms and prints a hitch warning. Node needs most of that time to start and load the script.
+
 ## HTTP and downloads
 
 | Workload (Rust before → after) | Result | Host |

@@ -719,6 +719,7 @@ impl ResourceLifecycle {
             return Ok(StartOutcome::Deferred);
         }
 
+        crate::watchdog::check_in();
         self.dependencies.borrow_mut().remove_pending(&name);
         resource.status.set(ResourceState::Starting)?;
         let result = self.prepare_start(&name, &resource, depth, attempt);
@@ -884,8 +885,12 @@ impl ResourceLifecycle {
             let changes = crate::contained_file::changes();
             let lua = std::thread::scope(|scope| {
                 let builder = preparation.and_then(|preparation| {
+                    let watched = crate::watchdog::current();
                     std::thread::Builder::new()
-                        .spawn_scoped(scope, || preparation.build())
+                        .spawn_scoped(scope, || {
+                            crate::watchdog::adopt(watched);
+                            preparation.build()
+                        })
                         .ok()
                 });
                 let lua = start_resource(

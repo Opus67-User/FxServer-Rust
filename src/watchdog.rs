@@ -48,7 +48,7 @@ pub(crate) enum Lane {
 }
 
 #[derive(Clone)]
-struct Active {
+pub(crate) struct Active {
     lanes: Arc<Mutex<Lanes>>,
     lane: Lane,
 }
@@ -194,6 +194,14 @@ pub(crate) fn resource(resource: &str, callback: impl FnOnce() -> String) -> Opt
 
 pub(crate) fn tick(resource: &Arc<str>) -> Option<Scope> {
     label(|| Label::Tick(Arc::clone(resource)))
+}
+
+pub(crate) fn current() -> Option<Active> {
+    ACTIVE.with_borrow(Option::clone)
+}
+
+pub(crate) fn adopt(active: Option<Active>) {
+    ACTIVE.set(active);
 }
 
 pub(crate) fn check_in() {

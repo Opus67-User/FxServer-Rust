@@ -1,9 +1,9 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -213,6 +213,75 @@ impl PackFile {
     }
 }
 
+pub(crate) struct SourceDirectory {
+    root: Arc<Path>,
+    path: PathBuf,
+    open: Mutex<HashMap<Box<str>, Weak<PackFile>>>,
+}
+
+impl SourceDirectory {
+    fn open(&self, name: &str, size: usize) -> Result<Arc<PackFile>> {
+        let reader = |open: &HashMap<_, Weak<PackFile>>| open.get(name).and_then(Weak::upgrade);
+        if let Some(file) = reader(&self.lock()) {
+            return Ok(file);
+        }
+        let file = checked_open(&self.root, &self.path.join(name))?;
+        ensure!(
+            file.metadata()?.len() == size as u64,
+            "the file changed after its resource started, restart the resource"
+        );
+        let mut open = self.lock();
+        if let Some(file) = reader(&open) {
+            return Ok(file);
+        }
+        let file = Arc::new(PackFile::new(file));
+        open.retain(|_, file| file.strong_count() > 0);
+        open.insert(name.into(), Arc::downgrade(&file));
+        Ok(file)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Box<str>, Weak<PackFile>>> {
+        self.open.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Asset {
+    Memory(Bytes),
+    Source {
+        directory: Arc<SourceDirectory>,
+        size: usize,
+    },
+}
+
+impl Asset {
+    pub(crate) async fn open(self, name: &str) -> Result<Content> {
+        if let Self::Memory(bytes) = self {
+            return Ok(Content::Memory(bytes));
+        }
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || self.open_blocking(&name)).await?
+    }
+
+    pub(in crate::server::client_resources) fn open_blocking(self, name: &str) -> Result<Content> {
+        Ok(match self {
+            Self::Memory(bytes) => Content::Memory(bytes),
+            Self::Source { directory, size } => Content::Packed {
+                file: directory.open(name, size)?,
+                offset: 0,
+                size,
+            },
+        })
+    }
+
+    pub(super) fn resident_bytes(&self) -> usize {
+        match self {
+            Self::Memory(bytes) => bytes.len(),
+            Self::Source { .. } => 0,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Content {
     Memory(Bytes),
@@ -362,13 +431,6 @@ impl Content {
         response
     }
 
-    pub(super) fn resident_bytes(&self) -> usize {
-        match self {
-            Self::Memory(bytes) => bytes.len(),
-            Self::Packed { .. } => 0,
-        }
-    }
-
     pub(crate) fn response(self) -> Response {
         let (body, length) = match self {
             Self::Memory(bytes) => {
@@ -452,15 +514,6 @@ pub(super) fn prepare(
             parallelism.min(4),
         );
     }
-    if path
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() >= size)
-    {
-        let key = super::sha1_hex(&serde_json::to_vec(snapshot)?);
-        if let Ok(legacy) = load(root, candidates, &path, &key, size, false) {
-            return Ok(legacy);
-        }
-    }
     prepare_buckets(root, candidates, snapshot, &path, parallelism)
 }
 
@@ -516,7 +569,13 @@ fn run_workers<I: Send, T: Send>(
         let work = &work;
         let jobs = inputs
             .into_iter()
-            .map(|input| scope.spawn(move || work(input)))
+            .map(|input| {
+                let watched = crate::watchdog::current();
+                scope.spawn(move || {
+                    crate::watchdog::adopt(watched);
+                    work(input)
+                })
+            })
             .collect::<Vec<_>>();
         jobs.into_iter()
             .map(|job| {
@@ -567,6 +626,7 @@ fn write_asset(
     buffer: &mut [u8],
     output: &mut impl Write,
 ) -> Result<StreamMetadata> {
+    crate::watchdog::check_in();
     let mut input = checked_open(root, path)?;
     let metadata = input.metadata()?;
     ensure!(
@@ -623,10 +683,14 @@ fn prepare_file(
     let tables = run_workers(worker_ranges(&offsets, workers), |range| {
         let spans = &offsets[range.start..=range.end];
         let paths = &candidates[range];
-        let mut output = temporary.reopen()?;
-        output.seek(SeekFrom::Start(spans[0]))?;
+        let mut output: Box<dyn Write> = if resident {
+            let mut output = temporary.reopen()?;
+            output.seek(SeekFrom::Start(spans[0]))?;
+            Box::new(BufWriter::with_capacity(PACK_BUFFER_BYTES, output))
+        } else {
+            Box::new(std::io::sink())
+        };
         let mut table = Vec::with_capacity(paths.len());
-        let mut output = BufWriter::with_capacity(PACK_BUFFER_BYTES, output);
         let mut buffer = vec![0u8; PACK_BUFFER_BYTES];
         for (path, pair) in paths.iter().zip(spans.windows(2)) {
             table.push(
@@ -638,8 +702,18 @@ fn prepare_file(
         Ok(table)
     })?;
     let table = tables.into_iter().flatten().collect::<Vec<_>>();
-    temporary.seek(SeekFrom::Start(size))?;
-    let encoded = serde_json::to_vec(&table)?;
+    temporary.seek(SeekFrom::Start(if resident { size } else { 0 }))?;
+    let file = save(temporary, path, &key, &table)?;
+    entries(root, candidates, resident.then_some(file), table, size)
+}
+
+fn save(
+    mut temporary: tempfile::NamedTempFile,
+    path: &Path,
+    key: &str,
+    table: &[StreamMetadata],
+) -> Result<File> {
+    let encoded = serde_json::to_vec(table)?;
     ensure!(
         encoded.len() as u64 <= MAX_TABLE_BYTES,
         "stream pack table too large"
@@ -647,8 +721,7 @@ fn prepare_file(
     temporary.write_all(&encoded)?;
     temporary.write_all(&(encoded.len() as u64).to_le_bytes())?;
     temporary.write_all(key.as_bytes())?;
-    let file = temporary.persist(path)?;
-    entries(root, candidates, file, table, size, resident)
+    Ok(temporary.persist(path)?)
 }
 
 fn load(
@@ -668,39 +741,46 @@ fn load(
     file.read_exact(&mut tail)?;
     ensure!(&tail[8..] == key.as_bytes(), "stale stream pack");
     let table_size = u64::from_le_bytes(tail[..8].try_into()?);
+    let copied = len == size + table_size + 48;
     ensure!(
-        table_size <= MAX_TABLE_BYTES && len == size + table_size + 48,
+        table_size <= MAX_TABLE_BYTES && (copied || (!resident && len == table_size + 48)),
         "invalid stream pack length"
     );
-    file.seek(SeekFrom::Start(size))?;
+    file.seek(SeekFrom::Start(len - table_size - 48))?;
     let mut encoded = vec![0; table_size as usize];
     file.read_exact(&mut encoded)?;
-    let table = serde_json::from_slice(&encoded)?;
-    entries(root, candidates, file, table, size, resident)
+    let table: Vec<StreamMetadata> = serde_json::from_slice(&encoded)?;
+    let file = resident.then_some(file);
+    if copied
+        && !resident
+        && size > 0
+        && let Some(directory) = path.parent()
+        && let Ok(temporary) = tempfile::NamedTempFile::new_in(directory)
+    {
+        let _ = save(temporary, path, key, &table);
+    }
+    entries(root, candidates, file, table, size)
 }
 
 fn entries(
     root: &Path,
     paths: &[PathBuf],
-    mut file: File,
+    resident: Option<File>,
     table: Vec<StreamMetadata>,
     size: u64,
-    resident: bool,
 ) -> Result<Packed> {
     ensure!(
         paths.len() == table.len(),
         "invalid stream pack entry count"
     );
-    let mut reader = if resident {
-        file.rewind()?;
-        Some(BufReader::with_capacity(
-            PACK_BUFFER_BYTES,
-            file.try_clone()?,
-        ))
-    } else {
-        None
-    };
-    let file = Arc::new(PackFile::new(file));
+    let mut reader = resident
+        .map(|mut file| {
+            file.rewind()?;
+            anyhow::Ok(BufReader::with_capacity(PACK_BUFFER_BYTES, file))
+        })
+        .transpose()?;
+    let root: Arc<Path> = root.into();
+    let mut directories = HashMap::new();
     let mut offset = 0;
     let mut entries = Packed::new();
     for (path, metadata) in paths.iter().zip(table) {
@@ -715,17 +795,24 @@ fn entries(
                 super::StreamHash::of(&data) == metadata.hash,
                 "invalid stream pack hash"
             );
-            Content::Memory(data.into())
+            Asset::Memory(data.into())
         } else {
-            Content::Packed {
-                file: Arc::clone(&file),
-                offset,
+            let parent = path.parent().context("invalid stream path")?;
+            let directory = directories.entry(parent).or_insert_with(|| {
+                Arc::new(SourceDirectory {
+                    root: Arc::clone(&root),
+                    path: parent.to_owned(),
+                    open: Mutex::default(),
+                })
+            });
+            Asset::Source {
+                directory: Arc::clone(directory),
                 size: metadata.size,
             }
         };
         offset += metadata.size as u64;
         entries.insert(
-            path.strip_prefix(root)?.to_owned(),
+            path.strip_prefix(&root)?.to_owned(),
             StreamFile { metadata, bytes },
         );
     }
@@ -962,15 +1049,65 @@ mod tests {
         let first = prepare(3)?;
         fs::rename(root.join("stream"), root.join("offline"))?;
         let warm = prepare(32)?;
+        fs::rename(root.join("offline"), root.join("stream"))?;
         for files in [first, warm] {
             assert_eq!(files.len(), candidates.len());
             for id in 0..64 {
-                let file = &files[Path::new(&format!("stream/{id}.ytd"))];
+                let name = format!("{id}.ytd");
+                let file = &files[&Path::new("stream").join(&name)];
                 assert_eq!(file.metadata.hash.as_str(), sha1_hex(&[id; 32]));
                 assert_eq!(file.bytes.resident_bytes(), 0);
-                assert_eq!(file.bytes.clone().bytes().await?.as_ref(), &[id; 32]);
+                let content = file.bytes.clone().open(&name).await?;
+                assert_eq!(content.bytes().await?.as_ref(), &[id; 32]);
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn large_streams_are_served_from_their_source_without_a_copy() -> Result<()> {
+        let (directory, catalog) = stream_fixture(3)?;
+        let definition = catalog.resource("assets").unwrap();
+        let bulk = definition.root.join("stream/bulk.ytd");
+        File::create(&bulk)?.set_len(PACK_THRESHOLD)?;
+        let location = index::Location::new(directory.path(), &definition.root).unwrap();
+        let pack = location.pack_path()?;
+        let start = || -> Result<CustomResources> {
+            let mut custom = CustomResources::new(directory.path());
+            custom.start("assets", definition)?;
+            Ok(custom)
+        };
+        let cold = start()?;
+        let table = fs::read(&pack)?;
+        assert!(table.len() < 4096);
+
+        let mut copied = vec![0; PACK_THRESHOLD as usize + 3];
+        copied.extend(&table);
+        fs::write(&pack, copied)?;
+        let upgraded = start()?;
+        assert_eq!(fs::read(&pack)?, table);
+        for resources in [&cold, &upgraded] {
+            assert_eq!(resources.streams["assets"].file_bytes, 0);
+            assert_eq!(download(resources, "1.ytd").await?.as_ref(), b"x");
+        }
+
+        let asset = |name| cold.download_with_hash("assets", name).unwrap().0;
+        let readers = [
+            asset("2.ytd").open("2.ytd").await?,
+            asset("2.ytd").open("2.ytd").await?,
+        ];
+        let [
+            Content::Packed { file: a, .. },
+            Content::Packed { file: b, .. },
+        ] = &readers
+        else {
+            panic!("a large resource stayed in memory");
+        };
+        assert!(Arc::ptr_eq(a, b));
+        drop(readers);
+        fs::write(definition.root.join("stream/2.ytd"), b"longer")?;
+        let error = asset("2.ytd").open("2.ytd").await.err().unwrap();
+        assert!(format!("{error:#}").contains("restart the resource"));
         Ok(())
     }
 

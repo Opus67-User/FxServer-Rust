@@ -771,15 +771,22 @@ async fn download(
             Err(_) => StatusCode::FORBIDDEN.into_response(),
         };
     }
-    let resources = state.custom_resources.borrow();
-    match client_resources::download_with_hash(
+    let found = client_resources::download_with_hash(
         &resource,
         &file,
         state.onesync.is_some(),
-        &resources,
-    ) {
-        Some((content, hash)) => send_in_pieces(content.serve(request.headers(), hash), sending),
-        None => StatusCode::NOT_FOUND.into_response(),
+        &state.custom_resources.borrow(),
+    )
+    .map(|(asset, hash)| (asset, hash.map(str::to_owned)));
+    let Some((asset, hash)) = found else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match asset.open(&file).await {
+        Ok(content) => send_in_pieces(content.serve(request.headers(), hash.as_deref()), sending),
+        Err(error) => {
+            crate::console::error!("Could not send {resource}/{file} to a player: {error:#}");
+            StatusCode::NOT_FOUND.into_response()
+        }
     }
 }
 
