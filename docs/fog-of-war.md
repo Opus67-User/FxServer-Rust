@@ -116,7 +116,7 @@ Keep the raw file if you may roll back to an older server.
 ## How visibility works
 
 - It runs after the routing bucket and distance checks.
-- The client script reports its camera offset and vehicle. The server limits it (see [forged client data](#forged-client-data)) and rejects cameras behind walls. Reports expire after 600 ms.
+- The client script reports its camera offset and vehicle. The server limits it (see [forged client data](#forged-client-data)) and rejects cameras behind walls. A camera that is farther away counts at the point where its line from the player leaves the limit. Reports expire after 600 ms.
 - Without a valid report, a OneSync camera position is used, else a point 0.65 m above the player.
 - Five points on the target body are tested, plus four extra points around occupied cars.
 - On foot, a player who stands up to about 1.2 m behind a corner is already shown. The margin is 1.6 m for a player who is on screen.
@@ -131,7 +131,7 @@ Hooked natives, a changed `rust_client` or edited packets can send any value. Th
 
 | Forged value | What the server does |
 | --- | --- |
-| Camera position | On foot at most 6 m away and 4.5 m up. In a car or on a bike 14 m and 8 m. In other vehicles 20 m and 14 m. A camera outside this is ignored and the player's own eyes count. |
+| Camera position | On foot at most 6 m away and 4.5 m up. In a car or on a bike 14 m and 8 m. In other vehicles 20 m and 14 m. A camera outside this is moved along its line to the player until it is inside, so a forged one gains nothing beyond the limit. If a wall is in between, the player's own eyes count. The limits are estimates. |
 | Seat in a vehicle | Counts only for a vehicle that the server has already sent to this client or that the client owns. A hidden car with its driver cannot be claimed. |
 | Position | After a jump the player sees no new players for 350 ms. A jump is faster than 40 m/s on foot or 150 m/s in a vehicle, or a step over 3 m (10 m in a vehicle) through a wall. A position that switches back and forth reveals nobody. |
 | Speed and ping | The prediction counts at most 12 m/s on foot, 75 m/s in a vehicle and 500 ms, and never goes through a wall. |
@@ -150,6 +150,8 @@ What the server cannot decide:
 - Connected-player lists, voice, global state, other objects, blips and script messages can still reveal positions. Do not broadcast hidden positions from scripts.
 - Doors, script-hidden or spawned props, original interior shells, broken objects and visual-only surfaces can differ from the map.
 - All routing buckets share one geometry. Crouching players and long vehicles can be misjudged.
+- With a camera beyond the limit, for example behind a large plane, a player who is only visible from the real camera position can still be missing.
+- The view of a free, spectator or cinematic camera cannot be told apart from a forged one. A script that needs it calls `SetCanSeePlayer(serverId, true, true)` for that player and `SetCanSeePlayer(serverId, true)` afterwards.
 - Fast camera changes lead replication by the sampling interval plus latency.
 - The prediction and the 600 ms after cover are visible to a cheater too. Players who stand still away from corners stay hidden.
 - A player who suddenly changes direction right at a corner can still appear late.
@@ -210,4 +212,4 @@ The run ends with `FOG|done` in the server log.
 
 ### Props
 
-Known issue: run `fogprops` before restarting other resources. After a script resource restart, both clients lost the fixture's portable toilet while the server still used it as cover. An earlier server build did the same. Stock was not compared.
+Run `fogprops` before restarting other resources. In one earlier test, both clients lost the fixture's portable toilet after a script resource restart, while the server still used it as cover. The restart tells the clients only about that one resource, `rust_client` does not touch props, and the server does not load the maps again. Why the game dropped the prop is not known. It was not repeated since, and stock was not compared.

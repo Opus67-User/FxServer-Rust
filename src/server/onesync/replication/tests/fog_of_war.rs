@@ -406,7 +406,6 @@ fn invalid_or_occluded_camera_cannot_move_the_view_through_a_wall() {
         vec![0; 41],
         vec![0x94],
         camera_payload(-1, [f32::NAN, 0., 2.]),
-        camera_payload(-1, [0., 0., 9.]),
         camera_payload(-1, [4., 0., 0.]),
         camera_payload(2, [0., 0., 5.]),
     ] {

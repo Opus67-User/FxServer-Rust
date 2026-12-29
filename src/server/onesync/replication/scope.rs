@@ -26,9 +26,13 @@ impl CameraReach {
         Self { distance, height }
     }
 
-    fn allows(&self, focus: [f32; 3], camera: [f32; 3]) -> bool {
-        let [x, y, z] = std::array::from_fn(|axis| camera[axis] - focus[axis]);
-        x * x + y * y + z * z <= self.distance.powi(2) && z <= self.height
+    fn limit(&self, focus: [f32; 3], camera: [f32; 3]) -> [f32; 3] {
+        let offset @ [x, y, z] = std::array::from_fn(|axis| camera[axis] - focus[axis]);
+        let scale = (self.distance / x.hypot(y).hypot(z)).min(self.height / z.max(self.height));
+        if scale >= 1.0 {
+            return camera;
+        }
+        std::array::from_fn(|axis| focus[axis] + offset[axis] * scale)
     }
 }
 
@@ -399,7 +403,7 @@ impl Replication {
             })
             .map(|sample| std::array::from_fn(|i| focus[i] + sample.offset[i]));
         let reach = CameraReach::of(vehicle.and_then(|vehicle| self.entities.get(&vehicle)));
-        [reported, synced].map(|camera| camera.filter(|&point| reach.allows(focus, point)))
+        [reported, synced].map(|camera| camera.map(|point| reach.limit(focus, point)))
     }
 
     pub(super) fn trusted_vehicle(&self, id: u16) -> Option<u16> {
