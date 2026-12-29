@@ -42,7 +42,8 @@ fn node_restarts_from_the_console_use_the_newest_files() -> Result<()> {
     let mut config = ServerConfig::default();
     config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
     config.start_resources = vec!["probe".into()];
-    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    let resources = directory.path().canonicalize()?;
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(&resources)?, &config)?;
     let metrics = crate::metrics::Metrics::default();
     for (before, during) in [(2, None), (3, Some(4))] {
         script(before)?;

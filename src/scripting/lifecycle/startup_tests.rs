@@ -825,7 +825,8 @@ fn resources_with_stream_files_start_one_by_one_while_the_server_keeps_running()
     while !runtime.waiting.is_empty() {
         ensure!(Instant::now() < deadline, "unfinished: {history:?}");
         runtime.tick(&metrics);
-        let names: Vec<_> = runtime.names().collect();
+        let mut names: Vec<_> = runtime.names().collect();
+        names.sort_unstable();
         if history.last() != Some(&names) {
             history.push(names);
         }

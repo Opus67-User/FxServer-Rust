@@ -1023,7 +1023,7 @@ mod tests {
                 fs::write(&outside, header)?;
                 link(&outside, &target)?;
                 for restart in [cached(), start(CustomResources::default())] {
-                    assert!(format!("{:#}", restart.unwrap_err()).contains("outside its resource"));
+                    assert!(format!("{:#}", restart.unwrap_err()).contains("inside its resource"));
                 }
             }
         }
