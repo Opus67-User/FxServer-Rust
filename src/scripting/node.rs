@@ -5,7 +5,7 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -30,8 +30,30 @@ pub(super) struct Host {
     scripts: Vec<Option<String>>,
 }
 
+struct HostOutput {
+    channel: String,
+    held: Mutex<Option<Vec<String>>>,
+}
+
+impl HostOutput {
+    fn print(&self, text: &str) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        match held.as_mut() {
+            Some(lines) => lines.push(text.to_owned()),
+            None => crate::console::line(&self.channel, format_args!("{text}"), false),
+        }
+    }
+
+    fn release(&self) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        for text in held.take().into_iter().flatten() {
+            crate::console::line(&self.channel, format_args!("{text}"), false);
+        }
+    }
+}
+
 pub(super) struct Boot {
-    pub(super) host: Host,
+    host: Host,
     input: Arc<Vec<u8>>,
     files: Vec<String>,
     sources: usize,
@@ -45,6 +67,11 @@ impl Boot {
             || self.started.elapsed() > BOOT_LIMIT
     }
 
+    pub(super) fn adopt(self) -> Host {
+        self.host.worker.printed.release();
+        self.host
+    }
+
     pub(super) fn discard(mut self) {
         let _ = self.host.worker.child.kill();
     }
@@ -52,6 +79,7 @@ impl Boot {
 
 struct Worker {
     child: Child,
+    printed: Arc<HostOutput>,
     pipe: Rc<Pipe>,
     callbacks: Option<(Function, Function)>,
 }
@@ -360,8 +388,8 @@ pub(super) fn start(
     let root = definition.root.canonicalize()?;
     ensure!(root == definition.root, "Node resource root changed");
     let files = runtime.files.arguments(&root)?;
-    if let Some(mut boot) = boot {
-        if boot.input[..boot.sources] == input && boot.files == files && !boot.host.exited() {
+    if let Some(boot) = boot {
+        if boot.input[..boot.sources] == input && boot.files == files {
             return Ok(Some(boot));
         }
         boot.discard();
@@ -518,8 +546,13 @@ fn launch(
     let (output_tx, output) = mpsc::sync_channel(1);
     let awake = Arc::new(AtomicBool::new(false));
     let booted = Arc::new(AtomicBool::new(false));
+    let printed = Arc::new(HostOutput {
+        channel: format!("script:{name}"),
+        held: Mutex::new(Some(Vec::new())),
+    });
     let mut host = Worker {
         child,
+        printed: Arc::clone(&printed),
         pipe: Rc::new(Pipe {
             started,
             input: RefCell::new(None),
@@ -538,10 +571,9 @@ fn launch(
     };
     let mut stdin = host.child.stdin.take().context("missing Node input")?;
     let mut stdout = BufReader::new(host.child.stdout.take().context("missing Node output")?);
-    let channel = format!("script:{name}");
     let stderr = host.child.stderr.take().context("missing Node errors")?;
-    let error_channel = channel.clone();
-    thread::Builder::new().spawn(move || print_output(BufReader::new(stderr), &error_channel))?;
+    let errors = Arc::clone(&printed);
+    thread::Builder::new().spawn(move || print_output(BufReader::new(stderr), &errors))?;
     thread::Builder::new().spawn(move || {
         let sent = stdin
             .write_all(runner.as_bytes())
@@ -550,7 +582,7 @@ fn launch(
         if sent.is_err() || started_tx.send(stdin).is_err() {
             return;
         }
-        while let Some(line) = read_reply(&mut stdout, &channel) {
+        while let Some(line) = read_reply(&mut stdout, &printed) {
             let asked = line == WAKE;
             awake.store(asked, Ordering::Release);
             if asked {
@@ -566,7 +598,7 @@ fn launch(
     Ok(host)
 }
 
-fn print_output(mut output: impl BufRead, channel: &str) {
+fn print_output(mut output: impl BufRead, host: &HostOutput) {
     let mut line = Vec::new();
     while output
         .by_ref()
@@ -575,16 +607,12 @@ fn print_output(mut output: impl BufRead, channel: &str) {
         .is_ok_and(|length| length > 0)
     {
         let printed = String::from_utf8_lossy(&line);
-        crate::console::line(
-            channel,
-            format_args!("{}", printed.trim_end_matches(['\r', '\n'])),
-            false,
-        );
+        host.print(printed.trim_end_matches(['\r', '\n']));
         line.clear();
     }
 }
 
-fn read_reply(output: &mut impl BufRead, channel: &str) -> Option<Vec<u8>> {
+fn read_reply(output: &mut impl BufRead, host: &HostOutput) -> Option<Vec<u8>> {
     loop {
         let mut line = Vec::new();
         output
@@ -599,7 +627,7 @@ fn read_reply(output: &mut impl BufRead, channel: &str) -> Option<Vec<u8>> {
         let printed = String::from_utf8_lossy(&line[..marker.unwrap_or(line.len())]);
         let printed = printed.trim_end_matches(['\r', '\n']);
         if !printed.is_empty() {
-            crate::console::line(channel, format_args!("{printed}"), false);
+            host.print(printed);
         }
         if let Some(marker) = marker {
             return line.ends_with(b"\n").then(|| line.split_off(marker + 1));

@@ -910,7 +910,7 @@ impl ResourceLifecycle {
         let boot = self.booted_nodes.borrow_mut().remove(name);
         let mut node = self
             .boot_node(name, &mut scripts, boot, false)?
-            .map(|boot| boot.host);
+            .map(super::node::Boot::adopt);
         if node.is_some() {
             scripts.invalidate();
         }

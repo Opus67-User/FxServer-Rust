@@ -1604,3 +1604,50 @@ SetConvar('file_results', JSON.stringify([
     assert!(!resources.join("other/new.txt").exists());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn a_node_process_that_fails_to_start_reports_its_error_once() -> Result<()> {
+    const CHILD: &str = "FXSERVER_RUST_NODE_CRASH_CHILD";
+    const TEST: &str = "scripting::lifecycle::node_tests::a_node_process_that_fails_to_start_reports_its_error_once";
+    if let Ok(mode) = std::env::var(CHILD) {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("probe");
+        std::fs::create_dir(&root)?;
+        std::fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nnode_version '99'\nserver_script 'test.js'",
+        )?;
+        std::fs::write(root.join("test.js"), "")?;
+        let node = std::path::PathBuf::from(std::env::var("NODE_EXECUTABLE")?);
+        let mut config = ServerConfig::default();
+        config.node_executable = Some(node.clone());
+        config.node_versions = [("99".into(), node)].into();
+        let resources = directory.path().canonicalize()?;
+        let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(&resources)?, &config)?;
+        runtime.resource_command(ResourceCommand::Start("probe".into()), Vec::new());
+        let metrics = crate::metrics::Metrics::default();
+        if mode == "changed" {
+            runtime.tick(&metrics);
+            std::fs::write(root.join("test.js"), "1")?;
+        }
+        while !runtime.waiting.is_empty() {
+            runtime.tick(&metrics);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        return Ok(());
+    }
+    for mode in ["same", "changed"] {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--ignored", "--nocapture"])
+            .env(CHILD, mode)
+            .output()?;
+        let text =
+            String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{text}");
+        let error = "Configured Node executable does not match node_version 99";
+        assert_eq!(text.matches(error).count(), 1, "{mode}: {text}");
+        assert!(text.contains("at main"), "{mode}: {text}");
+    }
+    Ok(())
+}
