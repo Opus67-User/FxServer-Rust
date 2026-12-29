@@ -52,7 +52,7 @@ add_unsafe_child_process_permission my_resource
 
 add_unsafe_csharp_permission my_resource
 
-set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"
+sv_master1 ""
 ```
 
 | Setting | What it does |
@@ -60,7 +60,7 @@ set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"
 | `sv_enableFogOfWar` | Hides players behind walls. Restart once after the first download. |
 | `add_unsafe_worker_permission`, `add_unsafe_child_process_permission` | Let a JavaScript resource use workers or child processes. |
 | `add_unsafe_csharp_permission` | Lets a C# resource run. |
-| `sv_master1` | Asks Cfx to show the server in the public list. Needs Online mode. |
+| `sv_master1` | Empty keeps an Online server off the [public list](docs/guide.md#public-server-list). Without this line it asks Cfx to be listed. |
 
 Started from txAdmin or with `--escrow`, a server with a license key takes its name, logo, description, tags, language and banner [from the Cfx Portal](docs/guide.md#server-name-and-logo).
 

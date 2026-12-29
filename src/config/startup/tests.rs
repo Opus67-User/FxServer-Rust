@@ -361,6 +361,15 @@ fn external_profile_applies_cfg_and_the_database_connection() -> Result<()> {
     assert!(online.tcp_endpoints[0].ip().is_unspecified());
     assert!(online.udp_endpoints[0].ip().is_unspecified());
     assert_eq!(online.startup_convars()["sv_lan"], "false");
+    assert_eq!(
+        online.startup_convars()["sv_master1"],
+        crate::server::PUBLIC_LIST
+    );
+    let mut unlisted = ServerConfig::default();
+    unlisted.portable_profile(path, true, true)?;
+    let arguments = ["+sv_master1", "", "+exec", "server.cfg"].map(OsString::from);
+    configure(&mut unlisted, &arguments, path)?;
+    assert_eq!(unlisted.startup_convars()["sv_master1"], "");
     fs::write(path.join("network-mode.txt"), "local")?;
     for mode in ["on", "legacy", "off"] {
         let mut config = ServerConfig::default();
@@ -372,6 +381,7 @@ fn external_profile_applies_cfg_and_the_database_connection() -> Result<()> {
         )?;
         assert_eq!(config.local_onesync, mode != "off");
         assert_eq!(config.startup_convars()["onesync"], mode);
+        assert!(!config.convars.contains_key("sv_master1"));
         assert!(config.tcp_endpoints[0].ip().is_loopback());
         assert!(config.udp_endpoints[0].ip().is_loopback());
         let state = StartupState::new(&config);

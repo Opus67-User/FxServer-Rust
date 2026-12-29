@@ -31,13 +31,24 @@ Set the name, tagline, description, tags, language, banner and logo in the [Cfx 
 
 ### Public server list
 
-Off by default. To turn it on, choose Online mode with `FXServer.exe --network-setup` and add this to `server.cfg`:
+In Online mode (`FXServer.exe --network-setup`) with a license key, the server asks Cfx every three minutes to list it, like FXServer. Local mode never does. To stay off the list in Online mode, add this to `server.cfg`:
 
 ```cfg
-set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"
+sv_master1 ""
 ```
 
-About a minute after the first heartbeat the console shows whether Cfx accepted the server. Cfx has [rejected Rust servers](native-compatibility.md#server-profile-from-the-cfx-portal) so far. Players can still join by address.
+Cfx checks the server over the internet, so forward TCP and UDP port 30120 to this PC. The console shows what Cfx answers:
+
+| Message | Meaning |
+| --- | --- |
+| `Listed publicly: https://cfx.re/join/CODE` | The server is in the list. |
+| `Cfx could not check this server: ...` | Cfx could not reach it. Check the port forwarding and the firewall. |
+| `Cfx refused this server in the public list: ...` | Cfx does not accept it. |
+| `Cfx does not show this server in the public list` | No entry after ten minutes. |
+
+Cfx has [refused Rust servers](native-compatibility.md#server-profile-from-the-cfx-portal) so far. This server gives its real name, `FxServer-Rust`, and does not pretend to be FXServer. Players can still join by address.
+
+Your server may show up for a few minutes after a start even when Cfx refuses it. That entry belongs to the original FXServer that runs in the background to load the [name and logo](#server-name-and-logo).
 
 ### Missing client files
 

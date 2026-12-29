@@ -274,7 +274,7 @@ impl StatusResponses {
             )
             .collect::<Vec<_>>();
         let mut info = json!({
-            "server": concat!("FxServer-Rust ", env!("CARGO_PKG_VERSION")),
+            "server": format!("{} {}", super::NAME, env!("CARGO_PKG_VERSION")),
             "enhancedHostSupport": true,
             "enforceSteamAuth": state.text_convar("sv_enforcesteamauth") == "true",
             "resources": resources,

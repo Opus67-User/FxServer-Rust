@@ -27,6 +27,7 @@ const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(60);
 const PROFILE_TIMEOUT: Duration = Duration::from_secs(180);
 const PUBLISH_DELAY: Duration = Duration::from_secs(60);
 const LISTING_CHECK: Duration = Duration::from_secs(75);
+const LISTING_CHECKS: usize = 8;
 const POLL: Duration = Duration::from_secs(3);
 
 #[derive(Deserialize)]
@@ -39,6 +40,10 @@ struct Listed {
 struct Server {
     #[serde(default)]
     hostname: String,
+    #[serde(default)]
+    server: String,
+    #[serde(default)]
+    private: bool,
     #[serde(default)]
     vars: Map<String, Value>,
 }
@@ -177,22 +182,54 @@ async fn start_original(state: &SharedStartupState) -> Option<OriginalServer> {
     })
 }
 
+#[derive(Debug, PartialEq)]
+enum Visibility {
+    Public,
+    Private,
+    Refused(String),
+    Unknown,
+}
+
+impl Visibility {
+    fn parse(body: Option<&[u8]>) -> Self {
+        let listed = body.and_then(|body| serde_json::from_slice::<Listed>(body).ok());
+        match listed.map(|listed| listed.data) {
+            Some(server) if server.hostname.starts_with(REJECTED) => Self::Refused(server.hostname),
+            Some(server) if !server.server.starts_with(crate::server::NAME) => Self::Unknown,
+            Some(server) if server.private => Self::Private,
+            Some(_) => Self::Public,
+            None => Self::Unknown,
+        }
+    }
+}
+
 pub(super) async fn report_listing(state: SharedStartupState) {
-    tokio::time::sleep(LISTING_CHECK).await;
-    let Some(code) = StartupState::read(&state).join_code() else {
-        return;
-    };
-    let body = fetch(format!("{PROFILE_URL}{code}")).await;
-    if body
-        .as_deref()
-        .and_then(|bytes| serde_json::from_slice::<Listed>(bytes).ok())
-        .is_none_or(|listed| listed.data.hostname.starts_with(REJECTED))
-    {
-        crate::console::error!(
-            "Cfx did not accept this server in the public list. Players can still join by address."
-        );
-    } else {
-        crate::console::info!("Listed publicly: https://cfx.re/join/{code}");
+    let mut seen = Visibility::Unknown;
+    for _ in 0..LISTING_CHECKS {
+        tokio::time::sleep(LISTING_CHECK).await;
+        let Some(code) = StartupState::read(&state).join_code() else {
+            continue;
+        };
+        seen = Visibility::parse(fetch(format!("{PROFILE_URL}{code}")).await.as_deref());
+        match &seen {
+            Visibility::Public => {
+                crate::console::info!("Listed publicly: https://cfx.re/join/{code}");
+                return;
+            }
+            Visibility::Refused(_) => break,
+            Visibility::Private | Visibility::Unknown => {}
+        }
+    }
+    match seen {
+        Visibility::Refused(reason) => crate::console::error!(
+            "Cfx refused this server in the public list: {reason}. Cfx decides which server programs it lists. Players can still join by address."
+        ),
+        Visibility::Private => crate::console::info!(
+            "Cfx lists this server as private. Players can still join by address."
+        ),
+        Visibility::Public | Visibility::Unknown => crate::console::error!(
+            "Cfx does not show this server in the public list. Check that its TCP and UDP port is open to the internet. Players can still join by address."
+        ),
     }
 }
 
@@ -264,6 +301,27 @@ mod tests {
         second.apply(&first, &mut state);
         assert_eq!(state.text_convar("sv_hostname"), "Changed by a script");
         assert_eq!(state.text_convar("sv_projectName"), "New");
+    }
+
+    #[test]
+    fn only_the_entry_of_this_server_counts_as_listed() {
+        let entry = |server: &str, hostname: &str, private: bool| {
+            let data = serde_json::json!({
+                "Data": {"server": server, "hostname": hostname, "private": private}
+            });
+            Visibility::parse(Some(data.to_string().as_bytes()))
+        };
+        let own = format!("{} 0.1.0", crate::server::NAME);
+        assert_eq!(entry(&own, "My server", false), Visibility::Public);
+        assert_eq!(entry(&own, "My server", true), Visibility::Private);
+        let original = "FXServer-master v1.0.0.38790 win32";
+        assert_eq!(entry(original, "My server", false), Visibility::Unknown);
+        let refused = "Invalid server (internal validation failed)";
+        assert_eq!(
+            entry("", refused, false),
+            Visibility::Refused(refused.into())
+        );
+        assert_eq!(Visibility::parse(None), Visibility::Unknown);
     }
 
     #[test]

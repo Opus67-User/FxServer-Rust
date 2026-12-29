@@ -16,12 +16,13 @@ use super::status::StatusResponses;
 use crate::config::{SharedStartupState, StartupState};
 
 const INTERVAL: Duration = Duration::from_secs(180);
-const DEFAULT_MASTER: &str = "https://servers-frontend.fivem.net/api/serverlist/ingress";
+const MAX_REPLY: usize = 64 * 1024;
+pub(crate) const PUBLIC_LIST: &str = "https://servers-frontend.fivem.net/api/serverlist/ingress";
 
 pub(super) fn requested(state: &StartupState) -> bool {
     ["sv_master1", "sv_master2", "sv_master3"]
         .iter()
-        .any(|name| state.text_convar(name) == DEFAULT_MASTER)
+        .any(|name| state.text_convar(name) == PUBLIC_LIST)
 }
 
 pub(super) struct Listing {
@@ -46,7 +47,7 @@ impl Listing {
         let mut udp_destinations = Vec::new();
         for name in ["sv_master1", "sv_master2", "sv_master3"] {
             let master = state.text_convar(name);
-            if master == DEFAULT_MASTER {
+            if master == PUBLIC_LIST {
                 private = false;
             } else if licensed {
                 continue;
@@ -59,7 +60,7 @@ impl Listing {
             }
         }
         if !private && !token.is_empty() {
-            destinations.push((DEFAULT_MASTER.to_owned(), false));
+            destinations.push((PUBLIC_LIST.to_owned(), false));
         }
         (!destinations.is_empty() || !udp_destinations.is_empty()).then_some(Self {
             token,
@@ -79,6 +80,8 @@ impl Listing {
         status: watch::Receiver<StatusResponses>,
         state: SharedStartupState,
     ) {
+        let mut problem = String::new();
+        let mut first = true;
         let mut refresh = StartupState::read(&state).listing_refresh.subscribe();
         let mut next = Instant::now();
         loop {
@@ -125,10 +128,23 @@ impl Listing {
                 }
                 let endpoint = endpoint.clone();
                 let sent = tokio::task::spawn_blocking(move || post(&endpoint, &payload)).await;
-                if !matches!(sent, Ok(Ok(()))) {
-                    eprintln!("Server listing heartbeat failed");
+                let current = match sent {
+                    Ok(Ok(reply)) if first => {
+                        drop(reply);
+                        String::new()
+                    }
+                    Ok(Ok(reply)) => query_error(&reply)
+                        .map(|error| format!("Cfx could not check this server: {error}"))
+                        .unwrap_or_default(),
+                    Ok(Err(error)) => format!("Could not reach the server list: {error}"),
+                    Err(error) => format!("Could not reach the server list: {error}"),
+                };
+                if !current.is_empty() && current != problem {
+                    crate::console::error!("{current}");
                 }
+                problem = current;
             }
+            first = false;
         }
     }
 }
@@ -153,13 +169,19 @@ async fn send_legacy(socket: &UdpSocket, destination: &str) -> std::io::Result<(
     Ok(())
 }
 
-fn post(endpoint: &str, payload: &Value) -> Result<(), curl::Error> {
+fn query_error(reply: &[u8]) -> Option<String> {
+    let reply: Value = serde_json::from_slice(reply).ok()?;
+    let error = reply.get("lastError")?.as_str()?;
+    let line = error.lines().next().unwrap_or_default().trim();
+    (!line.is_empty()).then(|| line.chars().take(300).collect())
+}
+
+fn post(endpoint: &str, payload: &Value) -> anyhow::Result<Vec<u8>> {
     let mut request = Easy::new();
     request.url(endpoint)?;
     request.ip_resolve(IpResolve::V4)?;
     request.timeout(Duration::from_secs(5))?;
     request.follow_location(false)?;
-    request.fail_on_error(true)?;
     let mut headers = List::new();
     headers.append("Content-Type: application/json; charset=utf-8")?;
     request.http_headers(headers)?;
@@ -167,12 +189,22 @@ fn post(endpoint: &str, payload: &Value) -> Result<(), curl::Error> {
     request.post(true)?;
     request.post_field_size(bytes.len() as u64)?;
     let mut bytes = Cursor::new(bytes.as_bytes());
-    let mut transfer = request.transfer();
-    transfer.read_function(|buffer| {
-        std::io::Read::read(&mut bytes, buffer).map_err(|_| curl::easy::ReadError::Abort)
-    })?;
-    transfer.write_function(|body| Ok(body.len()))?;
-    transfer.perform()
+    let mut reply = Vec::new();
+    {
+        let mut transfer = request.transfer();
+        transfer.read_function(|buffer| {
+            std::io::Read::read(&mut bytes, buffer).map_err(|_| curl::easy::ReadError::Abort)
+        })?;
+        transfer.write_function(|body| {
+            let room = MAX_REPLY - reply.len();
+            reply.extend_from_slice(&body[..body.len().min(room)]);
+            Ok(body.len())
+        })?;
+        transfer.perform()?;
+    }
+    let code = request.response_code()?;
+    anyhow::ensure!((200..300).contains(&code), "HTTP {code}");
+    Ok(reply)
 }
 
 #[cfg(test)]
@@ -181,16 +213,28 @@ mod tests {
     use crate::config::ServerConfig;
 
     #[test]
+    fn the_first_line_of_a_query_error_is_shown() {
+        let reply = |error: &str| json!({ "lastError": error }).to_string();
+        assert_eq!(
+            query_error(reply("dial tcp 192.0.2.1:30120: i/o timeout\r\nstack").as_bytes()),
+            Some("dial tcp 192.0.2.1:30120: i/o timeout".into())
+        );
+        for quiet in [reply(""), "{}".into(), "not JSON".into()] {
+            assert_eq!(query_error(quiet.as_bytes()), None);
+        }
+    }
+
+    #[test]
     fn licensed_listing_requires_explicit_cfx_master_and_never_relays_to_custom_masters() {
         let state = StartupState::new(&ServerConfig::default());
         let mut state = StartupState::write(&state);
         state.set_convar(b"sv_master1", b"https://example.invalid/");
         state.set_convar(b"sv_master3", b"127.0.0.1:30110");
         assert!(Listing::for_masters(&state, "fixture".into(), true).is_none());
-        state.set_convar(b"sv_master2", DEFAULT_MASTER.as_bytes());
+        state.set_convar(b"sv_master2", PUBLIC_LIST.as_bytes());
         assert!(Listing::for_masters(&state, String::new(), true).is_none());
         let listing = Listing::for_masters(&state, "fixture".into(), true).unwrap();
-        assert_eq!(listing.destinations, [(DEFAULT_MASTER.to_owned(), false)]);
+        assert_eq!(listing.destinations, [(PUBLIC_LIST.to_owned(), false)]);
         assert!(!listing.has_udp());
     }
 }

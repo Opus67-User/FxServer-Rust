@@ -26,6 +26,10 @@ use std::{
     time::Duration,
 };
 
+pub(crate) use listing::PUBLIC_LIST;
+
+pub(crate) const NAME: &str = "FxServer-Rust";
+
 pub(crate) use client_resources::{ChangedStreams, CustomResources, Prepared};
 pub(crate) use onesync::{
     ClientStateBagWrite, ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection,

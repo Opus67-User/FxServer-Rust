@@ -122,4 +122,4 @@ Selecting text in a Windows console window pauses every program that writes to i
 
 ## Public server list
 
-See [how to turn it on](guide.md#public-server-list). It needs Online mode, a non-loopback TCP listener and a valid `sv_licenseKey`. Local mode sends no listing, and custom masters are ignored when a license is active.
+On in Online mode, see [the guide](guide.md#public-server-list). It needs Online mode, a non-loopback TCP listener and a valid `sv_licenseKey`. Local mode sends no listing, and custom masters are ignored when a license is active.
