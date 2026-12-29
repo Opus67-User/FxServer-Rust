@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use mlua::{Lua, Result, Table, Value};
 
 const ALWAYS_WRAPPED: &str = "
@@ -12,6 +14,16 @@ const ALWAYS_WRAPPED: &str = "
 
 pub(in crate::scripting) const NAMED: &str = "resource.named_natives";
 
+static ALIASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    include_str!("../../../docs/server-native-inventory.csv")
+        .lines()
+        .skip(1)
+        .filter_map(|row| row.split(',').nth(2))
+        .flat_map(|aliases| aliases.split('|'))
+        .filter(|alias| !alias.is_empty())
+        .collect()
+});
+
 pub(in crate::scripting) fn remember(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
     let natives = lua.create_table()?;
@@ -24,15 +36,9 @@ pub(in crate::scripting) fn remember(lua: &Lua) -> Result<()> {
 pub(in crate::scripting) fn install(lua: &Lua, direct: bool) -> Result<()> {
     let globals = lua.globals();
     let natives = lua.create_table()?;
-    let aliases = include_str!("../../../docs/server-native-inventory.csv")
-        .lines()
-        .skip(1)
-        .filter_map(|row| row.split(',').nth(2))
-        .flat_map(|aliases| aliases.split('|'))
-        .filter(|alias| !alias.is_empty());
     for name in super::native_signatures()
         .map(|(_, name, ..)| name)
-        .chain(aliases)
+        .chain(ALIASES.iter().copied())
     {
         if let Value::Function(native) = globals.raw_get(name)? {
             natives.raw_set(name, native)?;

@@ -71,15 +71,19 @@ impl Population {
             .flat_map(|grid| grid.entries.iter().flatten().copied())
     }
 
-    pub(super) fn owns_sector(&self, player: u16, bucket: i32, [x, y]: [f32; 2]) -> bool {
+    pub(super) fn owns_sector(&self, player: u16, bucket: i32, position: [f32; 2]) -> bool {
+        self.sector_owner(bucket, position) == Some(player)
+    }
+
+    pub(super) fn sector_owner(&self, bucket: i32, [x, y]: [f32; 2]) -> Option<u16> {
         let tile = |position: f32| {
             let sector = sector_coordinate(position);
             (position.is_finite() && sector < 256.0).then_some(sector as u8)
         };
         let (Some(x), Some(y)) = (tile(x), tile(y)) else {
-            return false;
+            return None;
         };
-        self.sectors.get(&(bucket, (x, y))) == Some(&player)
+        self.sectors.get(&(bucket, (x, y))).copied()
     }
 
     pub(super) fn remove(&mut self, player: u16) {

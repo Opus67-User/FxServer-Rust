@@ -22,7 +22,7 @@ const MAX_METADATA_ENTRIES: usize = 4096;
 const MAX_METADATA_BYTES: usize = 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 32;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Manifest {
     entries: HashMap<Vec<u8>, Vec<Vec<u8>>>,
 }

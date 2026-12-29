@@ -96,6 +96,9 @@ impl ServerConfig {
                 .is_some_and(|mode| mode != crate::network::NetworkMode::Local);
         if self.online {
             self.bind.set_ip(std::net::Ipv4Addr::UNSPECIFIED.into());
+            self.convars
+                .entry("sv_master1".into())
+                .or_insert_with(|| crate::server::PUBLIC_LIST.into());
         }
         Ok(())
     }

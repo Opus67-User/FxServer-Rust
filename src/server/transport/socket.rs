@@ -14,6 +14,7 @@ const ENET_HEADER_PEER_MASK: u16 = 0x0fff;
 const ENET_INITIAL_HEADER: u16 = 0x8fff;
 const ENET_CONNECT_COMMAND: u8 = 0x82;
 const ENET_CONNECT_LENGTH: usize = 48;
+const MAX_RECEIVE_FAILURES: u32 = 1000;
 
 pub(super) struct GameSocket {
     sockets: Arc<[UdpSocket]>,
@@ -21,6 +22,7 @@ pub(super) struct GameSocket {
     discovery: Discovery,
     sessions: Sessions,
     incoming: Vec<u8>,
+    receive_failures: u32,
     pub(super) receive_budget: usize,
 }
 
@@ -52,6 +54,7 @@ impl GameSocket {
             discovery,
             sessions,
             incoming: vec![0; 65_536],
+            receive_failures: 0,
             receive_budget: 0,
         }
     }
@@ -74,6 +77,7 @@ impl GameSocket {
             self.next_socket = (self.next_socket + 1) % self.sockets.len();
             match self.sockets[endpoint].try_recv_from(&mut self.incoming) {
                 Ok((length, remote)) => {
+                    self.receive_failures = 0;
                     return Ok(Some((length, EndpointPeer { remote, endpoint })));
                 }
                 Err(error)
@@ -81,10 +85,21 @@ impl GameSocket {
                         error.kind(),
                         ErrorKind::WouldBlock | ErrorKind::ConnectionReset
                     ) => {}
-                Err(error) => return Err(error),
+                Err(error) => self.count_receive_failure(error)?,
             }
         }
         Ok(None)
+    }
+
+    fn count_receive_failure(&mut self, error: io::Error) -> io::Result<()> {
+        self.receive_failures += 1;
+        if self.receive_failures > MAX_RECEIVE_FAILURES {
+            return Err(error);
+        }
+        if self.receive_failures == 1 {
+            crate::console::error!("Could not receive a game packet, trying again: {error}");
+        }
+        Ok(())
     }
 }
 

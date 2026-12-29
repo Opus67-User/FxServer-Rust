@@ -114,8 +114,11 @@ function hideServerFrames(error, frames) {
     const internal = /^(?:fxserver-node|resource-host|\[eval\].*|node:vm|node:internal\/(?:vm|process\/execution).*)$/;
     let text;
     try { text = Error.prototype.toString.call(error); } catch { text = '<error>'; }
+    let hidden = false;
     for (const frame of frames) {
-        if (!internal.test(frame.getFileName() ?? '')) text += '\n    at ' + frame;
+        const file = frame.getFileName() ?? '';
+        hidden = internal.test(file) || (hidden && file === 'node:internal/process/task_queues');
+        if (!hidden) text += '\n    at ' + frame;
     }
     return text;
 }

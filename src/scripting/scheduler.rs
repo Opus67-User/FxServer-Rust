@@ -203,7 +203,7 @@ fn sentinel() -> LightUserData {
 
 fn reattach(lua: &Lua, bookmark: &Bookmark) -> mlua::Result<Function> {
     let run = lua.create_function(|lua, (thread, boundary): (Thread, i64)| {
-        run(lua, &Bookmark { thread, boundary }).map(drop)
+        run(lua, Bookmark { thread, boundary })
     })?;
     unsafe {
         lua.exec_raw((run, &bookmark.thread, bookmark.boundary), |state| {
@@ -251,15 +251,19 @@ fn suspended(
     Ok(thread.status() == ThreadStatus::Resumable)
 }
 
-fn run(lua: &Lua, bookmark: &Bookmark) -> mlua::Result<bool> {
+fn run(lua: &Lua, bookmark: Bookmark) -> mlua::Result<()> {
     if bookmark.thread.status() != ThreadStatus::Resumable {
-        return Ok(false);
+        return Ok(());
     }
     let run = {
         let threads = lua.app_data_ref::<Threads>();
         threads.expect("scheduler threads").run.clone()
     };
-    run.call((&bookmark.thread, bookmark.boundary))
+    let delay: Value = run.call((&bookmark.thread, bookmark.boundary))?;
+    if matches!(delay, Value::Integer(_) | Value::Number(_)) {
+        wait_again(lua, bookmark, delay);
+    }
+    Ok(())
 }
 
 fn create(lua: &Lua, host: &Host, callback: Value) -> mlua::Result<(i64, Bookmark)> {
@@ -394,7 +398,7 @@ pub(super) fn tick(lua: &Lua, now: Instant) -> bool {
         if host.lua().is_none() {
             break;
         }
-        if let Err(error) = run(lua, &bookmark) {
+        if let Err(error) = run(lua, bookmark) {
             crate::console::error!("could not run a script thread: {error}");
         }
     }

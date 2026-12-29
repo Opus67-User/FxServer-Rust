@@ -33,8 +33,7 @@ use crate::{
             state_bags::{SentBags, ingress as state_bag_ingress},
         },
         script_events::{
-            EntityRpc, EventBudget, EventLimits, GameEvents, IncomingEvent, PlayerDrop,
-            ResourceEventDecision,
+            EntityRpc, EventBudget, EventLimits, GameEvents, IncomingEvent, ResourceEventDecision,
         },
         sessions::{PeerStatistics, PlayerSnapshot, Sessions},
     },
@@ -199,9 +198,8 @@ struct GameHost {
     game_event_limit: Option<Limit>,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
-    pending_drops: VecDeque<PlayerDrop>,
-    deferred_game_events: VecDeque<IncomingEvent>,
-    game_event_overflow: u64,
+    deferred_script_events: VecDeque<IncomingEvent>,
+    script_event_overflow: u64,
     deferred_entity_rpcs: BTreeMap<i32, Vec<EntityRpc>>,
     blip_replays: BTreeMap<u32, BlipReplay>,
     pending_blips: BTreeMap<u32, i32>,
@@ -230,6 +228,7 @@ struct GamePeer {
     waiting: Option<WaitingConnection>,
     last_packet: Instant,
     last_frame: Instant,
+    strict_lockdown: bool,
     script_budget: EventBudget,
     latent_script_budget: EventBudget,
     latent: LatentPeer,
@@ -313,9 +312,8 @@ impl GameHost {
             game_event_limit: None,
             host_player: None,
             waiting_order: VecDeque::new(),
-            pending_drops: VecDeque::new(),
-            deferred_game_events: VecDeque::new(),
-            game_event_overflow: 0,
+            deferred_script_events: VecDeque::new(),
+            script_event_overflow: 0,
             deferred_entity_rpcs: BTreeMap::new(),
             blip_replays: BTreeMap::new(),
             pending_blips: BTreeMap::new(),
@@ -356,6 +354,7 @@ impl GameHost {
                             waiting: None,
                             last_packet: Instant::now(),
                             last_frame: Instant::now(),
+                            strict_lockdown: false,
                             script_budget: EventBudget::default(),
                             latent_script_budget: EventBudget::default(),
                             latent: LatentPeer::default(),
@@ -376,8 +375,7 @@ impl GameHost {
                 } => self.receive(peer, channel_id, &packet),
             }
         }
-        self.flush_game_events();
-        self.flush_player_drops();
+        self.flush_script_events();
         self.release_waiters();
         Ok(())
     }

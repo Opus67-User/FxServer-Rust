@@ -1,5 +1,6 @@
 use std::{
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -76,6 +77,9 @@ impl ScriptRuntime {
                 dispatch();
             }
         }
+        if let Some(world) = &self.registry.world {
+            world.forget_dropped_player(notice.net_id());
+        }
     }
 
     pub(crate) async fn run(
@@ -95,6 +99,7 @@ impl ScriptRuntime {
         let mut next_tick = Instant::now();
         let mut idle_tick = next_tick + Duration::from_millis(50);
         let mut hitch = crate::watchdog::Hitch::new("svMain");
+        let wake = Arc::clone(&self.lifecycle.wake);
         loop {
             crate::watchdog::check_in();
             if let Some(reason) = self.quit_reason.take() {
@@ -130,6 +135,7 @@ impl ScriptRuntime {
                 .chain((!self.lifecycle.pending_builds.borrow().is_empty()).then_some(time + TICK))
                 .chain(self.registry.csharp.deadline())
                 .chain(self.registry.http.pending().then_some(next_tick))
+                .chain((!self.waiting.is_empty()).then_some(next_tick))
                 .chain(
                     self.registry
                         .resource_scans
@@ -255,6 +261,15 @@ impl ScriptRuntime {
                     let requested = self.lifecycle.ticks.borrow_mut().take_requests();
                     let now = Instant::now();
                     for resource in requested {
+                        self.lifecycle.tick_resource(&resource, now, &metrics);
+                    }
+                    self.apply_commands();
+                    tokio::task::yield_now().await;
+                }
+                () = wake.notified() => {
+                    let awake = self.lifecycle.ticks.borrow().awake_hosts();
+                    let now = Instant::now();
+                    for resource in awake {
                         self.lifecycle.tick_resource(&resource, now, &metrics);
                     }
                     self.apply_commands();
@@ -394,7 +409,7 @@ impl ScriptRuntime {
     }
 
     fn run_waiting_commands(&mut self) {
-        if self.registry.admin.begin_frame(Instant::now()) {
+        if !self.waiting.holds_console() && self.registry.admin.begin_frame(Instant::now()) {
             self.run_batches();
         }
     }

@@ -138,6 +138,20 @@ impl TickQueue {
         !self.hosts.is_empty()
     }
 
+    pub(super) fn awake_hosts(&self) -> Vec<Rc<StartedResource>> {
+        self.hosts
+            .iter()
+            .filter_map(|&id| self.get(id))
+            .filter(|resource| {
+                resource
+                    .node
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(super::node::Host::awake)
+            })
+            .collect()
+    }
+
     pub(super) fn has_requests(&self) -> bool {
         !self.requested.is_empty()
     }
@@ -150,12 +164,17 @@ impl TickQueue {
             .collect()
     }
 
-    pub(super) fn ready(&self, now: Instant) -> Vec<Rc<StartedResource>> {
+    pub(super) fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    pub(super) fn ready(&self, now: Instant, newest: u64) -> Vec<Rc<StartedResource>> {
         let mut ids: Vec<_> = self
             .deadlines
             .range(..=(now, u64::MAX))
             .map(|&(_, id)| id)
             .chain(self.hosts.iter().copied())
+            .filter(|&id| id < newest)
             .collect();
         ids.sort_unstable();
         ids.dedup();

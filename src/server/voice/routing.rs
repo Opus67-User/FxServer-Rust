@@ -74,7 +74,7 @@ impl State {
             return;
         };
         if audio.target == 31 {
-            let _ = sender.outgoing.try_send(audio.full);
+            sender.send_audio(audio.full);
             return;
         }
         let whisper = match audio.target {
@@ -105,7 +105,7 @@ impl State {
                 } else {
                     &audio.unpositioned
                 };
-                let _ = receiver.outgoing.try_send(Arc::clone(packet));
+                receiver.send_audio(Arc::clone(packet));
             }
         }
     }

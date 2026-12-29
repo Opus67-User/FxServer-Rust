@@ -51,6 +51,7 @@ async function loadMonitor(spawnSync, execPath = 'C:\\Server Folder\\txRuntime\\
     }
     const children = { spawn, spawnSync };
     const host = {
+        setTimeout,
         process: { cwd: () => cwd, execPath, platform: process.platform, env: { SystemRoot: process.env.SystemRoot, ...env } },
         require(name) {
             if (name === 'node:http') return { Server };

@@ -1,6 +1,7 @@
 mod advisories;
 pub(super) mod dashboard;
 mod event_loop;
+mod waiting;
 
 use std::{
     cell::{Cell, RefCell},
@@ -52,12 +53,14 @@ pub(crate) struct ScriptRuntime {
     outbound_replies: mpsc::UnboundedReceiver<natives::outbound_http::Completed>,
     quit_reason: Option<String>,
     next_colshape_tick: Instant,
+    waiting: waiting::Commands,
 }
 
 pub(super) struct ResourceLifecycle {
     monitor: Cell<Option<Instant>>,
     pub(super) resources: RefCell<Vec<Rc<StartedResource>>>,
     ticks: Rc<RefCell<TickQueue>>,
+    wake: Arc<tokio::sync::Notify>,
     registry: Rc<ScriptResources>,
     state: SharedStartupState,
     kvp_store: Rc<KvpStore>,
@@ -66,8 +69,6 @@ pub(super) struct ResourceLifecycle {
     notifications: RefCell<VecDeque<(&'static [u8], String)>>,
     resource_revision: Cell<u64>,
     client_changes: RefCell<Vec<ResourceChange>>,
-    database_url: crate::config::DatabaseUrl,
-    local_oxmysql: bool,
     server_root: std::path::PathBuf,
     node_executable: Option<std::path::PathBuf>,
     node_versions: BTreeMap<String, std::path::PathBuf>,
@@ -81,6 +82,8 @@ pub(super) struct ResourceLifecycle {
     stopping: RefCell<HashSet<String>>,
     advisories: advisories::Checker,
     online: bool,
+    prepared: RefCell<waiting::Packages>,
+    booted_nodes: RefCell<BTreeMap<String, super::node::Boot>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,6 +144,7 @@ impl ScriptRuntime {
             monitor: Cell::new(None),
             resources: RefCell::default(),
             ticks: Rc::default(),
+            wake: Arc::default(),
             registry: Rc::clone(&registry),
             state: Arc::clone(&state),
             kvp_store: Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state))),
@@ -149,8 +153,6 @@ impl ScriptRuntime {
             notifications: RefCell::default(),
             resource_revision: Cell::default(),
             client_changes: RefCell::default(),
-            database_url: config.database_url.clone(),
-            local_oxmysql: config.local_oxmysql,
             server_root: config.server_root.clone(),
             node_executable: config.node_executable.clone(),
             node_versions: config.node_versions.clone(),
@@ -163,6 +165,8 @@ impl ScriptRuntime {
             configured: Cell::default(),
             advisories: advisories::Checker::new(&config.server_root),
             online: config.online,
+            prepared: RefCell::default(),
+            booted_nodes: RefCell::default(),
             sources: ResourceSources::new(config),
         });
         registry.lifecycle.replace(Rc::downgrade(&lifecycle));
@@ -174,9 +178,11 @@ impl ScriptRuntime {
             outbound_replies,
             quit_reason: None,
             next_colshape_tick: Instant::now(),
+            waiting: waiting::Commands::default(),
         };
 
         let shared = super::shared_scripts::Session::start();
+        runtime.lifecycle.prepare_startup(&config.start_resources);
         for name in &config.start_resources {
             runtime.lifecycle.start_requested(name);
             runtime.apply_commands();
@@ -184,18 +190,36 @@ impl ScriptRuntime {
                 return Ok(runtime);
             }
         }
+        let mut starting = Vec::new();
         for command in StartupCommand::flatten(&config.startup_commands) {
-            if let StartupCommand::Assign(input) = command
-                && let [resource] = input.args.as_slice()
-            {
-                runtime.registry.admin.grant(&input.name, &[resource]);
+            match command {
+                StartupCommand::Assign(input) => {
+                    if let [resource] = input.args.as_slice() {
+                        runtime.registry.admin.grant(&input.name, &[resource]);
+                    }
+                }
+                StartupCommand::Console(input)
+                    if matches!(input.name.as_str(), "start" | "ensure") =>
+                {
+                    starting.extend(input.args.first());
+                }
+                _ => {}
             }
         }
+        runtime.lifecycle.prepare_startup(starting);
         runtime
             .registry
             .admin
             .begin_startup(&config.startup_commands);
         runtime.run_batches();
+        runtime
+            .registry
+            .client_packages
+            .borrow_mut()
+            .finish_startup();
+        for boot in runtime.lifecycle.booted_nodes.take().into_values() {
+            boot.discard();
+        }
         drop(shared);
         runtime.registry.admin.finish_startup();
         runtime.on_initial_configuration();
@@ -212,6 +236,7 @@ impl ScriptRuntime {
         self.registry.state_bags.finish_startup();
         crate::config::StartupState::write(&self.state).finish_configuration();
         self.lifecycle.configured.set(true);
+        self.lifecycle.read_stopped_streams();
         self.lifecycle.advisories.start(self.lifecycle.online);
     }
 
@@ -270,13 +295,7 @@ impl ScriptRuntime {
         for _ in 0..1024 {
             match self.registry.admin.take_effect() {
                 Some(Effect::Resource(command, principals)) => {
-                    let result = self
-                        .registry
-                        .admin
-                        .run_as(principals, || self.lifecycle.command(&command));
-                    if let Err(error) = result {
-                        crate::console::error!("{error:#}");
-                    }
+                    self.resource_command(command, principals);
                 }
                 Some(Effect::Quit(reason)) => {
                     self.quit_reason = Some(reason);
@@ -325,6 +344,9 @@ impl ScriptRuntime {
 
     fn tick(&mut self, metrics: &crate::metrics::Metrics) {
         self.registry.events.reap_connections();
+        let newest = self.lifecycle.ticks.borrow().next_id();
+        self.run_waiting_resource_command();
+        self.read_changed_streams();
         if let (Some(world), Some(send)) = (&self.registry.world, &self.registry.server_events) {
             world.flush_blip_removals(send);
         }
@@ -348,7 +370,7 @@ impl ScriptRuntime {
             (self.lifecycle.resources.borrow().clone(), false)
         } else {
             let ticks = self.lifecycle.ticks.borrow();
-            (ticks.ready(now), ticks.has_hosts())
+            (ticks.ready(now, newest), ticks.has_hosts())
         };
         for name in self.registry.csharp.tick(now) {
             if let Err(error) = self.lifecycle.stop_one(&name) {
@@ -600,21 +622,7 @@ impl ResourceLifecycle {
             && name.ends_with(']')
             && !matches!(command, ResourceCommand::Restart(_))
         {
-            let resources = self
-                .registry
-                .registry
-                .borrow()
-                .entries
-                .iter()
-                .filter(|(_, resource)| {
-                    resource
-                        .definition
-                        .categories
-                        .iter()
-                        .any(|category| category == name)
-                })
-                .map(|(name, _)| Rc::clone(name))
-                .collect::<BTreeSet<_>>();
+            let resources = self.category(name);
             ensure!(
                 !resources.is_empty(),
                 "Couldn't find resource category {name}."
@@ -627,6 +635,23 @@ impl ResourceLifecycle {
             return Ok(());
         }
         self.command_resource(command, name)
+    }
+
+    fn category(&self, name: &str) -> BTreeSet<Rc<str>> {
+        self.registry
+            .registry
+            .borrow()
+            .entries
+            .iter()
+            .filter(|(_, resource)| {
+                resource
+                    .definition
+                    .categories
+                    .iter()
+                    .any(|category| category == name)
+            })
+            .map(|(name, _)| Rc::clone(name))
+            .collect()
     }
 
     fn command_resource(&self, command: &ResourceCommand, requested: &str) -> Result<()> {
@@ -697,6 +722,32 @@ impl ResourceLifecycle {
         Ok(assemblies)
     }
 
+    fn boot_node(
+        &self,
+        name: &str,
+        scripts: &mut super::StartupScripts<'_>,
+        boot: Option<super::node::Boot>,
+        ahead: bool,
+    ) -> Result<Option<super::node::Boot>> {
+        super::node::start(
+            self.node_executable
+                .as_deref()
+                .map(|default| super::node::Runtime {
+                    default,
+                    server_root: &self.server_root,
+                    versions: &self.node_versions,
+                    permissions: self.registry.node_permissions(name),
+                    wake: &self.wake,
+                    ahead,
+                }),
+            self.node_module_sha256.get(name).map(String::as_str),
+            name,
+            scripts,
+            &self.registry,
+            boot,
+        )
+    }
+
     fn start_attempt(
         &self,
         requested: &str,
@@ -718,6 +769,7 @@ impl ResourceLifecycle {
             return Ok(StartOutcome::Deferred);
         }
 
+        crate::watchdog::check_in();
         self.dependencies.borrow_mut().remove_pending(&name);
         resource.status.set(ResourceState::Starting)?;
         let result = self.prepare_start(&name, &resource, depth, attempt);
@@ -842,27 +894,10 @@ impl ResourceLifecycle {
         };
         let mut scripts = super::StartupScripts::new(&resource.definition);
         let assemblies = self.assemblies(name, &mut scripts)?;
-        ensure!(
-            name != "ox_core" || !self.local_oxmysql || self.local_game,
-            "Ox Core requires local game mode"
-        );
-        let mut node = super::node::start(
-            self.node_executable
-                .as_deref()
-                .map(|default| super::node::Runtime {
-                    default,
-                    server_root: &self.server_root,
-                    versions: &self.node_versions,
-                    permissions: self.registry.node_permissions(name),
-                    database_url: self.database_url.0.as_deref(),
-                }),
-            self.node_module_sha256.get(name).map(String::as_str),
-            self.local_oxmysql,
-            &self.state,
-            name,
-            &mut scripts,
-            &self.registry,
-        )?;
+        let boot = self.booted_nodes.borrow_mut().remove(name);
+        let mut node = self
+            .boot_node(name, &mut scripts, boot, false)?
+            .map(|boot| boot.host);
         if node.is_some() {
             scripts.invalidate();
         }
@@ -875,8 +910,11 @@ impl ResourceLifecycle {
             || node.is_some()
             || !assemblies.is_empty()
         {
-            let concurrent =
-                self.local_game && protected.is_none() && node.is_none() && assemblies.is_empty();
+            let concurrent = self.local_game
+                && protected.is_none()
+                && node.is_none()
+                && assemblies.is_empty()
+                && !self.prepared.borrow().contains(name);
             let preparation = concurrent
                 .then(|| {
                     let packages = self.registry.client_packages.borrow();
@@ -886,8 +924,12 @@ impl ResourceLifecycle {
             let changes = crate::contained_file::changes();
             let lua = std::thread::scope(|scope| {
                 let builder = preparation.and_then(|preparation| {
+                    let watched = crate::watchdog::current();
                     std::thread::Builder::new()
-                        .spawn_scoped(scope, || preparation.build())
+                        .spawn_scoped(scope, || {
+                            crate::watchdog::adopt(watched);
+                            preparation.build()
+                        })
                         .ok()
                 });
                 let lua = start_resource(
@@ -896,7 +938,7 @@ impl ResourceLifecycle {
                     Rc::clone(&self.registry),
                     Arc::clone(&self.state),
                     Rc::clone(&self.kvp_store),
-                    node.as_mut().filter(|host| !host.after_lua),
+                    node.as_mut(),
                     native_lua,
                 );
                 prepared = builder
@@ -904,9 +946,6 @@ impl ResourceLifecycle {
                     .filter(|_| crate::contained_file::changes() == changes);
                 lua
             })?;
-            if let Some(host) = node.as_mut().filter(|host| host.after_lua) {
-                host.bind(&lua, &self.registry.state_bags.world)?;
-            }
             Some(lua)
         } else {
             let _span = crate::profiler::resource(&self.state, name, "start");
@@ -919,8 +958,9 @@ impl ResourceLifecycle {
                 .start(name, &resource.definition.root, &metadata, lua)?;
         }
         if self.local_game && protected.is_none() {
+            let prepared = prepared.or_else(|| self.prepared.borrow_mut().take(name));
             let mut packages = self.registry.client_packages.borrow_mut();
-            match prepared.filter(|prepared| packages.accepts(prepared)) {
+            match prepared.filter(|prepared| packages.accepts(name, prepared)) {
                 Some(prepared) => packages.publish(name, prepared),
                 None => packages.start(name, &resource.definition)?,
             }
@@ -1088,6 +1128,9 @@ impl ResourceLifecycle {
         self.registry
             .events
             .trigger_empty(b"onResourceListRefresh")?;
+        if self.configured.get() {
+            self.read_stopped_streams();
+        }
         crate::console::info!("Refreshed resources.");
         Ok(true)
     }

@@ -60,15 +60,6 @@ pub(crate) struct TrustedBuild {
     pub(crate) configs: Vec<String>,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct DatabaseUrl(pub(crate) Option<String>);
-
-impl std::fmt::Debug for DatabaseUrl {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("DatabaseUrl")
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerConfig {
@@ -107,14 +98,13 @@ pub(crate) struct ServerConfig {
     #[serde(rename = "json_decode_bytes")]
     pub(crate) _json_decode_bytes: serde::de::IgnoredAny,
     #[serde(skip)]
-    pub(crate) database_url: DatabaseUrl,
-    #[serde(skip)]
     portable: bool,
     #[serde(skip)]
     pub(crate) online: bool,
     #[serde(skip)]
     pub(crate) txadmin: Option<crate::scripting::txadmin::Intercom>,
-    pub(crate) local_oxmysql: bool,
+    #[serde(rename = "local_oxmysql")]
+    pub(crate) _local_oxmysql: serde::de::IgnoredAny,
     pub(crate) node_executable: Option<PathBuf>,
     pub(crate) node_versions: BTreeMap<String, PathBuf>,
     pub(crate) node_module_sha256: BTreeMap<String, String>,
@@ -184,11 +174,10 @@ impl Default for ServerConfig {
             watchdog: Default::default(),
             server_root: PathBuf::from("."),
             _json_decode_bytes: serde::de::IgnoredAny,
-            database_url: DatabaseUrl::default(),
             portable: false,
             online: false,
             txadmin: None,
-            local_oxmysql: false,
+            _local_oxmysql: serde::de::IgnoredAny,
             node_executable: None,
             node_versions: BTreeMap::new(),
             node_module_sha256: BTreeMap::new(),

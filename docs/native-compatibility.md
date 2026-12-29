@@ -64,6 +64,9 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | `snap` writes `snap.heapsnapshot` into the resource, stock writes it into the server folder. The two profiling functions do nothing. |
 | `Citizen` in JavaScript with a worker permission alone, or with a Node.js version without `process.permission.drop` | The functions are ordinary JavaScript and not native. |
 | `Citizen.LoadNative` | Returns the wrapper on the same lines with the same calls, but with empty lines in place of the documentation and `p0`, `p1` as argument names. |
+| State bag limits | 4,096 keys per bag and 256 MiB in total for keys, local values and replicated values. A full bag is reported once in the console. No limit was found in the source of stock. |
+| Script HTTP bodies | Up to 8 MiB for a request and for a response. |
+| Voice channels | Scripts can create any number. Clients can create up to 256 temporary ones. |
 | Empty `SetStateBagValue` payload | Ignored. Stock stores a key that reads as `nil`. |
 | Whole numbers as JavaScript coordinates | Exact. Stock adds 0.0000001. |
 | `GetEntityCoords` of a missing entity | Zeros. Stock returns arbitrary numbers. |
@@ -73,6 +76,9 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | Node listener order | Runs the promise continuation before the immediate callback, as Node.js does. Stock does the reverse. |
 | Commerce natives with `use_experimental_fxv2_oal` for a player who is not there | Return `false`. Stock returns `true` for any text. |
 | JavaScript `process` | Reports its own identity: `pid` and `ppid` are 0, `title` is `node`, `argv` is empty, and the version is that of the bundled Node.js. `binding`, `getBuiltinModule` and `exit` are not available, `kill` and `dlopen` throw `ERR_ACCESS_DENIED`. |
+| Relative SQLite paths in JavaScript, such as `ox.db` of ox_lib | Point into the resource folder. Stock uses the server folder. |
+| `NaN` and `Infinity` from JavaScript to Lua | Arrive as `nil`. The other direction works as in stock. |
+| JavaScript network answers on Linux | Handled at the next server tick, up to 15 ms later. On Windows they are handled at once. |
 | JavaScript error stacks | Leave out the server's own frames. Stock lists its `main.js` and `timer.js`. |
 | A script that stops or restarts its own resource with `ExecuteCommand` | Happens after the call returns. Stock crashes. |
 | `PerformHttpRequestInternal` with invalid JSON | Raises an error with other words. |
@@ -163,7 +169,12 @@ December 27, 2026, against [7ed0acb0](https://github.com/citizenfx/fivem/tree/7e
 | `rateLimiter_NAME_rate` and `_burst` | Also for `netCommand`, `netCommandFlood`, `netCommandSize`, `netGameEvent`, `arrayUpdate`, `getinfo`, `getstatus`, `rcon` and `http_info` |
 | `resource_advisories` | Warns about resources with known vulnerabilities. Critical ones are blocked 7 days and high ones 30 days after publication. |
 | Records for txAdmin | `bind_error`, `hitch`, `watchdog_bark`, `watchdog_bite`, `large_event_warning` |
-| `sv_httpHandlerConnectionTimeoutSeconds` | 300 seconds by default |
+| Hitch warnings | Same limits and text. This server adds the callback that took most of the time. |
+| `sv_httpHandlerConnectionTimeoutSeconds` | 300 seconds by default. Sending the response headers or a body chunk restarts the timer. |
+| Connection queue | A deferral has no time limit. The player waits until the script finishes or the client leaves. |
+| Joining with a large download | Each file and each part of a file keeps the session for another 120 seconds |
+| State in `playerDropped` | `Player(source).state` and `GetPlayerRoutingBucket(source)` still return the last values |
+| Strict entity lockdown | Clients are told at once when it starts or ends in their routing bucket |
 | `mumble_disableServer` | Read at startup |
 | Player state while spectating, in a tutorial session or locked on to a target | Read with the layout of builds above 3717 |
 | Vehicle lights, locks and neon with attached vehicles or crew emblems | Read with the same field widths |
@@ -209,7 +220,8 @@ Things that follow from the original code:
 ### Network and game events
 
 - Game events reach players in the sender's routing bucket with the sender's ped in scope.
-- Up to 4,096 game events wait when the script queue is full. Drops are reported.
+- Player events wait in order while scripts are busy, 65,536 in the script queue and 4,096 behind it. The server reports discarded events and keeps `playerDropped` in order even when the queue is full.
+- Each Mumble connection queues up to 4,096 packets, including up to 96 audio packets. Channel announcements count only toward the total.
 - Event layouts follow the higher of `sv_enforceGameBuild` and 3889. A server that enforces 3095 reads weapon damage with 25-bit flags, checked with two captured headshots.
 - Seat queries return nothing while ped and vehicle are in different buckets.
 - Inactive latent transfers expire after 120 seconds.
@@ -249,7 +261,7 @@ cargo test --locked --bin fxserver-rust -- departing_ped exposes_player_sync_pos
 
 - Stock 38781 does not load the Portal profile itself. After a stock heartbeat, Cfx returns it at `https://frontend.cfx-services.net/api/servers/single/CODE`.
 - The same heartbeat from Rust was accepted, but Cfx replaced the name with `Invalid server (internal validation failed)`.
-- So this server never sends a heartbeat to get the profile. It starts the installed original FXServer with the same key, no resources and a loopback port, reads the published profile and stops it.
+- So this server does not use its own heartbeat to get the profile. It starts the installed original FXServer with the same key, no resources and a loopback port, reads the published profile and stops it.
 - The key is written to a temporary file that is deleted within a few seconds, once the original has read it. If Cfx rate-limits the key check (HTTP 429), the original exits and the saved profile or `server.cfg` is used.
 - A profile was still available four minutes after the last stock heartbeat and gone after eight.
 - December 26, 2026, with no published profile and no saved file: name and logo loaded 15 to 25 seconds after the start in three runs. No process or key file remained.

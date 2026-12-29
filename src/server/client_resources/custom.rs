@@ -16,9 +16,12 @@ use crate::{resources::ResourceDefinition, scripting::manifest};
 
 use super::{ARCHIVE_NAME, CLIENT_RESOURCE, SECTOR_SIZE, StreamHash, rpf2_header, sha1_hex};
 
+mod ahead;
 mod index;
 mod packed;
-pub(crate) use packed::Content;
+pub(crate) use packed::Asset;
+#[cfg(test)]
+pub(super) use packed::Content;
 pub(super) use packed::snapshot_bytes;
 
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -30,6 +33,7 @@ const MAX_BUFFERED_FILE_BYTES: usize = 64 * 1024;
 const ARCHIVE_MAPPING_THRESHOLD: usize = 128 * 1024;
 const MAX_STREAM_FILES: usize = 65_536;
 const MAX_DEPTH: usize = 32;
+const READERS: usize = 4;
 
 #[derive(Clone, Default)]
 pub(crate) struct CustomResources {
@@ -38,6 +42,8 @@ pub(crate) struct CustomResources {
     streams: BTreeMap<String, Arc<Streams>>,
     stream_revision: u64,
     stream_index_root: Option<Arc<Path>>,
+    changed: Arc<Mutex<BTreeMap<String, bool>>>,
+    ahead: Option<Arc<ahead::Ahead>>,
 }
 
 struct Resource {
@@ -55,7 +61,7 @@ struct Streams {
 
 #[derive(Clone)]
 struct StreamFile {
-    bytes: Content,
+    bytes: Asset,
     metadata: StreamMetadata,
 }
 
@@ -76,18 +82,29 @@ struct ResourceHeader {
 pub(crate) struct Preparation<'a> {
     name: &'a str,
     definition: &'a ResourceDefinition,
-    streams: Streams,
+    base: Option<Arc<Streams>>,
     remaining: usize,
-    revision: u64,
     index_root: Option<Arc<Path>>,
+    ahead: Option<Arc<ahead::Ahead>>,
 }
 
 pub(crate) struct Prepared {
     resource: Resource,
     streams: Streams,
     index: Option<IndexUpdate>,
+    base: Option<Arc<Streams>>,
+}
+
+struct PreparedStreams {
+    streams: Streams,
+    configuration: Box<serde_json::value::RawValue>,
     remaining: usize,
-    revision: u64,
+    index: Option<IndexUpdate>,
+}
+
+pub(crate) struct ChangedStreams {
+    streams: Streams,
+    configuration: Box<serde_json::value::RawValue>,
 }
 
 struct IndexUpdate {
@@ -101,23 +118,24 @@ impl Preparation<'_> {
         let (resource, streams, index) = build(
             self.name,
             self.definition,
-            self.streams,
+            self.base.as_deref().cloned().unwrap_or_default(),
             self.remaining,
             self.index_root.as_deref(),
+            self.ahead.as_deref(),
         )
         .with_context(|| format!("could not package client resource {:?}", self.name))?;
         Ok(Prepared {
             resource,
             streams,
             index,
-            remaining: self.remaining,
-            revision: self.revision,
+            base: self.base,
         })
     }
 }
 
 impl CustomResources {
     pub(crate) fn new(server_root: &Path) -> Self {
+        index::remove_abandoned(server_root);
         Self {
             stream_index_root: Some(Arc::from(server_root)),
             ..Self::default()
@@ -147,18 +165,139 @@ impl CustomResources {
         Some(Preparation {
             name,
             definition,
-            streams: self
-                .streams
-                .get(name)
-                .map_or_else(Streams::default, |files| files.as_ref().clone()),
+            base: self.streams.get(name).cloned(),
             remaining: self.remaining(),
-            revision: self.stream_revision,
             index_root: self.stream_index_root.clone(),
+            ahead: self.ahead.clone(),
         })
     }
 
-    pub(crate) fn accepts(&self, prepared: &Prepared) -> bool {
-        prepared.revision == self.stream_revision && prepared.remaining == self.remaining()
+    pub(crate) fn begin_startup(&mut self, resources: Vec<PathBuf>) {
+        let root = self.stream_index_root.as_ref();
+        self.ahead = root.map(|root| Arc::new(ahead::Ahead::start(root, resources)));
+    }
+
+    pub(crate) fn finish_startup(&mut self) {
+        self.ahead = None;
+    }
+
+    pub(crate) fn read_ahead(&self, resources: Vec<(String, ResourceDefinition)>) {
+        let Some(server_root) = self.stream_index_root.clone() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("stream-reader".into())
+            .spawn(move || {
+                #[cfg(windows)]
+                unsafe {
+                    use windows_sys::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+                    };
+                    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+                }
+                for (name, definition) in resources {
+                    let _ = prepare_streams(
+                        &name,
+                        &definition.root,
+                        Streams::default(),
+                        MAX_RESOURCE_BYTES,
+                        Some(&server_root),
+                        1,
+                        None,
+                    );
+                }
+            });
+    }
+
+    pub(in crate::server) fn report_changed(&self, name: &str) {
+        let mut changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
+        changed.entry(name.to_owned()).or_insert(true);
+    }
+
+    pub(crate) fn take_changed(&self) -> Vec<String> {
+        let mut changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
+        changed
+            .iter_mut()
+            .filter_map(|(name, fresh)| std::mem::take(fresh).then(|| name.clone()))
+            .collect()
+    }
+
+    fn settle_changed(&self, name: &str) {
+        let mut changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
+        changed.remove(name);
+    }
+
+    pub(crate) fn read_changed(
+        &self,
+        name: &str,
+        definition: &ResourceDefinition,
+    ) -> Result<ChangedStreams> {
+        let prepared = prepare_streams(
+            name,
+            &definition.root,
+            Streams::default(),
+            MAX_RESOURCE_BYTES,
+            self.stream_index_root.as_deref(),
+            READERS,
+            None,
+        )?;
+        Ok(ChangedStreams {
+            configuration: prepared.configuration,
+            streams: prepared.streams,
+        })
+    }
+
+    pub(crate) fn replace_streams(&mut self, name: &str, changed: ChangedStreams) -> bool {
+        let Some((_, resource)) = self.packages.iter_mut().find(|(active, _)| active == name)
+        else {
+            return false;
+        };
+        let replaceable = self.streams.get(name).is_some_and(|current| {
+            current.file_bytes == 0
+                && changed.streams.file_bytes == 0
+                && current
+                    .entries
+                    .keys()
+                    .all(|file| changed.streams.entries.contains_key(file))
+        });
+        if !replaceable {
+            return false;
+        }
+        *resource = Arc::new(Resource {
+            archive: resource.archive.clone(),
+            configuration: resource.configuration.with_streams(changed.configuration),
+            file_bytes: resource.file_bytes,
+        });
+        self.streams
+            .insert(name.to_owned(), Arc::new(changed.streams));
+        self.stream_revision = self.stream_revision.wrapping_add(1);
+        self.responses = Arc::default();
+        self.settle_changed(name);
+        true
+    }
+
+    pub(crate) fn prepare_stopped<'a>(
+        &self,
+        name: &'a str,
+        definition: &'a ResourceDefinition,
+    ) -> Option<Preparation<'a>> {
+        Some(Preparation {
+            base: None,
+            remaining: MAX_RESOURCE_BYTES,
+            ..self.prepare(name, definition)?
+        })
+    }
+
+    pub(crate) fn accepts(&self, name: &str, prepared: &Prepared) -> bool {
+        let current = self.streams.get(name);
+        let unchanged = match (&prepared.base, current) {
+            (None, None) => true,
+            (Some(base), Some(current)) => Arc::ptr_eq(base, current),
+            _ => false,
+        };
+        let counted = current.map_or(0, |streams| streams.file_bytes);
+        let needed = prepared.resource.file_bytes + prepared.streams.file_bytes;
+        unchanged && needed <= self.remaining() + counted
     }
 
     pub(crate) fn publish(&mut self, name: &str, prepared: Prepared) {
@@ -177,6 +316,7 @@ impl CustomResources {
             let _timer = crate::startup_profile::Stage::Streams.start(name);
             location.save(snapshot, assets).ok();
         }
+        self.settle_changed(name);
         self.responses = Arc::default();
         self.packages.push((name.to_owned(), Arc::new(resource)));
         if !streams.entries.is_empty() {
@@ -255,14 +395,15 @@ impl CustomResources {
 
     #[cfg(test)]
     fn download(&self, name: &str, file: &str) -> Option<Content> {
-        Some(self.download_with_hash(name, file)?.0)
+        let (asset, _) = self.download_with_hash(name, file)?;
+        asset.open_blocking(file).ok()
     }
 
     pub(in crate::server) fn download_with_hash(
         &self,
         name: &str,
         file: &str,
-    ) -> Option<(Content, Option<&str>)> {
+    ) -> Option<(Asset, Option<&str>)> {
         if file == ARCHIVE_NAME
             && let Some((_, resource)) = self.packages.iter().find(|(active, _)| active == name)
         {
@@ -271,7 +412,7 @@ impl CustomResources {
                 .files
                 .get(ARCHIVE_NAME)
                 .map(String::as_str);
-            return Some((Content::Memory(resource.archive.bytes()), hash));
+            return Some((Asset::Memory(resource.archive.bytes()), hash));
         }
         let entry = self.streams.get(name)?.entries.get(file)?;
         let hash = (file != ARCHIVE_NAME).then(|| entry.metadata.hash.as_str());
@@ -288,39 +429,59 @@ impl CustomResources {
     }
 }
 
-fn build(
+fn list_streams(root: &Path) -> Result<Vec<index::Entry>> {
+    let mut files = Vec::new();
+    find_streams(root, &root.join("stream"), 0, &mut 0, &mut files)?;
+    Ok(files)
+}
+
+fn prepare_streams(
     name: &str,
-    definition: &ResourceDefinition,
+    root: &Path,
+    streams: Streams,
+    budget: usize,
+    index_root: Option<&Path>,
+    readers: usize,
+    ahead: Option<&ahead::Ahead>,
+) -> Result<PreparedStreams> {
+    let _timer = crate::startup_profile::Stage::Streams.start(name);
+    let ready = ahead
+        .filter(|_| streams.entries.is_empty())
+        .and_then(|ahead| ahead.take(root));
+    let files = list_streams(root)?;
+    match ready.and_then(|ready| ready.accept(&files, budget)) {
+        Some(prepared) => Ok(prepared),
+        None => prepare_listed(root, files, streams, budget, index_root, readers),
+    }
+}
+
+fn prepare_listed(
+    root: &Path,
+    mut files: Vec<index::Entry>,
     mut streams: Streams,
     budget: usize,
     index_root: Option<&Path>,
-) -> Result<(Resource, Streams, Option<IndexUpdate>)> {
-    let root = &definition.root;
+    readers: usize,
+) -> Result<PreparedStreams> {
     let mut remaining = budget;
-    let stream_timer = crate::startup_profile::Stage::Streams.start(name);
-    let mut candidates = Vec::new();
-    let mut snapshot_paths = Vec::new();
-    find_streams(
-        root,
-        &root.join("stream"),
-        0,
-        &mut candidates,
-        &mut snapshot_paths,
-    )?;
-    let client_files = [
-        b"file".as_slice(),
-        b"client_script",
-        b"shared_script",
-        b"map",
-    ];
-    candidates.sort();
-    snapshot_paths.sort();
+    files.sort();
+    let folder = root.join("").into_os_string();
+    let candidates: Vec<_> = files
+        .iter()
+        .filter(|(path, ..)| stream_extension(path))
+        .map(|(path, ..)| {
+            let mut candidate = OsString::with_capacity(folder.len() + path.as_os_str().len());
+            candidate.push(&folder);
+            candidate.push(path);
+            PathBuf::from(candidate)
+        })
+        .collect();
+    let snapshot =
+        (files.len() <= index::MAX_SNAPSHOT_FILES).then(|| index::Snapshot::from_entries(files));
     let index = index_root.and_then(|server_root| index::Location::new(server_root, root));
-    let snapshot = (snapshot_paths.len() <= index::MAX_SNAPSHOT_FILES)
-        .then(|| index::Snapshot::from_entries(snapshot_paths));
     let packed = match index.as_ref().zip(snapshot.as_ref()) {
         Some((location, snapshot)) => {
-            match packed::prepare(root, &candidates, location, snapshot, remaining) {
+            match packed::prepare(root, &candidates, location, snapshot, remaining, readers) {
                 Ok(packed) => packed,
                 Err(_) if snapshot.stream_size()? <= remaining as u64 => packed::Packed::new(),
                 Err(error) => return Err(error),
@@ -338,7 +499,7 @@ fn build(
                 stream_name(path).is_ok_and(|name| restored.configuration.contains(name))
             })
         });
-    let (stream_configuration, index_update) = if let Some(RestoredStreams {
+    let (listed, index_update) = if let Some(RestoredStreams {
         streams: restored,
         configuration,
         remaining: budget,
@@ -391,9 +552,43 @@ fn build(
         (Some(configuration), assets)
     };
     streams.pending_paths.clear();
-    drop(stream_timer);
-    let archive_budget = remaining;
+    let index = index
+        .zip(snapshot)
+        .zip(index_update)
+        .map(|((location, snapshot), assets)| IndexUpdate {
+            location,
+            snapshot,
+            assets,
+        });
+    let configuration =
+        serde_json::value::to_raw_value(&StreamConfiguration(&streams, listed.as_ref()))?;
+    Ok(PreparedStreams {
+        streams,
+        configuration,
+        remaining,
+        index,
+    })
+}
 
+fn build(
+    name: &str,
+    definition: &ResourceDefinition,
+    streams: Streams,
+    budget: usize,
+    index_root: Option<&Path>,
+    ahead: Option<&ahead::Ahead>,
+) -> Result<(Resource, Streams, Option<IndexUpdate>)> {
+    let root = &definition.root;
+    let readers = std::thread::available_parallelism().map_or(1, usize::from);
+    let prepared = prepare_streams(name, root, streams, budget, index_root, readers, ahead)?;
+    let archive_budget = prepared.remaining;
+    let mut remaining = archive_budget;
+    let client_files = [
+        b"file".as_slice(),
+        b"client_script",
+        b"shared_script",
+        b"map",
+    ];
     let manifest = if definition.metadata.entries(b"is_cfxv2").is_empty() {
         "__resource.lua"
     } else {
@@ -459,30 +654,15 @@ fn build(
     }
     let archive = read_archive(root, files)?;
     let archive_hash = sha1_hex(&archive);
-    let index = index
-        .zip(snapshot)
-        .zip(index_update)
-        .map(|((location, snapshot), assets)| IndexUpdate {
-            location,
-            snapshot,
-            assets,
-        });
 
     Ok((
         Resource {
             archive: packed::Archive::new(archive, ARCHIVE_MAPPING_THRESHOLD),
-            configuration: super::Package::new(
-                name,
-                archive_hash,
-                serde_json::value::to_raw_value(&StreamConfiguration(
-                    &streams,
-                    stream_configuration.as_ref(),
-                ))?,
-            ),
+            configuration: super::Package::new(name, archive_hash, prepared.configuration),
             file_bytes: archive_budget - remaining,
         },
-        streams,
-        index,
+        prepared.streams,
+        prepared.index,
     ))
 }
 
@@ -568,7 +748,7 @@ fn restore_streams(
             let file = match (packed.get(relative_path.as_path()), saved_metadata) {
                 (Some(file), _) => file.claim(&mut remaining)?,
                 (_, Some(metadata)) => StreamFile {
-                    bytes: Content::Memory(packed::snapshot_bytes(
+                    bytes: Asset::Memory(packed::snapshot_bytes(
                         checked_read(root, &path, &mut remaining)?.into(),
                     )),
                     metadata,
@@ -629,8 +809,8 @@ fn find_streams(
     root: &Path,
     directory: &Path,
     depth: usize,
-    streams: &mut Vec<PathBuf>,
-    snapshot: &mut Vec<index::Entry>,
+    streams: &mut usize,
+    files: &mut Vec<index::Entry>,
 ) -> Result<()> {
     ensure!(depth <= MAX_DEPTH, "stream path is too deep");
     let metadata = match fs::symlink_metadata(directory) {
@@ -647,36 +827,38 @@ fn find_streams(
         directory.starts_with(root),
         "stream directory is outside its resource"
     );
-    for entry in fs::read_dir(directory)? {
+    let relative = directory.strip_prefix(root)?;
+    for entry in fs::read_dir(&directory)? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        let path = entry.path();
+        let name = entry.file_name();
         if kind.is_dir() {
-            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+            if name.as_encoded_bytes().starts_with(b".") {
                 continue;
             }
-            find_streams(root, &path, depth + 1, streams, snapshot)?;
-        } else if is_sidecar(&path) && (kind.is_file() || kind.is_symlink()) {
-            if snapshot.len() <= index::MAX_SNAPSHOT_FILES {
-                let header = read_sidecar(root, &path)?;
-                snapshot.push((
-                    path.strip_prefix(root)?.to_owned(),
+            find_streams(root, &directory.join(name), depth + 1, streams, files)?;
+        } else if is_sidecar(name.as_ref()) && (kind.is_file() || kind.is_symlink()) {
+            if files.len() <= index::MAX_SNAPSHOT_FILES {
+                let header = read_sidecar(root, &directory.join(&name))?;
+                files.push((
+                    relative.join(name),
                     header.len() as u64,
                     index::Stamp::Header(header),
                 ));
             }
         } else if kind.is_file() {
-            if snapshot.len() <= index::MAX_SNAPSHOT_FILES {
+            let stream = stream_extension(name.as_ref());
+            if stream {
+                check_stream_capacity(*streams)?;
+                *streams += 1;
+            }
+            if stream || files.len() <= index::MAX_SNAPSHOT_FILES {
                 let metadata = entry.metadata()?;
-                snapshot.push((
-                    path.strip_prefix(root)?.to_owned(),
+                files.push((
+                    relative.join(name),
                     metadata.len(),
                     index::Stamp::Modified(metadata.modified()?),
                 ));
-            }
-            if stream_extension(&path) {
-                check_stream_capacity(streams.len())?;
-                streams.push(path);
             }
         }
     }
@@ -783,7 +965,7 @@ impl StreamFile {
         let bytes = checked_read(root, path, budget)?;
         Ok(Self {
             metadata: StreamMetadata::read(root, path, &bytes)?,
-            bytes: Content::Memory(packed::snapshot_bytes(bytes.into())),
+            bytes: Asset::Memory(packed::snapshot_bytes(bytes.into())),
         })
     }
 }
@@ -962,7 +1144,7 @@ mod tests {
             &definition.root,
             &definition.root.join("stream"),
             0,
-            &mut Vec::new(),
+            &mut 0,
             &mut paths,
         )?;
         paths.sort();
@@ -1055,7 +1237,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn packed_streams_survive_restart_source_edits_and_rebuild() -> Result<()> {
+    async fn large_streams_survive_restarts_and_never_mix_old_and_new_contents() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().join("clothes");
         let stream = root.join("stream");
@@ -1088,9 +1270,10 @@ mod tests {
         assert_eq!(files["duplicate.ytd"]["hash"], sha1_hex(b"first"));
         assert_eq!(files["bulk.ytd"]["size"], 32 * 1024 * 1024);
         let original = warm.download("clothes", "duplicate.ytd").unwrap();
-        fs::write(selected, b"new contents")?;
-        let rebuilt = start()?;
         assert_eq!(original.bytes().await?.as_ref(), b"first");
+        fs::write(selected, b"new contents")?;
+        assert!(warm.download("clothes", "duplicate.ytd").is_none());
+        let rebuilt = start()?;
         assert_eq!(
             rebuilt
                 .download("clothes", "duplicate.ytd")
@@ -1105,6 +1288,56 @@ mod tests {
             bulk.headers()[axum::http::header::CONTENT_LENGTH],
             "33554432"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn changed_streams_replace_the_old_ones_without_touching_the_scripts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("clothes");
+        let stream = root.join("stream");
+        fs::create_dir_all(&stream)?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nclient_script 'client.lua'",
+        )?;
+        fs::write(root.join("client.lua"), "old()")?;
+        fs::File::create(stream.join("bulk.ytd"))?.set_len(32 * 1024 * 1024)?;
+        fs::write(stream.join("shirt.ytd"), b"old")?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let definition = catalog.resource("clothes").unwrap();
+        let mut custom = CustomResources::new(directory.path());
+        custom.start("clothes", definition)?;
+        let archive = custom.archive("clothes").unwrap();
+        fs::write(root.join("client.lua"), "new()")?;
+        fs::write(stream.join("shirt.ytd"), b"changed")?;
+        fs::write(stream.join("hat.ytd"), b"hat")?;
+
+        for _ in 0..2 {
+            custom.report_changed("clothes");
+        }
+        assert_eq!(custom.take_changed(), ["clothes"]);
+        custom.report_changed("clothes");
+        assert!(custom.take_changed().is_empty());
+
+        let revision = custom.stream_revision();
+        let changed = custom.read_changed("clothes", definition)?;
+        assert!(custom.replace_streams("clothes", changed));
+        assert_ne!(custom.stream_revision(), revision);
+        let config = serde_json::to_value(custom.configuration(&[]).next().unwrap())?;
+        assert_eq!(config["streamFiles"].as_object().unwrap().len(), 3);
+        assert_eq!(
+            config["streamFiles"]["shirt.ytd"]["hash"],
+            sha1_hex(b"changed")
+        );
+        assert_eq!(config["files"][ARCHIVE_NAME], sha1_hex(&archive));
+        assert_eq!(custom.archive("clothes").unwrap(), archive);
+        custom.report_changed("clothes");
+        assert_eq!(custom.take_changed(), ["clothes"]);
+
+        fs::remove_file(stream.join("shirt.ytd"))?;
+        let changed = custom.read_changed("clothes", definition)?;
+        assert!(!custom.replace_streams("clothes", changed));
         Ok(())
     }
 
@@ -1130,9 +1363,9 @@ mod tests {
             let streams = &custom.streams["assets"];
             assert!(streams.pending_paths.is_empty());
             assert_eq!(streams.file_bytes, bytes.len());
-            let (content, validator) = custom.download_with_hash("assets", "model.ydr").unwrap();
+            let (asset, validator) = custom.download_with_hash("assets", "model.ydr").unwrap();
             assert_eq!(validator, Some(hash.as_str()));
-            downloads.push(content);
+            downloads.push(asset.open_blocking("model.ydr")?);
             custom.stop("assets");
         }
         fs::write(&path, b"replacement")?;
@@ -1169,6 +1402,7 @@ mod tests {
         custom.start("assets", definition)?;
         let (original, hash) =
             super::super::download_with_hash("assets", ARCHIVE_NAME, false, &custom).unwrap();
+        let original = original.open_blocking(ARCHIVE_NAME)?;
         let hash = hash.unwrap().to_owned();
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(axum::http::header::RANGE, "bytes=0-3".parse()?);
@@ -1184,6 +1418,7 @@ mod tests {
         let (first, validator) =
             super::super::download_with_hash("assets", ARCHIVE_NAME, false, &custom).unwrap();
         assert_eq!(validator, Some(hash.as_str()));
+        let first = first.open_blocking(ARCHIVE_NAME)?;
         assert_eq!(sha1_hex(&first.bytes().await?), hash);
         custom.stop("assets");
         custom.start("assets", definition)?;
@@ -1191,6 +1426,7 @@ mod tests {
             super::super::download_with_hash("assets", ARCHIVE_NAME, false, &custom).unwrap();
         assert!(current.resident_bytes() < 1024 * 1024);
         assert_ne!(validator.unwrap(), hash);
+        let current = current.open_blocking(ARCHIVE_NAME)?;
         assert_eq!(current.serve(&headers, validator).status(), 200);
         assert_eq!(sha1_hex(&original.bytes().await?), hash);
         Ok(())
@@ -1221,7 +1457,7 @@ mod tests {
         let definition = catalog.resource("assets").unwrap();
         let budget = expected.values().map(Vec::len).sum();
         let (archive, hash) = super::super::package(expected);
-        let package = |limit| build("assets", definition, Streams::default(), limit, None);
+        let package = |limit| build("assets", definition, Streams::default(), limit, None, None);
         assert!(package(budget - 1).is_err());
         let (resource, _, _) = package(budget)?;
         assert_eq!(resource.file_bytes, budget);

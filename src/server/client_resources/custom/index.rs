@@ -2,7 +2,7 @@ use std::{
     fs,
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{MAX_STREAM_FILES, StreamMetadata, sha1_hex};
 
+const DIRECTORY: &str = ".fxserver-stream-index-v1";
+const ABANDONED_AFTER: Duration = Duration::from_secs(60 * 60);
 const MAX_INDEX_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const MAX_SNAPSHOT_FILES: usize = 2 * MAX_STREAM_FILES;
 
@@ -45,12 +47,29 @@ pub(super) enum CachedAsset {
     Path(PathBuf),
 }
 
+pub(super) fn remove_abandoned(server_root: &Path) {
+    let directory = server_root.join(DIRECTORY);
+    if !fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.is_dir()) {
+        return;
+    }
+    for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+        let old = |metadata: fs::Metadata| {
+            metadata.is_file()
+                && metadata
+                    .modified()
+                    .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > ABANDONED_AFTER))
+        };
+        if entry.file_name().as_encoded_bytes().starts_with(b".tmp")
+            && entry.metadata().is_ok_and(old)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 impl Location {
     pub(super) fn new(server_root: &Path, resource_root: &Path) -> Option<Self> {
-        let directory = server_root
-            .canonicalize()
-            .ok()?
-            .join(".fxserver-stream-index-v1");
+        let directory = server_root.canonicalize().ok()?.join(DIRECTORY);
         let key = sha1_hex(resource_root.as_os_str().as_encoded_bytes());
         let file = directory.join(key);
         Some(Self { directory, file })
@@ -163,6 +182,29 @@ impl Snapshot {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn only_old_temporary_files_are_removed() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        remove_abandoned(root.path());
+        let directory = root.path().join(DIRECTORY);
+        fs::create_dir(&directory)?;
+        let old = SystemTime::now() - 2 * ABANDONED_AFTER;
+        for (name, modified) in [
+            (".tmpOld", old),
+            (".tmpNew", SystemTime::now()),
+            ("abc.pack", old),
+        ] {
+            fs::File::create(directory.join(name))?.set_modified(modified)?;
+        }
+        remove_abandoned(root.path());
+        let kept = |name| directory.join(name).exists();
+        assert_eq!(
+            [".tmpOld", ".tmpNew", "abc.pack"].map(kept),
+            [false, true, true]
+        );
+        Ok(())
+    }
 
     #[test]
     fn sidecar_edits_only_invalidate_the_owning_pack_bucket() {

@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use super::PlayerSnapshot;
 use fxserver_mumble::{crypt, protocol};
@@ -16,9 +16,12 @@ use protocol::*;
 
 pub(super) use listener::{MixedListener, tls};
 
-const MAX_CHANNELS: usize = 256;
+const MAX_TEMPORARY_CHANNELS: usize = 256;
 const MAX_BANDWIDTH: u32 = 144_000;
-const MAX_PENDING_PACKETS: usize = 96;
+const MAX_PENDING_PACKETS: usize = 4096;
+const MAX_PENDING_AUDIO: usize = 96;
+
+type QueuedPacket = (Packet, Option<OwnedSemaphorePermit>);
 
 #[derive(Clone, Default)]
 pub(crate) struct Voice(Arc<Mutex<State>>);
@@ -28,6 +31,7 @@ struct State {
     channels: BTreeMap<u32, Channel>,
     players: BTreeMap<u16, Member>,
     udp_routes: HashMap<SocketAddr, u16>,
+    addresses: BTreeSet<(IpAddr, u16)>,
     next_channel: u32,
     next_session: u32,
 }
@@ -49,13 +53,14 @@ struct Member {
     plugin_context: Option<Vec<u8>>,
     listeners: BTreeSet<u32>,
     targets: BTreeMap<u8, routing::Whisper>,
-    outgoing: mpsc::Sender<Packet>,
+    outgoing: mpsc::Sender<QueuedPacket>,
+    audio_slots: Arc<Semaphore>,
     closing: watch::Sender<bool>,
 }
 
 struct Connection {
     lease: Lease,
-    outgoing: mpsc::Receiver<Packet>,
+    outgoing: mpsc::Receiver<QueuedPacket>,
     closing: watch::Receiver<bool>,
     welcome: Vec<Packet>,
 }
@@ -205,6 +210,7 @@ impl Voice {
             listeners: BTreeSet::new(),
             targets: BTreeMap::new(),
             outgoing: send,
+            audio_slots: Arc::new(Semaphore::new(MAX_PENDING_AUDIO)),
             closing: close,
         };
         let joined = member.state_packet();
@@ -217,6 +223,7 @@ impl Voice {
                 max_bandwidth: MAX_BANDWIDTH,
             },
         ));
+        state.addresses.insert((ip.to_canonical(), player));
         state.players.insert(player, member);
         Ok(Connection {
             lease: Lease {
@@ -247,15 +254,16 @@ impl Lease {
         {
             return;
         }
-        if update.listening_channel_add.len() > MAX_CHANNELS + 1
-            || update.listening_channel_remove.len() > MAX_CHANNELS + 1
-        {
-            return;
-        }
         let mut state = self.voice.state();
         let State {
             channels, players, ..
         } = &mut *state;
+        let most_changes = channels.len().max(MAX_TEMPORARY_CHANNELS) + 1;
+        if update.listening_channel_add.len() > most_changes
+            || update.listening_channel_remove.len() > most_changes
+        {
+            return;
+        }
         let channel_exists = |id: &u32| *id == 0 || channels.contains_key(id);
         let Some(member) = players.get_mut(&self.player) else {
             return;
@@ -356,7 +364,11 @@ impl State {
             if member.identity.id().is_none() {
                 continue;
             }
-            if member.outgoing.try_send(Arc::clone(packet)).is_err() {
+            if member
+                .outgoing
+                .try_send((Arc::clone(packet), None))
+                .is_err()
+            {
                 member.closing.send_replace(true);
             }
         }
@@ -370,7 +382,8 @@ impl State {
         {
             return Some(id);
         }
-        if self.channels.len() >= MAX_CHANNELS {
+        let temporary_channels = || self.channels.values().filter(|channel| channel.temporary);
+        if temporary && temporary_channels().count() >= MAX_TEMPORARY_CHANNELS {
             return None;
         }
         self.next_channel = self.next_channel.checked_add(1)?;
@@ -382,6 +395,7 @@ impl State {
 
     fn remove(&mut self, player: u16) {
         if let Some(mut member) = self.players.remove(&player) {
+            self.addresses.remove(&(member.media.ip, player));
             if let Some(remote) = member.media.take_route() {
                 self.udp_routes.remove(&remote);
             }
@@ -421,6 +435,12 @@ impl State {
 }
 
 impl Member {
+    fn send_audio(&self, packet: Packet) {
+        if let Ok(slot) = self.audio_slots.clone().try_acquire_owned() {
+            let _ = self.outgoing.try_send((packet, Some(slot)));
+        }
+    }
+
     fn state_packet(&self) -> Packet {
         encode(USER_STATE, self.user_state())
     }

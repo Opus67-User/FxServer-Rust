@@ -10,7 +10,17 @@ use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 
 use super::{Artifact, EXECUTABLE_LIBRARY, FILE_ATTRIBUTE_REPARSE_POINT, runtime_files};
 
+const TXADMIN_FILES: &str = "citizen/system_resources/monitor/.runtime/";
 const MONITOR_SHA256: &str = "0cef0bd197524f97e97f1f907f9b8fbebc06a2e6471fddeb2173143cfa91e07a";
+
+fn monitor_fingerprint(artifact: &Artifact) -> Result<String> {
+    let monitor = artifact.root.join("citizen/system_resources/monitor");
+    let mut names = Vec::new();
+    runtime_files(&artifact.root, &monitor, &mut names)?;
+    names.retain(|name| !name.starts_with(TXADMIN_FILES));
+    names.sort_unstable();
+    Artifact::fingerprint(&artifact.root, names, &mut Vec::new())
+}
 
 fn monitor_edited(artifact: &Artifact) -> Result<bool> {
     ensure!(
@@ -25,13 +35,7 @@ fn monitor_edited(artifact: &Artifact) -> Result<bool> {
             "Linked txAdmin directory"
         );
     }
-    let mut names = Vec::new();
-    let fingerprint = runtime_files(&artifact.root, &directory.join("monitor"), &mut names)
-        .and_then(|()| {
-            names.sort_unstable();
-            Artifact::fingerprint(&artifact.root, names, &mut Vec::new())
-        });
-    Ok(fingerprint.map_or(true, |found| found != MONITOR_SHA256))
+    Ok(monitor_fingerprint(artifact).map_or(true, |found| found != MONITOR_SHA256))
 }
 
 pub(crate) fn monitor() -> Result<()> {
@@ -92,7 +96,17 @@ mod tests {
         std::fs::create_dir_all(&monitor)?;
         std::fs::write(monitor.join("entrypoint.js"), "throw new Error()")?;
         assert!(monitor_edited(&artifact)?);
+        let original = monitor_fingerprint(&artifact)?;
+        let own = monitor.join(".runtime");
+        std::fs::create_dir(&own)?;
+        std::fs::write(own.join("icon-b8578dcb3a6516c3.png"), "icon")?;
+        std::fs::write(own.join("locale.json"), "{}")?;
+        assert_eq!(monitor_fingerprint(&artifact)?, original);
+        std::fs::write(monitor.join(".runtime.js"), "added")?;
+        assert_ne!(monitor_fingerprint(&artifact)?, original);
+        std::fs::remove_file(monitor.join(".runtime.js"))?;
         std::fs::write(monitor.join("entrypoint.js"), "changed")?;
+        assert_ne!(monitor_fingerprint(&artifact)?, original);
         Ok(())
     }
 }

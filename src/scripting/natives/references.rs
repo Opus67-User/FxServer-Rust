@@ -41,6 +41,11 @@ pub(in crate::scripting) struct RetainedReference(Option<Target>);
 
 impl Target {
     fn call(&self, payload: &[u8]) -> mlua::Result<Option<Vec<u8>>> {
+        let resource = match self {
+            Self::Script(host, _) => &host.name,
+            Self::Foreign(_, reference) => &reference.resource,
+        };
+        let _watch = crate::watchdog::resource(resource, || "command or handler".into());
         match self {
             Self::Script(host, id) => Ok(host
                 .call_reference(*id, payload)?

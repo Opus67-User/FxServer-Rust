@@ -262,18 +262,28 @@ fn pack_in(mut writer: Writer<'_>, args: MultiValue) -> mlua::Result<Vec<u8>> {
     Ok(writer.bytes)
 }
 
+fn resource_writer(lua: &Lua) -> Writer<'_> {
+    Writer {
+        bytes: Vec::with_capacity(128),
+        lua: Some(lua),
+        resource: Some(Options::current(lua)),
+        ..Writer::default()
+    }
+}
+
+pub(super) fn pack_nested(lua: &Lua, value: Value, depth: usize) -> mlua::Result<Vec<u8>> {
+    let mut writer = resource_writer(lua);
+    writer.value(value, depth)?;
+    Ok(writer.bytes)
+}
+
 pub(super) fn pack_resource(lua: &Lua, args: MultiValue, array: bool) -> mlua::Result<Vec<u8>> {
     if !array && args.is_empty() {
         return Err(Error::runtime(
             "bad argument #0 to 'pack' (MessagePack pack needs input)",
         ));
     }
-    let mut writer = Writer {
-        bytes: Vec::with_capacity(128),
-        lua: Some(lua),
-        resource: Some(Options::current(lua)),
-        ..Writer::default()
-    };
+    let mut writer = resource_writer(lua);
     if array {
         return pack_in(writer, args);
     }
@@ -322,14 +332,7 @@ pub(super) fn unpack_resource(
 ) -> mlua::Result<MultiValue> {
     const MAX_RESULTS: usize = 4096;
 
-    let mut reader = Reader {
-        remaining: bytes,
-        mode: if Options::current(lua).sentinel {
-            ReadMode::Sentinel
-        } else {
-            ReadMode::Resource
-        },
-    };
+    let mut reader = Reader::for_resource(lua, bytes);
     let mut values = MultiValue::new();
     loop {
         if values.len() == MAX_RESULTS {
@@ -363,6 +366,17 @@ pub(super) fn unpack_resource(
 }
 
 impl<'a> Reader<'a> {
+    fn for_resource(lua: &Lua, bytes: &'a [u8]) -> Self {
+        Self {
+            remaining: bytes,
+            mode: if Options::current(lua).sentinel {
+                ReadMode::Sentinel
+            } else {
+                ReadMode::Resource
+            },
+        }
+    }
+
     fn take(&mut self, length: usize) -> mlua::Result<&'a [u8]> {
         let (value, remaining) = self
             .remaining
@@ -562,9 +576,12 @@ pub(super) fn unpack(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
 }
 
 pub(super) fn read_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
-    match unpack_resource(lua, bytes, 1, None) {
+    if let Some(value) = msgpack::fast::unpack_table(lua, bytes)? {
+        return Ok(value);
+    }
+    match Reader::for_resource(lua, bytes).value(lua, 0) {
         Err(error) if !matches!(error, Error::MemoryError(_)) => Ok(Value::Nil),
-        values => values.map(|values| values.into_iter().next().unwrap_or(Value::Nil)),
+        value => value,
     }
 }
 
@@ -612,11 +629,24 @@ mod tests {
 
     #[test]
     fn damaged_state_bag_values_read_as_nil() -> mlua::Result<()> {
-        let lua = Lua::new();
-        for bytes in [b"\xc1".as_slice(), b"\x92\x01", b"", b"\xda\x00\x09ab"] {
-            assert!(read_state(&lua, bytes)?.is_nil(), "{bytes:?}");
+        for registered in [false, true] {
+            let lua = Lua::new();
+            if registered {
+                msgpack::register(&lua)?;
+            }
+            for bytes in [b"\xc1".as_slice(), b"\x92\x01", b"", b"\xda\x00\x09ab"] {
+                assert!(read_state(&lua, bytes)?.is_nil(), "{bytes:?}");
+            }
+            assert_eq!(read_state(&lua, b"\x01\x02")?, Value::Integer(1));
+            for bytes in [
+                b"\x92\x01\x02".as_slice(),
+                b"\x92\x01\x02\x03",
+                b"\x92\x01\x02\xc1",
+            ] {
+                let value = read_state(&lua, bytes)?;
+                assert_eq!(value.as_table().expect("array").raw_get::<i64>(2)?, 2);
+            }
         }
-        assert_eq!(read_state(&lua, b"\x01\x02")?, Value::Integer(1));
         Ok(())
     }
 

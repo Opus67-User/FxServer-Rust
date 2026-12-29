@@ -239,10 +239,15 @@ impl<'a> GameEvent<'a> {
         ids
     }
 
-    pub(super) fn harms(&self) -> bool {
+    pub(super) fn reaches_unseen(&self) -> bool {
         matches!(
             self.name,
-            "WEAPON_DAMAGE_EVENT" | "EXPLOSION_EVENT" | "FIRE_EVENT"
+            "WEAPON_DAMAGE_EVENT"
+                | "EXPLOSION_EVENT"
+                | "FIRE_EVENT"
+                | "REQUEST_CONTROL_EVENT"
+                | "GIVE_CONTROL_EVENT"
+                | VEHICLE_COMPONENT_CONTROL
         )
     }
 

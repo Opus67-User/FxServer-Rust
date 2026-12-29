@@ -276,12 +276,15 @@ impl Host {
         let Some((lua, _entered)) = self.entered()? else {
             return Ok(());
         };
-        let arguments = (
-            lua.create_string(name)?,
-            lua.create_string(payload)?,
-            source,
-        );
-        if let Err(error) = routine.call::<()>(arguments) {
+        let result = unsafe {
+            lua.exec_raw::<()>(routine, |state| {
+                for text in [name, payload, source.as_bytes()] {
+                    ffi::lua_pushlstring(state, text.as_ptr().cast(), text.len());
+                }
+                ffi::lua_call(state, 3, 0);
+            })
+        };
+        if let Err(error) = result {
             self.failed(&lua, "system event handling function", &error);
         }
         Ok(())

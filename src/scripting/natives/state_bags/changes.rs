@@ -44,6 +44,7 @@ pub(in crate::scripting) struct StateBags {
     depth: Cell<usize>,
     startup: RefCell<Option<StartupWrites>>,
     client_decoder: OnceCell<Lua>,
+    full: Cell<bool>,
 }
 
 impl StateBags {
@@ -56,6 +57,7 @@ impl StateBags {
             depth: Cell::default(),
             startup: RefCell::new(Some(StartupWrites::default())),
             client_decoder: OnceCell::new(),
+            full: Cell::default(),
         }
     }
 
@@ -127,7 +129,15 @@ impl StateBags {
             return Ok(true);
         }
         self.notify_changes(bag, key, data, 0, replicated)?;
-        Ok(self.world.set_state_bag(bag, key, data, replicated))
+        let stored = self.world.set_state_bag(bag, key, data, replicated);
+        if !stored && self.world.can_set_state_bag(bag, key, data) && !self.full.replace(true) {
+            crate::console::error!(
+                "State bag {} is full, so key {} was not saved. A bag holds up to 4,096 keys and all bags together 256 MB. Remove unused keys. This is reported once.",
+                String::from_utf8_lossy(bag),
+                String::from_utf8_lossy(key)
+            );
+        }
+        Ok(stored)
     }
 
     pub(in crate::scripting) fn finish_startup(&self) {

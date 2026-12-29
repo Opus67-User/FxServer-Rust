@@ -4,7 +4,8 @@ use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
 use super::{
     arguments::{
-        c_string, convert_string, null_argument_message, scalar_argument, string_argument,
+        ScalarArgument, c_string, convert_string, null_argument_message, scalar_argument,
+        string_argument,
     },
     vectors::Vector,
 };
@@ -136,11 +137,11 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     )?;
 
     let roster = Rc::clone(players);
-    let index_slot = scalar_argument(lua, 0xc8a9_ce08)?;
+    let index_slot = ScalarArgument::new(lua, 0xc8a9_ce08)?;
     globals.raw_set(
         "GetPlayerFromIndex",
         lua.create_function(move |_, index: Value| {
-            let index = index_slot.call::<i32>(index)?;
+            let index = index_slot.word(index)?;
             Ok(roster
                 .snapshot
                 .borrow()
@@ -752,9 +753,9 @@ fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> ml
     )?;
 
     let roster = Rc::clone(players);
-    let index_slot = scalar_argument(lua, TOKEN_HASH as u32)?;
+    let index_slot = ScalarArgument::new(lua, TOKEN_HASH as u32)?;
     let token = lua.create_function(move |_, (id, index): (LuaString, Value)| {
-        let index = index_slot.call::<i32>(index)? as usize;
+        let index = index_slot.word(index)? as usize;
         Ok(script_player_id(&id.as_bytes())
             .and_then(|id| roster.sessions.as_ref()?.player_tokens(id))
             .and_then(|tokens| tokens.get(index).cloned()))
@@ -777,9 +778,9 @@ fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> ml
     )?;
 
     let roster = Rc::clone(players);
-    let index_slot = scalar_argument(lua, IDENTIFIER_HASH as u32)?;
+    let index_slot = ScalarArgument::new(lua, IDENTIFIER_HASH as u32)?;
     let by_index = lua.create_function(move |_, (id, index): (LuaString, Value)| {
-        let index = index_slot.call::<i32>(index)? as usize;
+        let index = index_slot.word(index)? as usize;
         Ok(roster
             .identifiers(&id)
             .and_then(|ids| ids.get(index).cloned()))

@@ -1,11 +1,73 @@
+use std::cell::OnceCell;
+
 use super::{
     BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, OwnerFrame, PLAYER_TYPE, Population,
-    PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS, ScriptWorld,
-    StreamScope, SyncTree, TRAIN_TYPE, Visibility, codec, control, is_vehicle, ped_state,
+    PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS,
+    STREAM_OUT_DISTANCE, ScriptWorld, StreamScope, SyncTree, TRAIN_TYPE, Visibility, codec,
+    control, is_vehicle, ped_state,
 };
 
 #[cfg(test)]
 mod tests;
+
+const PEER_CELL: f32 = 512.0;
+const _: () = assert!(STREAM_OUT_DISTANCE < PEER_CELL);
+
+#[derive(Default)]
+struct NearbyPeers {
+    cells: BTreeSet<(i32, i32, u16)>,
+    unplaced: Vec<u16>,
+    buckets: BTreeSet<i32>,
+}
+
+impl NearbyPeers {
+    fn new<'a>(peers: impl Iterator<Item = &'a Recipient>) -> Self {
+        let mut nearby = Self::default();
+        for peer in peers {
+            nearby.buckets.insert(peer.bucket);
+            let places = [peer.focus, peer.camera_position];
+            let placed = places.iter().flatten().all(|[x, y, _]| (x + y).is_finite());
+            if peer.custom_radius || !placed || places == [None; 2] {
+                nearby.unplaced.push(peer.id);
+                continue;
+            }
+            for [x, y, _] in places.into_iter().flatten() {
+                let (x, y) = Self::cell(x, y);
+                nearby.cells.insert((x, y, peer.id));
+            }
+        }
+        nearby
+    }
+
+    fn cell(x: f32, y: f32) -> (i32, i32) {
+        (
+            (x / PEER_CELL).floor() as i32,
+            (y / PEER_CELL).floor() as i32,
+        )
+    }
+
+    fn around(&self, [x, y, _]: [f32; 3], population: Option<&Population>) -> Vec<u16> {
+        let (column, row) = Self::cell(x, y);
+        let owners = population.into_iter().flat_map(|population| {
+            self.buckets
+                .iter()
+                .filter_map(move |&bucket| population.sector_owner(bucket, [x, y]))
+        });
+        let mut peers: Vec<_> = (column.saturating_sub(1)..=column.saturating_add(1))
+            .flat_map(|column| {
+                self.cells.range(
+                    (column, row.saturating_sub(1), 0)..=(column, row.saturating_add(1), u16::MAX),
+                )
+            })
+            .map(|&(_, _, peer)| peer)
+            .chain(self.unplaced.iter().copied())
+            .chain(owners)
+            .collect();
+        peers.sort_unstable();
+        peers.dedup();
+        peers
+    }
+}
 
 impl Entity {
     pub(super) fn detach_vehicle(&mut self, vehicle: u16) {
@@ -58,7 +120,7 @@ impl Replication {
                 let kept = self
                     .script_world
                     .as_ref()
-                    .is_some_and(|world| world.read().kept_entity(object_id));
+                    .is_some_and(|world| world.shared().kept_entity(object_id));
                 if kept {
                     let entity = self.entities.get_mut(&object_id).expect("owned clone");
                     if !entity.server_slot {
@@ -417,7 +479,7 @@ impl Replication {
         owner: u16,
         bucket: i32,
     ) -> Option<Vec<u16>> {
-        let world = world.read();
+        let world = world.shared();
         let mut chain = Vec::new();
         let mut visited = BTreeSet::new();
         let mut id = engine;
@@ -465,7 +527,7 @@ impl Replication {
         occupied: &mut BTreeSet<u16>,
     ) -> Vec<(u16, u16, u16)> {
         *occupied = self.occupied_vehicles();
-        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let world = self.script_world.as_ref().map(ScriptWorld::shared);
         let scope = StreamScope {
             entities: &self.entities,
             big: self.big,
@@ -486,6 +548,7 @@ impl Replication {
                 (id, (recipient, player.owned.len()))
             })
             .collect();
+        let nearby = OnceCell::new();
         let mut assignments = Vec::new();
         let mut stale_clones = Vec::new();
         for (&id, entity) in &self.entities {
@@ -520,9 +583,14 @@ impl Replication {
                         .as_ref()
                         .is_some_and(|world| world.custom_entity_radius(id))
             });
-            let mut candidates = peers
-                .values()
-                .filter_map(|&(ref recipient, planned_count)| {
+            let near = match culled_position.filter(|[x, y, _]| (x + y).is_finite()) {
+                Some(position) => nearby
+                    .get_or_init(|| NearbyPeers::new(peers.values().map(|(peer, _)| peer)))
+                    .around(position, population),
+                None => peers.keys().copied().collect(),
+            };
+            let mut candidates = near.iter().filter_map(|id| peers.get(id)).filter_map(
+                |&(ref recipient, planned_count)| {
                     if culled_position
                         .is_some_and(|position| scope.beyond_streaming(recipient, position))
                     {
@@ -537,7 +605,8 @@ impl Replication {
                             peer == entity.owner || player.visible.contains_key(&id),
                         ))
                     .then_some((peer, recipient.focus))
-                });
+                },
+            );
             let target = if stale {
                 self.closest_candidate(position, candidates)
             } else {

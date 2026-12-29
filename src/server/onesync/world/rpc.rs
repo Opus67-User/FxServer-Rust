@@ -12,7 +12,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn rpc_entity_argument(&self, handle: i32) -> Option<u32> {
-        let world = self.read();
+        let world = self.shared();
         if let Some(entity) = world.rpc_entity(handle) {
             return Some(u32::from(entity.object_id));
         }
@@ -21,7 +21,7 @@ impl ScriptWorld {
     }
 
     pub(in crate::server::onesync) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
-        let world = self.read();
+        let world = self.shared();
         if let Some(entity) = world.rpc_entity(handle) {
             return Some(if entity.owner == 0 {
                 RpcTarget::Ownerless
@@ -41,7 +41,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn blip_entity_context(&self, handle: i32) -> Option<u32> {
-        let world = self.read();
+        let world = self.shared();
         if let Some(entity) = world.handles.get(&handle).and_then(|id| world.entity(*id))
             && entity.state != CloneState::Removed
         {
@@ -103,6 +103,6 @@ impl ScriptWorld {
     }
 
     pub(crate) fn blip_sprite(&self, token: u32) -> i32 {
-        self.read().blip_sprites.get(&token).copied().unwrap_or(0)
+        self.shared().blip_sprites.get(&token).copied().unwrap_or(0)
     }
 }

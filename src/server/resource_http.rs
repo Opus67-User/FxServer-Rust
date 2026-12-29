@@ -94,7 +94,7 @@ impl RequestLimits {
 const BODY_LIMIT: usize = 8 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECONDS: u16 = 300;
 
-fn handler_timeout(state: &StartupState) -> Duration {
+pub(crate) fn handler_timeout(state: &StartupState) -> Duration {
     let seconds = state
         .convar(b"sv_httphandlerconnectiontimeoutseconds")
         .and_then(crate::config::console_decimal)

@@ -79,7 +79,7 @@ impl Events {
             && self
                 .sessions
                 .as_ref()
-                .is_none_or(|sessions| sessions.connected_count() > 0)
+                .is_none_or(crate::server::Sessions::has_connected)
     }
 
     pub(in crate::scripting) fn disconnect_clients(&self) {
@@ -755,6 +755,28 @@ mod tests {
             StartupState::new(&crate::config::ServerConfig::default()),
         )?;
         lua.load("for i=1,512 do TriggerClientEvent('chat:addSuggestion', -1, i) end; assert(not pcall(TriggerClientEvent, '', -1))").exec()?;
+        assert!(receiver.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_loop_of_client_events_waits_for_a_busy_network_thread() -> anyhow::Result<()> {
+        let lua = crate::scripting::test_vm()?;
+        let globals = lua.globals();
+        let events = Rc::new(Events::default());
+        let (sender, mut receiver) = mpsc::channel(crate::server::QUEUE_CAPACITY);
+        register(
+            &lua,
+            &globals,
+            &events,
+            Some(sender),
+            StartupState::new(&crate::config::ServerConfig::default()),
+        )?;
+        lua.load("for i = 1, 5000 do TriggerClientEvent('chat:addSuggestion', 1, i) end")
+            .exec()?;
+        for _ in 0..5000 {
+            assert!(receiver.try_recv().is_ok());
+        }
         assert!(receiver.try_recv().is_err());
         Ok(())
     }

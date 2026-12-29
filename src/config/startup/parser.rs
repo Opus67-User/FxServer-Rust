@@ -30,11 +30,6 @@ pub(super) fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Opt
     {
         return Some(Command::Tebex((*secret).to_owned().into()));
     }
-    if let ("set", [key, url]) = (lower.as_str(), args)
-        && key.eq_ignore_ascii_case("mysql_connection_string")
-    {
-        return Some(Command::Database((*url).to_owned()));
-    }
     if let ("set", [name, value]) = (lower.as_str(), args)
         && name.eq_ignore_ascii_case("rcon_password")
     {

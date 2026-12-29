@@ -776,10 +776,7 @@ impl Administration {
                 });
             }
             ("add_convar_permission", [resource, operation, variable]) => {
-                if *operation == "read"
-                    && (!private_convar(variable)
-                        || variable.eq_ignore_ascii_case("mysql_connection_string"))
-                {
+                if *operation == "read" && !private_convar(variable) {
                     StartupState::write(&self.state)
                         .grant_convar_read(resource, variable.as_bytes());
                 }

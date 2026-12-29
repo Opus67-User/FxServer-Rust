@@ -526,14 +526,19 @@ impl Sessions {
     pub(super) fn authorizes_http(&self, ip: IpAddr, token: &str) -> bool {
         let via_proxy = self.trusts_proxy(ip);
         let hash = rage_hash(token.bytes());
-        let entries = self.live_entries();
-        entries
-            .by_token_hash
-            .get(&hash)
-            .and_then(|&slot| entries.slots[slot].as_ref())
-            .is_some_and(|session| {
-                !session.dropping && (via_proxy || session.accepts_ip(ip)) && session.token == token
-            })
+        let mut entries = self.live_entries();
+        let Some(&slot) = entries.by_token_hash.get(&hash) else {
+            return false;
+        };
+        let Some(session) = entries.slots[slot].as_mut().filter(|session| {
+            !session.dropping && (via_proxy || session.accepts_ip(ip)) && session.token == token
+        }) else {
+            return false;
+        };
+        if session.peer.is_none() {
+            session.expires = Instant::now() + JOIN_TIMEOUT;
+        }
+        true
     }
 
     pub(super) fn allows_token_hash(&self, hash: u32, peer: SocketAddr) -> bool {
@@ -711,6 +716,14 @@ impl Sessions {
         (count, pings)
     }
 
+    pub(crate) fn has_connected(&self) -> bool {
+        self.live_entries()
+            .slots
+            .iter()
+            .flatten()
+            .any(|session| session.peer.is_some() && !session.dropping)
+    }
+
     pub(crate) fn connected_count(&self) -> usize {
         self.live_entries()
             .slots
@@ -784,11 +797,7 @@ impl Sessions {
             .names()
             .filter_map(|guid| {
                 let guid = guid.parse::<u64>().ok()?;
-                let session = entries
-                    .slots
-                    .iter()
-                    .flatten()
-                    .find(|session| session.guid == guid)?;
+                let session = entries.slots[*entries.by_guid.get(&guid)?].as_ref()?;
                 session
                     .id
                     .filter(|_| !session.dropping)

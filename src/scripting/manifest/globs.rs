@@ -116,17 +116,21 @@ impl<'pattern> Expansion<'pattern> {
 
     fn read_directory(&self, parent: &str) -> Result<Option<fs::ReadDir>> {
         let path = self.root.join(parent);
-        let resolved = match path.canonicalize() {
-            Ok(path) => path,
-            Err(error)
-                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
-            {
-                return Ok(None);
-            }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("could not resolve script directory {}", path.display())
-                });
+        let resolved = if parent.is_empty() {
+            path
+        } else {
+            match path.canonicalize() {
+                Ok(path) => path,
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("could not resolve script directory {}", path.display())
+                    });
+                }
             }
         };
         ensure!(
@@ -135,7 +139,11 @@ impl<'pattern> Expansion<'pattern> {
         );
         let entries = match fs::read_dir(&resolved) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotADirectory => return Ok(None),
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                return Ok(None);
+            }
             Err(error) => {
                 return Err(error).with_context(|| {
                     format!("could not read script directory {}", resolved.display())

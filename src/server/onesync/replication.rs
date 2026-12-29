@@ -533,7 +533,7 @@ impl Replication {
     }
 
     pub(in crate::server::onesync) fn active_buckets(&self) -> BTreeSet<i32> {
-        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let world = self.script_world.as_ref().map(ScriptWorld::shared);
         self.players
             .keys()
             .map(|&player| {
@@ -543,6 +543,10 @@ impl Replication {
                     .unwrap_or_default()
             })
             .collect()
+    }
+
+    pub(super) fn script_world(&self) -> Option<&ScriptWorld> {
+        self.script_world.as_ref()
     }
 
     pub(super) fn snapshot_player_ped(&self, player: u16) -> Option<Arc<super::ScriptEntity>> {
@@ -569,7 +573,7 @@ impl Replication {
 
     pub(in crate::server::onesync) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {
         self.script_world.as_ref().is_none_or(|world| {
-            let world = world.read();
+            let world = world.shared();
             world.player_bucket(sender) == world.player_bucket(target)
         })
     }
@@ -592,7 +596,7 @@ impl Replication {
         sender: u16,
         target: u16,
     ) -> bool {
-        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let world = self.script_world.as_ref().map(ScriptWorld::shared);
         let concealed = self.settings.fog_of_war
             || world
                 .as_deref()
@@ -635,7 +639,7 @@ impl Replication {
                 && entity.entity_type != PLAYER_TYPE
                 && self.has_seen_entity(sender, id)
                 && self.script_world.as_ref().is_none_or(|world| {
-                    let world = world.read();
+                    let world = world.shared();
                     world.player_bucket(sender).is_some_and(|bucket| {
                         world.player_bucket(owner) == Some(bucket)
                             && world.entity_in_scope(id, bucket)
@@ -814,8 +818,15 @@ impl Replication {
             return Vec::new();
         };
         let world = world.read();
+        let scope = self.state_bag_scope(player, client, &world);
+        world.state_bag_updates(sent, (!self.big).then_some(player), &scope)
+    }
+
+    fn state_bag_scope(&self, player: u16, client: &Player, world: &World) -> Vec<BagId> {
+        let bags = world.state_bags();
+        let bucket = world.player_bucket(player).unwrap_or_default();
         let in_scope = |object| {
-            world.entity_in_scope(object, world.player_bucket(player).unwrap_or_default())
+            world.entity_in_scope(object, bucket)
                 && self.entities.get(&object).is_some_and(|entity| {
                     (entity.owner == player && !entity.server_slot)
                         || client
@@ -824,16 +835,38 @@ impl Replication {
                             .is_some_and(|record| record.create_frame.is_some())
                 })
         };
-        world.state_bag_updates(sent, (!self.big).then_some(player), |bag| match bag {
-            BagId::Global => true,
-            BagId::Player(id) if id == player || (!self.big && !self.settings.fog_of_war) => true,
-            BagId::Player(id) => self
-                .players
-                .get(&id)
-                .and_then(|state| state.entity_id)
-                .is_some_and(in_scope),
-            BagId::Entity(object) => in_scope(object),
-        })
+        let mut scope: Vec<_> = [BagId::Global, BagId::Player(player)]
+            .into_iter()
+            .filter(|&id| bags.contains(id))
+            .collect();
+        if bags.only_global() {
+            return scope;
+        }
+        if !self.big && !self.settings.fog_of_war {
+            scope.extend(bags.players());
+        }
+        for &object in client.visible.keys().chain(&client.owned) {
+            let entity_bag = Some(BagId::Entity(object)).filter(|&id| bags.contains(id));
+            let player_bag = self
+                .entities
+                .get(&object)
+                .filter(|entity| {
+                    entity.entity_type == PLAYER_TYPE
+                        && self
+                            .players
+                            .get(&entity.owner)
+                            .is_some_and(|owner| owner.entity_id == Some(object))
+                })
+                .map(|entity| BagId::Player(entity.owner))
+                .filter(|&id| bags.contains(id));
+            if (entity_bag.is_some() || player_bag.is_some()) && in_scope(object) {
+                scope.extend(entity_bag);
+                scope.extend(player_bag);
+            }
+        }
+        scope.sort_unstable();
+        scope.dedup();
+        scope
     }
 }
 

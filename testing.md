@@ -11,9 +11,11 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Ped health and death: `audit_38781_events`, order, attacker and weapon.
 - [ ] Raw Node events: `raw_event_wire`, run `raw_wire` in F8.
 - [ ] Latent queue: `latent_queue_probe` with 17, 1024 and 1025 events.
+- [ ] Long join: a first join with a download of more than two minutes, and a queue script that holds the player for five minutes.
 - [ ] Join interruption: cancel a download, rejoin, try an incompatible build.
 - [ ] Signed vehicle: `signed_vehicle`, owner edits and delete time.
 - [ ] Large resource lists: 256+ client packages, cold and warm cache.
+- [ ] Large clothing packs: join with 1 GB or more of stream files, then run `restart` on the pack in the console while connected. The clothes load, and nobody freezes during the restart. Then replace one file with a different size and join with a second client. It gets the new file.
 
 ## Two clients and a late join
 
@@ -23,6 +25,8 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Fog of War camera limits: farthest camera distance on foot, in a car, truck, helicopter and plane, looking steeply down. Players in view must not disappear.
 - [ ] Fog of War after a teleport: script teleport, elevator, garage, warp into a vehicle and leaving a vehicle. Others appear within half a second, and nobody blinks when leaving a vehicle.
 - [ ] Hidden attacker: hide A with `SetCanSeePlayer(A, false)`, let A shoot and blow up B. B must lose health and die on both screens, and A must stay invisible to B.
+- [ ] Hidden driver: hide A with `SetCanSeePlayer(A, false)`, let A enter and drive a car that B used last. A must get in and drive normally.
+- [ ] Strict lockdown: turn `SetRoutingBucketEntityLockdownMode(0, 'strict')` on and off with both players connected. No client-created entity may appear while it is on.
 - [ ] Routing buckets: `onesync_culling_live`, stale clones and state bags.
 - [ ] Leaving scope: `drop_position`, scope and drop events.
 - [ ] Ownership: `onesync_handoff_live`, A to B to A while moving.
@@ -32,7 +36,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] State bags: `onesync-state-bags`, `onesync_bag_scope`, and a 2 MB value set on the server.
 - [ ] RPC and blips: `onesync_rpc_focus`, `onesync_rpc_outcomes`, `onesync_blip_cycles`.
 - [ ] Events: `onesync_network_events`, then `network_probe_rate`.
-- [ ] Voice: `onesync_voice_transport`, near, far, whisper, pma-voice.
+- [ ] Voice: `onesync_voice_transport`, near, far, whisper, pma-voice with player IDs above 256.
 - [ ] Props: map resource cover after a resource restart ([steps](docs/fog-of-war.md#props)).
 
 ## Signed accounts and external services

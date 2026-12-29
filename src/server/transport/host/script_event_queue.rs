@@ -1,5 +1,5 @@
 use super::super::*;
-use super::MAX_DEFERRED_GAME_EVENTS;
+use super::MAX_DEFERRED_SCRIPT_EVENTS;
 use crate::{
     config::ServerConfig,
     server::{script_events::GameEventRelay, sessions::PlayerSnapshot},
@@ -44,19 +44,26 @@ async fn game_events_wait_in_order_when_the_script_queue_is_full() {
     )
     .unwrap();
 
-    let accepted = MAX_DEFERRED_GAME_EVENTS + 2;
+    let accepted = MAX_DEFERRED_SCRIPT_EVENTS + 2;
     for index in 0..accepted + 3 {
-        game.queue_game_event(event(&source, index));
+        game.queue_script_event(event(&source, index));
     }
-    assert_eq!(game.deferred_game_events.len(), MAX_DEFERRED_GAME_EVENTS);
-    assert_eq!(game.game_event_overflow, 3);
-    for expected in 0..accepted {
-        let Some(IncomingEvent::Game { arguments, .. }) = scripts.recv().await else {
+    assert_eq!(
+        game.deferred_script_events.len(),
+        MAX_DEFERRED_SCRIPT_EVENTS
+    );
+    assert_eq!(game.script_event_overflow, 3);
+    for expected in (0..accepted).chain([accepted + 3]) {
+        let Ok(IncomingEvent::Game { arguments, .. }) = scripts.try_recv() else {
             panic!("missing game event {expected}");
         };
         assert_eq!(arguments, expected.to_le_bytes());
-        game.flush_game_events();
+        if expected == 0 {
+            game.queue_script_event(event(&source, accepted + 3));
+        } else {
+            game.flush_script_events();
+        }
     }
     assert!(scripts.try_recv().is_err());
-    assert_eq!(game.game_event_overflow, 0);
+    assert_eq!(game.script_event_overflow, 0);
 }

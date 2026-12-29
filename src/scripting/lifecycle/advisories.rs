@@ -113,6 +113,13 @@ impl Checker {
         Ok(())
     }
 
+    fn save(&self, body: &str) -> std::io::Result<()> {
+        if let Some(folder) = self.cache.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(&self.cache, body)
+    }
+
     fn fail(&self, error: &str, now: Instant) {
         self.last_error.replace(list::sanitize(error, 512));
         let delay = (FIRST_RETRY * (1 << self.failures.get().min(10))).min(LAST_RETRY);
@@ -157,8 +164,11 @@ impl ResourceLifecycle {
         let body = response.and_then(|body| checker.accept(&body, now).map(|()| body));
         match body {
             Ok(body) => {
-                if let Err(error) = std::fs::write(&checker.cache, body) {
-                    crate::console::error!("Could not write the advisory cache: {error}");
+                if let Err(error) = checker.save(&body) {
+                    crate::console::error!(
+                        "Could not write {}: {error}. Check that the server may write to this folder.",
+                        checker.cache.display()
+                    );
                 }
                 self.stop_blocked_resources();
                 let reported = self.check_running_resources(!manual);

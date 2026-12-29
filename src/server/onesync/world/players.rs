@@ -1,12 +1,12 @@
 use super::{
-    Arc, BagId, CameraFocus, Entity, Player, PlayerModifiers, PlayerProtection, PlayerWanted,
-    ScriptWorld,
+    Arc, BagId, CameraFocus, DroppedPlayer, Entity, Player, PlayerModifiers, PlayerProtection,
+    PlayerWanted, ScriptWorld,
 };
 
 impl ScriptWorld {
     pub(crate) fn refresh_fog_bypass(&self, observer: Option<u16>, allowed: impl Fn(u16) -> bool) {
         let observers = {
-            let world = self.read();
+            let world = self.shared();
             match observer {
                 Some(id) => {
                     let Some(player) = world.players.get(&id) else {
@@ -56,6 +56,23 @@ impl ScriptWorld {
             });
             world.next_player_generation += 1;
         }
+        world.dropped_players.remove(&id);
+    }
+
+    pub(in crate::server::onesync) fn keep_dropped_player(&self, id: u16) {
+        let mut world = self.read();
+        let Some(bucket) = world.player_bucket(id) else {
+            return;
+        };
+        let bags = world.bags.detach(BagId::Player(id));
+        world.bags.release(&bags);
+        world
+            .dropped_players
+            .insert(id, DroppedPlayer { bucket, bags });
+    }
+
+    pub(crate) fn forget_dropped_player(&self, id: u16) {
+        self.read().dropped_players.remove(&id);
     }
 
     pub(in crate::server::onesync) fn remove_player(&self, id: u16) {
@@ -74,7 +91,7 @@ impl ScriptWorld {
     }
 
     pub(in crate::server::onesync) fn snapshot_player_ped(&self, id: u16) -> Option<Arc<Entity>> {
-        let world = self.read();
+        let world = self.shared();
         let player = world.players.get(&id)?;
         let Some(object) = player.ped else {
             return player.last_ped.clone();
@@ -83,7 +100,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn last_removed_player_ped(&self, id: u16) -> Option<Arc<Entity>> {
-        self.read().players.get(&id)?.last_ped.clone()
+        self.shared().players.get(&id)?.last_ped.clone()
     }
 
     pub(crate) fn with_departing_player<T>(
@@ -98,23 +115,23 @@ impl ScriptWorld {
     }
 
     pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
-        Some(self.read().player_entity(player)?.handle)
+        Some(self.shared().player_entity(player)?.handle)
     }
 
     pub(crate) fn player_protection(&self, player: u16) -> Option<PlayerProtection> {
-        let world = self.read();
+        let world = self.shared();
         let entity = world.entity(world.players.get(&player)?.ped?)?;
         Some(entity.player_sync.protection)
     }
 
     pub(crate) fn player_modifiers(&self, player: u16) -> Option<PlayerModifiers> {
-        let world = self.read();
+        let world = self.shared();
         let entity = world.entity(world.players.get(&player)?.ped?)?;
         Some(entity.player_sync.modifiers)
     }
 
     pub(crate) fn player_uses_free_camera(&self, player: u16) -> bool {
-        let world = self.read();
+        let world = self.shared();
         world
             .players
             .get(&player)
@@ -123,27 +140,32 @@ impl ScriptWorld {
     }
 
     pub(crate) fn player_camera_rotation(&self, player: u16) -> Option<[f32; 3]> {
-        let world = self.read();
+        let world = self.shared();
         let entity = world.entity(world.players.get(&player)?.ped?)?;
         Some(entity.player_sync.camera.rotation)
     }
 
     pub(crate) fn player_voice_proximity_override(&self, player: u16) -> Option<[f32; 3]> {
-        let world = self.read();
+        let world = self.shared();
         let entity = world.entity(world.players.get(&player)?.ped?)?;
         Some(entity.player_sync.voice)
     }
 
     pub(crate) fn player_focus_position(&self, player: u16) -> Option<[f32; 3]> {
-        self.read().player_focus_position(player)
+        self.shared().player_focus_position(player)
     }
 
     pub(crate) fn player_bucket(&self, player: u16) -> Option<i32> {
-        self.read().player_bucket(player)
+        let world = self.shared();
+        world
+            .dropped_players
+            .get(&player)
+            .map(|dropped| dropped.bucket)
+            .or_else(|| world.player_bucket(player))
     }
 
     pub(crate) fn player_wanted(&self, player: u16) -> Option<PlayerWanted> {
-        let world = self.read();
+        let world = self.shared();
         let ped = world.players.get(&player)?.ped?;
         Some(world.entity(ped)?.flags.wanted)
     }

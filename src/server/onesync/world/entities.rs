@@ -4,7 +4,7 @@ use std::{
     time::Instant,
 };
 
-use crate::{config::StartupState, server::onesync::control::SERVER_OBJECT_SLOT};
+use crate::server::onesync::control::SERVER_OBJECT_SLOT;
 
 use super::{
     BagId, CloneState, DisplacedPed, Entity, EntityAdmissionError, EntityData, EntityLockdown,
@@ -35,7 +35,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn object_id_counts(&self) -> (ObjectIdCounts, BTreeMap<u16, ObjectIdCounts>) {
-        let world = self.read();
+        let world = self.shared();
         let objects = self.0.objects.lock().expect("OneSync object ID lock");
         let mut global = ObjectIdCounts {
             used: world.entities.len(),
@@ -104,13 +104,7 @@ impl ScriptWorld {
         creation_token: u32,
         data: EntityData,
     ) -> Result<Option<DisplacedPed>, EntityAdmissionError> {
-        let default_lockdown = self
-            .0
-            .config
-            .as_ref()
-            .map_or_else(EntityLockdown::default, |config| {
-                StartupState::read(config).entity_lockdown()
-            });
+        let default_lockdown = self.default_lockdown();
         let mut world = self.read();
         if world.events.len() >= MAX_PENDING_EVENTS {
             return Err(EntityAdmissionError::Unavailable);

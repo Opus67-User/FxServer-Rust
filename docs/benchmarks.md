@@ -69,6 +69,41 @@ Rust `7d357b88` against the build with `sv_syncThreads 4`. Synthetic players on 
 
 One run with 256 players had a p99 of 35.6 ms. Small servers do not change. Memory, idle CPU and startup stayed the same.
 
+### Full servers with state bags and parked vehicles
+
+December 28, 2026, `3b177c40` against `ddf26d23`. 512 synthetic players in groups of 32 on loopback, Windows 11, release builds, median of three 6-second runs in alternating order. Values are for updates between players.
+
+| Load | Updates sent | p50 ms | p95 ms | CPU, % of one core |
+| --- | ---: | ---: | ---: | ---: |
+| Players only | 1,889,646 → 1,887,425 | 10.9 → 10.1 | 20.3 → 20.2 | 124.8 → 117.2 |
+| 5 state bag keys per player and 1 per ped, one changes twice a second | 265,942 → 1,721,168 | 127.0 → 18.8 | 279.8 → 37.4 | 107.0 → 132.3 |
+| 1,000 parked vehicles without an owner nearby | 1,713,956 → 1,890,384 | 20.9 → 11.5 | 42.5 → 20.9 | 124.6 → 129.5 |
+
+- Other programs used 17 to 33% of the PC during these runs, so compare only within a row. On a quiet PC the p95 values were 144 → 13.9 ms with state bags and 34.7 → 15.4 ms with vehicles, measured with an earlier build of the same change.
+- More CPU goes with more delivered updates.
+- State bags are now looked up only for entities that the player can see, and new owners only among nearby players.
+- The two extra loads are changed copies of the load test and are not part of the repository.
+
+### Database
+
+December 28, 2026, `4968a182` with its own OxMySQL host against the change that runs OxMySQL from its own files. OxMySQL 2.15.0, MariaDB 13.0 and Node 26.15 on the same Windows 11 PC, release builds without LTO, median of three runs in alternating order. Values are milliseconds until the Lua script has the answer.
+
+| Work | Before | After |
+| --- | ---: | ---: |
+| `scalar` | 17.4 | 0.9 |
+| `single` by primary key | 17.4 | 1.3 |
+| `transaction` with 10 updates | 17.5 | 5.7 |
+| `startTransaction` with 10 updates | 209.8 | 9.9 |
+| 60 queries at once | 38.0 | 44.3 |
+| 500 queries at once | failed above 64 | 323.7 |
+| 1,000 rows of about 260 bytes | 44.6 | 28.5 |
+| 20,000 rows of about 260 bytes | refused | 533.2 |
+
+- Other programs used about 45% of the PC.
+- The server used to look for answers every 15 ms. Now Node.js wakes it. Ten JavaScript resources that only keep a socket open used 5 to 6% of one core before and about 1% after, server and Node.js together.
+- A call from Lua to JavaScript became slower, from about 0.13 to 0.15 ms.
+- 20,000 rows block the server for about 0.27 seconds. Read large tables in parts.
+
 ### Lua HTTP handlers and outgoing requests
 
 December 26, 2026, the same PC, stock 38781 against the current `dev` build, one short run each. Values are requests/s, higher is better.
@@ -134,6 +169,56 @@ Windows 11, 12 logical processors, release builds, one PC. 150 Lua resources in 
 - txAdmin checks every 15 ms instead of 150 ms whether it is ready. Its compiled code is kept in `txRuntime/node-cache`, which can be deleted at any time.
 - The `onResourceStart` handlers of all running resources took about 240 ms of the total. They run in the original scheduler and did not change.
 
+### December 29, 2026
+
+Windows 11, Ryzen 5 5500, SATA SSD, release builds, Node 26.15. Time from launch to the open HTTP port, median of 5 runs in alternating order. No players and no txAdmin. "Before" is Beta 32.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| 120 Lua resources | 1,008 ms | **889 ms** |
+| 4 JavaScript resources, one of them OxMySQL | 652 ms | **453 ms** |
+| 24 resources with stream files | 354 ms | **216 ms** |
+| All of them together | 1,819 ms | **1,287 ms** |
+| 21 real clothing packs with 25 GB, repeated start | 630 ms | **370 ms** |
+| All of them together, limited to 2 cores (4 runs) | 1,762 ms | **1,419 ms** |
+| All of them together, limited to 1 core with 2 threads (3 runs) | 1,973 ms | **1,814 ms** |
+
+- Before, each start launched one more Node.js process only to ask which permissions it supports, and then started the Node.js processes one after the other. The answer is now saved, and the processes start side by side.
+- Up to 8 resources have their stream files read ahead, and up to 3 scripts are compiled ahead. The results are used only when the files are still the same.
+- The first start after a reboot reads from a cold disk cache and takes several seconds with large packs. It was not measured before and after.
+- Peak memory was 154 → 150 MB with the Lua resources and 233 → 248 MB with the stream files, measured with an earlier build.
+
+### Stream files
+
+December 29, 2026. Windows 11, Ryzen 5 5500, SATA SSD, release builds without LTO, no players. Two generated resources with 6,600 stream files and 2.6 GB. "Before" is Beta 29 plus five later commits.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| First start, 2 runs each | 46.2 and 60.0 s | **1.2 and 5.7 s** |
+| First start after the update, with the old copies | | 0.2 s |
+| Files in `.fxserver-stream-index-v1` | 2,641 MB | **1 MB** |
+| `ensure` of the 2.4 GB resource on a running server | 17.5 s hitch | **no hitch** |
+| `ensure` of the 240 MB resource on a running server | up to 10.4 s hitch | **no hitch** |
+| 2,000 downloads, 1,000 files | 0.75 s | 0.92 s |
+
+- Before, the server copied every stream file into its cache. Now it only reads the files for their checksums and sends the originals. Background packaging removed the hitches of `ensure`.
+- Downloads open the original file each time, which takes about 0.1 to 0.4 ms more per request.
+- With 25 GB of real clothing packs, the disk is the limit. One 5.4 GB pack took 144 s before and 35 s after. Later starts with all 21 packs took 2.8 to 9.8 s.
+- While the large resource was read, 1,168 UDP status requests were answered within 0.5 ms.
+
+### Restarts on a running server
+
+December 29, 2026, same PC and build type, OxMySQL 2.15.0 without a database, 80 Lua resources, Node 26.15. The time is the longest gap in the server loop. FXServer and this server warn above 150 ms.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| `ensure oxmysql`, 20 restarts after | 218 to 253 ms | **95 to 117 ms** |
+| A script starts a stopped 2 GB resource, `StartResource` | 2,202 ms | **41 ms** |
+| A script starts a stopped resource with 400 small stream files | 2,114 ms | **79 ms** |
+
+- The new Node.js process starts, compiles the scripts and gets its native names while the old one still runs. Running the OxMySQL script takes about half of the remaining time. Compiling everything ahead uses about 3 MB more memory after such a restart.
+- The stream files of stopped resources are read in the background after the server starts. Before that is done, `StartResource` takes as long as before.
+
 ## HTTP and downloads
 
 | Workload (Rust before → after) | Result | Host |
@@ -167,6 +252,41 @@ Latest paired run, December 25, 2026, one Windows PC, times in ms.
 | Files | 129.553 | 135.063 |
 
 Registry and files were 5% and 4% slower. It is a single comparison, so no speedup is claimed. Keep-alive HTTP with 32 connections stayed at 15,012 → 15,014 requests/s.
+
+### Events, JSON and waiting threads
+
+December 29, 2026. Windows 11, Ryzen 5 5500, release builds, 86 resources, median of 6 launches in alternating order. "Before" is Beta 32. The table is a player with 20 items and one `vector3`.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| `TriggerEvent` with the table | 71.4 µs | **22.1 µs** |
+| `TriggerClientEvent` with the table | 36.8 µs | **7.9 µs** |
+| `GlobalState` read of the table | 25.5 µs | **9.7 µs** |
+| `json.encode` | 23.8 µs | **8.6 µs** |
+| `json.decode` | 28.4 µs | **10.9 µs** |
+| `msgpack.pack` | 34.4 µs | **6.9 µs** |
+| `msgpack.unpack` | 25.0 µs | **8.3 µs** |
+| One `Wait` in a loop, CPU cycles | 7,262 | **1,552** |
+| 85 resources with 20 waiting threads each, CPU of one core | 16.3% | **7.2%** |
+
+- One vector, function or metatable in a table used to send the whole table through the slower general code. Now only that value goes there.
+- On Windows, every `Wait` and every error in Lua unwound all frames of the call. The [Lua changes](../vendor/lua-src/README.md) explain why that is not needed.
+- Exports, natives, KVP, files and single state values stayed within about 2%. `IsPrincipalAceAllowed` went from 0.45 to 0.47 µs, although its code did not change.
+- 256 and 512 synthetic players got the same number of updates with the same delays and CPU use.
+
+### Obfuscated scripts
+
+December 29, 2026. Windows 11, Ryzen 5 5500, release builds without LTO, best of nine rounds inside the server. Obfuscators such as Luraph turn a script into data for a small interpreter written in Lua. These are three interpreters written for this test, not the output of an obfuscator.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Interpreter with its code in upvalues | 314 ms | **227 ms** |
+| Interpreter with its code in local tables | 294 ms | **226 ms** |
+| Interpreter with one table per instruction | 304 ms | **230 ms** |
+| Ordinary scripts: methods, player tables, strings, sorting, closures, loops | 153 ms | **147 ms** |
+
+- The same work took 18 to 40 times less without the extra interpreter, so functions that run often should stay out of the virtualization of the obfuscator.
+- Compiler version and flags changed 1 to 3%, and other garbage collector settings did not help. A 1.1 MB script parses in 18 ms.
 
 Reopening a KVP search after overwriting one key went from 20.131 to 2.346 ms (EPYC 9V74). Full prefix scans got slower there, 2.964 → 3.146 ms.
 

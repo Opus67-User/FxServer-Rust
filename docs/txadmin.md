@@ -24,7 +24,7 @@
 | Web panel and dashboard core | `citizen/system_resources/monitor` |
 | In-game menu and server scripts | `rust-resources/monitor` |
 
-- Edits survive restarts. After the start the game server prints `Warning: Monitor resource was edited!` with the changed folders. `set sv_monitorEditWarning false` in `server.cfg` turns it off.
+- Edits survive restarts. After the start the game server prints `Warning: Monitor resource was edited!` with the changed folders. Files that txAdmin saves itself in `monitor/.runtime`, such as the server icon, do not count. `set sv_monitorEditWarning false` in `server.cfg` turns it off.
 - Deleting `rust-resources` reinstalls it from the `citizen` copy.
 - After a runtime upgrade, old edits remain only in the backup folder.
 
@@ -122,4 +122,4 @@ Selecting text in a Windows console window pauses every program that writes to i
 
 ## Public server list
 
-See [how to turn it on](guide.md#public-server-list). It needs Online mode, a non-loopback TCP listener and a valid `sv_licenseKey`. Local mode sends no listing, and custom masters are ignored when a license is active.
+On in Online mode, see [the guide](guide.md#public-server-list). It needs Online mode, a non-loopback TCP listener and a valid `sv_licenseKey`. Local mode sends no listing, and custom masters are ignored when a license is active.

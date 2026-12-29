@@ -59,7 +59,7 @@ SetCanSeePlayer(serverId, visible, bypassFOW)
 - `bypassFOW = true`: Fog of War does not apply to what this player sees. Hidden players stay hidden.
 - `bypassFOW = false` or left out: only the `bypassFOW` permission above counts.
 
-Each call sets both values, and they end when the player leaves. A vehicle disappears with the hidden player unless a visible player sits in it or its network owner is someone else. Voice is not hidden. Bullet hits, explosions and fire from the hidden player still reach and hurt others. Other game events, such as sounds, do not. With Fog of War the same applies to a player behind cover.
+Each call sets both values, and they end when the player leaves. A vehicle disappears with the hidden player unless a visible player sits in it or its network owner is someone else. Voice is not hidden. Bullet hits, explosions and fire from the hidden player still reach and hurt others, and the hidden player can still ask to use a vehicle that someone else owns. Other game events, such as sounds, do not arrive. With Fog of War the same applies to a player behind cover.
 
 Server only. It works in Lua and JavaScript, and by hash `0x933EEA4F`.
 

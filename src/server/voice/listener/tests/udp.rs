@@ -203,3 +203,31 @@ async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Resu
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "release measurement of game packets passing the voice routes"]
+async fn game_packets_skip_voice_players_at_other_addresses() -> Result<()> {
+    let sessions = Sessions::new(512);
+    let voice = Voice::default();
+    let sockets: Arc<[UdpSocket]> = vec![UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?].into();
+    let mut connections = Vec::new();
+    let mut peers = Vec::new();
+    for index in 0..512_u16 {
+        let ip = std::net::IpAddr::from([127, 1, (index >> 8) as u8, index as u8]);
+        let peer = SocketAddr::new(ip, 30_000);
+        let name = format!("Player {index}");
+        let id = admit(&sessions, peer, u64::from(index) + 1, &name)?;
+        let identity = sessions.voice_snapshot(id, ip, &name).context("snapshot")?;
+        connections.push(voice.connect(identity, name, ip).ok().context("voice")?);
+        peers.push(peer);
+    }
+    let packet = [0x5a; 200];
+    let started = std::time::Instant::now();
+    for _ in 0..200 {
+        for &peer in &peers {
+            assert!(!voice.datagram(&sockets, 0, peer, &packet));
+        }
+    }
+    eprintln!("{:?} per packet", started.elapsed() / (200 * 512));
+    Ok(())
+}

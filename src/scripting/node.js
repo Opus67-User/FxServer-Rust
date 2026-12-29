@@ -18,18 +18,53 @@ function write(line) {
     const data = Buffer.from('\x01' + line + '\n');
     for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
 }
-let nested;
-function bridge(input, logs) {
-    if (typeof input !== 'string' || Buffer.byteLength(input) > 512 * 1024 * 1024) return null;
+const freeRunning = process.platform === 'win32';
+let nested, input, resume;
+let answers = {};
+let serverWaits = true, asked = false, listening = false;
+function wake() {
+    if (serverWaits || asked) return;
+    asked = true;
+    write('["wake"]');
+}
+function grant(message) {
+    input = message;
+    serverWaits = true;
+    resume();
+}
+async function receive() {
+    if (!freeRunning) return read();
+    if (!listening) {
+        listening = true;
+        process.stdin.on('data', chunk => {
+            const text = chunk.toString();
+            grant(chunk[chunk.length - 1] === 10 ? text : Buffer.concat([chunk, Buffer.from(read() ?? '')]).toString());
+        });
+        process.stdin.on('end', () => grant(null));
+    }
+    asked = false;
+    const granted = new Promise(resolve => { resume = resolve; });
+    serverWaits = false;
+    await granted;
+    return input;
+}
+function bridge(request, logs) {
+    if (typeof request !== 'string' || Buffer.byteLength(request) > 512 * 1024 * 1024) return null;
     try {
-        const [operation, method, ...args] = JSON.parse(input);
-        if (operation === 'ip') return JSON.stringify(require('node:net').isIP(method));
+        const [operation, method] = JSON.parse(request);
         if (operation === 'now') return JSON.stringify(performance.now());
-        if (operation === 'path') {
-            if (!['basename', 'dirname', 'extname', 'join', 'normalize', 'isAbsolute', 'parse'].includes(method)) return null;
-            return JSON.stringify(path[method](...args));
+        if (operation === 'normalize') return JSON.stringify(path.normalize(method));
+        if (Object.hasOwn(answers, request)) {
+            const answer = answers[request];
+            delete answers[request];
+            return answer;
         }
-        write(logs ? JSON.stringify(['logged', input, JSON.parse(logs)]) : input);
+        if (!serverWaits) {
+            wake();
+            grant(read());
+            if (input === null) return null;
+        }
+        write(logs ? JSON.stringify(['logged', request, JSON.parse(logs)]) : request);
         let reply = read();
         while (reply?.startsWith('@')) {
             write(nested(reply.slice(1)));
@@ -53,39 +88,35 @@ function loadNativeFunctions(keepPermission) {
     return typeof module.exports === 'function' ? module.exports : undefined;
 }
 async function main() {
+    const ahead = process.argv.splice(1, 1)[0] === 'ahead';
     Object.defineProperty(process, 'stdout', { configurable: true, get: () => process.stderr });
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, sources, connection, discover, bundledPool, resourceRoot, permissions] = JSON.parse(read());
-    const makeNative = loadNativeFunctions(permissions?.child_process);
-    const library = typeof initLibrary === "function";
-    const core = typeof initOx === "function";
-    const phone = typeof initPhone === "function";
-    const standard = typeof installBuiltins === "function";
-    const context = vm.createContext({ resourceName: name }, {
-        codeGeneration: { strings: standard, wasm: standard },
-        microtaskMode: core || library || standard ? undefined : 'afterEvaluate'
-    });
+    const [name, scripts, sources, discover, resourceRoot, permissions, known, names] = JSON.parse(read());
+    answers = known;
+    if (names) answers['["names"]'] = names;
+    const makeNative = loadNativeFunctions(permissions.child_process);
+    const context = vm.createContext({ resourceName: name });
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename });
     }
-    if (standard) Object.defineProperty(context, 'gc', { value: undefined, writable: true, configurable: true });
-    else run([createDns, createAssert, createEvents, createStreams].map(fn => fn.toString()).join('\n'));
+    Object.defineProperty(context, 'gc', { value: undefined, writable: true, configurable: true });
     context.bridge = bridge;
-    context.pump = () => core || phone || (standard && process.getActiveResourcesInfo().length > 0);
-    context.collect = standard ? () => globalThis.gc() : () => {};
-    context.managed = core;
+    context.poll = handler => !freeRunning && (handler || process.getActiveResourcesInfo().length > 0);
+    context.wake = wake;
+    context.collect = () => globalThis.gc();
     context.makeNative = makeNative;
     context.takeSnapshot = () => {
-        if (standard) require('node:v8').writeHeapSnapshot(path.join(resourceRoot, 'snap.heapsnapshot'));
+        require('node:v8').writeHeapSnapshot(path.join(resourceRoot, 'snap.heapsnapshot'));
     };
-    context.bundledPool = standard && bundledPool;
     const host = run(`
         ((invoke) => {
             delete globalThis.bridge;
-            const keepAlive = pump;
-            delete globalThis.pump;
+            const poll = globalThis.poll;
+            delete globalThis.poll;
+            const wake = globalThis.wake;
+            delete globalThis.wake;
             const collect = globalThis.collect;
             delete globalThis.collect;
             const makeNative = globalThis.makeNative;
@@ -93,12 +124,7 @@ async function main() {
             const takeSnapshot = globalThis.takeSnapshot;
             delete globalThis.takeSnapshot;
             const commands = [];
-            const localOnly = managed;
-            delete globalThis.managed;
-            let useLocalPool = globalThis.bundledPool;
-            delete globalThis.bundledPool;
             const registeredExports = new Map();
-            const network = [];
             let response = {};
             let nextTicket = 0;
             let pending = 0;
@@ -119,15 +145,15 @@ async function main() {
             function complete(ticket, result) {
                 try {
                     const encoded = stringify({ticket, ...result});
-                    if (encoded.length <= maxBytes) {
-                        completed.push({ ticket, ...result });
-                        return;
-                    }
-                } catch {}
-                completed.push({ticket, error: 'Invalid or oversized Node promise result'});
+                    if (encoded.length > maxBytes) throw Error('Oversized result');
+                    completed.push({ ticket, ...result });
+                } catch {
+                    completed.push({ticket, error: 'Invalid or oversized Node promise result'});
+                }
+                wake();
             }
             function register(key, handler) {
-                if ((active && localOnly) || typeof key !== 'string' || typeof handler !== 'function')
+                if (typeof key !== 'string' || typeof handler !== 'function')
                     throw Error('Invalid export');
                 const added = !registeredExports.has(key);
                 registeredExports.set(key, handler);
@@ -136,32 +162,12 @@ async function main() {
             const parse = JSON.parse, stringify = JSON.stringify;
             function call(...args) {
                 const input = stringify(args);
-                const forward = messages.length && input.length <= 65536 && !['now', 'path', 'pack', 'unpack'].includes(args[0]);
+                const forward = messages.length && input.length <= 65536 && !['now', 'normalize', 'pack', 'unpack'].includes(args[0]);
                 const result = invoke(input, forward ? stringify(messages.splice(0)) : undefined);
                 if (typeof result !== 'string') throw Error('Node bridge failure');
                 if (result.startsWith('!')) throw Error(result.slice(1).trimEnd());
                 return parse(result);
             }
-            const path = { sep: String.fromCharCode(92), delimiter: ':' };
-            for (const key of ['basename', 'dirname', 'extname', 'join', 'normalize', 'isAbsolute', 'parse']) {
-                path[key] = (...args) => call('path', key, ...args);
-            }
-            const resourceFiles = {
-                readdirSync(input, options) {
-                    const base = path.normalize(GetResourcePath(name));
-                    const dir = path.normalize(input);
-                    const rel = dir === base ? '' : dir.startsWith(base + path.sep) ? dir.slice(base.length + 1) : dir;
-                    if (path.isAbsolute(rel)) throw Error('Directory outside resource');
-                    const rows = call('readdir', rel.split(path.sep).join('/').replace(/[/]$/, ''));
-                    return rows.map(([name, file]) => options?.withFileTypes
-                        ? { name, isFile: () => file, isDirectory: () => !file, isSymbolicLink: () => false }
-                        : name);
-                }
-            };
-            const dns = typeof createDns === 'function' && createDns(address => call('ip', address));
-            const assert = typeof createAssert === 'function' && createAssert();
-            const events = typeof createEvents === 'function' && createEvents();
-            let streams;
             let httpHandler;
             let active = false;
             const name = resourceName;
@@ -170,14 +176,17 @@ async function main() {
             const immediate = new Set();
             let nextSleeping = Infinity;
             let nextTimer = Infinity;
+            let announced = -Infinity;
             function indexTimer(key, timer) {
+                if (timer.due < announced) wake();
                 timers.set(key, timer);
                 if (timer.interval === 0) immediate.add(key);
                 else nextSleeping = Math.min(nextSleeping, timer.due);
                 if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
             }
             function timerDelay() {
-                if (keepAlive() || httpHandler) return true;
+                announced = -Infinity;
+                if (poll(!!httpHandler)) return true;
                 if (completed.length) return 0;
                 if (nextTimer === undefined) {
                     nextSleeping = nextTimer = Infinity;
@@ -186,6 +195,7 @@ async function main() {
                         if (timer.interval) nextSleeping = Math.min(nextSleeping, timer.due);
                     }
                 }
+                announced = nextTimer;
                 if (nextTimer === Infinity) return false;
                 return Math.min(2147483647, Math.max(0, Math.ceil(nextTimer - Date.now())));
             }
@@ -196,13 +206,12 @@ async function main() {
                 timers.delete(key);
             }
             const messages = [];
-            let state = 'starting';
             let id = 0;
             const remote = new Set();
             function listen(event, handler, net, raw = false) {
                 if (typeof event !== 'string' || typeof handler !== 'function') throw Error('Invalid event registration');
                 const first = !listeners.has(event);
-                if (!localOnly && (first || raw || (net && !remote.has(event)))) {
+                if (first || raw || (net && !remote.has(event))) {
                     call('listen', event, net, first, raw);
                 }
                 if (net) remote.add(event);
@@ -212,7 +221,7 @@ async function main() {
                 listen(event, handler, net);
                 listeners.get(event).push(handler);
             }
-            const RawEmitter = events || (${createEvents})();
+            const RawEmitter = (${createEvents})();
             const rawEmitter = new class extends RawEmitter {
                 #max = 10;
                 #warned = new Set();
@@ -256,16 +265,16 @@ async function main() {
             function registerNetwork(event) {
                 if (typeof event !== 'string') throw Error('Invalid event name');
                 if (remote.has(event)) return;
-                if (!localOnly) call('listen', event, true, false);
+                call('listen', event, true, false);
                 remote.add(event);
             }
             function releaseListener(event, removedRaw = false) {
                 if (rawEmitter.listenerCount(event) || !listeners.has(event)) return;
                 if (listeners.get(event).length) {
-                    if (removedRaw && !localOnly) call('unlistenRaw', event);
+                    if (removedRaw) call('unlistenRaw', event);
                     return;
                 }
-                if (!localOnly) call('unlisten', event);
+                call('unlisten', event);
                 listeners.delete(event);
             }
             function removeEventListener(event, handler) {
@@ -308,23 +317,32 @@ async function main() {
             let nextCallback = 0;
             const isRaw = JSON.isRawJSON ?? (() => false);
             const isDate = value => Object.prototype.toString.call(value) === '[object Date]';
+            const wellFormed = text => text.toWellFormed?.() ?? text;
             function scalar(value) {
+                if (typeof value === 'string') return wellFormed(value);
                 if (value === undefined) return null;
                 if (Number.isInteger(value) && (value > 0xffffffff || value < -0x80000000)) {
                     return Math.abs(value) < 1e21 && JSON.rawJSON ? JSON.rawJSON(value + 'e0') : value;
                 }
-                return isDate(value) ? {} : value;
+                return typeof value === 'object' && isDate(value) ? {} : value;
+            }
+            function descend(value, leaf, path, key) {
+                path.push(key);
+                const result = project(value, leaf, path);
+                path.pop();
+                return result;
             }
             function project(value, leaf, path = []) {
                 if (isRaw(value)) return value;
                 if (path.length > 64) throw Error('Node value nesting limit exceeded');
                 if (Array.isArray(value)) {
-                    return value.map((child, i) => project(child, leaf, [...path, i + 1]));
+                    return value.map((child, i) => descend(child, leaf, path, i + 1));
                 }
                 if (value && typeof value === 'object' &&
                     (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)) {
-                    return Object.fromEntries(Object.entries(value).map(([key, child]) =>
-                        [key, project(child, leaf, [...path, key])]));
+                    const copy = Object.create(null);
+                    for (const key of Object.keys(value)) copy[key] = descend(value[key], leaf, path, key);
+                    return copy;
                 }
                 return leaf(scalar(value), path);
             }
@@ -345,20 +363,21 @@ async function main() {
                     if (packet.callbacks.length >= 512) throw Error('Node callback limit exceeded');
                     callbacks.set(++nextCallback, value);
                     if (callbacks.size > maxCallbacks) callbacks.delete(callbacks.keys().next().value);
-                    packet.callbacks.push([path, nextCallback]);
+                    packet.callbacks.push([[...path], nextCallback]);
                     return null;
                 });
                 return packet;
             }
             function incoming(values, refs) {
                 const invoke = id => {
-                    const callback = (...args) => resultValue(call('callback', id, outgoing(args)));
+                    const callback = (...args) => answer(call('callback', id, outgoing(args)));
                     leases.register(callback, id);
                     if (++received % 8192 === 0) collect();
                     return callback;
                 };
                 for (const [index, ref] of refs || []) {
                     if (typeof ref === 'number') restore(values, index, () => invoke(ref));
+                    else if (typeof ref === 'string') restore(values, index, () => Number(ref));
                     else values[index - 1] = Object.fromEntries(Object.entries(ref).map(([name, id]) => [name, invoke(id)]));
                 }
                 if (released.length >= 128) call('release', released.splice(0, 4096));
@@ -372,30 +391,28 @@ async function main() {
                 if (reply.error) throw Error(reply.error);
                 return incoming(reply.values, reply.refs)[0];
             }
+            const waitingExports = new Map();
+            function answer(reply) {
+                if (!reply.ticket) return resultValue(reply);
+                const result = new Promise((resolve, reject) => waitingExports.set(reply.ticket, {resolve, reject}));
+                result.catch(() => {});
+                return result;
+            }
             function emit(event, ...args) {
-                if (localOnly && !active) return deliver(event, '', args);
                 const packet = outgoing(args);
                 if (!packet.callbacks.length && (packet.binary || rawEmitter.listenerCount(event))) {
-                    const hex = packHex(packet.values);
-                    call('emitPacked', event, hex);
-                    if (localOnly) deliver(event, '', args, fromHex(hex));
+                    call('emitPacked', event, packHex(packet.values));
                 } else {
                     call('emit', event, packet);
-                    if (localOnly) deliver(event, '', args);
                 }
             }
-            const waitingExports = new Map();
             const resourceExports = new Proxy(register, {
                 get(target, resource) {
                     if (typeof resource !== 'string' || Object.hasOwn(target, resource)) return Reflect.get(target, resource);
                     return new Proxy({}, {
                         get: (_, key) => (...args) => {
                             if (resource === name && registeredExports.has(key)) return registeredExports.get(key)(...args);
-                            const reply = call('export', resource, key, outgoing(args));
-                            if (!reply.ticket) return resultValue(reply);
-                            const result = new Promise((resolve, reject) => waitingExports.set(reply.ticket, {resolve, reject}));
-                            result.catch(() => {});
-                            return result;
+                            return answer(call('export', resource, key, outgoing(args)));
                         }
                     });
                 }
@@ -438,7 +455,7 @@ async function main() {
                 setUnhandledPromiseRejectionFunction: nothing,
                 getTickCount: () => Math.floor(call('now')),
                 getResourcePath: () => GetResourcePath(name),
-                getResourceTempPath: () => path.normalize(GetResourcePath(name)) + path.sep + '.tmp',
+                getResourceTempPath: () => call('normalize', GetResourcePath(name)) + String.fromCharCode(92) + '.tmp',
                 setCallRefFunction: nothing,
                 setDeleteRefFunction: nothing,
                 setDuplicateRefFunction: nothing,
@@ -490,37 +507,7 @@ async function main() {
                     globalThis[native] = (...args) => call('register', native, outgoing(args));
             }
             const str = value => value == null || value === false || value === 0 ? null : String(value);
-            function connectLocalPool(url) {
-                if (!url?.startsWith('mysql://127.0.0.1/') || typeof globalThis.require_promise !== 'function'
-                    || resourceState('oxmysql') !== 'started') return;
-                useLocalPool = false;
-                const driver = globalThis.require_promise();
-                if (typeof driver?.createPool !== 'function') return;
-                const createPool = driver.createPool;
-                const schema = url.slice('mysql://127.0.0.1/'.length);
-                driver.createPool = function(options) {
-                    if (options !== url && (options?.host !== '127.0.0.1' || options.database !== schema
-                        || (options.port != null && !Number.isNaN(options.port))
-                        || options.user != null || options.password != null || options.socketPath || options.stream))
-                        return createPool.apply(this, arguments);
-                    let closed = false;
-                    const request = method => async (sql, values = []) => {
-                        if (closed) throw Error('Pool is closed.');
-                        const rows = await resourceExports.oxmysql[method](sql, values);
-                        return [rows, []];
-                    };
-                    return {
-                        query: request('query_async'),
-                        execute: request('rawExecute_async'),
-                        async end() { closed = true; }
-                    };
-                };
-            }
-            globalThis.GetConvar = (key, fallback) => {
-                const value = call('native', 'GetConvar', str(key), str(fallback));
-                if (useLocalPool && key === 'mysql_connection_string') connectLocalPool(value);
-                return value;
-            };
+            globalThis.GetConvar = (key, fallback) => call('native', 'GetConvar', str(key), str(fallback));
             const resourceState = GetResourceState;
             const stateHandlers = new Map();
             const cookies = new Map();
@@ -566,7 +553,7 @@ async function main() {
                 const data = project(value, (child, path) => {
                     if (!(child instanceof ArrayBuffer)) return child;
                     if (paths.length >= 512) throw Error('Node binary value limit exceeded');
-                    paths.push(path);
+                    paths.push([...path]);
                     return toHex(new Uint8Array(child));
                 });
                 return call('pack', data, paths);
@@ -609,8 +596,19 @@ async function main() {
                 timer.handle = handle;
                 return handle;
             }
+            function printed(value) {
+                if (value === null || typeof value !== 'object') return String(value);
+                if (value instanceof Error) return value.stack || String(value);
+                if (!Array.isArray(value) && typeof value.toString === 'function' && String(value) !== '[object Object]') return String(value);
+                const seen = new Set();
+                return stringify(value, (key, child) => {
+                    if (child === null || typeof child !== 'object') return child;
+                    if (!seen.has(child)) return seen.add(child) && child;
+                }, 2);
+            }
             function log(level, args) {
-                messages.push([level, '[' + name + '] ' + args.join(' ')]);
+                messages.push([level, wellFormed('[' + name + '] ' + args.map(printed).join(' '))]);
+                wake();
             }
             function cancel(key) {
                 const handle = timers.get(Number(key))?.handle;
@@ -619,12 +617,7 @@ async function main() {
             }
             const plain = args => project(args, value => value);
             function emitNet(...args) { call('client', ...plain(args)); }
-            function onNet(event, fn) {
-                if (!localOnly) return subscribe(event, fn, true);
-                if (active || typeof event !== 'string' || typeof fn !== 'function' || network.length >= 256)
-                    throw Error('Invalid startup network event');
-                network.push([event, fn]);
-            }
+            function onNet(event, fn) { subscribe(event, fn, true); }
             let frames = [];
             Object.assign(globalThis, {
                 _ch: value => typeof value === 'string' ? GetHashKey(value) : value,
@@ -647,19 +640,10 @@ async function main() {
                     require(id) { return require(id); }
                 },
                 require(module) {
-                    if (module === 'stream' || module === 'node:stream') return streams ??= createStreams(events);
-                    if (module === 'stream/promises' || module === 'node:stream/promises') return (streams ??= createStreams(events)).promises;
-                    if (module === 'events' || module === 'node:events') return events;
-                    if (module === 'dns' || module === 'node:dns') return dns;
-                    if (module === 'dns/promises' || module === 'node:dns/promises') return dns.promises;
-                    if (module === 'assert' || module === 'node:assert') return assert;
-                    if (module === 'assert/strict' || module === 'node:assert/strict') return assert.strict;
-                    if (module === 'fs' || module === 'node:fs') return resourceFiles;
-                    if (module === 'path' || module === 'node:path') return path;
                     throw Error('Unsupported Node module: ' + module);
                 },
                 RegisterCommand(command, handler, restricted = false) {
-                    if ((active && localOnly) || typeof command !== 'string' || typeof handler !== 'function')
+                    if (typeof command !== 'string' || typeof handler !== 'function')
                         throw Error('Invalid command registration');
                     commands.push([command, !!restricted, handler]);
                     if (active) call('addCommand', command, commands.length, !!restricted);
@@ -709,7 +693,7 @@ async function main() {
                     error: (...args) => log('error', args)
                 },
                 GetCurrentResourceName: () => name,
-                GetResourceState: localOnly ? target => target === name ? state : 'missing' : resourceState,
+                GetResourceState: resourceState,
                 on, emit, addEventListener: on, removeEventListener, AddEventHandler: on, TriggerEvent: emit,
                 addRawEventListener, addRawEventHandler: addRawEventListener,
                 setMaxEventListeners() {},
@@ -728,28 +712,15 @@ async function main() {
             });
             return {
                 now: () => call('now'),
-                start() {
-                    if (!localOnly) return;
-                    emit('onResourceStart', name);
-                    state = 'started';
-                    emit('onServerResourceStart', name);
-                },
-                dropped(id, reason) {
-                    globalThis.source = id;
-                    try { for (const fn of listeners.get('playerDropped') || []) fn.call(null, reason); }
-                    finally { globalThis.source = null; }
-                },
-                stop() { active = false; if (localOnly) emit('onResourceStop', name); },
+                stop() { active = false; },
                 ready() {
                     if (response.tick) {
                         pending -= completed.length;
                         response = completed.splice(0);
                     }
                     const registered = active ? response : {
-                        core: localOnly,
                         commands: commands.map(([key, restricted]) => [key, restricted]),
-                        exports: [...registeredExports.keys()],
-                        events: network.map(([event]) => event)
+                        exports: [...registeredExports.keys()]
                     };
                     response = {};
                     active = true;
@@ -794,8 +765,6 @@ async function main() {
                             index.wire === undefined ? undefined : fromHex(index.wire));
                     } else if (typeof index === 'object' && index?.state) {
                         guard('state bag handler', () => stateHandlers.get(index.state)(...source));
-                    } else if (index === 0) {
-                        this.dropped(source, args);
                     } else if (typeof index === 'string' || index?.callback) {
                         try {
                             const handler = typeof index === 'string' ? registeredExports.get(index) : callbacks.get(index.callback);
@@ -813,10 +782,6 @@ async function main() {
                         } catch (error) {
                             response = { error: reason(error) };
                         }
-                    } else if (index < 0) {
-                        globalThis.source = source;
-                        try { guard('event', () => network[-index - 1][1].apply(null, args)); }
-                        finally { globalThis.source = null; }
                     } else guard('command', () => commands[index - 1][2](source, args, raw));
                 },
                 flush() {
@@ -861,26 +826,19 @@ async function main() {
         })(bridge);
     `);
     function enter(method, argument) {
-        if (standard) return host[method](argument);
-        context.enterHost = () => host[method](argument);
-        return run('(call => { delete globalThis.enterHost; return call(); })(enterHost)');
+        return host[method](argument);
     }
     nested = input => enter('nested', input);
-    const builtins = standard ? installBuiltins(context, resourceRoot, permissions) : undefined;
-    const names = builtins?.names || [];
-    if (standard) {
-        const lazy = run(`((name, load) => Object.defineProperty(globalThis, name, {
-            configurable: true,
-            get() { delete globalThis[name]; load(); return globalThis[name]; },
-            enumerable: true,
-            set(value) { Object.defineProperty(globalThis, name, { configurable: true, enumerable: true, writable: true, value }); }
-        }))`);
-        lazy('EventEmitter2', () => run('(' + loadEventEmitter2 + ')()'));
-        lazy('msgpack', () => run('(' + loadMsgpack + ')()'));
-    }
-    let runScript = (source, filename) => { run(source, filename); };
+    const builtins = installBuiltins(context, resourceRoot, permissions);
+    const lazy = run(`((name, load) => Object.defineProperty(globalThis, name, {
+        configurable: true,
+        get() { delete globalThis[name]; load(); return globalThis[name]; },
+        enumerable: true,
+        set(value) { Object.defineProperty(globalThis, name, { configurable: true, enumerable: true, writable: true, value }); }
+    }))`);
+    lazy('EventEmitter2', () => run('(' + loadEventEmitter2 + ')()'));
+    lazy('msgpack', () => run('(' + loadMsgpack + ')()'));
     async function settle(result, filename) {
-        if (!standard) return result;
         const limit = performance.now() + 5000;
         let settled = false;
         result.finally(() => { settled = true; }).catch(() => {});
@@ -896,35 +854,34 @@ async function main() {
         }
         return result;
     }
-    if (phone) initPhone(context);
-    if (!library && (discover || Object.keys(sources).length)) {
-        const createLoader = run('(' + commonJS.toString() + ')');
-        const compile = (key, filename) => vm.compileFunction(
-            sources[key].replace(/^#!.*/, ''), ['exports', 'require', 'module', '__filename', '__dirname'],
-            { parsingContext: context, filename, importModuleDynamically: standard ? id => esModules.importFrom(id, key) : undefined });
-        const loader = createLoader(key => {
-            if (typeof key !== 'string') return false;
-            if (Object.hasOwn(sources, key)) return sources[key];
-            if (!discover) return null;
-            const response = bridge(JSON.stringify(['module', key]));
-            if (!response || response.startsWith('!')) return false;
-            const source = JSON.parse(response);
-            if (source !== null) sources[key] = source;
-            return source;
-        }, compile, key => esModules.evaluate(key), names, builtins?.host);
-        const builtin = context.require;
-        const esModules = createModules(context, sources, loader, builtin, builtins?.host);
-        context.require = loader.require;
-        builtins?.installLoader(loader);
-        if (standard) runScript = (source, filename) => esModules.runScript(source, filename.replaceAll('\\', '/'));
-    }
-    if (standard) matchNodeGlobals(context, run);
-    let failure, loadError;
+    const createLoader = run('(' + commonJS.toString() + ')');
+    const compile = (key, filename) => vm.compileFunction(
+        sources[key].replace(/^#!.*/, ''), ['exports', 'require', 'module', '__filename', '__dirname'],
+        { parsingContext: context, filename, importModuleDynamically: id => esModules.importFrom(id, key) });
+    const loader = createLoader(key => {
+        if (typeof key !== 'string') return false;
+        if (Object.hasOwn(sources, key)) return sources[key];
+        if (!discover) return null;
+        const response = bridge(JSON.stringify(['module', key]));
+        if (!response || response.startsWith('!')) return false;
+        const source = JSON.parse(response);
+        if (source !== null) sources[key] = source;
+        return source;
+    }, compile, key => esModules.evaluate(key), builtins.names, builtins.host);
+    const esModules = createModules(context, sources, loader, context.require, builtins.host);
+    context.require = loader.require;
+    builtins.installLoader(loader);
+    matchNodeGlobals(context, run);
+    let loadError;
+    const { setFlagsFromString } = require('node:v8');
+    if (ahead) setFlagsFromString('--no-lazy');
+    for (const script of scripts) script[1] = esModules.prepareScript(script[1], script[0].replaceAll('\\', '/'));
+    if (ahead) setFlagsFromString('--lazy');
     async function loadScript(index) {
-        const [filename, source] = scripts[index];
+        const [filename, runScript] = scripts[index];
         scripts[index] = undefined;
         try {
-            await settle(Promise.resolve(runScript(source, filename)), filename);
+            await settle(runScript(), filename);
             await new Promise(resolve => setImmediate(resolve));
         } catch (error) {
             const parsing = error?.unparsed;
@@ -933,38 +890,26 @@ async function main() {
                 : `Error loading script ${filename.replaceAll('\\', '/')} in resource ${name}: ${error}\nstack:\n${error?.stack ?? error}`;
             loadError = text.slice(0, 65536);
         }
-        if (!scripts.some(Boolean)) globalThis.gc();
+        if (scripts.some(Boolean)) return;
+        if (freeRunning) setTimeout(globalThis.gc, 100).unref();
+        else globalThis.gc();
     }
     try {
-        const prepare = core && initOx(context, connection, bridge);
-        if (library) await initLibrary(context, sources, run);
-        else if (!standard) for (const [filename, source] of scripts) {
-            try {
-                await settle(Promise.resolve(runScript(source, filename)), filename);
-            } catch (error) {
-                if (core) throw error;
-                failure = ['failed', filename, String(error).split(/[\r\n]/, 1)[0].slice(0, 1024)];
-                return;
-            }
-        }
-        if (!standard) scripts.length = 0;
-        if (core) await prepare();
         await new Promise(resolve => setImmediate(resolve));
-        enter('start');
         for (;;) {
             await new Promise(resolve => setImmediate(resolve));
             const ready = loadError === undefined ? enter('ready') : enter('failed', loadError);
             loadError = undefined;
             if (typeof ready !== 'string') throw Error('Invalid response');
             write(ready);
-            const input = read();
-            if (input === null) break;
-            if (standard && input.startsWith('{')) {
-                await loadScript(JSON.parse(input).load);
+            const message = await receive();
+            if (message === null) break;
+            if (message.startsWith('{')) {
+                await loadScript(JSON.parse(message).load);
                 continue;
             }
-            if (input.trim() === 'null') enter('tick');
-            else enter('command', input);
+            if (message.trim() === 'null') enter('tick');
+            else enter('command', message);
         }
         enter('stop');
     } finally {
@@ -973,87 +918,18 @@ async function main() {
             if (level === 'warn') console.error('[WARN] %s', message);
             if (level === 'info') console.error('%s', message);
         }
-        if (failure) write(JSON.stringify(failure));
     }
 }
-if (typeof initOx !== 'function') {
-    for (const event of ['unhandledRejection', 'uncaughtException'])
-        process.on(event, error => console.error('SCRIPT ERROR in promise or callback:', error));
-}
-main().catch(error => {
+for (const event of ['unhandledRejection', 'uncaughtException'])
+    process.on(event, error => input === null || console.error('SCRIPT ERROR in promise or callback:', error));
+main().then(async () => {
+    while (process.getActiveResourcesInfo().some(name => /Req|Write/.test(name))) await new Promise(setImmediate);
+    process.emit('exit', process.exitCode ?? 0);
+    process.kill(process.pid, 'SIGKILL');
+}, error => {
     console.error(error);
     process.exit(1);
 });
-
-function createDns(ipVersion) {
-    let order = 'verbatim';
-    function setDefaultResultOrder(value) {
-        if (!['ipv4first', 'ipv6first', 'verbatim'].includes(value))
-            throw TypeError('Invalid DNS result order');
-        order = value;
-    }
-    function lookup(hostname, options, callback) {
-        if (typeof options === 'function') { callback = options; options = {}; }
-        if (typeof callback !== 'function') throw TypeError('Expected a DNS callback');
-        const family = typeof options === 'number' ? options : options?.family || 0;
-        const version = ipVersion(hostname);
-        const addresses = version ? [{address: hostname, family: version}] :
-            hostname.toLowerCase() === 'localhost' ? [
-                {address: '127.0.0.1', family: 4}, {address: '::1', family: 6}
-            ] : [];
-        if ((options?.order || order) === 'ipv6first') addresses.reverse();
-        const matches = addresses.filter(entry => !family || entry.family === family);
-        queue(() => {
-            if (!matches.length) {
-                const code = addresses.length ? 'ENOTFOUND' : 'ERR_ACCESS_DENIED';
-                callback(Object.assign(Error('DNS lookup unavailable in isolated Node host'), {code, hostname}));
-            } else if (options?.all) callback(null, matches);
-            else callback(null, matches[0].address, matches[0].family);
-        });
-    }
-    const queue = fn => Promise.resolve().then(fn);
-    const getDefaultResultOrder = () => order;
-    const promises = {
-        setDefaultResultOrder, getDefaultResultOrder,
-        lookup: (hostname, options) => new Promise((resolve, reject) => {
-            lookup(hostname, options, (error, address, family) =>
-                error ? reject(error) : resolve(options?.all ? address : {address, family}));
-        })
-    };
-    return {getDefaultResultOrder, setDefaultResultOrder, lookup, promises};
-}
-
-function createAssert() {
-    class AssertionError extends Error {
-        constructor(message, actual, expected, operator) {
-            super(message || 'Assertion failed');
-            Object.assign(this, {name: 'AssertionError', code: 'ERR_ASSERTION', actual, expected, operator});
-        }
-    }
-    function ok(value, message) {
-        if (!value) throw new AssertionError(message, value, true, '==');
-    }
-    const methods = { AssertionError, ok,
-        fail(message) { throw new AssertionError(message); },
-        strictEqual(a, b, message) { if (!Object.is(a,b)) throw new AssertionError(message,a,b,'strictEqual'); },
-        notStrictEqual(a, b, message) { if (Object.is(a,b)) throw new AssertionError(message,a,b,'notStrictEqual'); },
-        throws(fn, expected) {
-            try { fn(); } catch (error) {
-                if (expected instanceof RegExp && !expected.test(String(error))) throw error;
-                if (typeof expected === 'function' && !(error instanceof expected)) throw error;
-                return;
-            }
-            throw new AssertionError('Missing expected exception');
-        }
-    };
-    const strict = Object.assign((...args) => ok(...args), methods,
-        {equal: methods.strictEqual, notEqual: methods.notStrictEqual});
-    strict.strict = strict;
-    return Object.assign(ok, methods, {strict,
-        equal(a,b,message) { if (a != b) throw new AssertionError(message,a,b,'=='); },
-        notEqual(a,b,message) { if (a == b) throw new AssertionError(message,a,b,'!='); }
-    });
-}
 
 function createEvents() {
     class EventEmitter {

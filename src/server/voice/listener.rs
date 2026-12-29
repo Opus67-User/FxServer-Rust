@@ -248,6 +248,7 @@ async fn serve_tls(
             Ok(Ok([])) | Ok(Err(_)) => return,
             Ok(Ok(bytes)) if bytes[0].is_ascii_uppercase() => {}
             _ => {
+                drop(permit);
                 tokio::select! {
                     () = wait_for_shutdown(shutdown) => {}
                     _ = serve(stream, address, sessions, voice) => {}
@@ -425,7 +426,7 @@ async fn connected(
                 }
             }
             packet = outgoing.recv() => {
-                let Some(packet) = packet else { break };
+                let Some((packet, _)) = packet else { break };
                 if let Some(audio) = tunneled_audio(&packet)
                     && lease.send_udp(audio)
                 {

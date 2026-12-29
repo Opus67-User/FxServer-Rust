@@ -211,6 +211,19 @@ impl OneSync {
         occupied
     }
 
+    pub(super) fn keep_dropped_player(&self, player: u16) {
+        if let Some(world) = self.replication.script_world() {
+            world.keep_dropped_player(player);
+        }
+    }
+
+    pub(super) fn strict_players(&self) -> BTreeSet<u16> {
+        self.replication
+            .script_world()
+            .map(ScriptWorld::strict_players)
+            .unwrap_or_default()
+    }
+
     pub(super) fn snapshot_player_ped(&self, player: u16) -> Option<Arc<ScriptEntity>> {
         self.replication.snapshot_player_ped(player)
     }
@@ -326,9 +339,9 @@ impl OneSync {
 
     pub(super) fn read_game_event<'a>(&self, sender: u16, body: &'a [u8]) -> Option<GameEvent<'a>> {
         let mut event = GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)?;
-        let harms = event.harms();
+        let unseen = event.reaches_unseen();
         event.resolve_targets(|id| {
-            if !self.game_event_reaches(sender, id, harms) {
+            if !self.game_event_reaches(sender, id, unseen) {
                 return None;
             }
             self.replication.player_entity_id(id)
@@ -366,7 +379,7 @@ impl OneSync {
         config: Option<&crate::config::StartupState>,
     ) -> bool {
         event.targets(target)
-            && self.game_event_reaches(sender, target, event.harms())
+            && self.game_event_reaches(sender, target, event.reaches_unseen())
             && event.vehicle.is_none_or(|id| {
                 let setting = |name| {
                     config.and_then(|config| {
@@ -389,9 +402,9 @@ impl OneSync {
             })
     }
 
-    fn game_event_reaches(&self, sender: u16, target: u16, harms: bool) -> bool {
+    fn game_event_reaches(&self, sender: u16, target: u16, unseen: bool) -> bool {
         self.game_event_in_scope(sender, target)
-            || (harms
+            || (unseen
                 && sender != target
                 && self.replication.peers_share_bucket(sender, target)
                 && self.replication.unseen_player_in_range(sender, target))

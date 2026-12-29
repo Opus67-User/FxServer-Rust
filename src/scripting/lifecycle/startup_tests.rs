@@ -135,7 +135,7 @@ fn tick_queue_tracks_nested_timers_and_restart_order() -> Result<()> {
         lifecycle
             .ticks
             .borrow()
-            .ready(Instant::now())
+            .ready(Instant::now(), u64::MAX)
             .into_iter()
             .map(|r| r.name.to_string())
             .collect::<Vec<_>>()
@@ -721,5 +721,128 @@ fn client_files_written_while_a_script_loads_reach_the_package() -> Result<()> {
         assert!(archive.contains(expected), "{name}");
         assert_eq!(archive.contains("OLD CONTENT"), name == "quiet", "{name}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_http_handler_may_take_as_long_as_the_setting_allows() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let resource = temp.path().join("slow_http");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+    )?;
+    std::fs::write(
+        resource.join("server.lua"),
+        "SetHttpHandler(function(request, response) kept = response end)",
+    )?;
+    let mut config = ServerConfig::default();
+    config.start_resources.push("slow_http".into());
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(temp.path())?, &config)?;
+    let (_body, input) = tokio::sync::oneshot::channel();
+    let (head, mut output) = tokio::sync::oneshot::channel();
+    let (chunks, _stream) = mpsc::unbounded_channel();
+    runtime.registry.http.start(
+        crate::server::resource_http::Request {
+            resource: "slow_http".into(),
+            path: "/".into(),
+            address: "127.0.0.1:1".parse()?,
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: input,
+            head,
+            chunks,
+        },
+        &runtime.registry.references,
+        true,
+        &runtime.state,
+    )?;
+    let now = Instant::now();
+    runtime.registry.http.poll(now + Duration::from_secs(299));
+    assert!(output.try_recv().is_err());
+    runtime.registry.http.poll(now + Duration::from_secs(301));
+    let status = output.try_recv()?.map(|(status, _)| status.as_u16());
+    assert_eq!(status, Some(504));
+    Ok(())
+}
+
+#[test]
+fn stream_files_of_stopped_resources_are_read_ahead() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let stream = directory.path().join("resources/clothes/stream");
+    std::fs::create_dir_all(&stream)?;
+    std::fs::write(
+        stream.with_file_name("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\n",
+    )?;
+    std::fs::File::create(stream.join("hat.ydd"))?.set_len(33 * 1024 * 1024)?;
+    let mut config = ServerConfig::default();
+    config.server_root = directory.path().to_path_buf();
+    config.local_game = true;
+    let catalog = ResourceCatalog::discover(&directory.path().join("resources"))?;
+    let runtime = ScriptRuntime::start(&catalog, &config)?;
+    let saved = || {
+        std::fs::read_dir(directory.path().join(".fxserver-stream-index-v1"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|name| name == "pack"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !saved() {
+        ensure!(Instant::now() < deadline, "the stream files were not read");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(runtime.names().count(), 0);
+    Ok(())
+}
+
+#[test]
+fn resources_with_stream_files_start_one_by_one_while_the_server_keeps_running() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resources = directory.path().join("resources");
+    for name in ["[clothes]/first", "[clothes]/second", "[clothes]/third"] {
+        let stream = resources.join(name).join("stream");
+        std::fs::create_dir_all(&stream)?;
+        std::fs::write(
+            resources.join(name).join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\n",
+        )?;
+        std::fs::write(stream.join("hat.ydd"), name)?;
+    }
+    let mut config = ServerConfig::default();
+    config.server_root = directory.path().to_path_buf();
+    config.local_game = true;
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(&resources)?, &config)?;
+    let metrics = crate::metrics::Metrics::default();
+    runtime.resource_command(ResourceCommand::Ensure("[clothes]".into()), Vec::new());
+    runtime.resource_command(ResourceCommand::Stop("second".into()), Vec::new());
+    assert_eq!(runtime.names().count(), 0);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut history = vec![Vec::new()];
+    while !runtime.waiting.is_empty() {
+        ensure!(Instant::now() < deadline, "unfinished: {history:?}");
+        runtime.tick(&metrics);
+        let mut names: Vec<_> = runtime.names().collect();
+        names.sort_unstable();
+        if history.last() != Some(&names) {
+            history.push(names);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        history,
+        [
+            vec![],
+            vec!["first"],
+            vec!["first", "second"],
+            vec!["first", "second", "third"],
+            vec!["first", "third"],
+        ]
+    );
+    let packages = runtime.client_packages();
+    assert!(packages.archive("third").is_some());
     Ok(())
 }

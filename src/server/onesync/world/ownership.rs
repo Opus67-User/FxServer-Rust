@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use super::{
     CloneState, EntityLockdown, OrphanMode, RequestControlFilter, ScriptWorld, VehicleSeat,
@@ -24,7 +24,7 @@ impl ScriptWorld {
     }
 
     pub(in crate::server::onesync) fn returning_owner(&self, object: u16) -> Option<u16> {
-        let world = self.read();
+        let world = self.shared();
         let entity = world.entities.get(&object)?;
         (entity.state != CloneState::Removed
             && !entity.player
@@ -76,6 +76,17 @@ impl ScriptWorld {
         true
     }
 
+    pub(in crate::server::onesync) fn strict_players(&self) -> BTreeSet<u16> {
+        let default = self.default_lockdown();
+        let world = self.shared();
+        world
+            .players
+            .iter()
+            .filter(|(_, player)| world.control_requests_locked(player.bucket, default))
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
     pub(in crate::server::onesync) fn allows_control_request(
         &self,
         sender: u16,
@@ -84,7 +95,7 @@ impl ScriptWorld {
         settle_ms: i32,
         lockdown: EntityLockdown,
     ) -> bool {
-        let world = self.read();
+        let world = self.shared();
         let Some(entity) = world.entities.get(&id) else {
             return false;
         };
@@ -128,7 +139,7 @@ impl ScriptWorld {
         sender: u16,
         mut participants: impl Iterator<Item = u16>,
     ) -> bool {
-        let world = self.read();
+        let world = self.shared();
         participants.all(|id| {
             world.entities.get(&id).is_none_or(|entity| {
                 entity.owner == 0 || entity.owner == sender || entity.remote_scene_permission != 0

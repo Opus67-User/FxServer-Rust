@@ -79,20 +79,48 @@ static int write_integer(lua_Integer value) {
 
 static int write_value(lua_State *state, int index, int depth);
 
+static int write_general(lua_State *state, int index, int depth) {
+    size_t size;
+    lua_pushvalue(state, lua_upvalueindex(4));
+    lua_pushvalue(state, index);
+    lua_pushinteger(state, depth);
+    const struct buffer outer = output;
+    memset(&output, 0, sizeof(output));
+    const int status = lua_pcall(state, 2, 1, 0);
+    free(output.bytes);
+    output = outer;
+    if (status != LUA_OK)
+        return lua_error(state);
+    const char *bytes = lua_tolstring(state, -1, &size);
+    const int written = write_bytes(bytes, size);
+    lua_pop(state, 1);
+    return written;
+}
+
+static int has_encoder(lua_State *state, int index) {
+    if (!lua_getmetatable(state, index))
+        return 0;
+    lua_pushliteral(state, "__ext");
+    lua_pushliteral(state, "__pack");
+    const int found = lua_rawget(state, -3) != LUA_TNIL;
+    lua_insert(state, -2);
+    const int extended = lua_rawget(state, -3) != LUA_TNIL;
+    lua_pop(state, 3);
+    return found || extended;
+}
+
 static int write_table(lua_State *state, int index, int depth) {
     if (depth >= MAX_TABLE_DEPTH)
         return write_field(0xc0, 0, 0);
-    if (lua_getmetatable(state, index)) {
-        lua_pop(state, 1);
-        return 0;
-    }
     if (!lua_checkstack(state, 8))
         return 0;
+    if (has_encoder(state, index))
+        return write_general(state, index, depth);
     lua_pushliteral(state, "__cfx_functionReference");
     const int reference = lua_rawget(state, index) != LUA_TNIL;
     lua_pop(state, 1);
     if (reference)
-        return 0;
+        return write_general(state, index, depth);
 
     lua_Integer count = 0;
     lua_Integer indices = 0;
@@ -166,7 +194,7 @@ static int write_value(lua_State *state, int index, int depth) {
     case LUA_TTABLE:
         return write_table(state, index, depth);
     }
-    return 0;
+    return write_general(state, index, depth);
 }
 
 static int is_plain(lua_State *state) {
@@ -224,6 +252,30 @@ static int read_string(lua_State *state, struct input *input, uint64_t size) {
     return 1;
 }
 
+static int read_extension(lua_State *state, struct input *input, const uint8_t *start, uint64_t size) {
+    if ((uint64_t)(input->end - input->next) <= size)
+        return 0;
+    const uint8_t tag = *input->next;
+    const uint8_t *payload = input->next + 1;
+    input->next = payload + size;
+    if (tag >= 20 && tag <= 23 && size == (tag == 20 ? 8 : tag == 21 ? 12 : 16)) {
+        char key[17] = {(char)tag};
+        memcpy(key + 1, payload, (size_t)size);
+        if (lua_getfield(state, LUA_REGISTRYINDEX, "resource.vectors") == LUA_TTABLE) {
+            lua_pushlstring(state, key, sizeof(key));
+            const int type = lua_rawget(state, -2);
+            lua_remove(state, -2);
+            if (type != LUA_TNIL)
+                return 1;
+        }
+        lua_pop(state, 1);
+    }
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_pushlstring(state, (const char *)start, (size_t)(input->next - start));
+    lua_call(state, 1, 1);
+    return 1;
+}
+
 static int read_array(lua_State *state, struct input *input, uint64_t count, int depth) {
     if (count > (uint64_t)(input->end - input->next) || !lua_checkstack(state, 6))
         return 0;
@@ -259,6 +311,7 @@ static int read_value(lua_State *state, struct input *input, int depth) {
     uint64_t value;
     if (depth > MAX_TABLE_DEPTH || input->next == input->end)
         return 0;
+    const uint8_t *start = input->next;
     const uint8_t marker = *input->next++;
     if (marker < 0x80) {
         lua_pushinteger(state, marker);
@@ -327,6 +380,16 @@ static int read_value(lua_State *state, struct input *input, int depth) {
         lua_pushinteger(state, (lua_Integer)((int64_t)(value << shift) >> shift));
         return 1;
     }
+    case 0xc7:
+    case 0xc8:
+    case 0xc9:
+        return read_field(input, 1 << (marker - 0xc7), &value) && read_extension(state, input, start, value);
+    case 0xd4:
+    case 0xd5:
+    case 0xd6:
+    case 0xd7:
+    case 0xd8:
+        return read_extension(state, input, start, 1u << (marker - 0xd4));
     case 0xdc:
         return read_field(input, 2, &value) && read_array(state, input, value, depth);
     case 0xdd:

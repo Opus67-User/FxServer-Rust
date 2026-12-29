@@ -267,3 +267,71 @@ fn counts_instructions_across_chunks_and_metamethod_calls() -> Result<()> {
     assert_eq!(lua.globals().get::<i64>("executed")?, 130);
     Ok(())
 }
+
+#[test]
+fn merged_instructions_give_the_same_results_as_single_steps() -> Result<()> {
+    let script = r#"
+local T = setmetatable({10, 20, nil, 40}, {__index = function(_, k) return 'mt' .. tostring(k) end})
+local U, holes, text, nothing = {1, 2, 3}, {1, nil, 3}, 'text', nil
+local out = {}
+local function add(...) out[#out + 1] = table.concat({...}, ',') end
+local function read(key) local value = T[key] return tostring(value) end
+for _, key in ipairs({1, 2, 3, 4, 5, 0, -1, math.maxinteger, math.mininteger, 1.0, 2.5, 'x'}) do add(read(key)) end
+local function own() local a = U[U[1]] local b = U[2] return a, b, U[#U] end
+add(own())
+local function hole(key) local value = holes[key] return tostring(value) end
+add(hole(1), hole(2), hole(9))
+local function letter(key) local value = text[key] return tostring(value) end
+add(letter(1))
+local function missing(key) local value = nothing[key] return value end
+add(tostring(select(2, pcall(missing, 1))))
+local function compare(x)
+    return x < 200, x <= 200, x > 200, x >= 200, 200 < x, 200 <= x, x < -200, x <= -200, x < 5, x >= 5, x == 5
+end
+for _, x in ipairs({199, 200, 201, -200, -201, 5, 4, 200.0, 199.5, 5.0, math.huge, -math.huge, 0 / 0}) do
+    local bits = {compare(x)}
+    for i = 1, #bits do bits[i] = bits[i] and '1' or '0' end
+    add(table.concat(bits))
+end
+local object = setmetatable({}, {__lt = function(a) return a == 300 end, __le = function() return true end})
+add(tostring(300 < object), tostring(object < 300), tostring(object <= 300))
+add(tostring(select(2, pcall(function() return 300 < text end))))
+local walk = coroutine.wrap(function() for i = 1, 3 do coroutine.yield(U[i]) end end)
+add(walk(), walk(), walk())
+local code, left, right = {}, {}, {}
+for i = 1, 64 do code[i], left[i], right[i] = i * 7 % 250, i % 9 + 1, i * 3 % 200 end
+local function interpret(steps)
+    local s, pc, hash = {1, 2, 3, 4, 5, 6, 7, 8, 9}, 1, 0
+    for step = 1, steps do
+        local o = code[pc]
+        local a = left[pc]
+        local b = right[pc]
+        if o < 120 then
+            if o < 60 then s[a] = s[a] + b elseif o <= 90 then s[a] = s[a] ~ b else s[a] = b end
+        elseif o >= 180 then
+            if o == 200 then hash = hash + 1 elseif o > 230 then s[a] = s[a] % 1009 else s[a] = s[a] - b end
+        elseif o <= 150 then s[a] = s[a] * 3 & 0xffff
+        else hash = (hash * 31 + s[a]) & 0xffffffff end
+        pc = (pc + step) % 64 + 1
+    end
+    return hash
+end
+add(interpret(20000))
+return table.concat(out, '\n')
+"#;
+    let run = |single_steps: bool| -> Result<String> {
+        let lua = Lua::new();
+        if single_steps {
+            let triggers = HookTriggers::new().every_nth_instruction(1000);
+            lua.set_hook(triggers, |_, _| Ok(VmState::Continue))?;
+        }
+        Ok(lua.load(script).set_name("=merged").eval()?)
+    };
+    let merged = run(false)?;
+    assert_eq!(merged, run(true)?);
+    let lines: Vec<_> = merged.lines().collect();
+    assert_eq!(lines[..6], ["10", "20", "mt3", "40", "mt5", "mt0"]);
+    assert_eq!(lines[12..15], ["1,2,3", "1,nil,nil", "nil"]);
+    assert_eq!(lines[16..19], ["11000000010", "01010100010", "00111100010"]);
+    Ok(())
+}

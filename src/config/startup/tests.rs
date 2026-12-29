@@ -314,7 +314,7 @@ fn multicast_dns_is_a_plain_boolean_before_and_after_cfg_replay() -> Result<()> 
 }
 
 #[test]
-fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
+fn external_profile_applies_cfg_and_the_database_connection() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path();
     fs::write(path.join("node.exe"), "")?;
@@ -361,6 +361,15 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
     assert!(online.tcp_endpoints[0].ip().is_unspecified());
     assert!(online.udp_endpoints[0].ip().is_unspecified());
     assert_eq!(online.startup_convars()["sv_lan"], "false");
+    assert_eq!(
+        online.startup_convars()["sv_master1"],
+        crate::server::PUBLIC_LIST
+    );
+    let mut unlisted = ServerConfig::default();
+    unlisted.portable_profile(path, true, true)?;
+    let arguments = ["+sv_master1", "", "+exec", "server.cfg"].map(OsString::from);
+    configure(&mut unlisted, &arguments, path)?;
+    assert_eq!(unlisted.startup_convars()["sv_master1"], "");
     fs::write(path.join("network-mode.txt"), "local")?;
     for mode in ["on", "legacy", "off"] {
         let mut config = ServerConfig::default();
@@ -372,47 +381,43 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
         )?;
         assert_eq!(config.local_onesync, mode != "off");
         assert_eq!(config.startup_convars()["onesync"], mode);
+        assert!(!config.convars.contains_key("sv_master1"));
         assert!(config.tcp_endpoints[0].ip().is_loopback());
         assert!(config.udp_endpoints[0].ip().is_loopback());
-        assert!(config.local_oxmysql);
-        assert!(!config.node_module_sha256.contains_key("oxmysql"));
-        assert!(!format!("{config:?}").contains("private_test"));
         let state = StartupState::new(&config);
         for command in StartupCommand::flatten(&config.startup_commands) {
             assert!(command.apply(&state).is_none());
         }
         let state = StartupState::read(&state);
         assert_eq!(state.text_convar("sv_filterRequestControl"), "2");
-        assert!(state.convar(b"mysql_connection_string").is_none());
         assert_eq!(
             state.script_convar("esx_multicharacter", b"mysql_connection_string"),
-            Some(b"mysql://127.0.0.1/schema".as_slice())
+            Some(b"mysql://user:private_test@localhost/schema".as_slice())
         );
+        assert!(!state.server_info().contains_key("mysql_connection_string"));
     }
     Ok(())
 }
 
 #[test]
-fn scripts_only_see_the_database_schema_when_permitted() {
-    for connection in [
-        "mysql://user:private@localhost:3306/esx_test?charset=utf8mb4",
-        "Server=localhost;User ID=user;Password=private;Initial Catalog=esx_test",
-    ] {
-        let mut config = ServerConfig::default();
-        config.database_url.0 = Some(connection.into());
-        let state = StartupState::new(&config);
-        let mut state = StartupState::write(&state);
-        state.grant_convar_read("allowed", b"mysql_connection_string");
-        assert_eq!(
-            state.script_convar("allowed", b"MYSQL_CONNECTION_STRING"),
-            Some(b"mysql://127.0.0.1/esx_test".as_slice())
-        );
-        assert!(
-            state
-                .script_convar("other", b"mysql_connection_string")
-                .is_none()
-        );
-    }
+fn only_permitted_scripts_read_a_restricted_database_connection() -> Result<()> {
+    let connection = "Server=db.example;User ID=user;Password=private;Initial Catalog=esx";
+    let root = tempfile::tempdir()?;
+    let mut config = ServerConfig::default();
+    let arguments = ["+set", "mysql_connection_string", connection].map(OsString::from);
+    configure(&mut config, &arguments, root.path())?;
+    let state = StartupState::new(&config);
+    let mut state = StartupState::write(&state);
+    let read = |state: &StartupState, resource| {
+        state
+            .script_convar(resource, b"MYSQL_CONNECTION_STRING")
+            .map(<[u8]>::to_vec)
+    };
+    assert_eq!(read(&state, "other"), Some(connection.into()));
+    state.grant_convar_read("allowed", b"mysql_connection_string");
+    assert_eq!(read(&state, "allowed"), Some(connection.into()));
+    assert_eq!(read(&state, "other"), None);
+    Ok(())
 }
 
 #[test]
@@ -458,11 +463,11 @@ fn portable_toml_keeps_user_defaults_and_honours_explicit_cfg_overrides() -> Res
     )?;
     assert_eq!(config.max_clients(), 64);
     assert!(config.local_onesync_big && config.local_onesync_extended_ids);
-    assert!(config.local_onesync_population && config.local_oxmysql);
+    assert!(config.local_onesync_population);
     assert_eq!(config.node_module_sha256["oxmysql"], "a".repeat(64));
     assert_eq!(config.convars["sv_master1"], "");
     assert_eq!(config.convars["sv_registermulticastdns"], "false");
-    assert!(!format!("{config:?}").contains("private-dsn"));
+    assert_eq!(config.convars["mysql_connection_string"], "private-dsn");
     Ok(())
 }
 

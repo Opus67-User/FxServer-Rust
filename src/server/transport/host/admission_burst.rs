@@ -37,6 +37,7 @@ fn prepare(game: &mut GameHost, index: usize) -> String {
             waiting: None,
             last_packet: Instant::now(),
             last_frame: Instant::now(),
+            strict_lockdown: false,
             script_budget: EventBudget::default(),
             latent_script_budget: EventBudget::default(),
             latent: LatentPeer::default(),

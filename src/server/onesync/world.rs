@@ -20,7 +20,7 @@ use super::{
     state_bags::{BagId, BagUpdate, Bags, SentBags},
 };
 
-use crate::config::{EntityLockdown, SharedStartupState};
+use crate::config::{EntityLockdown, SharedStartupState, StartupState};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
@@ -72,6 +72,7 @@ pub(super) struct World {
     events: VecDeque<WorldEvent>,
     removing: Option<Box<RemovedEntity>>,
     departing: Option<Arc<Entity>>,
+    dropped_players: BTreeMap<u16, DroppedPlayer>,
     pending_client_bag_writes: usize,
     next_player_generation: u64,
     pending_script_deletions: Vec<i32>,
@@ -103,6 +104,7 @@ impl Default for World {
             events: VecDeque::new(),
             removing: None,
             departing: None,
+            dropped_players: BTreeMap::new(),
             pending_client_bag_writes: 0,
             next_player_generation: 0,
             pending_script_deletions: Vec::new(),
@@ -147,6 +149,12 @@ impl RequestControlFilter {
 pub(super) enum EntityAdmissionError {
     Unavailable,
     Lockdown,
+}
+
+#[derive(Default)]
+struct DroppedPlayer {
+    bucket: i32,
+    bags: Bags,
 }
 
 #[derive(Default)]
@@ -844,6 +852,11 @@ impl World {
     }
 
     fn script_bags(&self, id: BagId) -> &Bags {
+        if let BagId::Player(player) = id
+            && let Some(dropped) = self.dropped_players.get(&player)
+        {
+            return &dropped.bags;
+        }
         self.removing_bag(id)
             .map_or(&self.bags, |removed| &removed.bags)
     }
@@ -893,14 +906,18 @@ impl World {
         &self,
         sent: &mut SentBags,
         initial_player_bags_for: Option<u16>,
-        visible: impl Fn(BagId) -> bool,
+        scope: &[BagId],
     ) -> Vec<BagUpdate> {
         let limit = initial_player_bags_for.map_or(u64::MAX, |id| {
             self.players
                 .get(&id)
                 .map_or(0, |player| player.initial_bag_revision)
         });
-        self.bags.updates(sent, limit, visible)
+        self.bags.updates_in(sent, limit, scope)
+    }
+
+    pub(super) fn state_bags(&self) -> &Bags {
+        &self.bags
     }
 
     fn has_bag(&self, id: BagId) -> bool {
@@ -950,6 +967,15 @@ impl ScriptWorld {
             config: Some(config),
             ..SharedWorld::default()
         }))
+    }
+
+    fn default_lockdown(&self) -> EntityLockdown {
+        self.0
+            .config
+            .as_ref()
+            .map_or_else(EntityLockdown::default, |config| {
+                StartupState::read(config).entity_lockdown()
+            })
     }
 
     pub(super) fn read(&self) -> RwLockWriteGuard<'_, World> {

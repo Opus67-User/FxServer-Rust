@@ -26,7 +26,11 @@ use std::{
     time::Duration,
 };
 
-pub(crate) use client_resources::CustomResources;
+pub(crate) use listing::PUBLIC_LIST;
+
+pub(crate) const NAME: &str = "FxServer-Rust";
+
+pub(crate) use client_resources::{ChangedStreams, CustomResources, Prepared};
 pub(crate) use onesync::{
     ClientStateBagWrite, ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection,
     PlayerWanted, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent, pack_fog_of_war,
@@ -52,7 +56,7 @@ use crate::{
     watchdog::{Lane, Monitor},
 };
 
-const INCOMING_EVENT_CAPACITY: usize = 256;
+pub(crate) const QUEUE_CAPACITY: usize = 65_536;
 
 struct HttpEndpoint {
     incoming: mpsc::Sender<IncomingEvent>,
@@ -71,6 +75,7 @@ pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
 }
 
 pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>) -> Result<()> {
+    crate::scripting::check_node_ahead(&config);
     let (
         instance::ServerInstance {
             config,
@@ -116,8 +121,8 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     };
     #[cfg(windows)]
     let mdns_port = mdns::game_port(config, &StartupState::read(&state), primary_tcp);
-    let (incoming, mut client_events) = mpsc::channel(INCOMING_EVENT_CAPACITY);
-    let (server_events, outgoing) = mpsc::channel(INCOMING_EVENT_CAPACITY);
+    let (incoming, mut client_events) = mpsc::channel(QUEUE_CAPACITY);
+    let (server_events, outgoing) = mpsc::channel(QUEUE_CAPACITY);
     let (change_sender, resource_changes) = mpsc::unbounded_channel();
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
         incoming: incoming.clone(),
@@ -282,7 +287,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
 
     let (command_tx, commands) = read_resource_console(&state)?;
     let discovery = discovery.with_console(command_tx.clone(), state.clone());
-    let (output_tx, output_rx) = mpsc::channel(32);
+    let (output_tx, output_rx) = mpsc::channel(QUEUE_CAPACITY);
     let game_shutdown = shutdown.subscribe();
     let network_watchdog = Arc::clone(&watchdog);
     let started = started_resources.len();
@@ -361,7 +366,8 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                         let names = scripts.names().collect::<Vec<_>>();
                         resource_status
                             .publish(&names.iter().map(String::as_str).collect::<Vec<_>>());
-                        package_sender.send_replace(scripts.client_packages());
+                        let replaced = package_sender.send_replace(scripts.client_packages());
+                        tokio::task::spawn_blocking(move || drop(replaced));
                         for change in scripts.take_client_changes() {
                             let _ = change_sender.send(change);
                         }
@@ -495,7 +501,7 @@ fn read_resource_console(
     );
     static ACTIVE: std::sync::Mutex<Option<Console>> = std::sync::Mutex::new(None);
 
-    let (sender, receiver) = mpsc::channel(32);
+    let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
     let mut active = ACTIVE.lock().unwrap();
     if active.is_none() {
         thread::Builder::new()
