@@ -332,14 +332,7 @@ pub(super) fn unpack_resource(
 ) -> mlua::Result<MultiValue> {
     const MAX_RESULTS: usize = 4096;
 
-    let mut reader = Reader {
-        remaining: bytes,
-        mode: if Options::current(lua).sentinel {
-            ReadMode::Sentinel
-        } else {
-            ReadMode::Resource
-        },
-    };
+    let mut reader = Reader::for_resource(lua, bytes);
     let mut values = MultiValue::new();
     loop {
         if values.len() == MAX_RESULTS {
@@ -373,6 +366,17 @@ pub(super) fn unpack_resource(
 }
 
 impl<'a> Reader<'a> {
+    fn for_resource(lua: &Lua, bytes: &'a [u8]) -> Self {
+        Self {
+            remaining: bytes,
+            mode: if Options::current(lua).sentinel {
+                ReadMode::Sentinel
+            } else {
+                ReadMode::Resource
+            },
+        }
+    }
+
     fn take(&mut self, length: usize) -> mlua::Result<&'a [u8]> {
         let (value, remaining) = self
             .remaining
@@ -575,9 +579,9 @@ pub(super) fn read_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
     if let Some(value) = msgpack::fast::unpack_table(lua, bytes)? {
         return Ok(value);
     }
-    match unpack_resource(lua, bytes, 1, None) {
+    match Reader::for_resource(lua, bytes).value(lua, 0) {
         Err(error) if !matches!(error, Error::MemoryError(_)) => Ok(Value::Nil),
-        values => values.map(|values| values.into_iter().next().unwrap_or(Value::Nil)),
+        value => value,
     }
 }
 
