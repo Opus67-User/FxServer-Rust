@@ -1,5 +1,5 @@
 use super::{
-    Ack, ClientClone, ClientPacket, CloneAckBatch, Entity, EntityAdmissionError,
+    Ack, ClientClone, ClientPacket, CloneAckBatch, Entity, EntityAdmissionError, EntityData,
     MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, Motion, NODE_COUNT, OwnerFrame, PLAYER_TYPE,
     PREVIOUS_OWNER_MILLIS, Replication, SyncTree, UPDATE, control, entity_schema, is_newer,
     is_vehicle,
@@ -139,14 +139,12 @@ impl Replication {
                     };
                     let result = result.and_then(|mut tree| {
                         if let Some(world) = &self.script_world {
+                            let data = EntityData {
+                                origin: tree.origin(entity_type),
+                                ..tree.entity_data(entity_type)
+                            };
                             displaced = world
-                                .add_entity(
-                                    object_id,
-                                    net_id,
-                                    entity_type,
-                                    creation_token,
-                                    tree.entity_data(entity_type),
-                                )
+                                .add_entity(object_id, net_id, entity_type, creation_token, data)
                                 .map_err(|error| match error {
                                     EntityAdmissionError::Lockdown => {
                                         player.queue_removal(object_id, uniqifier, None);

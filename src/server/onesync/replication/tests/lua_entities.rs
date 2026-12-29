@@ -523,3 +523,47 @@ fn exposes_replicated_peds_and_vehicles_through_lua_entity_pools() -> anyhow::Re
     );
     Ok(())
 }
+
+#[test]
+fn natives_outside_the_public_list_match_stock() -> anyhow::Result<()> {
+    use crate::{
+        config::{ServerConfig, StartupState},
+        resources::ResourceCatalog,
+        scripting::ScriptRuntime,
+    };
+    use std::fs;
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("resources");
+    let probe = root.join("probe");
+    fs::create_dir_all(&probe)?;
+    fs::write(
+        probe.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(
+        probe.join("probe.lua"),
+        include_str!("../../../../../tests/fixtures/unlisted-natives/probe.lua"),
+    )?;
+    let mut config = ServerConfig::default();
+    config.server_root = directory.path().to_path_buf();
+    config.start_resources.push("probe".to_owned());
+    let mut onesync = OneSync::for_test(1);
+    let world = onesync.create_script_world();
+    let state = onesync.state.clone();
+    let _scripts = ScriptRuntime::start_with_state(
+        &ResourceCatalog::discover(&root)?,
+        &config,
+        state.clone(),
+        None,
+        None,
+        Some(world),
+    )?;
+    let stock = include_str!("../../../../../tests/fixtures/unlisted-natives/stock.log");
+    let rows = StartupState::read(&state).text_convar("unlisted_rows");
+    assert_eq!(
+        rows.lines().collect::<Vec<_>>(),
+        stock.lines().collect::<Vec<_>>()
+    );
+    Ok(())
+}

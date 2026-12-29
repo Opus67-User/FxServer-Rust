@@ -77,6 +77,7 @@ pub(super) struct World {
     next_player_generation: u64,
     pending_script_deletions: Vec<i32>,
     rejected: Vec<u16>,
+    disowned: BTreeSet<u16>,
     bags: Bags,
 }
 
@@ -109,6 +110,7 @@ impl Default for World {
             next_player_generation: 0,
             pending_script_deletions: Vec::new(),
             rejected: Vec::new(),
+            disowned: BTreeSet::new(),
             bags: Bags::default(),
         }
     }
@@ -385,6 +387,13 @@ pub(super) struct EntityData {
     pub(super) appearance: VehicleAppearance,
     pub(super) train: Option<TrainState>,
     pub(super) player_sync: PlayerSync,
+    pub(super) origin: EntityOrigin,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct EntityOrigin {
+    pub(super) map_object_destroyed: Option<bool>,
+    pub(super) parachute_owner: Option<u16>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -951,6 +960,22 @@ impl World {
         self.lockdown.get(&bucket).copied().unwrap_or(default)
     }
 
+    fn admits(&self, lockdown: EntityLockdown, data: &EntityData, requested: bool) -> bool {
+        let ambient = (1..=5).contains(&data.population);
+        let origin = data.origin;
+        match (lockdown, origin.map_object_destroyed) {
+            (EntityLockdown::Inactive, _) | (_, Some(true)) => true,
+            (EntityLockdown::NoDummy, map_object) => map_object.is_none(),
+            (EntityLockdown::Relaxed, _) if ambient => true,
+            _ => {
+                requested
+                    || origin
+                        .parachute_owner
+                        .is_some_and(|owner| self.entity(owner).is_some())
+            }
+        }
+    }
+
     fn control_requests_locked(&self, bucket: i32, default: EntityLockdown) -> bool {
         self.disabled_population.contains(&bucket)
             || self.entity_lockdown(bucket, default) == EntityLockdown::Strict
@@ -976,6 +1001,14 @@ impl ScriptWorld {
             .map_or_else(EntityLockdown::default, |config| {
                 StartupState::read(config).entity_lockdown()
             })
+    }
+
+    pub(crate) fn set_default_lockdown(&self, mode: &[u8]) {
+        if let Some(config) = &self.0.config
+            && EntityLockdown::from_bucket_mode(mode).is_some()
+        {
+            StartupState::write(config).set_convar(b"sv_entityLockdown", mode);
+        }
     }
 
     pub(super) fn read(&self) -> RwLockWriteGuard<'_, World> {

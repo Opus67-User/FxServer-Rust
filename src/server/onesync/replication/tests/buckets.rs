@@ -246,6 +246,7 @@ fn script_world_filters_clone_scope_and_replays_bag_state_on_bucket_entry() {
                     appearance: VehicleAppearance::default(),
                     player_sync: PlayerSync::default(),
                     train: None,
+                    origin: EntityOrigin::default(),
                 }
             )
             .is_err()

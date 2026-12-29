@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 
 use super::{
-    BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, OwnerFrame, PLAYER_TYPE, Population,
+    BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, NodeData, OwnerFrame, PLAYER_TYPE, Population,
     PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS,
     STREAM_OUT_DISTANCE, ScriptWorld, StreamScope, SyncTree, TRAIN_TYPE, Visibility, codec,
     control, is_vehicle, ped_state,
@@ -70,6 +70,18 @@ impl NearbyPeers {
 }
 
 impl Entity {
+    fn disown(&mut self) {
+        let index = if self.entity_type == 6 { 10 } else { 9 };
+        self.tree.nodes[index] = Some(NodeData {
+            bits: vec![0],
+            len: 1,
+        });
+        self.revision += 1;
+        if let Some(nodes) = &mut self.node_revisions {
+            nodes[index] = self.revision;
+        }
+    }
+
     pub(super) fn detach_vehicle(&mut self, vehicle: u16) {
         let index = match self.entity_type {
             PLAYER_TYPE => 4,
@@ -516,6 +528,11 @@ impl Replication {
             } else {
                 world.remove_entity(id);
                 world.release_server_slot(id);
+            }
+        }
+        for id in world.take_disowned() {
+            if let Some(entity) = self.entities.get_mut(&id) {
+                entity.disown();
             }
         }
     }

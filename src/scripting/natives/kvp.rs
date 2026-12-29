@@ -285,7 +285,7 @@ impl KvpStore {
         destination.extend_from_slice(key);
     }
 
-    fn put(&self, resource: &str, key: &[u8], value: &[u8], sync: bool) -> Result<()> {
+    pub(super) fn put(&self, resource: &str, key: &[u8], value: &[u8], sync: bool) -> Result<()> {
         self.mutate(resource, key, Some(value), sync)
             .context("could not write resource KVP")
     }
@@ -337,7 +337,7 @@ impl KvpStore {
         Ok(())
     }
 
-    fn get<T>(
+    pub(super) fn get<T>(
         &self,
         resource: &str,
         key: &[u8],
@@ -505,6 +505,18 @@ impl KvpStore {
         }
     }
 
+    pub(super) fn property(&self, name: &[u8]) -> Result<String> {
+        if name != b"rocksdb.estimate-num-keys" {
+            return Ok(String::new());
+        }
+        let database = self.connection()?;
+        database.journal.borrow_mut().checkpoint(&database.sql)?;
+        let count: i64 = database
+            .sql
+            .query_row("SELECT count(*) FROM kvp", [], |row| row.get(0))?;
+        Ok(count.to_string())
+    }
+
     fn flush(&self) -> Result<()> {
         self.connection()?.journal.borrow().flush()
     }
@@ -572,6 +584,19 @@ fn unpack_string(value: &[u8]) -> mlua::Result<&[u8]> {
     payload
         .get(..length)
         .ok_or_else(|| mlua::Error::runtime("invalid MessagePack string"))
+}
+
+pub(super) fn decode_any(lua: &Lua, value: &[u8]) -> mlua::Result<Value> {
+    Ok(match value.first() {
+        Some(0x00..=0x7f | 0xcc..=0xd3 | 0xe0..=0xff) => {
+            Value::Integer(decode_native_int(value)?.into())
+        }
+        Some(0xcb) => Value::Integer(decode_native_float(value)?.to_bits().into()),
+        Some(0xa0..=0xbf | 0xd9..=0xdb) => {
+            Value::String(lua.create_string(c_string(unpack_string(value)?))?)
+        }
+        _ => Value::Nil,
+    })
 }
 
 fn decode_native_float(value: &[u8]) -> mlua::Result<f32> {

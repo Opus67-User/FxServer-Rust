@@ -69,18 +69,19 @@ end
 
 local function convert_result(hash, result, declared_type, requested_type)
     if requested_type == result_object then
-        if declared_type == nil then
+        if declared_type == nil or declared_type == "any" then
             native_error(hash, "undocumented natives cannot return an object")
         end
         if declared_type ~= "object" then native_error(hash, "result type is not an object") end
         return result
     end
     if requested_type == result_vector then
-        if declared_type == nil then return zero_vector end
+        if declared_type == nil or declared_type == "any" then return zero_vector end
         if declared_type ~= "vector" then native_error(hash, "result type is not a vector") end
         return result
     end
     if requested_type == result_string then
+        if declared_type == "any" then return kind(result) == "string" and result or nil end
         if declared_type ~= nil and declared_type ~= "string" then
             native_error(hash, "result type is not a string")
         end
@@ -88,13 +89,13 @@ local function convert_result(hash, result, declared_type, requested_type)
     end
 
     local word = result or 0
-    if declared_type == "string" or declared_type == "object" then
+    if declared_type == "string" or declared_type == "object" or kind(result) == "string" then
         word = result ~= nil and 0xdeadbeef7fedcafe or 0
     elseif declared_type == "vector" then
         word = float_bits(result.x) ~= 0 and 0xdeadbeef7fedcafe or 0
     elseif declared_type == "float" then
         word = float_bits(result)
-    elseif declared_type == "int32" or declared_type == "float_bits" then
+    elseif declared_type == "int32" or declared_type == "float_bits" or declared_type == "any" then
         word = word & 0xffffffff
     elseif declared_type == "void" and word ~= 0 then
         word = 0xdeadbeef7fedcafe

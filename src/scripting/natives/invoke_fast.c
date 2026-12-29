@@ -113,7 +113,7 @@ static int push_argument(lua_State *state, int index, int type, char expected) {
 static int push_result(lua_State *state, const char *declared, int requested) {
     const int type = lua_type(state, -1);
     uint64_t word = 0;
-    if (strcmp(declared, "string") == 0 || strcmp(declared, "object") == 0) {
+    if (strcmp(declared, "string") == 0 || strcmp(declared, "object") == 0 || type == LUA_TSTRING) {
         word = type == LUA_TNIL ? 0 : 0xdeadbeef7fedcafeu;
     } else if (type == LUA_TNUMBER) {
         if (strcmp(declared, "float") == 0)
@@ -129,7 +129,8 @@ static int push_result(lua_State *state, const char *declared, int requested) {
     }
     const uint32_t low = (uint32_t)word;
     if (requested == LONG_RESULT) {
-        const int narrow = strcmp(declared, "int32") == 0 || strcmp(declared, "float_bits") == 0;
+        const int narrow = strcmp(declared, "int32") == 0 || strcmp(declared, "float_bits") == 0 ||
+            strcmp(declared, "any") == 0;
         lua_pushinteger(state, narrow ? (lua_Integer)low : (lua_Integer)word);
         return 1;
     }

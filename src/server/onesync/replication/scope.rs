@@ -216,7 +216,7 @@ impl StreamScope<'_> {
         let heading = vehicle
             .and_then(|vehicle| self.entities.get(&vehicle))
             .filter(|car| car.entity_type == 0)
-            .and_then(|car| car.tree.vehicle_rotation())
+            .and_then(|car| car.tree.entity_rotation())
             .map(|rotation| rotation[2]);
         let mover = vehicle
             .and_then(|vehicle| self.entities.get(&vehicle))

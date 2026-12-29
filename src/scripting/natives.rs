@@ -32,6 +32,7 @@ mod server_access;
 pub(super) mod stack_trace;
 pub(super) mod state_bags;
 mod structured_trace;
+mod unlisted;
 pub(super) mod vectors;
 
 use std::rc::Rc;
@@ -111,6 +112,12 @@ pub(super) fn register(
         &resources.outbound_reply,
     )?);
     let register_asset = resource_files::register(lua, &globals, resource, Rc::clone(&resources))?;
+    raw_bindings.extend(unlisted::register(
+        lua,
+        resource,
+        &resources,
+        Rc::clone(&kvp_store),
+    )?);
     kvp::register(lua, &globals, resource, kvp_store)?;
     let stack_trace_raw = stack_trace::register(lua, &globals)?;
     let structured_trace_raw = structured_trace::register(lua, &globals, resource)?;

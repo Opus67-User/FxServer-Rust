@@ -7,9 +7,9 @@ use std::{
 use crate::server::onesync::control::SERVER_OBJECT_SLOT;
 
 use super::{
-    BagId, CloneState, DisplacedPed, Entity, EntityAdmissionError, EntityData, EntityLockdown,
-    MAX_PENDING_EVENTS, ObjectIdCounts, OrphanMode, PedHealthChange, RemovedEntity, ScriptWorld,
-    TRAIN_TYPE, WorldEvent, is_vehicle,
+    BagId, CloneState, DisplacedPed, Entity, EntityAdmissionError, EntityData, MAX_PENDING_EVENTS,
+    ObjectIdCounts, OrphanMode, PedHealthChange, RemovedEntity, ScriptWorld, TRAIN_TYPE,
+    WorldEvent, is_vehicle,
 };
 
 impl ScriptWorld {
@@ -117,14 +117,9 @@ impl ScriptWorld {
             .get(&creation_token)
             .filter(|pending| pending.expires > Instant::now());
         let player = entity_type == 11;
-        if !player && reserved.is_none() {
-            match world.entity_lockdown(bucket, default_lockdown) {
-                EntityLockdown::Strict => return Err(EntityAdmissionError::Lockdown),
-                EntityLockdown::Relaxed if !(1..=5).contains(&data.population) => {
-                    return Err(EntityAdmissionError::Lockdown);
-                }
-                _ => {}
-            }
+        let lockdown = world.entity_lockdown(bucket, default_lockdown);
+        if !player && !world.admits(lockdown, &data, reserved.is_some()) {
+            return Err(EntityAdmissionError::Lockdown);
         }
         let handle = match reserved {
             Some(pending)
@@ -379,6 +374,33 @@ impl ScriptWorld {
             world.rejected.push(object);
         }
         allowed
+    }
+
+    pub(crate) fn disown_entity(&self, handle: i32) -> bool {
+        let mut world = self.read();
+        let Some(id) = world.handles.get(&handle).copied() else {
+            return false;
+        };
+        let Some(entity) = world
+            .entities
+            .get_mut(&id)
+            .filter(|entity| entity.state != CloneState::Removed)
+        else {
+            return false;
+        };
+        if entity.owner == 0 {
+            entity.flags.script_hash = Some(0);
+            if let Some(spawn) = world.server_spawns.get_mut(&id) {
+                spawn.resource = 0;
+            } else {
+                world.disowned.insert(id);
+            }
+        }
+        true
+    }
+
+    pub(in crate::server::onesync) fn take_disowned(&self) -> BTreeSet<u16> {
+        std::mem::take(&mut self.read().disowned)
     }
 
     pub(in crate::server::onesync) fn take_script_removals(&self) -> Vec<u16> {

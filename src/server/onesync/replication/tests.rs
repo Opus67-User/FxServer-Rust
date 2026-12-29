@@ -4,6 +4,7 @@ mod fog_of_war;
 mod lifecycle;
 mod lua_entities;
 mod migration;
+mod objects;
 mod pickups;
 mod players;
 mod recovery;

@@ -21,8 +21,8 @@ use super::{
 };
 
 use super::world::{
-    BOAT_TYPE, Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, OBJECT_TYPE,
-    PlayerSync, TRAIN_TYPE, TrainState, VehicleAppearance, VehicleSeat,
+    BOAT_TYPE, Coordinates, EntityAdmissionError, EntityData, EntityFlags, EntityOrigin, Health,
+    OBJECT_TYPE, PlayerSync, TRAIN_TYPE, TrainState, VehicleAppearance, VehicleSeat,
 };
 
 use bits::{BitOutput, Bits};
