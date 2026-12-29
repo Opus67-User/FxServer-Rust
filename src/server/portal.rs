@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::time::Instant;
 
-use super::registration::download;
+use super::registration::{download, request, retry_after};
 use crate::{
     config::{SharedStartupState, StartupState},
-    escrow::OriginalServer,
+    escrow::{OriginalServer, RATE_LIMITED, delay},
 };
 
 const PROFILE_URL: &str = "https://frontend.cfx-services.net/api/servers/single/";
@@ -24,11 +24,12 @@ const FIELDS: [&str; 5] = [
     "banner_detail",
 ];
 const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(60);
-const PROFILE_TIMEOUT: Duration = Duration::from_secs(180);
+const PROFILE_TIMEOUT: Duration = Duration::from_secs(300);
 const PUBLISH_DELAY: Duration = Duration::from_secs(60);
 const LISTING_CHECK: Duration = Duration::from_secs(75);
 const LISTING_CHECKS: usize = 8;
 const POLL: Duration = Duration::from_secs(3);
+const FRESH: Duration = Duration::from_secs(600);
 
 #[derive(Deserialize)]
 struct Listed {
@@ -126,51 +127,96 @@ impl Profile {
     }
 }
 
-pub(super) async fn run(state: SharedStartupState) {
-    tokio::task::spawn_blocking(|| {
-        crate::escrow::remove_abandoned_profiles(&std::env::temp_dir());
-    });
+fn fresh(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|data| data.modified())
+        .is_ok_and(|time| time.elapsed().is_ok_and(|age| age < FRESH))
+}
+
+pub(super) async fn retry<F: Future<Output = ()>>(
+    state: &SharedStartupState,
+    mut limited: bool,
+    meanwhile: impl Fn() -> F,
+) {
+    let mut failures = 0;
+    while limited {
+        let pause = delay(failures);
+        failures += 1;
+        crate::console::error!(
+            "Cfx limits license checks right now ({RATE_LIMITED}). The server loads the Portal profile again in {} seconds.",
+            pause.as_secs()
+        );
+        tokio::select! {
+            () = meanwhile() => return,
+            () = tokio::time::sleep(pause) => {}
+        }
+        limited = load(state, false).await;
+    }
+}
+
+pub(super) async fn load(state: &SharedStartupState, starting: bool) -> bool {
+    if starting {
+        tokio::task::spawn_blocking(|| {
+            crate::escrow::remove_abandoned_folders(&std::env::temp_dir());
+        });
+    }
     let deadline = Instant::now() + REGISTRATION_TIMEOUT;
     let code = loop {
-        if let Some(code) = StartupState::read(&state).join_code() {
+        if let Some(code) = StartupState::read(state).join_code() {
             break code;
         }
         if Instant::now() >= deadline {
-            return;
+            return false;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
-    let path = StartupState::read(&state)
+    let path = StartupState::read(state)
         .server_root
         .join(format!("cfx-profile-{code}.json"));
     let current = Profile::load(&path).unwrap_or_default();
-    current.publish(&Profile::default(), &state);
-    let mut listed = listed_profile(&code).await;
+    if starting {
+        current.publish(&Profile::default(), state);
+    }
+    let mut limited = false;
+    let (mut listed, mut wait) = listed_profile(&code).await;
     if listed.is_none() {
-        let mut original = start_original(&state).await;
+        if fresh(&path) {
+            return false;
+        }
+        let mut original = start_original(state).await;
         let mut deadline = Instant::now();
         if original.is_some() {
             deadline += PROFILE_TIMEOUT;
         }
         while listed.is_none() && Instant::now() < deadline {
             if original.as_mut().is_some_and(|server| !server.running()) {
-                original = None;
+                limited = original.take().is_some_and(|server| server.rate_limited());
                 deadline = deadline.min(Instant::now() + PUBLISH_DELAY);
             }
-            tokio::time::sleep(POLL).await;
-            listed = listed_profile(&code).await;
+            if limited {
+                break;
+            }
+            tokio::time::sleep(wait.unwrap_or_default().max(POLL)).await;
+            (listed, wait) = listed_profile(&code).await;
         }
     }
     match listed {
-        Some(profile) => refresh(&current, profile, &path, &state).await,
+        Some(profile) => refresh(&current, profile, &path, state).await,
+        None if limited => {}
         None => crate::console::error!(
             "The Cfx Portal profile is not available. Using the saved profile or server.cfg."
         ),
     }
+    limited
 }
 
-async fn listed_profile(code: &str) -> Option<Profile> {
-    Profile::parse(&fetch(format!("{PROFILE_URL}{code}")).await?)
+async fn listed_profile(code: &str) -> (Option<Profile>, Option<Duration>) {
+    let url = format!("{PROFILE_URL}{code}");
+    match tokio::task::spawn_blocking(move || request(&url, None)).await {
+        Ok(Ok(body)) => (Profile::parse(&body), None),
+        Ok(Err(error)) => (None, retry_after(&error)),
+        Err(_) => (None, None),
+    }
 }
 
 async fn start_original(state: &SharedStartupState) -> Option<OriginalServer> {
@@ -242,9 +288,6 @@ pub(super) async fn report_listing(state: SharedStartupState) {
 
 async fn refresh(current: &Profile, mut profile: Profile, path: &Path, state: &SharedStartupState) {
     profile.icon.clone_from(&current.icon);
-    if profile == *current {
-        return;
-    }
     if profile.icon_url != current.icon_url
         && let Some(url) = &profile.icon_url
     {
@@ -329,6 +372,23 @@ mod tests {
             Visibility::Refused(refused.into())
         );
         assert_eq!(Visibility::parse(None), Visibility::Unknown);
+    }
+
+    #[tokio::test]
+    async fn a_loaded_profile_counts_as_fresh_even_without_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cfx-profile-code.json");
+        assert!(!fresh(&path));
+        let state = StartupState::new(&ServerConfig::default());
+        let loaded = || profile("Portal", serde_json::json!({}));
+        loaded().save(&path).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - FRESH * 2)
+            .unwrap();
+        drop(file);
+        assert!(!fresh(&path));
+        refresh(&loaded(), loaded(), &path, &state).await;
+        assert!(fresh(&path));
     }
 
     #[test]

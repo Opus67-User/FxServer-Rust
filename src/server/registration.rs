@@ -1,6 +1,6 @@
 pub(crate) mod notices;
 
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use curl::easy::{Easy, IpResolve};
 use serde::Deserialize;
@@ -16,6 +16,7 @@ const MAX_BODY_BYTES: usize = 100 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_secs(15);
 const BACKOFF_THRESHOLD: Duration = Duration::from_secs(15 * 60);
+const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 
 pub(super) struct Registration {
     nucleus_token: String,
@@ -72,13 +73,13 @@ impl Registration {
                 "port": port.to_string(),
                 "ipOverride": ip,
             });
-            let body =
-                tokio::task::spawn_blocking(move || download(&url, Some(&payload.to_string())))
+            let reply =
+                tokio::task::spawn_blocking(move || request(&url, Some(&payload.to_string())))
                     .await
-                    .ok()
-                    .flatten();
-            let registered = body
+                    .unwrap_or_else(|error| Err(error.into()));
+            let registered = reply
                 .as_deref()
+                .ok()
                 .and_then(|bytes| serde_json::from_slice::<Registered>(bytes).ok());
             if let Some(registered) = registered.filter(|result| !result.host.is_empty()) {
                 if events
@@ -94,8 +95,9 @@ impl Registration {
             if delay < BACKOFF_THRESHOLD {
                 delay *= 2;
             }
+            let asked = reply.as_ref().err().and_then(retry_after);
             tokio::select! {
-                () = tokio::time::sleep(delay) => {}
+                () = tokio::time::sleep(delay.max(asked.unwrap_or_default())) => {}
                 () = events.closed() => return,
             }
         }
@@ -108,34 +110,66 @@ impl Registration {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct Refused {
+    pub(super) code: u32,
+    pub(super) wait: Option<Duration>,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "HTTP {}", self.code)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+pub(super) fn retry_after(error: &anyhow::Error) -> Option<Duration> {
+    error.downcast_ref::<Refused>()?.wait
+}
+
+pub(super) fn wait_header(line: &[u8]) -> Option<Duration> {
+    let (name, value) = std::str::from_utf8(line).ok()?.split_once(':')?;
+    let seconds = value.trim().parse().ok()?;
+    name.eq_ignore_ascii_case("retry-after")
+        .then(|| Duration::from_secs(seconds).min(LONGEST_WAIT))
+}
+
 pub(crate) fn download(url: &str, body: Option<&str>) -> Option<Vec<u8>> {
+    request(url, body).ok()
+}
+
+pub(super) fn request(url: &str, body: Option<&str>) -> anyhow::Result<Vec<u8>> {
     let mut request = Easy::new();
-    request.url(url).ok()?;
-    request.timeout(REQUEST_TIMEOUT).ok()?;
-    request.follow_location(false).ok()?;
-    request.fail_on_error(true).ok()?;
-    request.max_filesize(MAX_BODY_BYTES as u64).ok()?;
+    request.url(url)?;
+    request.useragent(super::USER_AGENT)?;
+    request.timeout(REQUEST_TIMEOUT)?;
+    request.follow_location(false)?;
+    request.max_filesize(MAX_BODY_BYTES as u64)?;
     if let Some(body) = body {
-        request.ip_resolve(IpResolve::V4).ok()?;
-        request.post_fields_copy(body.as_bytes()).ok()?;
+        request.ip_resolve(IpResolve::V4)?;
+        request.post_fields_copy(body.as_bytes())?;
     }
     let mut bytes = Vec::new();
+    let mut wait = None;
     {
         let mut transfer = request.transfer();
-        transfer
-            .write_function(|chunk| {
-                if bytes.len() + chunk.len() > MAX_BODY_BYTES {
-                    return Ok(0);
-                }
-                bytes.extend_from_slice(chunk);
-                Ok(chunk.len())
-            })
-            .ok()?;
-        transfer.perform().ok()?;
+        transfer.header_function(|line| {
+            wait = wait_header(line).or(wait);
+            true
+        })?;
+        transfer.write_function(|chunk| {
+            if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+                return Ok(0);
+            }
+            bytes.extend_from_slice(chunk);
+            Ok(chunk.len())
+        })?;
+        transfer.perform()?;
     }
-    (200..300)
-        .contains(&request.response_code().ok()?)
-        .then_some(bytes)
+    let code = request.response_code()?;
+    anyhow::ensure!((200..300).contains(&code), Refused { code, wait });
+    Ok(bytes)
 }
 
 #[cfg(test)]

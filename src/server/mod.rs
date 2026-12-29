@@ -29,6 +29,7 @@ use std::{
 pub(crate) use listing::PUBLIC_LIST;
 
 pub(crate) const NAME: &str = "FxServer-Rust";
+const USER_AGENT: &str = concat!("FxServer-Rust/", env!("CARGO_PKG_VERSION"));
 
 pub(crate) use client_resources::{ChangedStreams, CustomResources, Prepared};
 pub(crate) use onesync::{
@@ -75,6 +76,15 @@ pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
 }
 
 pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>) -> Result<()> {
+    let escrow = config.escrow.clone();
+    let result = serve(config, citizen).await;
+    if let Some(service) = escrow {
+        service.close();
+    }
+    result
+}
+
+async fn serve(config: ServerConfig, citizen: Option<&std::path::Path>) -> Result<()> {
     crate::scripting::check_node_ahead(&config);
     let (
         instance::ServerInstance {
@@ -189,7 +199,10 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         let portal_shutdown = shutdown.subscribe();
         background.spawn(async move {
             tokio::select! {
-                () = portal::run(portal_state) => {}
+                () = async {
+                    let limited = portal::load(&portal_state, true).await;
+                    portal::retry(&portal_state, limited, std::future::pending).await;
+                } => {}
                 () = wait_for_shutdown(portal_shutdown) => {}
             }
         });
@@ -207,12 +220,19 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             None
         };
         let listed = async move {
+            let mut limited = false;
             if licensed {
-                portal::run(listing_state.clone()).await;
+                limited = portal::load(&listing_state, true).await;
                 tokio::spawn(portal::report_listing(listing_state.clone()));
             }
             let port = primary_tcp.map(|address| address.port());
-            listing.run(port, udp, listing_status, listing_state).await;
+            let heartbeats = async || {
+                listing
+                    .run(port, udp.as_ref(), &listing_status, &listing_state)
+                    .await
+            };
+            portal::retry(&listing_state, limited, heartbeats).await;
+            heartbeats().await;
         };
         background.spawn(async move {
             tokio::select! {

@@ -12,6 +12,17 @@ use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use super::*;
 use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
 
+#[test]
+fn only_a_retry_after_header_in_seconds_sets_a_pause() {
+    let wait = |line: &str| wait_header(line.as_bytes()).map(|wait| wait.as_secs());
+    assert_eq!(wait("Retry-After: 120\r\n"), Some(120));
+    assert_eq!(wait("retry-after:7"), Some(7));
+    assert_eq!(wait("Retry-After: 99999999999"), Some(3600));
+    for other in ["Retry-After: soon", "Age: 120", "HTTP/1.1 429", ""] {
+        assert_eq!(wait(other), None);
+    }
+}
+
 #[tokio::test]
 async fn registration_dispatches_lua_callback_and_targeted_notices() -> Result<()> {
     let traces = crate::structured_trace::capture();

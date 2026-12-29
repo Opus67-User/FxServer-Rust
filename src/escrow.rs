@@ -1,10 +1,11 @@
+mod pause;
 mod requests;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsString,
     fmt, io,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -17,6 +18,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::config::ServerConfig;
+pub(crate) use pause::{RATE_LIMITED, delay};
 
 fn peer_ipv4(peer: SocketAddr) -> Result<u32> {
     match peer.ip().to_canonical() {
@@ -31,8 +33,12 @@ const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_STARTUP_REPLY: usize = 8192;
+const FATAL: &str = "Fatal Error: ";
+const FAILURE_WAIT: Duration = Duration::from_secs(1);
 const PROFILE_PREFIX: &str = "fx-profile-";
 const PROFILE_LIFETIME: Duration = Duration::from_secs(600);
+const RESOURCE_PREFIX: &str = "fx-resource-";
+const RESOURCE_LIFETIME: Duration = Duration::from_secs(60);
 
 pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
     ensure!(
@@ -117,11 +123,10 @@ pub(crate) fn configure_game(
             Some(_) => "legacy",
         },
     });
-    let service = Service::launch(
-        key,
-        settings,
-        std::mem::take(&mut config.escrow_lua_resources),
-    )?;
+    let trusted = std::mem::take(&mut config.escrow_lua_resources);
+    let service = pause::launch(&config.server_root, std::thread::sleep, || {
+        Service::launch(key.clone(), settings.clone(), trusted.clone())
+    })?;
     config.escrow = Some(service);
     Ok(config)
 }
@@ -222,6 +227,42 @@ fn authenticate(
     Ok(vars)
 }
 
+fn fatal_error(errors: impl Read + Send + 'static) -> mpsc::Receiver<String> {
+    let (sender, reason) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut errors = BufReader::new(errors);
+        let mut line = Vec::new();
+        let mut next = |line: &mut Vec<u8>| {
+            let mut part = errors.by_ref().take(MAX_STARTUP_REPLY as u64);
+            part.read_until(b'\n', line)
+        };
+        while matches!(next(&mut line), Ok(length) if length > 0) {
+            let text = String::from_utf8_lossy(&line);
+            if let Some((_, text)) = text.split_once(FATAL) {
+                let _ = sender.send(text.trim().chars().take(1024).collect());
+            }
+            line.clear();
+        }
+    });
+    reason
+}
+
+fn remove_folder(path: &Path) -> io::Result<()> {
+    let mut attempts = 0;
+    loop {
+        match std::fs::remove_dir_all(path) {
+            Err(error) if path.exists() => {
+                attempts += 1;
+                if attempts == 40 {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => return Ok(()),
+        }
+    }
+}
+
 type Reply = (Value, Vec<u8>);
 
 fn exchange(worker: &mut (impl Read + Write), body: &[u8]) -> Result<Reply> {
@@ -239,7 +280,7 @@ struct Request {
 struct Process {
     child: Mutex<Child>,
     requests: mpsc::SyncSender<Request>,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 impl Process {
@@ -273,6 +314,7 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         self.terminate();
+        let _ = remove_folder(self.root.path());
     }
 }
 
@@ -307,6 +349,7 @@ pub(crate) struct OriginalServer {
     child: Child,
     root: tempfile::TempDir,
     address: SocketAddr,
+    failure: mpsc::Receiver<String>,
 }
 
 impl OriginalServer {
@@ -320,45 +363,55 @@ impl OriginalServer {
         }
         matches!(self.child.try_wait(), Ok(None))
     }
+
+    pub(crate) fn rate_limited(&self) -> bool {
+        self.failure
+            .recv_timeout(FAILURE_WAIT)
+            .is_ok_and(|reason| reason.contains(RATE_LIMITED))
+    }
 }
 
 impl Drop for OriginalServer {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        for _ in 0..20 {
-            if std::fs::remove_dir_all(self.root.path()).is_ok() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let _ = remove_folder(self.root.path());
     }
 }
 
-pub(crate) fn remove_abandoned_profiles(temp: &Path) {
+pub(crate) fn remove_abandoned_folders(temp: &Path) {
     let Ok(entries) = std::fs::read_dir(temp) else {
         return;
     };
     for entry in entries.flatten() {
-        let abandoned = entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(PROFILE_PREFIX)
-            && entry
-                .metadata()
-                .is_ok_and(|data| data.is_dir() && old_enough(&data));
-        if abandoned && let Err(error) = std::fs::remove_dir_all(entry.path()) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let lifetime = if name.starts_with(PROFILE_PREFIX) {
+            PROFILE_LIFETIME
+        } else if name.starts_with(RESOURCE_PREFIX) {
+            RESOURCE_LIFETIME
+        } else {
+            continue;
+        };
+        let old = entry.metadata().is_ok_and(|data| {
+            data.is_dir()
+                && data
+                    .modified()
+                    .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > lifetime))
+        });
+        let path = temp.join(format!("{name}-old"));
+        if !old || std::fs::rename(entry.path(), &path).is_err() {
+            continue;
+        }
+        if let Err(error) = remove_folder(&path)
+            && name.starts_with(PROFILE_PREFIX)
+        {
             crate::console::error!(
                 "Could not delete {}, which can hold your license key: {error}. Delete the folder yourself.",
-                entry.path().display()
+                path.display()
             );
         }
     }
-}
-
-fn old_enough(data: &std::fs::Metadata) -> bool {
-    data.modified()
-        .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > PROFILE_LIFETIME))
 }
 
 fn original_runtime(executable: &Path) -> Option<std::path::PathBuf> {
@@ -406,7 +459,7 @@ impl Service {
         let config = profile_config(&self.key, address, slots);
         std::fs::write(root.path().join("server.cfg"), config.as_bytes())?;
         let citizen = runtime.join("citizen").to_string_lossy().replace('\\', "/");
-        let child = isolated(&runtime.join("txAdmin.exe"))
+        let mut child = isolated(&runtime.join("txAdmin.exe"))
             .args([
                 "+set",
                 "citizen_dir",
@@ -417,13 +470,20 @@ impl Service {
             .current_dir(root.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
+        let failure = fatal_error(child.stderr.take().context("missing FXServer errors")?);
         Ok(Some(OriginalServer {
             child,
             root,
             address,
+            failure,
         }))
+    }
+
+    pub(crate) fn close(&self) {
+        self.process.terminate();
+        let _ = remove_folder(self.process.root.path());
     }
 
     pub(crate) async fn wait_for_exit(&self) {
@@ -449,7 +509,7 @@ impl Service {
     }
 
     fn launch(key: Zeroizing<String>, settings: Value, trusted: HashSet<String>) -> Result<Self> {
-        let root = tempfile::Builder::new().prefix("fx-resource-").tempdir()?;
+        let root = tempfile::Builder::new().prefix(RESOURCE_PREFIX).tempdir()?;
         let mut command = isolated(&std::env::current_exe()?);
         let profile = crate::startup_profile::enabled();
         if profile {
@@ -463,9 +523,10 @@ impl Service {
             .current_dir(root.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .context("starting the isolated Rust resource host")?;
+        let failure = fatal_error(child.stderr.take().context("missing resource errors")?);
         let mut input = child.stdin.take().context("missing resource input")?;
         let mut output = child.stdout.take().context("missing resource output")?;
         let worker = child.id();
@@ -473,7 +534,7 @@ impl Service {
         let process = Arc::new(Process {
             child: Mutex::new(child),
             requests,
-            _root: root,
+            root,
         });
         let (ready, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -500,7 +561,13 @@ impl Service {
                     }
                 }
             })?;
-        let (mut info, scripts) = process.receive(result)?;
+        let (mut info, scripts) = process.receive(result).map_err(|error| {
+            process.terminate();
+            match failure.recv_timeout(FAILURE_WAIT) {
+                Ok(reason) if !reason.contains(license.as_str()) => error.context(reason),
+                _ => error,
+            }
+        })?;
         Ok(Self {
             nucleus_token: info.remove("nucleusToken").unwrap_or_default(),
             listing_token: info.remove("listingToken").unwrap_or_default(),
@@ -739,7 +806,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_old_profile_folders_with_a_key_are_deleted() {
+    fn only_old_folders_of_this_server_are_deleted() {
         let temp = tempfile::tempdir().unwrap();
         let folder = |name: &str| {
             let path = temp.path().join(name);
@@ -747,13 +814,13 @@ mod tests {
             std::fs::write(path.join("server.cfg"), "key").unwrap();
             path
         };
-        let running = folder("fx-profile-running");
+        let own = [folder("fx-profile-one"), folder("fx-resource-one")];
         let other = folder("other");
-        remove_abandoned_profiles(temp.path());
-        assert!(running.exists() && other.exists());
+        remove_abandoned_folders(temp.path());
+        assert!(own.iter().chain([&other]).all(|path| path.exists()));
 
         let old = std::time::SystemTime::now() - PROFILE_LIFETIME * 2;
-        for path in [&running, &other] {
+        for path in own.iter().chain([&other]) {
             let mut options = std::fs::OpenOptions::new();
             #[cfg(windows)]
             {
@@ -764,8 +831,57 @@ mod tests {
             options.read(true);
             options.open(path).unwrap().set_modified(old).unwrap();
         }
-        remove_abandoned_profiles(temp.path());
-        assert!(!running.exists() && other.exists());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let library = own[1].join("server.cfg");
+            let _held = std::fs::File::options()
+                .read(true)
+                .share_mode(1)
+                .open(&library)
+                .unwrap();
+            remove_abandoned_folders(temp.path());
+            assert!(library.exists());
+        }
+        remove_abandoned_folders(temp.path());
+        assert!(!own.iter().any(|path| path.exists()) && other.exists());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_folder_in_use_is_deleted_once_it_is_free() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("fx-resource-test");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("resource-bridge.dll"), "x").unwrap();
+        let held = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(path.join("resource-bridge.dll"))
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        remove_folder(&path).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_reason_of_a_failed_license_check_is_read_from_the_error_output() {
+        let limited =
+            "An error occurred while checking server license key: HTTP 429: 429 Too Many Requests";
+        let output = [
+            b"noise \xff\n".as_slice(),
+            FATAL.as_bytes(),
+            limited.as_bytes(),
+        ]
+        .concat();
+        let reason = fatal_error(io::Cursor::new(output));
+        assert_eq!(reason.recv_timeout(TIMEOUT).unwrap(), limited);
+        assert!(limited.contains(RATE_LIMITED));
+        assert!(fatal_error(io::empty()).recv_timeout(TIMEOUT).is_err());
     }
 
     #[test]
