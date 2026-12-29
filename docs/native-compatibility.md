@@ -269,13 +269,30 @@ cargo test --locked --bin fxserver-rust -- departing_ped exposes_player_sync_pos
 ### Server profile from the Cfx Portal
 
 - Stock 38781 does not load the Portal profile itself. After a stock heartbeat, Cfx returns it at `https://frontend.cfx-services.net/api/servers/single/CODE`.
-- The same heartbeat from Rust was accepted, but Cfx replaced the name with `Invalid server (internal validation failed)`.
-- So this server does not use its own heartbeat to get the profile. It starts the installed original FXServer with the same key, no resources and a loopback port, reads the published profile and stops it.
-- The key is written to a temporary file that is deleted within a few seconds, once the original has read it. If Cfx rate-limits the key check (HTTP 429), the original exits and the saved profile or `server.cfg` is used.
+- The same heartbeat from Rust is refused, see [public server list](#public-server-list). So this server does not use its own heartbeat to get the profile. It starts the installed original FXServer with the same key, no resources and a loopback port, reads the published profile and stops it.
+- The original always reports itself to Cfx once its key is accepted. `sv_master1 ""` only marks the entry as private. The directory of Cfx then holds the name and slot count with `private-placeholder.cfx.re` as address.
+- A profile loaded in the last ten minutes is used again, without starting the original.
+- The key is written to a temporary file that is deleted within a few seconds, once the original has read it. If Cfx rate-limits the key check (HTTP 429), the original exits, the saved profile or `server.cfg` is used, and the server tries again after 1, 2, 4, 8 and then every 15 minutes.
 - A profile was still available four minutes after the last stock heartbeat and gone after eight.
 - December 26, 2026, with no published profile and no saved file: name and logo loaded 15 to 25 seconds after the start in three runs. No process or key file remained.
 
 Setup steps: [server name and logo](guide.md#server-name-and-logo).
+
+### Public server list
+
+Compared on December 29, 2026 with stock 38790 on loopback: same key, settings, resource and `private: true`.
+
+- With server.cfg values and no Portal profile, the heartbeat has the same 34 fields, types, order and values. Only `info.server` differs, and `version` and `iv`, which are a hash of the same data. The `User-Agent` names each program.
+- With a Portal profile, this server also sends the Portal texts and logo. The original sends its `server.cfg` values.
+- `info.json`, `dynamic.json`, `players.json` and `getinfo` have the same form.
+- Both heartbeats got `{"success":true}`. Cfx then showed the original by its Portal name, and this server as `Invalid server (internal validation failed)` with `valid: false`.
+- The original in the background is not the cause: without it, the result was the same for over ten minutes.
+- When both run with one key, they share one entry. Cfx can ignore the newcomer for about three minutes, so this server sends no heartbeat while the original loads the profile, and waits up to five minutes.
+- In the Cfx directory of that day, all 33,002 servers had a name starting with `FXServer-`. 74 of them carried the same `Invalid server` text.
+
+So the known protocol differences are gone and Cfx still refuses the entry. The program name is the likely reason, but Cfx does not publish its rule. A listing needs the approval of Cfx.
+
+Heartbeats go out every three minutes and within 15 seconds after the player count changes. A `Retry-After` in seconds from Cfx is respected.
 
 ### Client settings check
 

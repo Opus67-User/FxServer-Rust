@@ -24,10 +24,18 @@ Set the name, tagline, description, tags, language, banner and logo in the [Cfx 
 - The console shows `Loaded the server profile from the Cfx Portal`, usually within a minute of the first start.
 - This works in txAdmin and with `FXServer.exe --escrow`. A plain `+exec server.cfg` start ignores the license key.
 - Portal values replace `sv_hostname`, `sv_projectName`, `sv_projectDesc`, `tags`, `locale`, `banner_detail` and the server icon. Empty Portal fields keep the `server.cfg` values.
-- Cfx only hands out the profile of an original FXServer. If it has none, the server runs the installed original in the background for up to three minutes, on a private loopback port, then stops it ([details](native-compatibility.md#server-profile-from-the-cfx-portal)).
-- Cfx shows this background start as a private server with your slot count for a few minutes. It does not change your own server or block players from joining by address.
-- Cfx keeps a profile for a few minutes, so a change made right after a start can need one more restart.
+- Cfx only hands out the profile of an original FXServer. If it has none, the server runs the installed original in the background for up to five minutes, on a private loopback port, then stops it ([details](native-compatibility.md#server-profile-from-the-cfx-portal)).
+- Cfx shows this background start as a private server with your slot count for a few minutes. No setting of the original turns that off. It does not change your own server or block players from joining by address.
 - The profile is saved as `cfx-profile-CODE.json` in the data folder and shown at once on later starts. Delete the file to return to `server.cfg` values.
+- A profile loaded in the last ten minutes is used again without the background start. To see a Portal change sooner, delete the file and restart.
+
+### Too many license checks
+
+After many restarts in a short time, Cfx refuses license checks for a while (HTTP 429). The server then recovers without your help:
+
+- If its own check is refused, it waits one minute, then 2, 4, 8 and at most 15 minutes between checks, and starts once Cfx accepts the key. The console shows the pause.
+- `cfx-retry.json` in the data folder keeps the pause, so a restart does not check early. It holds no key. The server deletes it after a successful check.
+- If only the check for the Portal profile is refused, the server runs with the saved profile or `server.cfg` and loads the profile later with the same pauses.
 
 ### Public server list
 
@@ -47,7 +55,7 @@ Cfx checks the server over the internet, so forward TCP and UDP port 30120 to th
 | `Cfx does not show this server in the public list` | No entry after ten minutes. |
 | `Cfx does not list this server yet. The private entry ...` | The page at Cfx still shows the original FXServer, marked as private. Your own server has no entry. Check the port forwarding. |
 
-Cfx has [refused Rust servers](native-compatibility.md#server-profile-from-the-cfx-portal) so far. This server gives its real name, `FxServer-Rust`, and does not pretend to be FXServer. Players can still join by address.
+Cfx has [refused Rust servers](native-compatibility.md#public-server-list) so far, even with a heartbeat that differs from the original only in the program name. This server gives its real name, `FxServer-Rust`, and does not pretend to be FXServer. Only Cfx can change that. Players can still join by address.
 
 Your server may show up for a few minutes after a start even when Cfx refuses it. That entry belongs to the original FXServer that runs in the background to load the [name and logo](#server-name-and-logo).
 
