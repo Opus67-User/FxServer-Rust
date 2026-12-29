@@ -220,7 +220,7 @@ def compile_bridge(artifact, root, work, output):
         EASTL_USER_DEFINED_ALLOCATOR=1 FMT_HEADER_ONLY MSGPACK_NO_BOOST BOOST_ALL_NO_LIB
     """.split()
     units = [
-        PROJECT / "src/components/escrow.cpp", PROJECT / "src/components/csharp.cpp",
+        PROJECT / "src/components/escrow.cpp", PROJECT / "src/components/script_host.cpp",
         "../src/code/client/shared/EventCore.cpp",
         *(f"../src/vendor/eastl/source/{name}.cpp" for name in
           ("red_black_tree", "fixed_pool", "allocator_cfx", "hashtable")),

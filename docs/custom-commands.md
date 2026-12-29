@@ -56,7 +56,7 @@ Optional. Most servers never need to change these.
 
 | Setting | What it does |
 | --- | --- |
-| `escrow_lua_resources = ["ox_lib"]` | Lists the trusted Lua resources that [protected resources](asset-escrow.md#trusted-lua-resources) use. |
+| `escrow_lua_resources = ["tuff-hud"]` | Lists the protected resources whose [server scripts](asset-escrow.md#server-scripts) may run. |
 | `[node_versions]` | Picks the [Node.js](guide.md#script-runtimes) executable for a `node_version` in a manifest. |
 | `[watchdog]` | `warn_after_ms` (45000) warns about a frozen server, `shutdown_after_ms` (300000) stops it. Set the second to `0` to never stop it. |
 
@@ -69,4 +69,17 @@ Optional. Most servers never need to change these.
 
 ## Not custom
 
-These work here and are also original FXServer commands: `add_unsafe_worker_permission`, `add_unsafe_child_process_permission`, `add_filesystem_permission` and the `onesync_` commands. See [Node.js permissions](guide.md#nodejs-verification).
+These work here and are also original FXServer commands and settings: `add_unsafe_worker_permission`, `add_unsafe_child_process_permission`, `add_filesystem_permission` and the `onesync_` commands. See [Node.js permissions](guide.md#nodejs-verification).
+
+| Command or setting | What it does | Default |
+| --- | --- | --- |
+| `con_addChannelFilter "script:NAME" noprint` | Hides a console channel. `*` matches any text. `noprint` still passes the text to scripts, `drop` does not. | |
+| `con_removeChannelFilter "script:NAME" noprint` | Shows the channel again. Needs the same two values. | |
+| `con_channelFilters` | Lists the filters. | |
+| `force_enet_disconnect ID` | Closes the network connection of a player, to test a lost connection. | |
+| `set mumble_maxClientsPerIP 32` | The most voice connections from one address. | `32` |
+| `set mumble_allowExternalConnections true` | Lets a normal Mumble program join the voice server. | `false` |
+| `set mumble_adminPass "PASSWORD"` | A Mumble program that sends this password as an access token can move, mute, kick and ban voice users. Put it in a private CFG. | Off |
+| `set mumble_logLevel 2` | Logs the voice server: `1` warnings, `2` connections, `3` details. | `0` |
+| `set onesync_logFile "onesync.log"` | Writes OneSync events to this file in the server data folder. It grows fast. | Off |
+| `set sv_debugLatentEventAcks true` | Logs players who send too many wrong acknowledgements for latent events. | `false` |

@@ -48,14 +48,19 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `RemoveBlip` | Removes the blip. Stock leaves it visible, so `rust_client` keeps its own handles. |
 | `import()` and ES modules | Work in server scripts. Stock rejects `import()`. |
 | Native add-ons, `vm` | Need a permission. Stock needs none. |
-| Workers and forked scripts | Cannot read outside the resource. Stock can. |
+| JavaScript files of other resources | `fs` reads every resource folder that was there when the resource started, and writes where `add_filesystem_permission` allows it. `require` loads files only from the own resource. Links are not followed. |
+| Workers and forked scripts | Cannot read outside the resource folders. Stock can. |
 | Host environment | Not passed to scripts. Stock passes it. |
 | `toggle`, `vstr` | Refuse credentials such as `sv_licenseKey`. A self-running variable stops after 1,024 rounds in RCON. |
 | `version` | Read-only and reads `FXServer-master SERVER v1.0.0.38781 win32`. `server.toml` can override it, a CFG line cannot. `info.json` says FxServer-Rust. |
 | `gamename` | Defined by default. |
 | `cmdlist` | Shows secrets such as `sv_licenseKey` as `<hidden>`. Stock prints them. |
 | `wait` | Accepts up to 2,147,483,647 ms. Stock stops responding on a larger number. RCON commands do not queue behind a console `wait`. |
-| `sv_threadedClientHttp`, `sv_useAccurateSends` | Keep their value only. HTTP always runs on its own threads. |
+| `sv_threadedClientHttp`, `sv_useAccurateSends`, `onesync_workaround763185` | Keep their value only. HTTP always runs on its own threads. The source of stock does not use the third one. |
+| `onesync_logFile` | Writes the main events only, and only inside the server data folder. |
+| `mumble_adminPass`, `mumble_allowExternalConnections`, `mumble_logLevel`, `mumble_maxClientsPerIP`, `sv_debugLatentEventAcks` | Visible with `GetConvar`, except the password. In stock they are hidden from scripts. |
+| `SET_RESOURCE_RAW_KVP`, `SET_RESOURCE_RAW_KVP_NO_SYNC` | Store the value. Stock fails with `string too long`. |
+| `GET_RESOURCE_KVP_PROPERTY` | Knows only `rocksdb.estimate-num-keys`. The values are kept in SQLite, not in RocksDB. |
 | `__gc` of a table | Runs when a script or `collectgarbage` triggers the collector, not when the resource stops. |
 | `os.remove`, `os.rename`, `os.createdir` | Work in the own resource and in resources with a write grant. Stock also lets `os.createdir` use other resources and the server folder. |
 | `os.microtime`, `os.nanotime` | Count from the server start. Stock counts from the computer start. |
@@ -86,7 +91,6 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | Outgoing HTTPS with a bad certificate | Fails. Stock accepts expired certificates and wrong host names. |
 | RCON over UDP | Answered only on loopback. Stock answers any address that knows `rcon_password`. |
 | Resource advisories | Downloaded only in Online mode. In Local mode the saved list is used, and `resource_advisories refresh` downloads it. Stock always downloads it. |
-| `mumble_adminPass`, `mumble_allowExternalConnections`, `mumble_logLevel`, `mumble_maxClientsPerIP`, `con_addChannelFilter`, `con_removeChannelFilter`, `con_channelFilters`, `force_enet_disconnect` | Not available. |
 | Outgoing HTTP limits | A silent connection ends after five minutes and a redirect loop after ten steps. `HEAD` answers at once. Stock waited at least 48 seconds in the test, stops a loop after 12 seconds and never answered `HEAD`. |
 
 ## Matched with stock
@@ -109,6 +113,10 @@ Each row ran the same resources on Windows 38781 and on this server.
 | The same with `use_experimental_fxv2_oal` | 338 natives, 4,319 of 4,395 answers. Arguments are converted by their declared type and every error is `Native invocation failed.`, as in stock. The other 76 are resource names, values that stock leaves uninitialized and the commerce natives above. |
 | Natives with unusual arguments | About 340 natives with 13 argument sets each: numbers, strings, tables, functions, vectors and too few arguments. Results and error text are equal except for memory addresses, random values and the rows above. Not compared: natives that create entities or blips, and calls that crash stock. |
 | `debug` functions | 102 of 102 records: every option of `debug.getinfo`, its default fields, coroutines, levels, `debug.traceback`, `debug.getupvalue` and their errors |
+| Natives outside the public list (stock 38790) | 40 of 40 records with `Citizen.InvokeNative`: `CREATE_AUTOMOBILE`, `SET_ENTITY_AS_NO_LONGER_NEEDED`, `SET_SYNC_ENTITY_LOCKDOWN_MODE` and the four KVP readers |
+| Console channel filters and `force_enet_disconnect` (stock 38790) | Same answers for valid and wrong arguments |
+| JavaScript files of other resources (stock 38790) | Same 11 allowed and refused operations |
+| Scripts in the separate Cfx process (stock 38790) | [75 of 75 lines](asset-escrow.md#server-scripts) |
 | Native functions in Lua | 1,368 of 1,368 records. Every function that `debug.getinfo` reports as `C` is one: `string.dump` rejects it, in both native modes. The `Citizen` markers are light userdata. |
 | Lua files | 84 of 84 records: methods, metatable, results and error text of `io` handles |
 | `Citizen` in JavaScript | Same 34 entries in the same order. All but `makeRefFunction` and `getRefFunction` are native functions, as in stock. |
@@ -174,7 +182,10 @@ December 27, 2026, against [7ed0acb0](https://github.com/citizenfx/fivem/tree/7e
 | Connection queue | A deferral has no time limit. The player waits until the script finishes or the client leaves. |
 | Joining with a large download | Each file and each part of a file keeps the session for another 120 seconds |
 | State in `playerDropped` | `Player(source).state` and `GetPlayerRoutingBucket(source)` still return the last values |
-| Strict entity lockdown | Clients are told at once when it starts or ends in their routing bucket |
+| Entity lockdown | Clients are told at once when `strict` starts or ends in their routing bucket. `no_dummy` blocks new map objects. `strict` and `relaxed` allow destroyed map objects and parachutes. |
+| Objects and pickups | Rotation, heading, speed, rotation speed and the entity they are attached to |
+| Host vote without OneSync | A player becomes host with votes from 60% of the players |
+| Voice settings | Who may join, the limit for each address and the rights of an admin |
 | `mumble_disableServer` | Read at startup |
 | Player state while spectating, in a tutorial session or locked on to a target | Read with the layout of builds above 3717 |
 | Vehicle lights, locks and neon with attached vehicles or crew emblems | Read with the same field widths |

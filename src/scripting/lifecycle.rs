@@ -372,7 +372,8 @@ impl ScriptRuntime {
             let ticks = self.lifecycle.ticks.borrow();
             (ticks.ready(now, newest), ticks.has_hosts())
         };
-        for name in self.registry.csharp.tick(now) {
+        let remote = [&self.registry.csharp, &self.registry.protected];
+        for name in remote.into_iter().flat_map(|host| host.tick(now)) {
             if let Err(error) = self.lifecycle.stop_one(&name) {
                 crate::console::error!("Could not stop {name:?}: {error:#}");
             }
@@ -889,13 +890,18 @@ impl ResourceLifecycle {
                 mount == name || self.registry.find(&mount).is_none(),
                 "protected client resource name {mount:?} is already in use"
             );
-            Some(service.start(
-                name,
-                &mount,
-                &resource.definition.root,
-                marked,
-                metadata.entries(b"server_only").is_empty(),
-            )?)
+            ensure!(
+                mount == name || !native_lua,
+                "a protected resource with server scripts needs a folder name without spaces"
+            );
+            let imports = self.imports(metadata);
+            for (library, root) in imports.values() {
+                if !service.runs_lua(library) {
+                    self.registry.protected.library(library, root)?;
+                }
+            }
+            let root = &resource.definition.root;
+            Some(service.stage(name, &mount, root, marked, &imports)?)
         } else {
             None
         };
@@ -909,9 +915,7 @@ impl ResourceLifecycle {
             scripts.invalidate();
         }
         let mut prepared = None;
-        let lua = if native_lua && node.is_none() {
-            None
-        } else if metadata.scripts().next().is_some()
+        let lua = if metadata.scripts().next().is_some()
             || !metadata.entries(b"server_export").is_empty()
             || name == "monitor"
             || node.is_some()
@@ -960,9 +964,28 @@ impl ResourceLifecycle {
         };
         if let Some(lua) = lua.as_ref().filter(|_| !assemblies.is_empty()) {
             let metadata = super::csharp::metadata(metadata, assemblies);
-            self.registry
-                .csharp
-                .start(name, &resource.definition.root, &metadata, lua)?;
+            self.registry.csharp.start(
+                &super::remote::Script {
+                    name,
+                    root: &resource.definition.root,
+                    metadata: &metadata,
+                    runs: false,
+                },
+                Some(lua),
+            )?;
+        }
+        if let Some(asset) = &protected {
+            let script = super::remote::Script {
+                name: &asset.name,
+                root: &asset.folder,
+                metadata: &asset.metadata,
+                runs: native_lua && lua.is_some(),
+            };
+            let lua = lua.as_ref().filter(|_| native_lua);
+            self.registry.protected.start(&script, lua)?;
+            if metadata.entries(b"server_only").is_empty() {
+                asset.publish();
+            }
         }
         if self.local_game && protected.is_none() {
             let prepared = prepared.or_else(|| self.prepared.borrow_mut().take(name));
@@ -1002,6 +1025,17 @@ impl ResourceLifecycle {
         }
         self.report_started(name, resource);
         Ok(StartOutcome::Started)
+    }
+
+    fn imports(&self, metadata: &super::manifest::Manifest) -> crate::escrow::Imports {
+        let imports = metadata.scripts().filter_map(|script| {
+            let script = std::str::from_utf8(script).ok()?;
+            let (resource, _) = script.strip_prefix('@')?.split_once('/')?;
+            let (name, found) = self.registry.find(resource)?;
+            let root = found.definition.root.clone();
+            Some((resource.to_owned(), (name.to_string(), root)))
+        });
+        imports.collect()
     }
 
     fn stop_one(&self, name: &str) -> Result<()> {
@@ -1056,7 +1090,9 @@ impl ResourceLifecycle {
             stopped.active.set(false);
             self.ticks.borrow_mut().detach(&stopped);
             self.registry.csharp.stop(name);
-            stopped.protected.take();
+            if let Some(asset) = stopped.protected.take() {
+                self.registry.protected.stop(&asset.name);
+            }
             stopped.node.take();
             if let Some(lua) = &stopped.lua {
                 scheduler::cancel_all(lua);

@@ -600,29 +600,6 @@ pub(super) fn unpack_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
     Ok(value)
 }
 
-pub(super) fn unpack_network(lua: &Lua, bytes: &[u8]) -> mlua::Result<(Table, usize)> {
-    if bytes.len() > MAX_BYTES {
-        return Err(invalid_payload());
-    }
-    let mut reader = Reader {
-        remaining: bytes,
-        mode: ReadMode::State,
-    };
-    let count = match Marker::from_u8(reader.fixed::<1>()?[0]) {
-        Marker::FixArray(count) => usize::from(count),
-        Marker::Array16 => usize::from(u16::from_be_bytes(reader.fixed()?)),
-        Marker::Array32 => u32::from_be_bytes(reader.fixed()?) as usize,
-        _ => return Err(invalid_payload()),
-    };
-    let Value::Table(args) = reader.array(lua, count, 1)? else {
-        unreachable!("array reader returns a Lua table");
-    };
-    if !reader.remaining.is_empty() {
-        return Err(invalid_payload());
-    }
-    Ok((args, count))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -88,8 +88,17 @@ const UNLISTED: &[&str] = &[
     "add_principal",
     "add_unsafe_child_process_permission",
     "add_unsafe_worker_permission",
+    "con_addChannelFilter",
+    "con_channelFilters",
+    "con_removeChannelFilter",
+    "force_enet_disconnect",
     "list_aces",
     "list_principals",
+    "mumble_adminPass",
+    "mumble_allowExternalConnections",
+    "mumble_disableServer",
+    "mumble_logLevel",
+    "mumble_maxClientsPerIP",
     "profiler",
     "remove_ace",
     "remove_principal",
@@ -266,7 +275,9 @@ impl Administration {
                     .filter(|(name, _)| !UNLISTED.contains(name))
                     .map(|&(name, arity)| (name.to_owned(), "internal".to_owned(), arity)),
             );
-            for (name, _) in StartupState::read(&self.state).named_convars() {
+            let state = StartupState::read(&self.state);
+            let settings = state.named_convars().map(|(name, _)| name);
+            for name in settings.filter(|name| !UNLISTED.contains(&name.as_str())) {
                 entries.extend([0, 1].map(|arity| (name.clone(), "internal".to_owned(), arity)));
             }
         }
@@ -482,6 +493,22 @@ impl Administration {
             self.console.record(&channel, text.as_bytes());
         }
         true
+    }
+
+    pub(super) fn print(&self, channel: &str, text: &str) {
+        if let Some(resource) = channel.strip_prefix("script:") {
+            crate::structured_trace::script_log(resource, text.as_bytes());
+        }
+        if self.capture_print(channel, text) {
+            return;
+        }
+        for line in text.lines() {
+            match channel.strip_prefix("script:") {
+                Some(resource) => crate::console::script(resource, line),
+                None => crate::console::line(channel, format_args!("{line}"), false),
+            }
+        }
+        self.console.record(channel, text.as_bytes());
     }
 
     pub(super) fn server_notice(&self, text: &str) {

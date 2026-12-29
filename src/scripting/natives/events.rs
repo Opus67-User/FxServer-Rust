@@ -1,5 +1,4 @@
 mod connection;
-mod protected_exports;
 
 use std::{
     cell::{Cell, RefCell},
@@ -21,7 +20,7 @@ use super::{
     references::References,
 };
 use crate::scripting::{
-    csharp, messagepack,
+    messagepack, remote,
     script_host::{self, Host},
 };
 
@@ -44,7 +43,7 @@ struct Route {
 #[derive(Clone)]
 enum Target {
     Script(Rc<Host>),
-    Foreign(Weak<csharp::Host>),
+    Foreign(Weak<remote::Host>),
 }
 
 struct Receiver {
@@ -56,7 +55,6 @@ struct Receiver {
 
 #[derive(Default)]
 pub(in crate::scripting) struct Events {
-    pub(in crate::scripting) host: RefCell<Weak<csharp::Host>>,
     sessions: Option<crate::server::Sessions>,
     clients_disconnected: Cell<bool>,
     routes: RefCell<HashMap<Vec<u8>, Rc<Vec<Route>>>>,
@@ -103,7 +101,12 @@ impl Events {
         });
     }
 
-    pub(in crate::scripting) fn register_host(&self, resource: &Rc<str>, event: &[u8]) {
+    pub(in crate::scripting) fn register_host(
+        &self,
+        resource: &Rc<str>,
+        event: &[u8],
+        host: Weak<remote::Host>,
+    ) {
         let mut routes = self.routes.borrow_mut();
         let routes = Rc::make_mut(routes.entry(event.to_vec()).or_default());
         let known = routes
@@ -112,7 +115,7 @@ impl Events {
         if !known {
             routes.push(Route {
                 resource: Rc::clone(resource),
-                target: Target::Foreign(self.host.borrow().clone()),
+                target: Target::Foreign(host),
                 active: Rc::new(Cell::new(true)),
             });
         }
@@ -561,23 +564,19 @@ pub(super) fn register(
     let bus = Rc::clone(events);
     let stringify = string_argument(lua)?;
     let length_slot = scalar_argument(lua, TRIGGER)?;
-    let protected = state.clone();
     globals.raw_set(
         "TriggerEventInternal",
-        lua.create_function(
-            move |lua, (event, payload, length): (Value, Value, Value)| {
-                let event = convert_string(&stringify, event, TRIGGER, 0)?;
-                let payload = convert_string(&stringify, payload, TRIGGER, 1)?;
-                let bytes = payload.as_bytes();
-                let data = sized_buffer(&bytes, &length, &length_slot, TRIGGER, 1)?;
-                if data.len() > messagepack::MAX_BYTES {
-                    return Err(Error::runtime("the event payload is too large"));
-                }
-                let event = event.as_bytes();
-                protected_exports::answer(lua, &protected, c_string(&event), data)?;
-                bus.trigger(c_string(&event), data).map(trigger_result)
-            },
-        )?,
+        lua.create_function(move |_, (event, payload, length): (Value, Value, Value)| {
+            let event = convert_string(&stringify, event, TRIGGER, 0)?;
+            let payload = convert_string(&stringify, payload, TRIGGER, 1)?;
+            let bytes = payload.as_bytes();
+            let data = sized_buffer(&bytes, &length, &length_slot, TRIGGER, 1)?;
+            if data.len() > messagepack::MAX_BYTES {
+                return Err(Error::runtime("the event payload is too large"));
+            }
+            let event = event.as_bytes();
+            bus.trigger(c_string(&event), data).map(trigger_result)
+        })?,
     )?;
 
     let bus = Rc::clone(events);

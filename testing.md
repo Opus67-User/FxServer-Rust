@@ -14,6 +14,8 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Long join: a first join with a download of more than two minutes, and a queue script that holds the player for five minutes.
 - [ ] Join interruption: cancel a download, rejoin, try an incompatible build.
 - [ ] Signed vehicle: `signed_vehicle`, owner edits and delete time.
+- [ ] Objects and pickups: rotation, speed and `GetEntityAttachedTo` of a moving and an attached object, compared with the client.
+- [ ] Entity lockdown: with `sv_entityLockdown` `no_dummy`, `relaxed` and `strict`, explode a gas pump, open a parachute and break a map object. Destroyed objects stay destroyed.
 - [ ] Large resource lists: 256+ client packages, cold and warm cache.
 - [ ] Large clothing packs: join with 1 GB or more of stream files, then run `restart` on the pack in the console while connected. The clothes load, and nobody freezes during the restart. Then replace one file with a different size and join with a second client. It gets the new file.
 
@@ -39,6 +41,9 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Voice: `onesync_voice_transport`, near, far, whisper, pma-voice with player IDs above 256.
 - [ ] Props: map resource cover after a resource restart ([steps](docs/fog-of-war.md#props)).
 
+- [ ] Host vote without OneSync: three players, end the host's process, another player becomes host.
+- [ ] Mumble program with `mumble_allowExternalConnections` and `mumble_adminPass`: talk, mute, kick.
+
 ## Signed accounts and external services
 
 - [ ] 38790 upgrade: fresh and upgraded profile, `/tx`, restart.
@@ -46,7 +51,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Admission and temporary bans across reconnects.
 - [ ] Frameworks: ESX, QBCore, Qbox, ox persistence with `framework_characters`.
 - [ ] [vMenu](docs/csharp.md): menu actions.
-- [ ] [Escrow](docs/asset-escrow.md) and Tebex with entitled resources and a test store.
+- [ ] [Escrow](docs/asset-escrow.md) and Tebex with entitled resources and a test store. Include one with protected server scripts and a menu that calls the server.
 - [ ] [LAN and listing](docs/txadmin.md#lan-discovery) from a second PC.
 
 ## Report

@@ -1,11 +1,13 @@
+mod requests;
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsString,
     fmt, io,
     io::{Read, Write},
     net::SocketAddr,
-    path::Path,
-    process::{Child, Command, Stdio},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
@@ -222,10 +224,10 @@ fn authenticate(
 
 type Reply = (Value, Vec<u8>);
 
-fn exchange(input: &mut impl Write, output: &mut impl Read, body: &[u8]) -> Result<Reply> {
-    write_packet(input, body)?;
-    let header = read_packet(output, MAX_RESPONSE)?;
-    let bytes = read_packet(output, MAX_FILE)?;
+fn exchange(worker: &mut (impl Read + Write), body: &[u8]) -> Result<Reply> {
+    write_packet(worker, body)?;
+    let header = read_packet(worker, MAX_RESPONSE)?;
+    let bytes = read_packet(worker, MAX_FILE)?;
     Ok((serde_json::from_slice(&header)?, bytes))
 }
 
@@ -381,7 +383,11 @@ pub(crate) struct Service {
     pub(crate) nucleus_token: String,
     pub(crate) listing_token: String,
     key: Arc<Zeroizing<String>>,
+    scripts: Arc<Mutex<Option<Streams>>>,
 }
+
+pub(crate) type Streams = (ChildStdin, ChildStdout);
+pub(crate) type Imports = BTreeMap<String, (String, PathBuf)>;
 
 impl fmt::Debug for Service {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -430,44 +436,16 @@ impl Service {
             if !running {
                 return;
             }
-            if self.trusted.is_empty() {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            } else {
-                if !matches!(
-                    self.call(json!({"op":"tick"})).await,
-                    Ok((Value::Bool(true), _))
-                ) {
-                    self.process.terminate();
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
+    }
+
+    pub(crate) fn take_scripts(&self) -> Option<Streams> {
+        self.scripts.lock().ok()?.take()
     }
 
     pub(crate) fn runs_lua(&self, name: &str) -> bool {
         self.trusted.contains(name)
-    }
-
-    pub(crate) fn export(
-        &self,
-        name: &str,
-        method: &str,
-        count: usize,
-        args: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        ensure!(
-            self.runs_lua(name) && !method.is_empty() && method.len() <= 256,
-            "invalid Cfx export"
-        );
-        let (reply, _) = self.process.request(json!({
-            "op":"export","name":name.replace(' ', "_"),"method":method,"count":count,"args":args
-        }))?;
-        ensure!(
-            reply.is_array(),
-            "Cfx export {name}.{method} did not return synchronously"
-        );
-        Ok(serde_json::from_value(reply)?)
     }
 
     fn launch(key: Zeroizing<String>, settings: Value, trusted: HashSet<String>) -> Result<Self> {
@@ -478,8 +456,10 @@ impl Service {
             command.env("FXSERVER_STARTUP_PROFILE", "1");
         }
         let license = key.clone();
+        let listener = requests::Listener::new()?;
         let mut child = command
             .arg("--cfx-escrow-worker")
+            .arg(listener.name())
             .current_dir(root.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -488,6 +468,7 @@ impl Service {
             .context("starting the isolated Rust resource host")?;
         let mut input = child.stdin.take().context("missing resource input")?;
         let mut output = child.stdout.take().context("missing resource output")?;
+        let worker = child.id();
         let (requests, queue) = mpsc::sync_channel::<Request>(32);
         let process = Arc::new(Process {
             child: Mutex::new(child),
@@ -498,13 +479,20 @@ impl Service {
         std::thread::Builder::new()
             .name("cfx-resources".into())
             .spawn(move || {
-                let init = authenticate(&mut input, &mut output, key, settings, profile);
-                let failed = init.is_err();
-                if ready.send(init).is_err() || failed {
+                let init = authenticate(&mut input, &mut output, key, settings, profile)
+                    .and_then(|info| Ok((info, listener.accept(worker)?)));
+                let (info, mut requests) = match init {
+                    Ok(started) => started,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
+                if ready.send(Ok((info, (input, output)))).is_err() {
                     return;
                 }
                 for request in queue {
-                    let answer = exchange(&mut input, &mut output, &request.body);
+                    let answer = exchange(&mut requests, &request.body);
                     let failed = answer.is_err();
                     let _ = request.reply.send(answer);
                     if failed {
@@ -512,7 +500,7 @@ impl Service {
                     }
                 }
             })?;
-        let mut info = process.receive(result)?;
+        let (mut info, scripts) = process.receive(result)?;
         Ok(Self {
             nucleus_token: info.remove("nucleusToken").unwrap_or_default(),
             listing_token: info.remove("listingToken").unwrap_or_default(),
@@ -521,60 +509,46 @@ impl Service {
             process,
             active: Arc::default(),
             public_info: info,
+            scripts: Arc::new(Mutex::new(Some(scripts))),
         })
     }
 
-    pub(crate) fn start(
+    pub(crate) fn stage(
         &self,
         source: &str,
         name: &str,
         path: &Path,
         protected: bool,
-        publish: bool,
+        imports: &Imports,
     ) -> Result<Asset> {
         ensure!(
             !self.contains(name),
             "duplicate protected client resource name"
         );
-        let (result, _) = self.process.request(json!({
-            "op": "start",
+        let (mut result, _) = self.process.request(json!({
+            "op": "stage",
             "protected": protected,
             "lua": self.runs_lua(source),
             "name": name,
             "source": path.to_str().context("invalid resource path")?,
+            "imports": imports,
         }))?;
-        if result["error"] == "staging" {
-            bail!(
-                "cannot safely stage the Cfx resource. Check local files, dependencies and allowed Lua scripts"
-            );
+        if let Some(reason) = result["error"].as_str() {
+            bail!("cannot safely stage the Cfx resource: {reason}");
         }
-        ensure!(
-            result["error"] != "script",
-            "Cfx reported a Lua script loading error"
-        );
-        ensure!(
-            result["error"] != "runtime",
-            "Cfx did not confirm a Lua runtime"
-        );
-        ensure!(
-            result.is_boolean(),
-            "Cfx failed to process the protected resource"
-        );
-        ensure!(
-            result == true,
-            "Cfx rejected the protected package or its manifest"
-        );
-        if publish {
-            self.active
-                .lock()
-                .unwrap()
-                .insert(name.into(), source.into());
-        }
+        let metadata: BTreeMap<String, Vec<String>> =
+            serde_json::from_value(result["metadata"].take())?;
+        let entries = metadata
+            .into_iter()
+            .flat_map(|(key, values)| values.into_iter().map(move |value| (key.clone(), value)));
         if source != name {
             crate::console::error!("Cfx maps resource {source:?} to client mount {name:?}");
         }
         Ok(Asset {
             name: name.to_owned(),
+            source: source.to_owned(),
+            folder: serde_json::from_value(result["folder"].take())?,
+            metadata: entries.collect(),
             service: self.clone(),
         })
     }
@@ -730,8 +704,21 @@ impl Drop for Client {
 }
 
 pub(crate) struct Asset {
-    name: String,
+    pub(crate) name: String,
+    source: String,
+    pub(crate) folder: PathBuf,
+    pub(crate) metadata: Vec<(String, String)>,
     service: Service,
+}
+
+impl Asset {
+    pub(crate) fn publish(&self) {
+        self.service
+            .active
+            .lock()
+            .unwrap()
+            .insert(self.name.clone(), self.source.clone());
+    }
 }
 
 impl Drop for Asset {
@@ -740,9 +727,9 @@ impl Drop for Asset {
         let result = self
             .service
             .process
-            .request(json!({"op":"stop","name":self.name}));
+            .request(json!({"op":"unstage","name":self.name}));
         if !matches!(result, Ok((Value::Bool(true), _))) {
-            crate::console::error!("Cfx could not stop protected resource {:?}", self.name);
+            crate::console::error!("Cfx could not remove protected resource {:?}", self.name);
         }
     }
 }

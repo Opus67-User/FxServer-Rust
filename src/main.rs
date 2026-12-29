@@ -58,8 +58,10 @@ fn main() -> Result<()> {
         return components::windows::monitor();
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    if matches!(args.as_slice(), [flag] if flag == "--cfx-escrow-worker") {
-        return components::windows::worker();
+    if let [flag, requests] = args.as_slice()
+        && flag == "--cfx-escrow-worker"
+    {
+        return components::windows::worker(requests.as_ref());
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if let [flag, scratch] = args.as_slice()

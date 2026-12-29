@@ -12,17 +12,32 @@ Look for `Cfx license authentication succeeded` and a started resource. Authenti
 
 Editing txAdmin files is fine. Changing other runtime files stops license authentication.
 
-## Trusted Lua resources
+## Server scripts
 
-List trusted server and shared Lua resources by exact name at the top of `server.toml`:
+A protected resource with Lua server scripts runs only when you allow it. List its exact name at the top of `server.toml`:
 
 ```toml
-escrow_lua_resources = ["require", "ox_lib", "tuff-hud"]
+escrow_lua_resources = ["tuff-hud"]
 ```
 
-> The Cfx worker runs under your Windows account without the Lua VM limits.
+> Its scripts run in the original Cfx runtime under your Windows account, without the Lua VM limits. Allow only resources you trust.
 
-Callback forwarding, player synchronization and gameplay event delivery are incomplete.
+The scripts run in a separate process and work with the rest of the server: events, exports and callbacks in both directions, players, entities, state bags, commands, HTTP, KVP and files. Other resources stay in the server. Libraries such as `ox_lib` do not have to be listed, also when the protected resource loads one of their files with `@ox_lib/init.lua`.
+
+- Each native call takes about 0.03 ms, because it goes to another process. Inside the server it takes less than 0.001 ms.
+- The folder name must not contain spaces.
+- JavaScript files of the resource run in the server.
+- Callbacks between a protected resource and a [C# resource](csharp.md) are not supported.
+
+The same test scripts gave the same 75 lines on FXServer 38790 and here. They are not protected. A purchased resource was not tested.
+
+```powershell
+$env:FXSERVER_ESCROW_BINARY = 'C:\Cfx\38790\fxserver-rust.exe'
+$env:FX_ONESYNC_DICTIONARY = 'C:\Cfx\onesync-dictionary.bin'
+python -B -m unittest tests/test_protected_scripts.py
+```
+
+The test also needs a key in `CFX_BENCH_LICENSE_KEY` and a binary with the [Cfx bridge](svadhesive.md) beside `components.json`.
 
 ## Limits
 

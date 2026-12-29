@@ -56,7 +56,7 @@ struct Input {
     size_t position = 0;
 
     std::string_view take(size_t size) {
-        if (size > data.size() - position) throw std::runtime_error("truncated C# host message");
+        if (size > data.size() - position) throw std::runtime_error("truncated script host message");
         std::string_view value(data.data() + position, size);
         position += size;
         return value;
@@ -110,6 +110,8 @@ public:
     }
 };
 
+thread_local bool* scriptsCreated = nullptr;
+
 struct ForeignCall {
     std::function<void()> run;
     std::exception_ptr error;
@@ -119,6 +121,7 @@ struct ForeignCall {
 class Host {
     const HANDLE input;
     const HANDLE output;
+    const bool protectedFiles;
     const std::thread::id owner = std::this_thread::get_id();
     std::mutex writing;
     std::mutex queueing;
@@ -167,8 +170,20 @@ class Host {
         attach(resource);
     }
 
+    void library(Input& message) {
+        const auto name = message.bytes();
+        const auto root = message.bytes();
+        auto resource = manager->GetResource(name, false);
+        if (!resource.GetRef()) resource = manager->CreateResource(name, {});
+        if (!resource->GetPath().empty()) return;
+        std::string error;
+        resource->GetComponent<fx::ResourceMetaDataComponent>()->SetMetaDataLoader(new Manifest({}));
+        resource->LoadFrom(root, &error);
+    }
+
     void start(Input& message) {
         const auto name = message.bytes();
+        const bool scripts = message.number<uint8_t>();
         const auto root = message.bytes();
         std::vector<std::pair<std::string, std::string>> entries(message.number<uint32_t>());
         for (auto& [key, value] : entries) {
@@ -184,7 +199,16 @@ class Host {
         std::string error;
         const auto previous = std::exchange(starting, name);
         const bool nested = std::exchange(delivering, false);
-        const bool started = resource->LoadFrom(root, &error) && resource->Start();
+        bool created = false;
+        auto outer = std::exchange(scriptsCreated, &created);
+        bool started = resource->LoadFrom(root, &error) && resource->Start() &&
+            resource->GetState() == fx::ResourceState::Started;
+        scriptsCreated = outer;
+        if (started && scripts && !created) {
+            started = false;
+            error = "The script runtime did not start";
+            resource->Stop();
+        }
         delivering = nested;
         starting = previous;
         if (!started) manager->RemoveResource(resource);
@@ -272,6 +296,7 @@ class Host {
     void dispatch(char kind, Input& message) {
         switch (kind) {
         case 'P': return remote(message);
+        case 'F': return library(message);
         case 'S': return start(message);
         case 'X': return stop(message);
         case 'E': return event(message);
@@ -294,7 +319,10 @@ class Host {
         return results.emplace_back(std::move(value));
     }
 
-    void native(uint64_t hash, const std::string& types, char result, const std::string& resource, uintptr_t* args) {
+    using Results = std::array<uintptr_t, 3>;
+
+    Results native(uint64_t hash, const std::string& types, char result, const std::string& resource,
+        const uintptr_t* args) {
         Output call('N');
         call.bytes(resource).number(hash);
         for (size_t index = 0; index < types.size(); index++) {
@@ -319,50 +347,75 @@ class Host {
         for (size_t index = 0; index < types.size(); index++) {
             if (types[index] == 'p' && args[index]) pointers.push_back(reinterpret_cast<uint32_t*>(args[index]));
         }
+        Results results{};
         switch (result) {
         case 'v': break;
         case '3':
-            for (size_t axis = 0; axis < 3; axis++) args[axis] = reply.number<uint32_t>();
+            for (size_t axis = 0; axis < 3; axis++) results[axis] = reply.number<uint32_t>();
             break;
         case 's':
         case 'o': {
             auto value = reply.nullable();
             const auto size = value ? value->size() : 0;
-            args[0] = value ? reinterpret_cast<uintptr_t>(keep(std::move(*value)).data()) : 0;
-            args[1] = size;
+            results[0] = value ? reinterpret_cast<uintptr_t>(keep(std::move(*value)).data()) : 0;
+            results[1] = size;
             break;
         }
-        default: args[0] = reply.number<uint64_t>();
+        default: results[0] = reply.number<uint64_t>();
         }
         for (auto pointer : pointers) *pointer = reply.number<uint32_t>();
+        return results;
     }
 
-    void invoke(uint64_t hash, const std::string& types, char result, uintptr_t* args) {
-        if (std::this_thread::get_id() == owner) return native(hash, types, result, caller(), args);
+    Results invoke(uint64_t hash, const std::string& types, char result, const uintptr_t* args) {
+        const auto resource = caller();
+        if (std::this_thread::get_id() == owner) return native(hash, types, result, resource, args);
         auto copy = std::make_shared<std::array<uintptr_t, fx::ScriptContext::MaxArguments>>();
         std::copy_n(args, copy->size(), copy->begin());
-        const auto resource = caller();
-        synchronize([=, this_ = this]() { this_->native(hash, types, result, resource, copy->data()); });
-        std::copy(copy->begin(), copy->end(), args);
+        auto answer = std::make_shared<Results>();
+        synchronize([=, this_ = this]() { *answer = this_->native(hash, types, result, resource, copy->data()); });
+        return *answer;
+    }
+
+    static const char* ownFile(const fx::TNativeHandler& load, const uintptr_t* args) {
+        fx::ScriptContextBuffer context;
+        context.Push(args[0]);
+        context.Push(args[1]);
+        load(context);
+        return context.GetResult<const char*>();
     }
 
     void bind(Input& message) {
         const auto subscribe = HashString("REGISTER_RESOURCE_AS_EVENT_HANDLER");
+        const auto loadFile = HashString("LOAD_RESOURCE_FILE");
         for (auto count = message.number<uint32_t>(); count; count--) {
             const auto hash = message.number<uint64_t>();
             const auto types = message.bytes();
             const auto result = message.number<char>();
             fx::TNativeHandler original;
             if (hash == subscribe) original = fx::ScriptEngine::GetNativeHandler(hash);
+            fx::TNativeHandler load;
+            if (protectedFiles && hash == loadFile) load = fx::ScriptEngine::GetNativeHandler(hash);
             fx::ScriptEngine::RegisterNativeHandler(hash, [=, this_ = this](fx::ScriptContext& context) {
                 if (original) original(context);
-                this_->invoke(hash, types, result, static_cast<uintptr_t*>(context.GetArgumentBuffer()));
+                const auto args = static_cast<const uintptr_t*>(context.GetArgumentBuffer());
+                if (load && args[0] && args[1]) {
+                    if (const auto text = ownFile(load, args)) return context.SetResult(text);
+                }
+                const auto results = this_->invoke(hash, types, result, args);
+                switch (result) {
+                case 'v': return;
+                case '3': return context.SetResult(results);
+                case 'o': return context.SetResult(std::array<uintptr_t, 2>{results[0], results[1]});
+                default: context.SetResult(results[0]);
+                }
             });
         }
     }
 
 public:
-    Host(HANDLE from, HANDLE to) : input(from), output(to) {}
+    Host(HANDLE from, HANDLE to, fwRefContainer<fx::ResourceManager> resources)
+        : input(from), output(to), protectedFiles(resources.GetRef() != nullptr), manager(resources) {}
 
     void adopt() {
         if (manager.GetRef()) manager->MakeCurrent();
@@ -418,7 +471,7 @@ public:
     }
 
     void run() {
-        manager = fx::CreateResourceManager();
+        if (!manager.GetRef()) manager = fx::CreateResourceManager();
         manager->MakeCurrent();
         auto natives = receive();
         bind(natives);
@@ -461,6 +514,9 @@ result_t RemoteRuntime::RemoveRef(int32_t id) {
 }
 
 void print(ConsoleChannel channel, const char* text) {
+    if (scriptsCreated && text && std::string_view(text).find("Creating script environments for ") != std::string_view::npos) {
+        *scriptsCreated = true;
+    }
     if (host && text) host->send(Output('L').bytes(channel).bytes(text));
 }
 }
@@ -470,13 +526,17 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
     return TRUE;
 }
 
-extern "C" __declspec(dllexport) bool cfx_csharp_run(HANDLE input, HANDLE output) noexcept {
+bool run_scripts(HANDLE input, HANDLE output, fwRefContainer<fx::ResourceManager> resources) noexcept {
     try {
-        host = new Host(input, output);
+        host = new Host(input, output, resources);
         console::CoreAddPrintListener(print);
         host->run();
         return true;
     } catch (...) {
         return false;
     }
+}
+
+extern "C" __declspec(dllexport) bool cfx_csharp_run(HANDLE input, HANDLE output) noexcept {
+    return run_scripts(input, output, {});
 }
