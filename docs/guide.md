@@ -73,6 +73,8 @@ If you replace a stream file of such a resource while it runs, the server notice
 
 While the server is running, `start`, `ensure` and `restart` from the console or txAdmin package resources with a `stream` folder in the background. The server keeps running, and a category starts one resource at a time. Later resource commands wait their turn. For a resource with JavaScript server files, the new Node.js process starts in the background while the old one still runs. Console lines wait for it, so their order stays the same.
 
+When the server starts, the Node.js processes of all configured resources start side by side, and the stream folders and Lua files of the next resources are read ahead. Scripts still run in the configured order. A file that changes before the turn of its resource is read again.
+
 `StartResource` and script calls to `ExecuteCommand` for a single resource still finish before they return. So that a large resource does not freeze the server there, the stream files of all stopped resources are read in the background after the server starts and after `refresh`. Protected resources, and resources with JavaScript or C# server files, are also packaged while they start.
 
 ### nginx and other proxies
