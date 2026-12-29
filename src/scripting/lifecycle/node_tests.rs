@@ -1683,11 +1683,13 @@ exports('numbers', record)
     std::fs::write(
         root.join("test.js"),
         r#"
-const values = [NaN, Infinity, -Infinity, { x: NaN }, [-Infinity], 2 ** 31, 5];
+const values = [NaN, Infinity, -Infinity, { x: NaN }, [-Infinity], 2147483647, 2147483648, 4294967295, 4294967296, -2147483648];
 emit('probe:numbers', ...values);
 exports.probe.numbers(...values);
 emit('probe:numbers', new Uint8Array([1]).buffer, NaN);
 GlobalState.number = Infinity;
+GlobalState.large = 4294967295;
+GlobalState.whole = 2147483647;
 "#,
     )?;
     let mut config = ServerConfig::default();
@@ -1695,12 +1697,16 @@ GlobalState.number = Infinity;
     config.start_resources = vec!["probe".into()];
     let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
     let lua = runtime.lifecycle.resources.borrow()[0].test_lua().clone();
-    let line = "nan inf -inf nan/nil nil/-inf 2147483648.0 5";
+    let line = "nan inf -inf nan/nil nil/-inf 2147483647 2147483648.0 4294967295.0 4294967296.0 -2147483648";
     assert_eq!(
         lua.globals().get::<Vec<String>>("seen")?,
         [line, line, "\u{1} nan"]
     );
     assert!(lua.load("return GlobalState.number == math.huge").eval()?);
+    assert!(
+        lua.load("return math.type(GlobalState.large) == 'float' and math.type(GlobalState.whole) == 'integer'")
+            .eval()?
+    );
     assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }

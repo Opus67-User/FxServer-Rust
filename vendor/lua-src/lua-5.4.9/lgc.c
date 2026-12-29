@@ -1525,10 +1525,6 @@ static void deletelist (lua_State *L, GCObject *p, GCObject *limit) {
 }
 
 
-/*
-** Call all finalizers of the objects in the given Lua state, and
-** then free all objects, except for the main thread.
-*/
 LUA_API void lua_finalizabletables (lua_State *L) {
   global_State *g = G(L);
   lu_byte oldstp = g->gcstp;
@@ -1550,6 +1546,10 @@ LUA_API void lua_finalizabletables (lua_State *L) {
 }
 
 
+/*
+** Call all finalizers of the objects in the given Lua state, and
+** then free all objects, except for the main thread.
+*/
 void luaC_freeallobjects (lua_State *L) {
   global_State *g = G(L);
   g->gcstp = GCSTPCLS;  /* no extra finalizers after here */
