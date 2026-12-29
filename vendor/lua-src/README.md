@@ -74,6 +74,19 @@ down at scale 2^32. The approximate quotient is at most one below the
 exact quotient, so one conditional subtraction recovers the remainder.
 Other operands use Lua's existing remainder implementation.
 
+MSVC has no computed goto, so `LUA_USE_JUMPTABLE` is off there and each
+instruction returns to one shared `switch`. In MSVC builds the 18 most
+common instructions end with `vmjump`, which holds its own `switch` of
+`goto` targets. All 83 instructions with a `switch` of their own took
+MSVC more than a minute and a half to compile. Other compilers use the
+jump table, and `vmjump` is the same as `vmbreak`.
+
+`OP_GETUPVAL` followed by `OP_GETTABLE` on the same register, and
+`OP_LOADI` followed by `OP_LT` or `OP_LE`, run as one step when no hook
+is active. The table read needs an existing array element and the
+comparison needs two integers. Everything else runs one by one, so
+metamethods, errors and debug hooks see the same state as before.
+
 MSVC builds place the integer loop helper, the VM loop and the functions
 between them in a `.luavm` section. Their relative alignment then stays
 the same when unrelated code changes. The tight integer loop ran 32%

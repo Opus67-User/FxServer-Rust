@@ -1158,8 +1158,33 @@ void luaV_finishOp (lua_State *L) {
 }
 
 #define vmdispatch(o)	switch(o)
-#define vmcase(l)	case l:
+#define vmcase(l)	case l: L_##l:
 #define vmbreak		break
+
+#if LUA_USE_JUMPTABLE || !defined(_MSC_VER)
+#define vmjump		vmbreak
+#else
+#define vmtargets(X) \
+  X(OP_MOVE) X(OP_LOADI) X(OP_LOADF) X(OP_LOADK) X(OP_LOADKX) \
+  X(OP_LOADFALSE) X(OP_LFALSESKIP) X(OP_LOADTRUE) X(OP_LOADNIL) \
+  X(OP_GETUPVAL) X(OP_SETUPVAL) X(OP_GETTABUP) X(OP_GETTABLE) X(OP_GETI) \
+  X(OP_GETFIELD) X(OP_SETTABUP) X(OP_SETTABLE) X(OP_SETI) X(OP_SETFIELD) \
+  X(OP_NEWTABLE) X(OP_SELF) X(OP_ADDI) X(OP_ADDK) X(OP_SUBK) X(OP_MULK) \
+  X(OP_MODK) X(OP_POWK) X(OP_DIVK) X(OP_IDIVK) X(OP_BANDK) X(OP_BORK) \
+  X(OP_BXORK) X(OP_SHRI) X(OP_SHLI) X(OP_ADD) X(OP_SUB) X(OP_MUL) \
+  X(OP_MOD) X(OP_POW) X(OP_DIV) X(OP_IDIV) X(OP_BAND) X(OP_BOR) \
+  X(OP_BXOR) X(OP_SHL) X(OP_SHR) X(OP_MMBIN) X(OP_MMBINI) X(OP_MMBINK) \
+  X(OP_UNM) X(OP_BNOT) X(OP_NOT) X(OP_LEN) X(OP_CONCAT) X(OP_CLOSE) \
+  X(OP_TBC) X(OP_JMP) X(OP_EQ) X(OP_LT) X(OP_LE) X(OP_EQK) X(OP_EQI) \
+  X(OP_LTI) X(OP_LEI) X(OP_GTI) X(OP_GEI) X(OP_TEST) X(OP_TESTSET) \
+  X(OP_CALL) X(OP_TAILCALL) X(OP_RETURN) X(OP_RETURN0) X(OP_RETURN1) \
+  X(OP_FORLOOP) X(OP_FORPREP) X(OP_TFORPREP) X(OP_TFORCALL) \
+  X(OP_TFORLOOP) X(OP_SETLIST) X(OP_CLOSURE) X(OP_VARARG) \
+  X(OP_VARARGPREP) X(OP_EXTRAARG)
+#define vmtarget(l)	case l: goto L_##l;
+#define vmjump		{ vmfetch(); \
+  switch (GET_OPCODE(i)) { vmtargets(vmtarget) default: __assume(0); } }
+#endif
 
 
 enum {
@@ -1566,13 +1591,26 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
       vmcase(OP_MOVE) {
         StkId ra = RA(i);
         setobjs2s(L, ra, RB(i));
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_LOADI) {
         StkId ra = RA(i);
         lua_Integer b = GETARG_sBx(i);
+        Instruction next = *pc;
         setivalue(s2v(ra), b);
-        vmbreak;
+        if ((GET_OPCODE(next) == OP_LT || GET_OPCODE(next) == OP_LE) &&
+            l_likely(!trap)) {
+          const TValue *x = s2v(base + GETARG_A(next));
+          const TValue *y = s2v(base + GETARG_B(next));
+          if (ttisinteger(x) && ttisinteger(y)) {
+            int cond = GET_OPCODE(next) == OP_LT
+                         ? ivalue(x) < ivalue(y) : ivalue(x) <= ivalue(y);
+            i = next;
+            pc++;
+            docondjump();
+          }
+        }
+        vmjump;
       }
       vmcase(OP_LOADF) {
         StkId ra = RA(i);
@@ -1618,10 +1656,27 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         vmbreak;
       }
       vmcase(OP_GETUPVAL) {
-        StkId ra = RA(i);
-        int b = GETARG_B(i);
-        setobj2s(L, ra, cl->upvals[b]->v.p);
-        vmbreak;
+        const TValue *up = cl->upvals[GETARG_B(i)]->v.p;
+        Instruction next = *pc;
+        int a = GETARG_A(i);
+        if (GET_OPCODE(next) == OP_GETTABLE && GETARG_B(next) == a &&
+            GETARG_C(next) != a && l_likely(!trap) && ttistable(up)) {
+          const TValue *key = s2v(base + GETARG_C(next));
+          if (ttisinteger(key)) {
+            const Table *t = hvalue(up);
+            lua_Unsigned index = l_castS2U(ivalue(key)) - 1u;
+            if (index < t->alimit && !isempty(&t->array[index])) {
+              const TValue *slot = &t->array[index];
+              if (GETARG_A(next) != a)
+                setobj2s(L, base + a, up);
+              setobj2s(L, base + GETARG_A(next), slot);
+              pc++;
+              vmjump;
+            }
+          }
+        }
+        setobj2s(L, base + a, up);
+        vmjump;
       }
       vmcase(OP_SETUPVAL) {
         StkId ra = RA(i);
@@ -1656,7 +1711,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         }
         else
           Protect(luaV_finishget(L, rb, rc, ra, slot));
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_GETI) {
         StkId ra = RA(i);
@@ -1671,7 +1726,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
           setivalue(&key, c);
           Protect(luaV_finishget(L, rb, &key, ra, slot));
         }
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_GETFIELD) {
         StkId ra = RA(i);
@@ -1684,7 +1739,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         }
         else
           Protect(luaV_finishget(L, rb, rc, ra, slot));
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_SETTABUP) {
         const TValue *slot;
@@ -1712,7 +1767,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         }
         else
           Protect(luaV_finishset(L, s2v(ra), rb, rc, slot));
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_SETI) {
         StkId ra = RA(i);
@@ -1777,7 +1832,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
       }
       vmcase(OP_ADDI) {
         op_arithI(L, l_addi, luai_numadd);
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_ADDK) {
         op_arithK(L, l_addi, luai_numadd);
@@ -1871,7 +1926,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
           }
         }
         else op_arithf_aux(L, left, right, luai_numadd);
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_SUB) {
         op_arith(L, l_subi, luai_numsub);
@@ -2010,7 +2065,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
       }
       vmcase(OP_JMP) {
         dojump(ci, i, 0);
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_EQ) {
         StkId ra = RA(i);
@@ -2022,11 +2077,11 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
       }
       vmcase(OP_LT) {
         op_order(L, l_lti, LTnum, lessthanothers);
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_LE) {
         op_order(L, l_lei, LEnum, lessequalothers);
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_EQK) {
         StkId ra = RA(i);
@@ -2034,7 +2089,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         /* basic types do not use '__eq'; we can use raw equality */
         int cond = luaV_rawequalobj(s2v(ra), rb);
         docondjump();
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_EQI) {
         StkId ra = RA(i);
@@ -2047,23 +2102,23 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         else
           cond = 0;  /* other types cannot be equal to a number */
         docondjump();
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_LTI) {
         op_orderI(L, l_lti, luai_numlt, 0, TM_LT);
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_LEI) {
         op_orderI(L, l_lei, luai_numle, 0, TM_LE);
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_GTI) {
         op_orderI(L, l_gti, luai_numgt, 1, TM_LT);
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_GEI) {
         op_orderI(L, l_gei, luai_numge, 1, TM_LE);
-        vmbreak;
+        vmjump;
       }
       vmcase(OP_TEST) {
         StkId ra = RA(i);

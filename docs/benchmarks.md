@@ -234,6 +234,20 @@ Latest paired run, December 25, 2026, one Windows PC, times in ms.
 
 Registry and files were 5% and 4% slower. It is a single comparison, so no speedup is claimed. Keep-alive HTTP with 32 connections stayed at 15,012 → 15,014 requests/s.
 
+### Obfuscated scripts
+
+December 29, 2026. Windows 11, Ryzen 5 5500, release builds without LTO, best of nine rounds inside the server. Obfuscators such as Luraph turn a script into data for a small interpreter written in Lua. These are three interpreters written for this test, not the output of an obfuscator.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Interpreter with its code in upvalues | 314 ms | **227 ms** |
+| Interpreter with its code in local tables | 294 ms | **226 ms** |
+| Interpreter with one table per instruction | 304 ms | **230 ms** |
+| Ordinary scripts: methods, player tables, strings, sorting, closures, loops | 153 ms | **147 ms** |
+
+- The same work took 18 to 40 times less without the extra interpreter, so functions that run often should stay out of the virtualization of the obfuscator.
+- Compiler version and flags changed 1 to 3%, and other garbage collector settings did not help. A 1.1 MB script parses in 18 ms.
+
 Reopening a KVP search after overwriting one key went from 20.131 to 2.346 ms (EPYC 9V74). Full prefix scans got slower there, 2.964 → 3.146 ms.
 
 ## Memory
