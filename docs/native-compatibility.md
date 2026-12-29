@@ -287,6 +287,7 @@ Compared on December 29, 2026 with stock 38790 on loopback: same key, settings, 
 - `info.json`, `dynamic.json`, `players.json` and `getinfo` have the same form.
 - Both heartbeats got `{"success":true}`. Cfx then showed the original by its Portal name, and this server as `Invalid server (internal validation failed)` with `valid: false`.
 - The original in the background is not the cause: without it, the result was the same for over ten minutes.
+- The original in the background also registers its own port at `cfx.re` with the same key. Up to Beta 35 that replaced the port of this server, and the address behind the join code led to a closed port. Now this server registers its port again as soon as the original has stopped, before it asks for the list.
 - When both run with one key, they share one entry. Cfx can ignore the newcomer for about three minutes, so this server sends no heartbeat while the original loads the profile, and waits up to five minutes.
 - In the Cfx directory of that day, all 33,002 servers had a name starting with `FXServer-`. 74 of them carried the same `Invalid server` text.
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::time::Instant;
 
-use super::registration::{download, request, retry_after};
+use super::registration::{Registration, download, request, retry_after};
 use crate::{
     config::{SharedStartupState, StartupState},
     escrow::{OriginalServer, RATE_LIMITED, delay},
@@ -184,8 +184,9 @@ pub(super) async fn load(state: &SharedStartupState, starting: bool) -> bool {
             return false;
         }
         let mut original = start_original(state).await;
+        let started = original.is_some();
         let mut deadline = Instant::now();
-        if original.is_some() {
+        if started {
             deadline += PROFILE_TIMEOUT;
         }
         while listed.is_none() && Instant::now() < deadline {
@@ -198,6 +199,10 @@ pub(super) async fn load(state: &SharedStartupState, starting: bool) -> bool {
             }
             tokio::time::sleep(wait.unwrap_or_default().max(POLL)).await;
             (listed, wait) = listed_profile(&code).await;
+        }
+        drop(original);
+        if started && let Some(registration) = Registration::configured(state, false) {
+            registration.renew(state).await;
         }
     }
     match listed {

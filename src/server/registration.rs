@@ -64,10 +64,33 @@ impl Registration {
         state: SharedStartupState,
         events: mpsc::Sender<IncomingEvent>,
     ) {
+        let host = tokio::select! {
+            host = self.register(port, &state) => host,
+            () = events.closed() => return,
+        };
+        if events
+            .send(IncomingEvent::NucleusConnected(host))
+            .await
+            .is_ok()
+        {
+            Self::fetch_notices(self.notices_url, events).await;
+        }
+    }
+
+    pub(super) async fn renew(self, state: &SharedStartupState) {
+        let Some(port) = StartupState::read(state).primary_tcp_port else {
+            return;
+        };
+        let state = state.clone();
+        let renewal = tokio::spawn(async move { self.register(port, &state).await });
+        let _ = tokio::time::timeout(REQUEST_TIMEOUT, renewal).await;
+    }
+
+    async fn register(&self, port: u16, state: &SharedStartupState) -> String {
         let mut delay = RETRY_DELAY;
         loop {
             let url = self.register_url.clone();
-            let ip = StartupState::read(&state).text_convar("sv_listingIpOverride");
+            let ip = StartupState::read(state).text_convar("sv_listingIpOverride");
             let payload = json!({
                 "token": self.nucleus_token,
                 "port": port.to_string(),
@@ -82,24 +105,14 @@ impl Registration {
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Registered>(bytes).ok());
             if let Some(registered) = registered.filter(|result| !result.host.is_empty()) {
-                if events
-                    .send(IncomingEvent::NucleusConnected(registered.host))
-                    .await
-                    .is_ok()
-                {
-                    Self::fetch_notices(self.notices_url, events).await;
-                }
-                return;
+                return registered.host;
             }
 
             if delay < BACKOFF_THRESHOLD {
                 delay *= 2;
             }
             let asked = reply.as_ref().err().and_then(retry_after);
-            tokio::select! {
-                () = tokio::time::sleep(delay.max(asked.unwrap_or_default())) => {}
-                () = events.closed() => return,
-            }
+            tokio::time::sleep(delay.max(asked.unwrap_or_default())).await;
         }
     }
 

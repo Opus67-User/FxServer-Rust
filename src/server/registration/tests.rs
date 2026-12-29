@@ -24,6 +24,35 @@ fn only_a_retry_after_header_in_seconds_sets_a_pause() {
 }
 
 #[tokio::test]
+async fn a_renewed_registration_sends_the_port_of_this_server() -> Result<()> {
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let register_url = format!("http://{}/register", server.local_addr()?);
+    let (seen, mut ports) = mpsc::unbounded_channel();
+    let answer = move |bytes: Bytes| {
+        let body = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
+        seen.send(body["port"].as_str().unwrap().to_owned())
+            .unwrap();
+        async { r#"{"host":"fixture.invalid"}"# }
+    };
+    tokio::spawn(async move {
+        axum::serve(server, Router::new().route("/register", post(answer))).await
+    });
+    let registration = || Registration {
+        nucleus_token: "fixture".into(),
+        register_url: register_url.clone(),
+        notices_url: String::new(),
+    };
+    let state = StartupState::new(&ServerConfig::default());
+    registration().renew(&state).await;
+    assert!(ports.try_recv().is_err());
+    StartupState::write(&state).primary_tcp_port = Some(30200);
+    registration().renew(&state).await;
+    assert_eq!(ports.try_recv()?, "30200");
+    assert!(ports.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn registration_dispatches_lua_callback_and_targeted_notices() -> Result<()> {
     let traces = crate::structured_trace::capture();
     let notices = json!({
