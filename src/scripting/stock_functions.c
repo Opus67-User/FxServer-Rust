@@ -69,7 +69,7 @@ static void set_count(lua_State *state, int table, lua_Integer count) {
     lua_rawseti(state, table, 0);
 }
 
-static int run_thread(lua_State *state, int index, lua_Integer boundary) {
+static int run_thread(lua_State *state, int index, lua_Integer boundary, int scheduled) {
     const int running = lua_upvalueindex(1);
     lua_State *thread = lua_tothread(state, index);
     lua_rawgeti(state, running, 0);
@@ -81,10 +81,17 @@ static int run_thread(lua_State *state, int index, lua_Integer boundary) {
     fxserver_submit_start(1, boundary);
 
     int results = 0;
-    int yielded = 0;
     const int status = lua_resume(thread, state, 0, &results);
+    const int delay = scheduled && status == LUA_YIELD && results > 0 ? lua_type(thread, -1) : LUA_TNONE;
     if (status == LUA_OK) {
         lua_pop(thread, results);
+        lua_pushboolean(state, 0);
+    } else if (delay == LUA_TNUMBER) {
+        lua_xmove(thread, state, 1);
+        lua_pop(thread, results - 1);
+    } else if (delay == LUA_TNIL) {
+        lua_pop(thread, results);
+        lua_pushinteger(state, 0);
     } else {
         lua_pushvalue(state, lua_upvalueindex(2));
         lua_pushvalue(state, index);
@@ -101,20 +108,19 @@ static int run_thread(lua_State *state, int index, lua_Integer boundary) {
                 lua_pop(thread, results);
         }
         lua_call(state, 5, 1);
-        yielded = lua_toboolean(state, -1);
-        lua_pop(state, 1);
+        lua_pushboolean(state, lua_toboolean(state, -1));
+        lua_remove(state, -2);
     }
 
     fxserver_submit_start(0, 0);
     lua_pushnil(state);
     lua_rawseti(state, running, count);
     set_count(state, running, count - 1);
-    lua_pushboolean(state, yielded);
     return 1;
 }
 
 int fxserver_run_thread(lua_State *state) {
-    return run_thread(state, 1, lua_tointeger(state, 2));
+    return run_thread(state, 1, lua_tointeger(state, 2), 1);
 }
 
 int fxserver_create_thread_now(lua_State *state) {
@@ -126,7 +132,7 @@ int fxserver_create_thread_now(lua_State *state) {
     lua_State *thread = lua_newthread(state);
     lua_pushvalue(state, 3);
     lua_xmove(state, thread, 1);
-    return run_thread(state, 4, lua_tointeger(state, 2));
+    return run_thread(state, 4, lua_tointeger(state, 2), 0);
 }
 
 int fxserver_submit(lua_State *state) {
