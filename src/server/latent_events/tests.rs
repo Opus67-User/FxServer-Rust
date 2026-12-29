@@ -406,7 +406,7 @@ fn v2_drains_seventeen_transfers_in_two_rounds() {
             sent = Some(h);
         });
         assert_eq!(budget, 0);
-        assert!(peer.acknowledge(sent.unwrap(), now));
+        assert_eq!(peer.acknowledge(sent.unwrap(), now), Reason::Accepted);
     }
     assert!(!peer.prepare_tick(start + Duration::from_millis(175), true));
     assert_eq!(peer.sending_bytes, 0);

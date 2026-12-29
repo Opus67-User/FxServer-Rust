@@ -167,9 +167,9 @@ mod tests {
             Sizes::from([("Object".into(), 2), ("Building".into(), 10)]),
         ));
         let run = |command| {
-            admin.player_output.replace(Some(String::new()));
+            admin.player_output.replace(Some(Default::default()));
             admin.terminal(ConsoleInput::single(command).unwrap());
-            admin.player_output.take().unwrap()
+            admin.player_output.take().unwrap().text
         };
         let published = || StartupState::read(&state).server_info()[POOL_SIZES].clone();
         assert_eq!(published(), "");

@@ -251,7 +251,7 @@ impl ResourceLifecycle {
 
     fn say(&self, text: &str) {
         let admin = &self.registry.admin;
-        if !admin.capture_print(text) {
+        if !admin.capture_print(CHANNEL, text) {
             let _ = crate::console::write(CHANNEL, text.as_bytes(), false);
         }
         admin.console.record(CHANNEL, text.as_bytes());

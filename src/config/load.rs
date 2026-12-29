@@ -1,4 +1,4 @@
-use super::{PlayersToken, ServerConfig, startup};
+use super::{PlayersToken, ServerConfig, VOICE_ADMIN_PASSWORD, startup};
 use anyhow::{Context, Result};
 use std::{ffi::OsString, fs, path::Path};
 
@@ -117,6 +117,9 @@ impl ServerConfig {
                 false
             } else if name.eq_ignore_ascii_case("rcon_password") {
                 config.rcon_password = PlayersToken::new(value);
+                false
+            } else if name.eq_ignore_ascii_case(VOICE_ADMIN_PASSWORD) {
+                config.voice_admin_password = PlayersToken::new(value);
                 false
             } else if name.eq_ignore_ascii_case("sv_profileDataToken") {
                 config.profile_token = PlayersToken::new(value);

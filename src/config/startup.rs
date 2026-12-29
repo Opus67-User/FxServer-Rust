@@ -16,7 +16,7 @@ use crate::resources::{ResourceCatalog, StartupCatalog};
 
 use super::{
     ConvarMode, MAX_CLIENTS, PlayersToken, ServerConfig, SharedStartupState, StartupState,
-    console_decimal,
+    VOICE_ADMIN_PASSWORD, console_decimal,
 };
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -52,6 +52,7 @@ pub(crate) enum StartupCommand {
     Assign(ConsoleInput),
     PlayersToken(PlayersToken),
     RconPassword(PlayersToken),
+    VoiceAdminPassword(PlayersToken),
     PerfCredentials(crate::metrics::CredentialUpdate),
     ProfileToken(PlayersToken),
     Console(ConsoleInput),
@@ -84,6 +85,9 @@ impl StartupCommand {
             Self::Console(command) => return Some(command),
             Self::PlayersToken(token) => StartupState::write(state).set_players_token(*token),
             Self::RconPassword(token) => StartupState::write(state).rcon_password = *token,
+            Self::VoiceAdminPassword(token) => {
+                StartupState::write(state).voice_admin_password = *token;
+            }
             Self::PerfCredentials(update) => {
                 StartupState::write(state).perf_credentials.update(update)
             }
@@ -256,6 +260,8 @@ pub(super) fn configure_with_license(
                 config.players_token = PlayersToken::new(value);
             } else if name == "rcon_password" {
                 config.rcon_password = PlayersToken::new(value);
+            } else if name.eq_ignore_ascii_case(VOICE_ADMIN_PASSWORD) {
+                config.voice_admin_password = PlayersToken::new(value);
             } else if crate::metrics::Credentials::field(&name).is_some() {
                 config.convars.insert(name, (*value).to_owned());
             } else if name == "sv_profiledatatoken" {
@@ -447,6 +453,7 @@ pub(crate) fn private_convar(name: &str) -> bool {
             "sv_tebexSecret",
             "steam_webApiKey",
             "rcon_password",
+            VOICE_ADMIN_PASSWORD,
             "txAdmin-luaComToken",
         ]
         .iter()

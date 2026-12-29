@@ -115,7 +115,7 @@ impl Voice {
             Some(id) => vec![id],
             None => state
                 .addresses
-                .range((ip, u16::MIN)..=(ip, u16::MAX))
+                .range((ip, u32::MIN)..=(ip, u32::MAX))
                 .map(|&(_, player)| player)
                 .collect(),
         };
@@ -124,7 +124,7 @@ impl Voice {
                 continue;
             };
             let media = &mut member.media;
-            if media.ip != ip || member.identity.id().is_none() {
+            if media.ip != ip || !member.identity.active() {
                 continue;
             }
             if active.is_none() && media.active_route() {
@@ -165,7 +165,7 @@ impl Voice {
         }
         if active.is_none()
             && let Some(member) = bound.and_then(|id| state.players.get_mut(&id))
-            && member.identity.id().is_some()
+            && member.identity.active()
             && member
                 .media
                 .last_resync
@@ -184,7 +184,7 @@ impl Lease {
     fn with_media<T>(&self, action: impl FnOnce(&mut Media) -> T) -> Option<T> {
         let mut state = self.voice.state();
         let member = state.players.get_mut(&self.player)?;
-        if member.session != self.session || member.identity.id().is_none() {
+        if member.session != self.session || !member.identity.active() {
             return None;
         }
         Some(action(&mut member.media))

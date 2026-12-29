@@ -1,3 +1,5 @@
+mod ack_log;
+
 use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque, hash_map::Entry},
@@ -7,6 +9,7 @@ use std::{
 
 use rusty_enet::Packet;
 
+use self::ack_log::{AckLog, Limited, Reason};
 use super::event_limits::{Bucket, Limit};
 use crate::{config::StartupState, hash::rage_hash};
 
@@ -215,6 +218,8 @@ pub(super) struct LatentPeer {
     data_budget: Bucket,
     ack_budget: Bucket,
     ack_flood_budget: Bucket,
+    ack_log: Option<Box<AckLog>>,
+    ack_report: Option<serde_json::Value>,
 }
 
 impl Default for LatentPeer {
@@ -232,6 +237,8 @@ impl Default for LatentPeer {
             data_budget: Bucket::default(),
             ack_budget: Bucket::default(),
             ack_flood_budget: Bucket::default(),
+            ack_log: None,
+            ack_report: None,
         }
     }
 }
@@ -252,28 +259,13 @@ impl LatentPeer {
             return Receive::Ignored;
         };
         if data.is_empty() {
-            if version == Version::V2
-                && !self.acknowledge(header, now)
-                && !self.ack_budget.consume(
-                    INVALID_ACK.with_convars(
-                        state,
-                        b"ratelimiter_latenteventackabuse_rate",
-                        b"ratelimiter_latenteventackabuse_burst",
-                    ),
-                    1.0,
-                    now,
-                )
-                && !self.ack_flood_budget.consume(
-                    INVALID_ACK_FLOOD.with_convars(
-                        state,
-                        b"ratelimiter_latenteventackabuseflood_rate",
-                        b"ratelimiter_latenteventackabuseflood_burst",
-                    ),
-                    1.0,
-                    now,
-                )
-            {
-                return Receive::Overflow("latent event ACK overflow.");
+            if version == Version::V2 {
+                let reason = self.acknowledge(header, now);
+                let limited = self.limit_acknowledgement(state, reason, now);
+                self.log_acknowledgement(state, header, reason, limited, now);
+                if limited == Limited::Overflow {
+                    return Receive::Overflow("latent event ACK overflow.");
+                }
             }
             return Receive::Ignored;
         }
@@ -357,6 +349,59 @@ impl LatentPeer {
         }
     }
 
+    fn limit_acknowledgement(
+        &mut self,
+        state: &StartupState,
+        reason: Reason,
+        now: Instant,
+    ) -> Limited {
+        let allowed = reason == Reason::Accepted
+            || self.ack_budget.consume(
+                INVALID_ACK.with_convars(
+                    state,
+                    b"ratelimiter_latenteventackabuse_rate",
+                    b"ratelimiter_latenteventackabuse_burst",
+                ),
+                1.0,
+                now,
+            );
+        if allowed {
+            return Limited::No;
+        }
+        let flood = INVALID_ACK_FLOOD.with_convars(
+            state,
+            b"ratelimiter_latenteventackabuseflood_rate",
+            b"ratelimiter_latenteventackabuseflood_burst",
+        );
+        if self.ack_flood_budget.consume(flood, 1.0, now) {
+            Limited::Soft
+        } else {
+            Limited::Overflow
+        }
+    }
+
+    fn log_acknowledgement(
+        &mut self,
+        state: &StartupState,
+        header: Header,
+        reason: Reason,
+        limited: Limited,
+        now: Instant,
+    ) {
+        if !state.logs_latent_acknowledgements() {
+            self.ack_log = None;
+            return;
+        }
+        let log = self
+            .ack_log
+            .get_or_insert_with(|| Box::new(AckLog::new(now)));
+        self.ack_report = log.observe(header, reason, limited, &self.sending, now);
+    }
+
+    pub(super) fn take_acknowledgement_report(&mut self) -> Option<serde_json::Value> {
+        self.ack_report.take()
+    }
+
     pub(super) fn enqueue(&mut self, id: u64, bytes: Arc<[u8]>, bps: i32, now: Instant) {
         if self.sending.len() >= MAX_SEND_PER_TICK
             || bytes.len() > MAX_SENDING_BYTES - self.sending_bytes
@@ -371,6 +416,9 @@ impl LatentPeer {
         self.sending_bytes += bytes.len();
         self.sending.push_back(Sending {
             id,
+            bps,
+            sends: 0,
+            retries: 0,
             interval: Duration::from_millis(
                 (1000 * Version::V2.fragment_size() as u64 / u64::from(bps)).max(1),
             ),
@@ -384,23 +432,26 @@ impl LatentPeer {
         });
     }
 
-    fn acknowledge(&mut self, header: Header, now: Instant) -> bool {
+    fn acknowledge(&mut self, header: Header, now: Instant) -> Reason {
         let Some(event) = self
             .sending
             .iter_mut()
             .find(|event| event.id == header.key.id)
         else {
-            return false;
+            return Reason::UnknownEvent;
         };
-        if event.pieces.len() != header.count
-            || !matches!(event.pieces[header.index], SentPiece::Sent)
-        {
-            return false;
+        if event.pieces.len() != header.count {
+            return Reason::FragmentCountMismatch;
+        }
+        match event.pieces[header.index] {
+            SentPiece::Pending => return Reason::UnsentFragment,
+            SentPiece::Acked => return Reason::Duplicate,
+            SentPiece::Sent => {}
         }
         event.pieces[header.index] = SentPiece::Acked;
         event.remaining -= 1;
         event.last_ack = now;
-        true
+        Reason::Accepted
     }
 
     pub(super) fn prepare_tick(&mut self, now: Instant, enabled: bool) -> bool {
@@ -423,6 +474,9 @@ impl LatentPeer {
             let keep = event.remaining != 0 && !event.expired(now);
             if !keep {
                 self.sending_bytes -= event.bytes.len();
+                if let Some(log) = &mut self.ack_log {
+                    log.retire(event, now);
+                }
             }
             keep
         });
@@ -457,6 +511,9 @@ enum SentPiece {
 
 struct Sending {
     id: u64,
+    bps: u32,
+    sends: u64,
+    retries: u64,
     bytes: Arc<[u8]>,
     interval: Duration,
     pieces: Vec<SentPiece>,
@@ -511,6 +568,8 @@ impl Sending {
                 index,
                 count: self.pieces.len(),
             };
+            self.sends += 1;
+            self.retries += u64::from(matches!(self.pieces[index], SentPiece::Sent));
             self.pieces[index] = SentPiece::Sent;
             self.next_index = index + 1;
             *budget -= 1;

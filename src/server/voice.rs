@@ -1,3 +1,4 @@
+mod access;
 mod listener;
 mod routing;
 mod udp;
@@ -11,6 +12,8 @@ use std::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use super::PlayerSnapshot;
+use crate::config::SharedStartupState;
+use access::Identity;
 use fxserver_mumble::{crypt, protocol};
 use protocol::*;
 
@@ -24,14 +27,19 @@ const MAX_PENDING_AUDIO: usize = 96;
 type QueuedPacket = (Packet, Option<OwnedSemaphorePermit>);
 
 #[derive(Clone, Default)]
-pub(crate) struct Voice(Arc<Mutex<State>>);
+pub(crate) struct Voice {
+    state: Arc<Mutex<State>>,
+    settings: Option<SharedStartupState>,
+}
 
 #[derive(Default)]
 struct State {
     channels: BTreeMap<u32, Channel>,
-    players: BTreeMap<u16, Member>,
-    udp_routes: HashMap<SocketAddr, u16>,
-    addresses: BTreeSet<(IpAddr, u16)>,
+    players: BTreeMap<u32, Member>,
+    udp_routes: HashMap<SocketAddr, u32>,
+    addresses: BTreeSet<(IpAddr, u32)>,
+    connections: HashMap<IpAddr, usize>,
+    bans: Vec<Ban>,
     next_channel: u32,
     next_session: u32,
 }
@@ -42,12 +50,14 @@ struct Channel {
 }
 
 struct Member {
-    identity: PlayerSnapshot,
+    identity: Identity,
+    admin: bool,
     media: udp::Media,
     session: u32,
     name: String,
     channel: u32,
     mute: bool,
+    deaf: bool,
     self_mute: bool,
     self_deaf: bool,
     plugin_context: Option<Vec<u8>>,
@@ -67,7 +77,7 @@ struct Connection {
 
 struct Lease {
     voice: Voice,
-    player: u16,
+    player: u32,
     session: u32,
 }
 
@@ -86,7 +96,7 @@ impl Drop for Lease {
 
 impl Voice {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -104,8 +114,8 @@ impl Voice {
             .and_then(|id| {
                 self.state()
                     .players
-                    .get(&id)
-                    .map(|member| member.identity.id().is_some() && member.mute)
+                    .get(&u32::from(id))
+                    .map(|member| member.identity.active() && member.mute)
             })
             .unwrap_or(false)
     }
@@ -115,10 +125,10 @@ impl Voice {
             return;
         };
         let mut state = self.state();
-        let Some(member) = state.players.get_mut(&player) else {
+        let Some(member) = state.players.get_mut(&u32::from(player)) else {
             return;
         };
-        if member.identity.id().is_none() || member.mute == muted {
+        if !member.identity.active() || member.mute == muted {
             return;
         }
         member.mute = muted;
@@ -135,21 +145,27 @@ impl Voice {
 
     fn connect(
         &self,
-        identity: PlayerSnapshot,
+        identity: Identity,
         name: String,
         ip: IpAddr,
+        admin: bool,
     ) -> Result<Connection, Reject> {
-        let Some(player) = identity.id() else {
+        if !identity.active() {
             return Err(invalid_player());
-        };
+        }
         let mut keys = [[0u8; 16]; 3];
         getrandom::fill(keys.as_flattened_mut()).map_err(|_| Reject {
             kind: 0,
             reason: "Voice could not initialize".into(),
         })?;
         let mut state = self.state();
+        let session = state.next_session.checked_add(1).ok_or_else(|| Reject {
+            kind: 6,
+            reason: "Voice sessions exhausted".into(),
+        })?;
+        let player = identity.key(session);
         if let Some(previous) = state.players.get(&player) {
-            if previous.identity.id().is_some() {
+            if previous.identity.active() {
                 return Err(Reject {
                     kind: 5,
                     reason: "Player already has a voice connection".into(),
@@ -157,11 +173,7 @@ impl Voice {
             }
             state.remove(player);
         }
-        state.next_session = state.next_session.checked_add(1).ok_or_else(|| Reject {
-            kind: 6,
-            reason: "Voice sessions exhausted".into(),
-        })?;
-        let session = state.next_session;
+        state.next_session = session;
         let (send, outgoing) = mpsc::channel(MAX_PENDING_PACKETS);
         let (close, closing) = watch::channel(false);
         let mut welcome = vec![
@@ -194,16 +206,18 @@ impl Voice {
             state
                 .players
                 .values()
-                .filter(|member| member.identity.id().is_some())
+                .filter(|member| member.identity.active())
                 .map(Member::state_packet),
         );
         let member = Member {
             media: udp::Media::new(ip, keys),
             identity,
+            admin,
             session,
             name,
             channel: 0,
             mute: false,
+            deaf: false,
             self_mute: false,
             self_deaf: false,
             plugin_context: None,
@@ -244,7 +258,7 @@ impl Lease {
             .state()
             .players
             .get(&self.player)
-            .is_some_and(|member| member.session == self.session && member.identity.id().is_some())
+            .is_some_and(|member| member.session == self.session && member.identity.active())
     }
 
     fn update(&self, mut update: UserState) {
@@ -252,6 +266,7 @@ impl Lease {
             .session
             .is_some_and(|session| session != self.session)
         {
+            self.administer(update);
             return;
         }
         let mut state = self.voice.state();
@@ -268,7 +283,7 @@ impl Lease {
         let Some(member) = players.get_mut(&self.player) else {
             return;
         };
-        if member.session != self.session || member.identity.id().is_none() {
+        if member.session != self.session || !member.identity.active() {
             return;
         }
         if let Some(deaf) = update.self_deaf {
@@ -314,6 +329,7 @@ impl Lease {
             update.actor = Some(self.session);
             update.name = None;
             update.mute = None;
+            update.deaf = None;
             state.broadcast(&encode(USER_STATE, update));
         }
         state.remove_empty_channel(old_channel);
@@ -361,7 +377,7 @@ impl Lease {
 impl State {
     fn broadcast(&self, packet: &Packet) {
         for member in self.players.values() {
-            if member.identity.id().is_none() {
+            if !member.identity.active() {
                 continue;
             }
             if member
@@ -393,7 +409,7 @@ impl State {
         Some(id)
     }
 
-    fn remove(&mut self, player: u16) {
+    fn remove(&mut self, player: u32) {
         if let Some(mut member) = self.players.remove(&player) {
             self.addresses.remove(&(member.media.ip, player));
             if let Some(remote) = member.media.take_route() {
@@ -409,6 +425,7 @@ impl State {
                 USER_REMOVE,
                 UserRemove {
                     session: member.session,
+                    ..Default::default()
                 },
             ));
             self.remove_empty_channel(member.channel);
@@ -451,6 +468,7 @@ impl Member {
             name: Some(self.name.clone()),
             channel_id: Some(self.channel),
             mute: Some(self.mute),
+            deaf: self.deaf.then_some(true),
             self_mute: Some(self.self_mute),
             self_deaf: Some(self.self_deaf),
             listening_channel_add: self.listeners.iter().copied().collect(),

@@ -80,7 +80,8 @@ fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
     let voice_disabled = crate::config::console_bool(
         &StartupState::read(&server.state).text_convar("mumble_disableServer"),
     );
-    server.voice = (config.local_voice && !voice_disabled).then(Voice::default);
+    server.voice =
+        (config.local_voice && !voice_disabled).then(|| Voice::new(server.state.clone()));
     let commerce = super::commerce::Service::configured(&config.tebex)?;
     server.sessions = config.local_game.then(|| {
         Sessions::new(config.max_clients())

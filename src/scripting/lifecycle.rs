@@ -573,6 +573,12 @@ impl ResourceLifecycle {
         })
     }
 
+    pub(super) fn disconnect(&self, player: u16) {
+        if let Some(send) = &self.registry.server_events {
+            let _ = send.try_send(ServerEvent::Disconnect(player));
+        }
+    }
+
     pub(super) fn events(&self) -> &natives::events::Events {
         &self.registry.events
     }

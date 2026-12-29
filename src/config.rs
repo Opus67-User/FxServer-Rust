@@ -6,8 +6,8 @@ mod validation;
 
 pub(crate) use convars::{
     ConvarMode, DEFAULT_LATENT_PENDING, DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE, EntityLockdown,
-    POOL_SIZES, SharedStartupState, StartupState, console_bool, console_decimal,
-    console_decimal_prefix,
+    POOL_SIZES, SharedStartupState, StartupState, VOICE_ADMIN_PASSWORD, console_bool,
+    console_decimal, console_decimal_prefix,
 };
 pub(crate) use file_servers::FileServers;
 pub(crate) use startup::{ConsoleInput, ResourceCommand, StartupCommand, private_convar};
@@ -74,6 +74,8 @@ pub(crate) struct ServerConfig {
     players_token: PlayersToken,
     #[serde(skip)]
     rcon_password: PlayersToken,
+    #[serde(skip)]
+    voice_admin_password: PlayersToken,
     #[serde(skip)]
     profile_token: PlayersToken,
     pub(crate) local_game: bool,
@@ -152,6 +154,7 @@ impl Default for ServerConfig {
             tebex: Default::default(),
             players_token: PlayersToken(None),
             rcon_password: PlayersToken::default(),
+            voice_admin_password: PlayersToken::default(),
             profile_token: PlayersToken::default(),
             local_game: false,
             escrow_lua_resources: HashSet::new(),

@@ -15,8 +15,9 @@ use mlua::{Lua, MultiValue, Table, Value};
 use crate::{
     config::{
         ConsoleInput, ConvarMode, PlayersToken, ResourceCommand, SharedStartupState,
-        StartupCommand, StartupState, private_convar,
+        StartupCommand, StartupState, VOICE_ADMIN_PASSWORD, private_convar,
     },
+    console::filters,
     server::{ObjectIdCounts, PlayerSnapshot, ScriptWorld, Sessions},
 };
 
@@ -42,11 +43,15 @@ const BUILTINS: &[(&str, i32)] = &[
     ("add_unsafe_worker_permission", 1),
     ("block_net_game_event", 1),
     ("cmdlist", 0),
+    ("con_addChannelFilter", 2),
+    ("con_channelFilters", 0),
+    ("con_removeChannelFilter", 2),
     ("ensure", 1),
     ("exec", 1),
     ("fileserver_add", 2),
     ("fileserver_list", 0),
     ("fileserver_remove", 1),
+    ("force_enet_disconnect", 1),
     ("heartbeat", 0),
     ("increase_pool_size", 2),
     ("list_aces", 0),
@@ -115,6 +120,12 @@ pub(super) struct HeldCommands {
     buffer: VecDeque<BufferedCommand>,
 }
 
+#[derive(Default)]
+struct Capture {
+    text: String,
+    player: Option<u16>,
+}
+
 struct Registered {
     name: String,
     resource: String,
@@ -137,7 +148,7 @@ pub(super) struct Administration {
     effects: RefCell<VecDeque<Effect>>,
     resume: Cell<Option<Instant>>,
     buffer: RefCell<VecDeque<BufferedCommand>>,
-    player_output: RefCell<Option<String>>,
+    player_output: RefCell<Option<Capture>>,
     pub(super) console: super::natives::console_output::ConsoleOutput,
 }
 
@@ -375,12 +386,17 @@ impl Administration {
         })
     }
 
-    fn wait_time(&self, value: &str) -> Option<Duration> {
-        let time = crate::config::console_decimal(value.as_bytes());
-        if time.is_none() {
+    fn integer(&self, value: &str) -> Option<i32> {
+        let number = crate::config::console_decimal(value.as_bytes());
+        if number.is_none() {
             self.diagnostic(&format!("Could not convert argument 0 ({value}) to int\n"));
         }
-        time.map(|time| Duration::from_millis(time.max(0) as u64))
+        number
+    }
+
+    fn wait_time(&self, value: &str) -> Option<Duration> {
+        self.integer(value)
+            .map(|time| Duration::from_millis(time.max(0) as u64))
     }
 
     fn list_commands(&self) {
@@ -406,16 +422,27 @@ impl Administration {
         lines.dedup();
         for line in lines {
             let line = format!("{line}\n");
-            if !self.capture_print(&line) {
+            if !self.capture_print("CmdSystem", &line) {
                 let _ = crate::console::write("CmdSystem", line.as_bytes(), false);
             }
         }
     }
 
     pub(super) fn capture_console(&self, run: impl FnOnce()) -> String {
-        let previous = self.player_output.replace(Some(String::new()));
+        self.capture(None, run)
+    }
+
+    fn capture(&self, player: Option<u16>, run: impl FnOnce()) -> String {
+        let capture = Capture {
+            text: String::new(),
+            player,
+        };
+        let previous = self.player_output.replace(Some(capture));
         run();
-        self.player_output.replace(previous).unwrap_or_default()
+        self.player_output
+            .replace(previous)
+            .unwrap_or_default()
+            .text
     }
 
     pub(super) fn player(&self, player: &PlayerSnapshot, line: &str) -> Option<String> {
@@ -425,8 +452,9 @@ impl Administration {
             .and_then(|sessions| sessions.command_principals(player))
             && let Some(input) = ConsoleInput::single(line)
         {
-            let output = self
-                .capture_console(|| self.run(input, player_principals(id, &identifiers), id, None));
+            let output = self.capture(Some(id), || {
+                self.run(input, player_principals(id, &identifiers), id, None);
+            });
             return (!output.is_empty()).then_some(output);
         }
         None
@@ -436,13 +464,23 @@ impl Administration {
         self.player_output.borrow().is_some()
     }
 
-    pub(super) fn capture_print(&self, text: &str) -> bool {
-        let mut capture = self.player_output.borrow_mut();
-        let Some(output) = capture.as_mut() else {
-            return false;
+    pub(super) fn capture_print(&self, channel: &str, text: &str) -> bool {
+        let player = {
+            let mut capture = self.player_output.borrow_mut();
+            let Some(output) = capture.as_mut() else {
+                return false;
+            };
+            let limit = (MAX_PLAYER_OUTPUT - output.text.len()).min(text.len());
+            output
+                .text
+                .push_str(&text[..text.floor_char_boundary(limit)]);
+            output.player
         };
-        let limit = (MAX_PLAYER_OUTPUT - output.len()).min(text.len());
-        output.push_str(&text[..text.floor_char_boundary(limit)]);
+        if let Some(player) = player {
+            let channel = format!("forward:{player}/{channel}");
+            let _ = crate::console::write(&channel, text.as_bytes(), false);
+            self.console.record(&channel, text.as_bytes());
+        }
         true
     }
 
@@ -452,13 +490,13 @@ impl Administration {
     }
 
     fn console_output(&self, text: &str) {
-        if !self.capture_print(text) {
+        if !self.capture_print("cmd", text) {
             let _ = crate::console::write("cmd", text.as_bytes(), false);
         }
     }
 
     fn diagnostic(&self, text: &str) {
-        if !self.capture_print(text) {
+        if !self.capture_print("cmd", text) {
             let _ = crate::console::write("cmd", text.as_bytes(), true);
             self.console.record("cmd", text.as_bytes());
         }
@@ -482,7 +520,7 @@ impl Administration {
         }
         lines.push("---------------- END OBJECT ID DUMP ----------------\n".to_owned());
         for line in lines {
-            if !self.capture_print(&line) {
+            if !self.capture_print("net", &line) {
                 let _ = crate::console::write("net", line.as_bytes(), false);
                 self.console.record("net", line.as_bytes());
             }
@@ -539,6 +577,9 @@ impl Administration {
                 .filter(|name| state.can_read_convar(caller, name))
         };
         if let Some(name) = name {
+            if name.eq_ignore_ascii_case(b"developer") {
+                filters::set_developer(crate::config::console_decimal(value.as_bytes()) > Some(0));
+            }
             self.listeners.notify(&name);
         }
     }
@@ -663,6 +704,23 @@ impl Administration {
                     lifecycle.advisory_command(arguments.first().copied());
                 }
             }
+            ("con_addchannelfilter", [pattern, action]) => filters::add(pattern, action),
+            ("con_removechannelfilter", [pattern, action]) => filters::remove(pattern, action),
+            ("con_channelfilters", []) => {
+                for line in filters::list() {
+                    self.console_output(&line);
+                }
+            }
+            ("force_enet_disconnect", [player]) => {
+                let Some(player) = self.integer(player) else {
+                    return;
+                };
+                if let Some(lifecycle) = self.lifecycle.borrow().upgrade()
+                    && let Ok(player) = u16::try_from(player)
+                {
+                    lifecycle.disconnect(player);
+                }
+            }
             ("wait", [time]) => {
                 if let Some(time) = self.wait_time(time) {
                     self.resume.set(Some(Instant::now() + time));
@@ -675,7 +733,7 @@ impl Administration {
                     let root = state.server_root.clone();
                     state.profiler.command(arguments, &root)
                 };
-                if !self.capture_print(&report) {
+                if !self.capture_print("cmd", &report) {
                     let _ = crate::console::write("cmd", report.as_bytes(), false);
                 }
             }
@@ -705,7 +763,7 @@ impl Administration {
                 let state = StartupState::read(&self.state);
                 for (pattern, url) in state.file_servers.entries() {
                     let line = format!("{pattern} -> {url}\n");
-                    if !self.capture_print(&line) {
+                    if !self.capture_print("cmd", &line) {
                         let _ = crate::console::write("cmd", line.as_bytes(), false);
                     }
                 }
@@ -794,6 +852,13 @@ impl Administration {
                 if verb == "set" && variable.eq_ignore_ascii_case("rcon_password") {
                     if source == 0 && caller.is_none() {
                         StartupState::write(&self.state).rcon_password = PlayersToken::new(value);
+                    }
+                    return;
+                }
+                if verb == "set" && variable.eq_ignore_ascii_case(VOICE_ADMIN_PASSWORD) {
+                    if source == 0 && caller.is_none() {
+                        StartupState::write(&self.state).voice_admin_password =
+                            PlayersToken::new(value);
                     }
                     return;
                 }
@@ -946,6 +1011,7 @@ mod tests {
             |line| admin.capture_console(|| admin.terminal(ConsoleInput::single(line).unwrap()));
         run("seta shown 5");
         run("seta rcon_password secret-value");
+        run("set mumble_adminPass secret-value");
         assert!(
             StartupState::read(&state)
                 .rcon_password
@@ -954,6 +1020,7 @@ mod tests {
         let list = run("cmdlist");
         assert!(list.contains("\nshown = 5\n"), "{list}");
         assert!(list.contains("\nrcon_password = <hidden>\n"), "{list}");
+        assert!(list.contains("\nmumble_adminPass = <hidden>\n"), "{list}");
         assert!(list.contains("\nwait\n") && !list.contains("secret-value"));
         run("set sv_enforceGameBuild 2699");
         run("sv_enforceGameBuild 2699");
@@ -1042,9 +1109,9 @@ mod tests {
             Default::default(),
         );
         let run = |command| {
-            admin.player_output.replace(Some(String::new()));
+            admin.player_output.replace(Some(Capture::default()));
             admin.terminal(ConsoleInput::single(command).unwrap());
-            admin.player_output.take().unwrap()
+            admin.player_output.take().unwrap().text
         };
         assert_eq!(
             run("onesync_showObjectIds"),
@@ -1067,7 +1134,7 @@ mod tests {
         let admin =
             Administration::new(state.clone(), None, None, Rc::default(), Default::default());
         let run = |command| {
-            admin.player_output.replace(Some(String::new()));
+            admin.player_output.replace(Some(Capture::default()));
             admin.terminal(ConsoleInput::single(command).unwrap());
             let mut limit = 0;
             while limit < 64 {
@@ -1077,7 +1144,7 @@ mod tests {
                 while admin.step() {}
                 limit += 1;
             }
-            (admin.player_output.take().unwrap(), limit)
+            (admin.player_output.take().unwrap().text, limit)
         };
         let value = |name: &str| StartupState::read(&state).text_convar(name);
         run("set flag true");

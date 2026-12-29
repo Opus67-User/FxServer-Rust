@@ -1,3 +1,5 @@
+pub(crate) mod filters;
+
 use std::{
     io::{self, IsTerminal, Write},
     sync::OnceLock,
@@ -140,10 +142,11 @@ fn join_banner(started: usize, width: usize) -> String {
 }
 
 pub(crate) fn script(name: &str, text: &str) {
+    let channel = format!("script:{name}");
     if styled() {
-        line(&format!("script:{name}"), format_args!("{text}"), false);
+        line(&channel, format_args!("{text}"), false);
     } else {
-        println!("[script:{name}] {text}");
+        line(&channel, format_args!("[{channel}] {text}"), false);
     }
 }
 
@@ -152,6 +155,9 @@ pub(crate) fn line(channel: &str, message: std::fmt::Arguments<'_>, error: bool)
 }
 
 pub(crate) fn write(channel: &str, message: &[u8], error: bool) -> io::Result<()> {
+    if filters::visibility(channel) != filters::Visibility::Shown {
+        return Ok(());
+    }
     if !styled() && error {
         return io::stderr().lock().write_all(message);
     }

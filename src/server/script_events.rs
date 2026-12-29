@@ -128,6 +128,7 @@ pub(crate) enum ServerEvent {
     },
     Blip(BlipRpc),
     CreateEntity(EntityCreationRpc),
+    Disconnect(u16),
 }
 
 pub(crate) enum PlayerRpcOperation {

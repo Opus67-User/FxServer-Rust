@@ -1,5 +1,6 @@
 mod udp;
 use super::*;
+use crate::server::voice::access::Identity;
 use crate::{
     config::{ServerConfig as GameConfig, StartupState},
     resources::ResourceCatalog,
@@ -53,6 +54,7 @@ impl Client {
                 Authenticate {
                     username: username.into(),
                     opus: true,
+                    ..Default::default()
                 },
             )
             .await?;
@@ -840,7 +842,12 @@ fn channel_announcements_do_not_use_the_audio_queue_budget() -> Result<()> {
         .voice_snapshot(id, peer.ip(), "First")
         .context("snapshot")?;
     let mut connection = voice
-        .connect(identity, "[1] First".into(), peer.ip())
+        .connect(
+            Identity::Player(identity),
+            "[1] First".into(),
+            peer.ip(),
+            false,
+        )
         .ok()
         .context("voice")?;
     for channel in 1..=100 {

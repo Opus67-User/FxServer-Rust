@@ -73,6 +73,12 @@ impl GameHost {
                 self.send_blip(rpc);
                 return;
             }
+            ServerEvent::Disconnect(player) => {
+                if let Some(&peer) = self.player_peers.get(&player) {
+                    self.host.peer_mut(peer).disconnect(0);
+                }
+                return;
+            }
             ServerEvent::CreateEntity(rpc) => {
                 (rpc.target, message("msgRpcNative", &[&rpc.encode()]))
             }
@@ -231,7 +237,13 @@ impl GameHost {
             return;
         }
         let now = Instant::now();
-        match state.latent.receive(&settings, version, body, now) {
+        let received = state.latent.receive(&settings, version, body, now);
+        if let Some(mut report) = state.latent.take_acknowledgement_report() {
+            report["client"] = source.into();
+            let line = format_args!("latent_ack_diagnostic {report}");
+            crate::console::line("net", line, false);
+        }
+        match received {
             LatentReceive::Ignored => {}
             LatentReceive::Overflow(reason) => {
                 drop(settings);
