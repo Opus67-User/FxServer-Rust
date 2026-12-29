@@ -45,7 +45,7 @@ fn payload(size: usize) -> Value {
 fn reference(file: &str, value: &Value) -> Vec<u8> {
     let data = json!({"type":"script_structured_trace","payload":value,"resource":"test"});
     serde_json::to_vec(&json!({
-        "channel":"citizen-server-impl","func":"script_event","file":file,"line":76,"data":data
+        "channel":"citizen-server-impl","func":"script_event","file":file,"line":77,"data":data
     }))
     .unwrap()
 }
@@ -61,11 +61,16 @@ fn nested_trace_records() {
     assert_eq!(
         record,
         serde_json::to_vec(&json!({
-            "channel":"citizen-server-impl","func":"nucleus_connected","file":file,"line":90,
+            "channel":"citizen-server-impl","func":"nucleus_connected","file":file,"line":91,
             "data":{"type":"nucleus_connected","url":"https://example.invalid/"}
         }))
         .unwrap()
     );
+    trace::script_log("test", b"\xff");
+    trace::script_log("test", "á line\n".as_bytes());
+    let record: Value = serde_json::from_slice(&receiver.try_recv().unwrap()).unwrap();
+    let line = json!({"type":"script_log","resource":"test","text":"á line\n"});
+    assert_eq!(record["data"], line);
     let size = 500 * 1024;
     let value = payload(size);
     assert_eq!(serde_json::to_vec(&value).unwrap().len(), size);

@@ -272,6 +272,7 @@ pub(super) struct Host {
     launch: Launch,
     print: Print,
     unfinished: RefCell<HashMap<Rc<str>, String>>,
+    printed: RefCell<Vec<(Rc<str>, String)>>,
     events: Rc<Events>,
     references: Rc<References>,
     signatures: HashMap<u64, Signature>,
@@ -297,6 +298,7 @@ impl Host {
             launch,
             print,
             unfinished: RefCell::default(),
+            printed: RefCell::default(),
             events,
             references,
             signatures: signatures(),
@@ -363,7 +365,12 @@ impl Host {
                     .with_context(|| format!("the {} host stopped", self.label))?
             };
             let mut reader = Reader(&message);
-            match reader.byte()? {
+            let kind = reader.byte()?;
+            let host_waits = !matches!(kind, b'L' | b'd' | b'x');
+            if host_waits {
+                self.deliver_output();
+            }
+            match kind {
                 b'r' => {
                     message.remove(0);
                     return Ok(message);
@@ -418,7 +425,13 @@ impl Host {
         if !line.ends_with('\n') {
             line.push('\n');
         }
-        (self.print)(&channel, &line);
+        self.printed.borrow_mut().push((channel, line));
+    }
+
+    fn deliver_output(&self) {
+        for (channel, line) in self.printed.take() {
+            (self.print)(&channel, &line);
+        }
     }
 
     fn native(&self, reader: &mut Reader<'_>) -> Result<Message> {
