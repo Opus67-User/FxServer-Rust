@@ -13,6 +13,8 @@ unsafe extern "C-unwind" {
 pub(in crate::scripting) const WRAPPERS: [ffi::lua_CFunction; 2] =
     [fxserver_msgpack_pack, fxserver_msgpack_unpack];
 
+const UNPACK: &str = "msgpack.unpack";
+
 struct PlainValues(Box<Cell<c_int>>);
 
 pub(super) fn register(lua: &Lua) {
@@ -51,7 +53,20 @@ pub(super) fn install(lua: &Lua, module: &Table) -> Result<()> {
                 ffi::lua_pushcclosure(state, function, 4);
             })?
         };
+        if name == "unpack" {
+            lua.set_named_registry_value(UNPACK, &direct)?;
+        }
         module.raw_set(name, direct)?;
     }
     Ok(())
+}
+
+pub(in crate::scripting) fn unpack_table(lua: &Lua, bytes: &[u8]) -> Result<Option<Value>> {
+    if !matches!(bytes, [0x80..=0x9f | 0xdc..=0xdf, ..]) {
+        return Ok(None);
+    }
+    let Some(unpack) = lua.named_registry_value::<Option<Function>>(UNPACK)? else {
+        return Ok(None);
+    };
+    Ok(unpack.call(lua.create_string(bytes)?).ok())
 }

@@ -572,6 +572,9 @@ pub(super) fn unpack(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
 }
 
 pub(super) fn read_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
+    if let Some(value) = msgpack::fast::unpack_table(lua, bytes)? {
+        return Ok(value);
+    }
     match unpack_resource(lua, bytes, 1, None) {
         Err(error) if !matches!(error, Error::MemoryError(_)) => Ok(Value::Nil),
         values => values.map(|values| values.into_iter().next().unwrap_or(Value::Nil)),
@@ -622,11 +625,24 @@ mod tests {
 
     #[test]
     fn damaged_state_bag_values_read_as_nil() -> mlua::Result<()> {
-        let lua = Lua::new();
-        for bytes in [b"\xc1".as_slice(), b"\x92\x01", b"", b"\xda\x00\x09ab"] {
-            assert!(read_state(&lua, bytes)?.is_nil(), "{bytes:?}");
+        for registered in [false, true] {
+            let lua = Lua::new();
+            if registered {
+                msgpack::register(&lua)?;
+            }
+            for bytes in [b"\xc1".as_slice(), b"\x92\x01", b"", b"\xda\x00\x09ab"] {
+                assert!(read_state(&lua, bytes)?.is_nil(), "{bytes:?}");
+            }
+            assert_eq!(read_state(&lua, b"\x01\x02")?, Value::Integer(1));
+            for bytes in [
+                b"\x92\x01\x02".as_slice(),
+                b"\x92\x01\x02\x03",
+                b"\x92\x01\x02\xc1",
+            ] {
+                let value = read_state(&lua, bytes)?;
+                assert_eq!(value.as_table().expect("array").raw_get::<i64>(2)?, 2);
+            }
         }
-        assert_eq!(read_state(&lua, b"\x01\x02")?, Value::Integer(1));
         Ok(())
     }
 
