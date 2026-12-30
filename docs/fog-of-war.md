@@ -59,7 +59,9 @@ SetCanSeePlayer(serverId, visible, bypassFOW)
 - `bypassFOW = true`: Fog of War does not apply to what this player sees. Hidden players stay hidden.
 - `bypassFOW = false` or left out: only the `bypassFOW` permission above counts.
 
-Each call sets both values, and they end when the player leaves. A vehicle disappears with the hidden player unless a visible player sits in it or its network owner is someone else. Voice is not hidden. Bullet hits, explosions and fire from the hidden player still reach and hurt others, and the hidden player can still ask to use a vehicle that someone else owns. Other game events, such as sounds, do not arrive. With Fog of War the same applies to a player behind cover.
+Each call sets both values, and they end when the player leaves. A vehicle disappears with the hidden player unless a visible player sits in it or its network owner is someone else. Voice is not hidden. Bullet hits, explosions and fire from the hidden player still reach others, and the hidden player can still ask to use a vehicle that someone else owns. Other game events, such as sounds, do not arrive. With Fog of War the same applies to a player behind cover.
+
+The game ignores a bullet hit when the ped of the attacker is missing on the victim's client. The server therefore sends such a hit to `rust_client`, which takes the armour and health. The victim's game does not know the attacker then, so `GetPedSourceOfDeath` names nobody. `weaponDamageEvent` still has the attacker and can be cancelled as usual. Hits on vehicles are not converted.
 
 Server only. It works in Lua and JavaScript, and by hash `0x933EEA4F`.
 

@@ -140,6 +140,17 @@ RegisterNetEvent('rust_client:fog', function(enabled)
     end
 end)
 
+RegisterNetEvent('rust_client:damage', function(damage, kills)
+    if tonumber(source) ~= 65535 then return end
+    local ped = PlayerPedId()
+    if IsEntityDead(ped) or GetPlayerInvincible(PlayerId()) or not GetEntityCanBeDamaged(ped) then return end
+    if kills then
+        SetEntityHealth(ped, 0)
+    else
+        ApplyDamageToPed(ped, damage, true)
+    end
+end)
+
 CreateThread(function()
     TriggerServerEvent('rust_client:ready')
 end)

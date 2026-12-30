@@ -22,7 +22,7 @@ use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
-pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
+pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE, PlayerHit};
 pub(crate) use replication::pack_fog_of_war;
 pub(crate) use world::{
     ClientStateBagWrite, Entity as ScriptEntity, ObjectIdCounts, OrphanMode, PlayerModifiers,
@@ -30,6 +30,12 @@ pub(crate) use world::{
 };
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
+
+#[cfg(test)]
+pub(super) const HEADSHOT: [u8; 23] = [
+    0xef, 0xf8, 0x95, 0xb5, 0x20, 0x00, 0x04, 0x02, 0x00, 0xe4, 0xb0, 0x00, 0xe0, 0x03, 0xa0, 0x1c,
+    0xe5, 0x2b, 0xcc, 0x8b, 0x10, 0x05, 0xa4,
+];
 
 #[cfg(test)]
 pub(super) use codec::encode_test_clone_bits;
@@ -401,6 +407,18 @@ impl OneSync {
                         .unwrap_or_default(),
                 )
             })
+    }
+
+    pub(super) fn unseen_hit(
+        &self,
+        sender: u16,
+        target: u16,
+        event: &GameEvent<'_>,
+    ) -> Option<PlayerHit> {
+        if self.game_event_in_scope(sender, target) {
+            return None;
+        }
+        event.player_hit(self.replication.player_entity_id(target)?)
     }
 
     fn game_event_reaches(&self, sender: u16, target: u16, unseen: bool) -> bool {
