@@ -538,6 +538,25 @@ fn car_and_occupants_follow_the_vehicle_across_cover_and_use_its_camera() {
 }
 
 #[test]
+fn only_large_vehicles_get_a_far_camera() {
+    let (mut sync, _) = big_world(8);
+    for (id, model) in [(130, "blista"), (131, "bus")] {
+        let hash = crate::hash::rage_hash(model.bytes()) as usize;
+        sync.handle(
+            1,
+            ClientPacket::Clones(vec![automobile(id, hash, 5, 0)]),
+            |_| true,
+        )
+        .unwrap();
+    }
+    let distance = |id| scope::CameraReach::of(sync.entities.get(&id)).distance;
+    assert_eq!(
+        [distance(1000), distance(130), distance(131)],
+        [6.5, 14., 30.]
+    );
+}
+
+#[test]
 fn hidden_players_disappear_for_everyone_and_script_bypass_ignores_cover() {
     let root = profile(&wall(27., 98., 1, 0));
     let (mut sync, world) = big_world(8);

@@ -1,7 +1,11 @@
 use std::{
     cell::OnceCell,
+    collections::HashSet,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
+
+use crate::hash::rage_hash;
 
 use super::{
     BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, Footing, Motion, OBJECT_TYPE, Ordering,
@@ -11,17 +15,27 @@ use super::{
 
 const TICK_MILLIS: u64 = 20;
 
-struct CameraReach {
-    distance: f32,
-    height: f32,
+static LARGE_VEHICLES: LazyLock<HashSet<u32>> = LazyLock::new(|| {
+    include_str!("large_vehicles.txt")
+        .lines()
+        .map(|name| rage_hash(name.bytes()))
+        .collect()
+});
+
+pub(super) struct CameraReach {
+    pub(super) distance: f32,
+    pub(super) height: f32,
 }
 
 impl CameraReach {
-    fn of(vehicle: Option<&Entity>) -> Self {
+    pub(super) fn of(vehicle: Option<&Entity>) -> Self {
         let (distance, height) = match vehicle.map(|entity| entity.entity_type) {
-            None => (6.0, 4.5),
-            Some(0 | 1 | 12) => (14.0, 8.0),
-            Some(_) => (20.0, 14.0),
+            None => (6.5, 6.0),
+            Some(0 | 1 | 12) if vehicle.is_some_and(Entity::is_large) => (30.0, 28.0),
+            Some(0 | 1 | 12) => (14.0, 13.0),
+            Some(4) => (36.0, 32.0),
+            Some(9) => (75.0, 66.0),
+            Some(_) => (24.0, 22.0),
         };
         Self { distance, height }
     }
@@ -68,6 +82,11 @@ fn eye_position([x, y, z]: [f32; 3]) -> [f32; 3] {
 }
 
 impl Entity {
+    fn is_large(&self) -> bool {
+        let (model, _) = self.tree.model_and_population(self.entity_type);
+        LARGE_VEHICLES.contains(&model)
+    }
+
     pub(super) fn seated_in(&self, entities: &BTreeMap<u16, Entity>) -> Option<u16> {
         let vehicle = self.tree.player_vehicle()?;
         is_vehicle(entities.get(&vehicle)?.entity_type).then_some(vehicle)

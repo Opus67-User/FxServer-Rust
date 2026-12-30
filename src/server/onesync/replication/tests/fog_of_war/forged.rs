@@ -61,11 +61,11 @@ fn a_reported_camera_stays_where_the_game_can_place_it() {
     let root = profile(&panel(27., HOUSE, 97., 1, 0));
     let (mut sync, _) = begin(&root);
     for (offset, limited) in [
-        ([0., 0., 7.5], [0., 0., 98.5]),
-        ([7.5, 0., 0.], [6., 0., 94.]),
-        ([0., 0., 5.5], [0., 0., 98.5]),
-        ([1000., 0., 0.], [6., 0., 94.]),
-        ([0., 0., f32::MAX], [0., 0., 98.5]),
+        ([0., 0., 7.5], [0., 0., 100.]),
+        ([7.5, 0., 0.], [6.5, 0., 94.]),
+        ([0., 0., 6.5], [0., 0., 100.]),
+        ([1000., 0., 0.], [6.5, 0., 94.]),
+        ([0., 0., f32::MAX], [0., 0., 100.]),
     ] {
         sync.report_camera(2, &camera_payload(-1, offset));
         assert_eq!(fog_origin(&sync, 2), Some(limited), "{offset:?}");
@@ -80,7 +80,7 @@ fn a_reported_camera_stays_where_the_game_can_place_it() {
     .unwrap();
     sit(&mut sync.replication, 65, 70, 0);
     for (offset, limited) in [
-        ([0., 0., 19.], [0., 0., 102.]),
+        ([0., 0., 19.], [0., 0., 107.]),
         ([19., 0., 0.], [14., 0., 94.]),
     ] {
         sync.report_camera(2, &camera_payload(70, offset));
@@ -136,8 +136,9 @@ fn a_far_camera_in_a_large_vehicle_still_sees_over_a_wall() {
 
 #[test]
 fn a_camera_a_kilometer_away_gains_nothing_beyond_the_limit() {
-    let root = profile(&panel(27., HOUSE, 125., 1, 0));
-    for (vehicle, distance, height) in [(TRUCK, 14., 8.), (HELICOPTER, 20., 14.), (PLANE, 20., 14.)]
+    let root = profile(&panel(27., HOUSE, 180., 1, 0));
+    for (vehicle, distance, height) in
+        [(TRUCK, 14., 13.), (HELICOPTER, 36., 32.), (PLANE, 75., 66.)]
     {
         let (mut sync, now) = begin(&root);
         board(&mut sync, vehicle);
@@ -185,7 +186,7 @@ fn a_synced_camera_has_the_same_limit() {
         bits: camera.bytes,
         len: camera.offset,
     });
-    assert_eq!(fog_origin(&sync, 2), Some([0., 0., 98.5]));
+    assert_eq!(fog_origin(&sync, 2), Some([0., 0., 100.]));
 }
 
 #[test]
