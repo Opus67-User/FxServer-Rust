@@ -7,7 +7,7 @@ use serde::{Serialize, Serializer};
 use crate::{config::StartupState, hash::rage_hash};
 
 use super::codec::BitReader;
-pub(in crate::server) use gameplay::PlayerHit;
+pub(in crate::server) use gameplay::Hit;
 use scene::SceneEvent;
 
 pub(in crate::server) const MESSAGE: &str = "msgNetGameEventV2";
@@ -252,9 +252,9 @@ impl<'a> GameEvent<'a> {
         )
     }
 
-    pub(super) fn player_hit(&self, ped: u16) -> Option<PlayerHit> {
+    pub(super) fn hit(&self, ped: u16, owned: impl Fn(u16) -> bool) -> Option<Hit> {
         match &self.extra {
-            Some(ExtraEvent::Gameplay(event)) => event.player_hit(ped),
+            Some(ExtraEvent::Gameplay(event)) => event.hit(ped, owned),
             _ => None,
         }
     }
@@ -332,7 +332,7 @@ impl<'a> GameEvent<'a> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Scalar(f32);
 
 impl Serialize for Scalar {

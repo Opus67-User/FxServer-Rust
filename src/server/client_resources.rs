@@ -525,6 +525,9 @@ function PlayerId() return 1 end
 function IsEntityDead(ped) assert(ped == 7) return dead end
 function GetPlayerInvincible(player) assert(player == 1) return invincible end
 function GetEntityCanBeDamaged(ped) assert(ped == 7) return not protected end
+function GetEntityProofs(ped) assert(ped == 7) return true, bulletproof or 0 end
+function IsEntityAVehicle() return false end
+function IsEntityAPed() return true end
 function SetEntityHealth(ped, health) log[#log+1] = ('health %d %d'):format(ped, health) end
 function ApplyDamageToPed(ped, damage, armour)
     log[#log+1] = ('damage %d %d %s'):format(ped, damage, armour)
@@ -540,8 +543,69 @@ assert(table.concat(log, ',') == 'damage 7 34 true,health 7 0')
 dead = true hit(457, true) dead = false
 invincible = true hit(457, true) invincible = false
 protected = true hit(34, false) protected = false
+bulletproof = 1 hit(34, false) bulletproof = nil
 source = 1 hit(457, true)
 assert(#log == 2)
+"#,
+        )
+        .exec()
+    }
+
+    #[test]
+    fn unseen_hits_hurt_the_vehicles_and_peds_of_the_player() -> mlua::Result<()> {
+        client_script(
+            r#"
+log, controlled, driver, tough = {}, true, 0, false
+local function set(name) return function(entity, value) log[#log+1] = ('%s %d %.1f'):format(name, entity, value) end end
+function PlayerPedId() return 7 end
+function NetworkDoesEntityExistWithNetworkId(id) return id ~= 404 end
+function NetworkGetEntityFromNetworkId(id) return id end
+function NetworkHasControlOfEntity() return controlled end
+function IsEntityDead() return false end
+function GetEntityCanBeDamaged() return true end
+function GetEntityProofs() return true, false end
+function IsEntityAVehicle(entity) return entity == 70 end
+function IsEntityAPed(entity) return entity ~= 70 end
+function IsPedAPlayer(ped) return ped == 8 end
+function GetPedConfigFlag(_, flag) return flag == 2 and tough end
+function GetVehicleHandlingFloat() return 0.3 end
+function GetPedInVehicleSeat() return driver end
+function GetEntityBoneIndexByName() return 3 end
+local mt = {}
+local function point(x, y, z) return setmetatable({x = x, y = y, z = z}, mt) end
+function mt.__sub(a, b) return point(a.x - b.x, a.y - b.y, a.z - b.z) end
+function mt.__len(a) return math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z) end
+function GetWorldPositionOfEntityBone() return point(0.0, 1.5, 0.0) end
+function GetOffsetFromEntityInWorldCoords(_, x, y, z) return point(x, y, z) end
+function GetVehicleBodyHealth() return 1000.0 end
+function GetVehicleEngineHealth() return 900.0 end
+function GetEntityHealth() return 800 end
+function GetVehicleTyresCanBurst() return true end
+SetVehicleBodyHealth, SetVehicleEngineHealth, SetVehicleTyreBurst = set('body'), set('engine'), set('tyre')
+SetEntityHealth, ApplyDamageToPed = set('health'), set('damage')
+"#,
+        )?
+        .load(
+            r#"
+local hit = events['rust_client:damage']
+local function check(expected, ...)
+    log = {}
+    hit(...)
+    assert(table.concat(log, ',') == expected, table.concat(log, ','))
+end
+check('body 70 970.0,health 70 770.0,engine 70 870.0', 100, false, {70, 0, {0.0, 1.0, 0.0}})
+check('body 70 970.0,health 70 770.0,tyre 70 4.0', 100, false, {70, 3, {0.0, -1.0, 0.0}})
+driver = 9
+check('body 70 970.0,health 70 770.0', 100, false, {70, 9, {0.0, -1.0, 0.0}})
+driver = 8
+check('body 70 985.0,health 70 785.0', 100, false, {70, 0, {0.0, -1.0, 0.0}})
+check('damage 90 26.0', 26, false, {90, 0, {0.0, 0.0, 0.0}})
+check('health 90 0.0', 26, true, {90, 0, {0.0, 0.0, 0.0}})
+tough = true
+check('damage 90 26.0', 26, true, {90, 0, {0.0, 0.0, 0.0}})
+check('', 26, true, {404, 0, {0.0, 0.0, 0.0}})
+controlled = false
+check('', 26, true, {90, 0, {0.0, 0.0, 0.0}})
 "#,
         )
         .exec()

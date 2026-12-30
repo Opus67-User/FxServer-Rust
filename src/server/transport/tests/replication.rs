@@ -295,8 +295,8 @@ async fn a_hit_from_a_hidden_player_reaches_the_victim_as_script_damage() -> Res
             let (name, args) = split_client_event(&event.data()[6..]).unwrap();
             if name == b"rust_client:damage" {
                 assert_eq!(
-                    rmp_serde::from_slice::<(u32, bool)>(args).unwrap(),
-                    (457, true)
+                    rmp_serde::from_slice::<(u32, bool, Option<u16>)>(args).unwrap(),
+                    (457, true, None)
                 );
                 return;
             }

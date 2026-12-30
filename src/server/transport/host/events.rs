@@ -384,10 +384,8 @@ impl GameHost {
             if let Some(target) = snapshot.id()
                 && let Some(&peer) = self.player_peers.get(&target)
             {
-                let packet = client_event(
-                    b"rust_client:damage\0",
-                    &rmp_serde::to_vec(&(hit.damage, hit.kills)).unwrap(),
-                );
+                let packet =
+                    client_event(b"rust_client:damage\0", &rmp_serde::to_vec(hit).unwrap());
                 let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
             }
         }

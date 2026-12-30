@@ -584,6 +584,12 @@ impl Replication {
         self.players.get(&id)?.entity_id
     }
 
+    pub(in crate::server::onesync) fn owns(&self, player: u16, id: u16) -> bool {
+        self.entities
+            .get(&id)
+            .is_some_and(|entity| entity.owner == player)
+    }
+
     pub(in crate::server::onesync) fn player_relevant_to(&self, sender: u16, target: u16) -> bool {
         let Some(entity_id) = self.player_entity_id(sender) else {
             return false;

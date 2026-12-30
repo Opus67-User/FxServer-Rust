@@ -53,10 +53,24 @@ impl Payload<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::server) struct PlayerHit {
+const PLAYER_HIT: u32 = 3;
+const PED_HIT: u32 = 2;
+const VEHICLE_HIT: u32 = 1;
+const HEAD: u32 = 20;
+const CLIENT_POSITION_SCALE: f32 = 90. / 55.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(in crate::server) struct Hit {
     pub(in crate::server) damage: u32,
     pub(in crate::server) kills: bool,
+    pub(in crate::server) entity: Option<EntityHit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(in crate::server) struct EntityHit {
+    pub(in crate::server) id: u16,
+    pub(in crate::server) tyre: u32,
+    pub(in crate::server) offset: [f32; 3],
 }
 
 #[derive(Serialize)]
@@ -146,17 +160,26 @@ impl Gameplay {
         }
     }
 
-    pub(super) fn player_hit(&self, ped: u16) -> Option<PlayerHit> {
-        let Self::Damage(damage) = self else {
+    pub(super) fn hit(&self, ped: u16, owned: impl Fn(u16) -> bool) -> Option<Hit> {
+        let Self::Damage(hit) = self else {
             return None;
         };
-        (damage.damage_type == 3
-            && damage.hit_global_ids.contains(&ped)
-            && (damage.will_kill || damage.weapon_damage != 0))
-            .then_some(PlayerHit {
-                damage: damage.weapon_damage,
-                kills: damage.will_kill,
-            })
+        let entity = match hit.damage_type {
+            PLAYER_HIT if hit.hit_global_ids.contains(&ped) => None,
+            PED_HIT | VEHICLE_HIT if owned(hit.hit_global_id) => Some(EntityHit {
+                id: hit.hit_global_id,
+                tyre: hit.tyre_index,
+                offset: [hit.local_pos_x, hit.local_pos_y, hit.local_pos_z]
+                    .map(|axis| axis.0 * CLIENT_POSITION_SCALE),
+            }),
+            _ => return None,
+        };
+        let kills = hit.will_kill || (hit.damage_type == PED_HIT && hit.hit_component == HEAD);
+        (kills || hit.weapon_damage != 0).then_some(Hit {
+            damage: hit.weapon_damage,
+            kills,
+            entity,
+        })
     }
 
     pub(super) fn resolve(&mut self, ids: impl Iterator<Item = u16>) {
@@ -510,5 +533,39 @@ impl Payload<'_> {
         }
         p.unk16 = self.word()? as u8;
         Some(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hits_name_the_entity_only_when_the_target_owns_it() {
+        let hit = |damage_type, hit_component, weapon_damage| {
+            Gameplay::Damage(Damage {
+                damage_type,
+                hit_component,
+                weapon_damage,
+                hit_global_id: 70,
+                hit_global_ids: vec![70],
+                tyre_index: 3,
+                local_pos_y: Scalar(0.55),
+                ..Default::default()
+            })
+        };
+        let owned = |id| id == 70;
+        let vehicle = hit(VEHICLE_HIT, 0, 26).hit(65, owned).unwrap();
+        assert_eq!((vehicle.damage, vehicle.kills), (26, false));
+        let entity = vehicle.entity.unwrap();
+        assert_eq!((entity.id, entity.tyre), (70, 3));
+        assert!((entity.offset[1] - 0.9).abs() < 0.001);
+        assert!(hit(PED_HIT, HEAD, 26).hit(65, owned).unwrap().kills);
+        assert!(!hit(PED_HIT, 9, 26).hit(65, owned).unwrap().kills);
+        assert_eq!(hit(PLAYER_HIT, 0, 26).hit(70, owned).unwrap().entity, None);
+        assert_eq!(hit(PLAYER_HIT, 0, 26).hit(65, owned), None);
+        assert_eq!(hit(VEHICLE_HIT, 0, 26).hit(65, |_| false), None);
+        assert_eq!(hit(VEHICLE_HIT, 0, 0).hit(65, owned), None);
+        assert_eq!(hit(0, 0, 26).hit(65, owned), None);
     }
 }

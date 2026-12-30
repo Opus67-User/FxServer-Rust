@@ -140,14 +140,49 @@ RegisterNetEvent('rust_client:fog', function(enabled)
     end
 end)
 
-RegisterNetEvent('rust_client:damage', function(damage, kills)
-    if tonumber(source) ~= 65535 then return end
-    local ped = PlayerPedId()
-    if IsEntityDead(ped) or GetPlayerInvincible(PlayerId()) or not GetEntityCanBeDamaged(ped) then return end
+local TYRES = {0, 1, 4, 5, 2, 3, 45, 47}
+local NO_CRITICAL_HITS = 2
+
+local function damagePed(ped, damage, kills)
     if kills then
         SetEntityHealth(ped, 0)
     else
         ApplyDamageToPed(ped, damage, true)
+    end
+end
+
+local function damageVehicle(vehicle, damage, tyre, offset)
+    damage = damage * GetVehicleHandlingFloat(vehicle, 'CHandlingData', 'fWeaponDamageMult')
+    local driver = GetPedInVehicleSeat(vehicle, -1)
+    if driver ~= 0 and IsPedAPlayer(driver) then damage = damage * 0.5 end
+    SetVehicleBodyHealth(vehicle, math.max(GetVehicleBodyHealth(vehicle) - damage, 0.0))
+    SetEntityHealth(vehicle, math.max(math.floor(GetEntityHealth(vehicle) - damage), 1))
+    local engine = GetEntityBoneIndexByName(vehicle, 'engine')
+    local impact = GetOffsetFromEntityInWorldCoords(vehicle, table.unpack(offset))
+    if engine ~= -1 and #(GetWorldPositionOfEntityBone(vehicle, engine) - impact) < 0.8 then
+        SetVehicleEngineHealth(vehicle, math.max(GetVehicleEngineHealth(vehicle) - damage, -4000.0))
+    end
+    if TYRES[tyre] and GetVehicleTyresCanBurst(vehicle) then
+        SetVehicleTyreBurst(vehicle, TYRES[tyre], false, 100.0)
+    end
+end
+
+RegisterNetEvent('rust_client:damage', function(damage, kills, hit)
+    if tonumber(source) ~= 65535 then return end
+    local entity = PlayerPedId()
+    if hit then
+        if not NetworkDoesEntityExistWithNetworkId(hit[1]) then return end
+        entity = NetworkGetEntityFromNetworkId(hit[1])
+        if not NetworkHasControlOfEntity(entity) then return end
+    elseif GetPlayerInvincible(PlayerId()) then
+        return
+    end
+    local _, bulletProof = GetEntityProofs(entity)
+    if IsEntityDead(entity) or not GetEntityCanBeDamaged(entity) or bulletProof == 1 or bulletProof == true then return end
+    if IsEntityAVehicle(entity) then
+        damageVehicle(entity, damage, hit[2], hit[3])
+    elseif IsEntityAPed(entity) then
+        damagePed(entity, damage, kills and not (hit and GetPedConfigFlag(entity, NO_CRITICAL_HITS, true)))
     end
 end)
 

@@ -61,7 +61,9 @@ SetCanSeePlayer(serverId, visible, bypassFOW)
 
 Each call sets both values, and they end when the player leaves. A vehicle disappears with the hidden player unless a visible player sits in it or its network owner is someone else. Voice is not hidden. Bullet hits, explosions and fire from the hidden player still reach others, and the hidden player can still ask to use a vehicle that someone else owns. Other game events, such as sounds, do not arrive. With Fog of War the same applies to a player behind cover.
 
-The game ignores a bullet hit when the ped of the attacker is missing on the victim's client. The server therefore sends such a hit to `rust_client`, which takes the armour and health. The victim's game does not know the attacker then, so `GetPedSourceOfDeath` names nobody. `weaponDamageEvent` still has the attacker and can be cancelled as usual. Hits on vehicles are not converted.
+The game ignores a bullet hit when the ped of the attacker is missing on the victim's client. The server therefore sends such a hit to `rust_client`, which takes the armour and health. The victim's game does not know the attacker then, so `GetPedSourceOfDeath` names nobody. `weaponDamageEvent` still has the attacker and can be cancelled as usual.
+
+Hits on a vehicle or a ped that the victim's client controls are lost in the same way, so `rust_client` applies them too. The body of a vehicle loses the damage times `fWeaponDamageMult`, half of that with a player at the wheel, the engine only within 0.8 m of the hit, and a hit tyre bursts. Windows do not break and nothing is dented. Explosions and fire need no conversion.
 
 Server only. It works in Lua and JavaScript, and by hash `0x933EEA4F`.
 
@@ -133,7 +135,7 @@ Hooked natives, a changed `rust_client` or edited packets can send any value. Th
 
 | Forged value | What the server does |
 | --- | --- |
-| Camera position | On foot at most 6 m away and 4.5 m up. In a car or on a bike 14 m and 8 m. In other vehicles 20 m and 14 m. A camera outside this is moved along its line to the player until it is inside, so a forged one gains nothing beyond the limit. If a wall is in between, the player's own eyes count. The limits are estimates. |
+| Camera position | On foot at most 6.5 m away and 6 m up. In a car or on a bike 14 m and 13 m, in one of the [97 large game vehicles](../src/server/onesync/replication/large_vehicles.txt) such as a bus or truck 30 m and 28 m. In a helicopter 36 m and 32 m, in a plane 75 m and 66 m, in other vehicles 24 m and 22 m. A camera outside this is moved along its line to the player until it is inside, so a forged one gains nothing beyond the limit. If a wall is in between, the player's own eyes count. The limits are a little above the farthest camera measured with a game client on December 30, 2026. Large add-on vehicles count as cars. |
 | Seat in a vehicle | Counts only for a vehicle that the server has already sent to this client or that the client owns. A hidden car with its driver cannot be claimed. |
 | Position | After a jump the player sees no new players for 350 ms. A jump is faster than 40 m/s on foot or 150 m/s in a vehicle, or a step over 3 m (10 m in a vehicle) through a wall. A position that switches back and forth reveals nobody. |
 | Speed and ping | The prediction counts at most 12 m/s on foot, 75 m/s in a vehicle and 500 ms, and never goes through a wall. |

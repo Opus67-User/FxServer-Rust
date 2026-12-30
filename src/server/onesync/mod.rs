@@ -22,7 +22,7 @@ use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
-pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE, PlayerHit};
+pub(super) use events::{GameEvent, Hit, MESSAGE as GAME_EVENT_MESSAGE};
 pub(crate) use replication::pack_fog_of_war;
 pub(crate) use world::{
     ClientStateBagWrite, Entity as ScriptEntity, ObjectIdCounts, OrphanMode, PlayerModifiers,
@@ -414,11 +414,13 @@ impl OneSync {
         sender: u16,
         target: u16,
         event: &GameEvent<'_>,
-    ) -> Option<PlayerHit> {
+    ) -> Option<Hit> {
         if self.game_event_in_scope(sender, target) {
             return None;
         }
-        event.player_hit(self.replication.player_entity_id(target)?)
+        event.hit(self.replication.player_entity_id(target)?, |id| {
+            self.replication.owns(target, id)
+        })
     }
 
     fn game_event_reaches(&self, sender: u16, target: u16, unseen: bool) -> bool {
