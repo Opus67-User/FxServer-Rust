@@ -4,11 +4,13 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path').win32;
 const buffer = Buffer.alloc(65536);
+const freeRunning = ['win32', 'linux'].includes(process.platform);
+const blockingInput = process.platform === 'linux' ? fs.openSync('/proc/self/fd/0') : 0;
 function read() {
     const chunks = [];
     let length;
     do {
-        length = fs.readSync(0, buffer);
+        length = fs.readSync(blockingInput, buffer);
         if (!length) return null;
         chunks.push(Buffer.from(buffer.subarray(0, length)));
     } while (buffer[length - 1] !== 10);
@@ -18,7 +20,6 @@ function write(line) {
     const data = Buffer.from('\x01' + line + '\n');
     for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
 }
-const freeRunning = process.platform === 'win32';
 let nested, input, resume;
 let answers = {};
 let serverWaits = true, asked = false, listening = false;

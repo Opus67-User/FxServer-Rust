@@ -411,6 +411,8 @@ pub(super) fn start(
     let path = root.to_str().context("non-UTF-8 Node resource path")?;
     command.current_dir(path.strip_prefix(r"\\?\").unwrap_or(path));
     command.args(&files);
+    #[cfg(target_os = "linux")]
+    command.arg("--allow-fs-read=/proc/self/fd/0");
     let support = network::allow(&mut command, runtime.server_root)?;
     functions::allow(&mut command, support.drops_permissions, permissions);
     if permissions.worker {

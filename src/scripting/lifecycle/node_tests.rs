@@ -1248,7 +1248,6 @@ globalThis.fromModule = true;
     Ok(())
 }
 
-#[cfg(windows)]
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_network_work_continues_between_server_ticks_and_wakes_the_server() -> Result<()> {
