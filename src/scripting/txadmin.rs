@@ -290,7 +290,7 @@ impl Intercom {
         if let Some(payload) = payload {
             handle.post_fields_copy(payload)?;
         }
-        let limit = if live { 384_000 } else { 256 * 1024 };
+        let limit = if live { 2 * 1024 * 1024 } else { 256 * 1024 };
         let mut response = Vec::new();
         {
             let mut transfer = handle.transfer();

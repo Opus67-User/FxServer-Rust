@@ -89,8 +89,8 @@ When txAdmin enables `txAdmin-checkPlayerJoin`, the server asks the local panel 
 - New local and portable installs use `onesync on` with extended IDs and population. Older txAdmin profiles keep their mode: select **On** and restart.
 - If there is no ambient population, look for `set onesync_population false`.
 - Portable profiles without `server.toml` default to `sv_stateBagStrictMode true` and `sv_protectServerEntities true`. CFG settings win. Check resources that write state bags from the client.
-- The panel serves selected pages, player actions and allowlist actions. Other dashboard routes and the live console are blocked in game.
-- The first upgrade keeps the previous menu in `txRuntime/monitor-before-panel`, and the previous `menu.lua` as `txRuntime/menu-before-live-status.lua`.
+- The panel serves selected pages, player actions and allowlist actions. The live console works in game too: reading needs the txAdmin permission `console.view`, commands need `console.write`. Other dashboard routes are blocked in game.
+- The first upgrade keeps the previous menu in `txRuntime/monitor-before-panel`, and the previous `menu.lua` as `txRuntime/menu-before-*.lua`. An edited `menu.lua` is not replaced; put your changes into the new one to get the live console fix.
 - The menu pages were tested in a browser. Rendering inside FiveM is unverified.
 - The default Node host samples processes with PowerShell CIM. The Cfx dashboard host may need WMIC.
 

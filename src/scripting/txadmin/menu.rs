@@ -12,7 +12,8 @@ use crate::scripting::natives::players::Players;
 fn panel_page(path: &str) -> bool {
     matches!(
         path.split('?').next().unwrap_or_default(),
-        "/" | "/server/server-log"
+        "/" | "/server/console"
+            | "/server/server-log"
             | "/legacy/serverLog"
             | "/admins"
             | "/legacy/adminManager"
@@ -43,7 +44,10 @@ fn live_route(method: &str, path: &str) -> bool {
         && form_urlencoded::parse(query.as_bytes()).all(|(name, value)| match name.as_ref() {
             "rooms" => {
                 rooms += 1;
-                matches!(value.as_ref(), "status" | "dashboard" | "serverlog")
+                matches!(
+                    value.as_ref(),
+                    "status" | "dashboard" | "serverlog" | "liveconsole"
+                )
             }
             "transport" => value == "polling",
             _ => true,
@@ -283,6 +287,7 @@ mod tests {
         }
         assert!(!menu_route("POST", "/whitelist/approvals/clear"));
         for path in [
+            "/server/console",
             "/admins?name=Example",
             "/legacy/adminManager?name=Example",
             "/systemLog/action",
@@ -298,7 +303,7 @@ mod tests {
             assert!(menu_route("GET", path));
             assert!(!menu_route("POST", path));
         }
-        for room in ["status", "dashboard", "serverlog"] {
+        for room in ["status", "dashboard", "serverlog", "liveconsole"] {
             let path = format!("/socket.io/?rooms={room}&EIO=4&transport=polling&t=x&sid=y");
             assert!(menu_route("GET", &path) && menu_route("POST", &path));
             assert!(!menu_route("DELETE", &path));
@@ -306,7 +311,7 @@ mod tests {
         for query in [
             "",
             "EIO=4&transport=polling",
-            "rooms=liveconsole&transport=polling",
+            "rooms=playerlist&transport=polling",
             "rooms=status%2Cliveconsole&transport=polling",
             "rooms=status&rooms=liveconsole&transport=polling",
             "rooms=status&transport=websocket",
@@ -442,6 +447,32 @@ mod tests {
     }
 
     #[test]
+    fn a_full_console_history_fits_in_one_reply() -> Result<()> {
+        const PATH: &str = "/socket.io/?rooms=liveconsole&transport=polling&sid=1";
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let client = test_client(&listener)?;
+        let history = "\\u001b".repeat(256 * 1024);
+        let reply = history.clone();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            BufReader::new(&socket)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .for_each(drop);
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        });
+        assert_eq!(client.live_request("fivem:42", PATH, None)?, (200, history));
+        server.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
     fn authentication_forwards_only_the_account_and_permissions() -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let client = test_client(&listener)?;
@@ -521,7 +552,7 @@ mod tests {
                 record(name, ...)
             end
             function TriggerLatentClientEvent(name, target, rate, ...)
-                assert(reassembly and name == 'txcl:webpipe:resp' and rate == 125000)
+                assert(reassembly and name == 'txcl:webpipe:resp' and rate == 500000)
                 assert(TX_ADMINS[tostring(target)])
                 record(name, target, ...)
             end
