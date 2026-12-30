@@ -57,7 +57,7 @@ impl ScriptWorld {
             .entities
             .values()
             .filter(|entity| entity.state == CloneState::Visible && entity.coordinates.has_position)
-            .map(|entity| (entity.handle, entity.net_type, entity.coordinates.position))
+            .map(|entity| (entity.handle, entity.wire_type, entity.coordinates.position))
             .collect()
     }
 
@@ -97,6 +97,11 @@ impl ScriptWorld {
         };
         let vehicle = self.entity_for_object(id)?;
         (vehicle.kind == 2).then_some(vehicle.handle)
+    }
+
+    pub(crate) fn mount(&self, ped: Entity) -> Option<i32> {
+        let mount = self.entity_for_object(ped.mount?.vehicle)?;
+        (mount.state != CloneState::Removed).then_some(mount.handle)
     }
 
     pub(crate) fn seat_ped(&self, vehicle: Entity, seat: u8, last: bool) -> Option<i32> {

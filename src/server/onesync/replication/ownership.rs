@@ -73,7 +73,14 @@ impl NearbyPeers {
 
 impl Entity {
     fn disown(&mut self) {
-        let index = if self.entity_type == 6 { 10 } else { 9 };
+        let index = match self.tree.redm {
+            Some(tree) => tree.index("EntityScriptInfo"),
+            None if self.entity_type == 6 => Some(10),
+            None => Some(9),
+        };
+        let Some(index) = index else {
+            return;
+        };
         self.tree.nodes[index] = Some(NodeData {
             bits: vec![0],
             len: 1,
@@ -90,6 +97,9 @@ impl Entity {
             6 => 5,
             _ => return,
         };
+        if self.tree.redm.is_some() {
+            return;
+        }
         let node = &mut self.tree.nodes[index];
         let width = codec::id_width(self.tree.extended_ids);
         if let Some(detached) = node
@@ -581,7 +591,7 @@ impl Replication {
             {
                 continue;
             }
-            let position = entity.position_3d();
+            let position = entity.stream_position(&self.entities, false);
             let relevant = |peer: &Recipient, known: bool| {
                 scope.relevant(peer, id, entity, position, known).is_some()
             };

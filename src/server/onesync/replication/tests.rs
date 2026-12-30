@@ -8,6 +8,7 @@ mod objects;
 mod pickups;
 mod players;
 mod recovery;
+mod redm_clones;
 mod reordering;
 mod seat_conflict;
 mod slots;

@@ -1,7 +1,7 @@
 use super::{
     BOAT_TYPE, Bits, Coordinates, EntityData, EntityOrigin, NodeData, OBJECT_TYPE, PLAYER_TYPE,
-    SyncTree, TRAIN_TYPE, VehicleSeat, aircraft, appearance, codec, health, is_vehicle, ped_state,
-    ped_tasks, player_sync, player_wanted, train_state, vehicle_state,
+    PlayerCamera, SyncTree, TRAIN_TYPE, VehicleSeat, aircraft, appearance, codec, health,
+    is_vehicle, ped_state, ped_tasks, player_sync, player_wanted, train_state, vehicle_state,
 };
 
 const OWNED_BY_MAP: usize = 0;
@@ -41,6 +41,9 @@ impl SectorPosition {
 
 impl SyncTree {
     pub(super) fn entity_data(&mut self, net_type: u8) -> EntityData {
+        if let Some(tree) = self.redm {
+            return self.redm_data(tree, net_type);
+        }
         self.update_flags(net_type);
         let vehicle = is_vehicle(net_type);
         if vehicle
@@ -149,10 +152,7 @@ impl SyncTree {
         };
         if net_type == PLAYER_TYPE {
             self.player_sync.vehicle = ped_vehicle.map(|(vehicle, _)| vehicle);
-            if let Some(camera) = self.nodes[30]
-                .as_ref()
-                .and_then(|node| player_sync::camera(node.reader()))
-            {
+            if let Some(camera) = self.camera() {
                 self.player_sync.camera = camera;
             }
             if let Some(state) = self.nodes[7].as_ref().and_then(|node| {
@@ -174,6 +174,7 @@ impl SyncTree {
                 seat,
             },
             exiting_vehicle,
+            mount: None,
             model,
             population,
             velocity,
@@ -190,7 +191,7 @@ impl SyncTree {
     }
 
     pub(super) fn origin(&self, net_type: u8) -> EntityOrigin {
-        if net_type != OBJECT_TYPE {
+        if net_type != OBJECT_TYPE || self.redm.is_some() {
             return EntityOrigin::default();
         }
         EntityOrigin {
@@ -479,6 +480,9 @@ impl SyncTree {
     }
 
     pub(super) fn decoded_position(&self, net_type: u8) -> Option<[f32; 3]> {
+        if let Some(tree) = self.redm {
+            return self.redm_position(tree);
+        }
         if net_type == 3 {
             let (mut raw, [x, y]) = self.door_position_bits()?;
             let z = raw.read(19)? as f32 * (4416.0 / 524287.0) - 1700.0;
@@ -602,8 +606,18 @@ impl SyncTree {
     }
 
     pub(super) fn player_vehicle(&self) -> Option<u16> {
+        if let Some(tree) = self.redm {
+            return self.redm_vehicle(tree);
+        }
         let (vehicle, seat) = self.ped_vehicle(4)?;
         seat.map(|_| vehicle)
+    }
+
+    pub(super) fn camera(&self) -> Option<PlayerCamera> {
+        match self.redm {
+            Some(tree) => self.redm_camera(tree),
+            None => player_sync::camera(self.nodes[30].as_ref()?.reader()),
+        }
     }
 
     fn ped_vehicle(&self, node: usize) -> Option<(u16, Option<u8>)> {

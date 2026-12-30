@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 
 use crate::hash::rage_hash;
 
+use super::world::{redm_number, redm_type};
+
 const MAX_BLOCK_SIZE: usize = 16_384;
 const MAX_PAYLOAD_SIZE: usize = 4_095;
 const DICTIONARY_SIZE: usize = 65_536;
@@ -111,6 +113,7 @@ pub(super) enum ServerClone<'a> {
 pub(super) fn decode_client(
     packet: &[u8],
     large_ids: bool,
+    redm: bool,
     dictionary: &Dictionary,
 ) -> Option<ClientPacket> {
     let (kind, compressed) = packet.split_at_checked(4)?;
@@ -124,13 +127,13 @@ pub(super) fn decode_client(
     let bits = BitReader::new(&buffer[..length]);
     let id_width = id_width(large_ids);
     if is_clones {
-        decode_clones(bits, id_width).map(ClientPacket::Clones)
+        decode_clones(bits, id_width, redm).map(ClientPacket::Clones)
     } else {
         decode_acks(bits, id_width).map(ClientPacket::Acks)
     }
 }
 
-fn decode_clones(mut bits: BitReader<'_>, id_width: usize) -> Option<Vec<ClientClone>> {
+fn decode_clones(mut bits: BitReader<'_>, id_width: usize, redm: bool) -> Option<Vec<ClientClone>> {
     let mut records = Vec::new();
     loop {
         let record = match bits.read(3)? {
@@ -138,7 +141,11 @@ fn decode_clones(mut bits: BitReader<'_>, id_width: usize) -> Option<Vec<ClientC
                 uniqifier: bits.read(16)? as u16,
                 object_id: bits.read(id_width)? as u16,
                 creation_token: bits.read(32)? as u32,
-                entity_type: bits.read(4)? as u8,
+                entity_type: if redm {
+                    redm_type(bits.read(5)? as u8).unwrap_or(u8::MAX)
+                } else {
+                    bits.read(4)? as u8
+                },
                 payload: bits.payload()?,
             },
             2 => ClientClone::Sync {
@@ -186,6 +193,7 @@ pub(super) fn encode_clones(
     frame: u64,
     records: &[ServerClone<'_>],
     large_ids: bool,
+    redm: bool,
 ) -> Option<Vec<Vec<u8>>> {
     if frame == 0 || frame > MAX_FRAME {
         return None;
@@ -195,7 +203,7 @@ pub(super) fn encode_clones(
     let width = id_width(large_ids);
     for record in records {
         let record_bits = match record {
-            ServerClone::Create { payload, .. } => 179 + width + payload.len() * 8,
+            ServerClone::Create { payload, .. } => 180 + width + payload.len() * 8,
             ServerClone::Sync { payload, .. } => 143 + width + payload.len() * 8,
             ServerClone::Remove { .. } => 20 + width,
             ServerClone::Timestamp(_) => 67,
@@ -225,7 +233,11 @@ pub(super) fn encode_clones(
                 bits.write(3, 1)?;
                 bits.write(width, object_id.into())?;
                 bits.write(16, client_id.into())?;
-                bits.write(4, entity_type.into())?;
+                if redm {
+                    bits.write(5, redm_number(entity_type).into())?;
+                } else {
+                    bits.write(4, entity_type.into())?;
+                }
                 bits.write(32, creation_token.into())?;
                 bits.write(16, uniqifier.into())?;
                 bits.write(64, dependent_frame)?;
@@ -478,7 +490,7 @@ mod tests {
         let mut packet = packet_type("netclones").to_le_bytes().to_vec();
         packet.extend(compress_with_dict(&writer.bytes, &dictionary.0));
         assert_eq!(
-            decode_client(&packet, false, &dictionary),
+            decode_client(&packet, false, false, &dictionary),
             Some(ClientPacket::Clones(vec![
                 ClientClone::Timestamp(0x0123_4567),
                 ClientClone::Frame(42),
@@ -496,7 +508,7 @@ mod tests {
             ]))
         );
         packet.pop();
-        assert_eq!(decode_client(&packet, false, &dictionary), None);
+        assert_eq!(decode_client(&packet, false, false, &dictionary), None);
     }
 
     #[test]
@@ -505,18 +517,18 @@ mod tests {
         let mut packet = packet_type("netacks").to_le_bytes().to_vec();
         packet.extend([0x08, 12, 0, 0x50, 0xff, 0xff, 0xff, 0xff, 0xff]);
         assert_eq!(
-            decode_client(&packet, false, &dictionary),
+            decode_client(&packet, false, false, &dictionary),
             Some(ClientPacket::Acks(Vec::new()))
         );
         let dictionary_without_match = Dictionary(Vec::new());
         assert_eq!(
-            decode_client(&packet, false, &dictionary_without_match),
+            decode_client(&packet, false, false, &dictionary_without_match),
             None
         );
 
         let mut oversized = packet_type("netacks").to_le_bytes().to_vec();
         oversized.extend(compress(&vec![0xff; MAX_BLOCK_SIZE + 1]));
-        assert_eq!(decode_client(&oversized, false, &dictionary), None);
+        assert_eq!(decode_client(&oversized, false, false, &dictionary), None);
     }
 
     #[test]
@@ -547,7 +559,7 @@ mod tests {
                 still_alive: true,
             },
         ];
-        let packets = encode_clones(5, &records, false).unwrap();
+        let packets = encode_clones(5, &records, false, false).unwrap();
         assert_eq!(packets.len(), 1);
         let bytes = &packets[0];
         assert_eq!(&bytes[..4], &packet_type("msgPackedClones").to_le_bytes());
@@ -583,8 +595,8 @@ mod tests {
         ] {
             assert_eq!(bits.read(width), Some(field));
         }
-        assert!(encode_clones(0, &records, false).is_none());
-        assert!(encode_clones(MAX_FRAME + 1, &records, false).is_none());
+        assert!(encode_clones(0, &records, false, false).is_none());
+        assert!(encode_clones(MAX_FRAME + 1, &records, false, false).is_none());
     }
 
     #[test]
@@ -603,7 +615,7 @@ mod tests {
                 payload,
             })
             .collect::<Vec<_>>();
-        let fragments = encode_clones(5, &records, false).unwrap();
+        let fragments = encode_clones(5, &records, false, false).unwrap();
         assert_eq!(fragments.len(), 3);
         for (index, (bytes, header)) in fragments.iter().zip([0x502_u64, 0x504, 0x507]).enumerate()
         {

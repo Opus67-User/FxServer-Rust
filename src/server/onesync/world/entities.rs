@@ -8,8 +8,8 @@ use crate::server::onesync::control::SERVER_OBJECT_SLOT;
 
 use super::{
     BagId, CloneState, DisplacedPed, Entity, EntityAdmissionError, EntityData, MAX_PENDING_EVENTS,
-    ObjectIdCounts, OrphanMode, PedHealthChange, RemovedEntity, ScriptWorld, TRAIN_TYPE,
-    WorldEvent, is_vehicle,
+    ObjectIdCounts, OrphanMode, PLAYER_TYPE, PROJECTILE_TYPE, PedHealthChange, RemovedEntity,
+    ScriptWorld, TRAIN_TYPE, WorldEvent, is_ped, is_vehicle, redm_number,
 };
 
 impl ScriptWorld {
@@ -116,7 +116,7 @@ impl ScriptWorld {
             .pending_creations
             .get(&creation_token)
             .filter(|pending| pending.expires > Instant::now());
-        let player = entity_type == 11;
+        let player = entity_type == PLAYER_TYPE;
         let lockdown = world.entity_lockdown(bucket, default_lockdown);
         if !player && !world.admits(lockdown, &data, reserved.is_some()) {
             return Err(EntityAdmissionError::Lockdown);
@@ -140,13 +140,18 @@ impl ScriptWorld {
             }
         };
         let kind = match entity_type {
-            6 | 11 => 1,
-            3 | 5 | 7 => 3,
+            ped if is_ped(ped) => 1,
+            3 | 5 | 7 | PROJECTILE_TYPE => 3,
             vehicle if is_vehicle(vehicle) => 2,
             _ => 0,
         };
         let creation = world.next_creation;
         world.next_creation += 1;
+        let wire_type = if world.redm {
+            redm_number(entity_type)
+        } else {
+            entity_type
+        };
         world.entities.insert(
             object_id,
             Entity {
@@ -156,6 +161,8 @@ impl ScriptWorld {
                 first_owner: Some(owner),
                 kind,
                 net_type: entity_type,
+                wire_type,
+                mount: data.mount,
                 bucket,
                 model: data.model,
                 population: data.population,
@@ -210,6 +217,7 @@ impl ScriptWorld {
                 .or(entity.last_vehicle);
         }
         entity.coordinates = data.coordinates;
+        entity.mount = data.mount;
         entity.model = data.model;
         entity.population = data.population;
         entity.velocity = data.velocity;

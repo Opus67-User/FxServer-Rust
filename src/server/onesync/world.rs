@@ -29,6 +29,36 @@ const EVENTS_PER_TICK: usize = 64;
 const MAX_PENDING_CREATIONS: usize = 128;
 const CREATION_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const TRAIN_TYPE: u8 = 13;
+pub(super) const PLAYER_TYPE: u8 = 11;
+pub(super) const ANIMAL_TYPE: u8 = 14;
+const DRAFT_VEHICLE_TYPE: u8 = 15;
+pub(super) const HORSE_TYPE: u8 = 21;
+const PROJECTILE_TYPE: u8 = 23;
+const REDM_TRAIN_TYPE: u8 = 30;
+pub(super) const REDM_TYPES: u8 = 30;
+
+pub(super) fn redm_type(number: u8) -> Option<u8> {
+    match number {
+        0 => Some(ANIMAL_TYPE),
+        14 => Some(REDM_TRAIN_TYPE),
+        1..=13 => Some(number - 1),
+        15..REDM_TYPES => Some(number),
+        _ => None,
+    }
+}
+
+pub(super) fn redm_number(entity_type: u8) -> u8 {
+    match entity_type {
+        ANIMAL_TYPE => 0,
+        REDM_TRAIN_TYPE => 14,
+        0..=12 => entity_type + 1,
+        _ => entity_type,
+    }
+}
+
+pub(super) fn is_ped(entity_type: u8) -> bool {
+    matches!(entity_type, 6 | PLAYER_TYPE | ANIMAL_TYPE | HORSE_TYPE)
+}
 
 pub(super) const BOAT_TYPE: u8 = 2;
 pub(super) const OBJECT_TYPE: u8 = 5;
@@ -51,6 +81,7 @@ struct SharedWorld {
 }
 
 pub(super) struct World {
+    redm: bool,
     pub(super) radius_revision: u64,
     next_handle: i32,
     next_creation: u64,
@@ -84,6 +115,7 @@ pub(super) struct World {
 impl Default for World {
     fn default() -> Self {
         Self {
+            redm: false,
             radius_revision: 0,
             next_handle: FIRST_HANDLE,
             next_creation: 0,
@@ -234,7 +266,7 @@ impl CreationKind {
         match self {
             Self::Vehicle => is_vehicle(entity_type),
             Self::Object => entity_type == 5,
-            Self::Ped => entity_type == 6,
+            Self::Ped => entity_type != PLAYER_TYPE && is_ped(entity_type),
         }
     }
 }
@@ -271,7 +303,10 @@ impl SpawnKind {
 }
 
 pub(super) fn is_vehicle(entity_type: u8) -> bool {
-    matches!(entity_type, 0..=2 | 4 | 9 | 10 | 12 | 13)
+    matches!(
+        entity_type,
+        0..=2 | 4 | 9 | 10 | 12 | TRAIN_TYPE | DRAFT_VEHICLE_TYPE | REDM_TRAIN_TYPE
+    )
 }
 
 pub(super) struct ServerSpawn {
@@ -310,6 +345,8 @@ pub(crate) struct Entity {
     pub(crate) first_owner: Option<u16>,
     pub(crate) kind: u8,
     pub(crate) net_type: u8,
+    pub(crate) wire_type: u8,
+    mount: Option<VehicleSeat>,
     pub(crate) bucket: i32,
     pub(crate) model: u32,
     pub(crate) population: u8,
@@ -340,6 +377,10 @@ pub(crate) struct Entity {
 impl Entity {
     pub(crate) fn vehicle_seat(self) -> Option<i32> {
         self.coordinates.seat.map(|seat| i32::from(seat.index) - 2)
+    }
+
+    pub(crate) fn mount_seat(self) -> Option<i32> {
+        self.mount.map(|seat| i32::from(seat.index) - 2)
     }
 
     pub(crate) fn boat_condition(&self) -> Option<BoatCondition> {
@@ -376,6 +417,7 @@ pub(super) struct DisplacedPed {
 pub(super) struct EntityData {
     pub(super) coordinates: Coordinates,
     pub(super) exiting_vehicle: Option<u16>,
+    pub(super) mount: Option<VehicleSeat>,
     pub(super) model: u32,
     pub(super) population: u8,
     pub(super) velocity: [f32; 3],
@@ -987,7 +1029,12 @@ impl ScriptWorld {
         objects: Arc<Mutex<ObjectIds>>,
         config: SharedStartupState,
     ) -> Self {
+        let redm = StartupState::read(&config).game_name() == "rdr3";
         Self(Arc::new(SharedWorld {
+            data: RwLock::new(World {
+                redm,
+                ..World::default()
+            }),
             objects,
             config: Some(config),
             ..SharedWorld::default()

@@ -229,11 +229,11 @@ public:
         if (!context.GetRef()) return false;
         SetComponent(context);
         SetComponent(new fx::OptionParser());
-        parent->ExecuteSingleCommandDirect(ProgramArguments{"set", "gamename", "gta5"});
+        parent->ExecuteSingleCommandDirect(ProgramArguments{"set", "gamename", settings.at("game").get<std::string>()});
         auto set = [&](const std::string& name, const std::string& value) {
             context->ExecuteSingleCommandDirect(ProgramArguments{"set", name, value});
         };
-        set("gamename", "gta5");
+        set("gamename", settings.at("game").get<std::string>());
         set("sv_registerMulticastDns", "false");
         set("sv_licenseKey", key);
         set("sv_lan", "false");

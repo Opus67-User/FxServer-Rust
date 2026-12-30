@@ -10,7 +10,10 @@ use crate::hash::rage_hash;
 use super::{
     BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, Footing, Motion, OBJECT_TYPE, Ordering,
     PLAYER_TYPE, Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope,
-    World, collision::CollisionMap, is_vehicle, player_sync,
+    World,
+    collision::CollisionMap,
+    is_ped, is_vehicle,
+    redm::{self, Place},
 };
 
 const TICK_MILLIS: u64 = 20;
@@ -108,6 +111,17 @@ impl Entity {
             && let Some(vehicle) = self.seated_in(entities)
         {
             return entities.get(&vehicle)?.position_3d();
+        }
+        if let Some(tree) = self.tree.redm
+            && let Place::Attached(parent, offset) = self.tree.redm_place(tree)
+        {
+            let parent = entities
+                .get(&parent)
+                .filter(|parent| parent.entity_type != self.entity_type)
+                .and_then(Entity::position_3d);
+            return Some(parent.map_or(redm::NO_POSITION, |base| {
+                std::array::from_fn(|axis| base[axis] + offset[axis])
+            }));
         }
         self.position_3d()
     }
@@ -354,7 +368,7 @@ impl StreamScope<'_> {
         let distance = recipient.distance_squared(position, 3);
         if !player_or_vehicle && self.settings.radius_frequency {
             let radius = match entity.entity_type {
-                6 | PLAYER_TYPE => 2.5,
+                ped if is_ped(ped) => 2.5,
                 BOAT_TYPE | 4 | 9 => 15.0,
                 _ => 5.0,
             };
@@ -476,10 +490,7 @@ impl Replication {
             .and_then(|object| self.entities.get(&object));
         let vehicle = self.trusted_vehicle(id);
         let focus = self.focus(id, vehicle);
-        let camera = player.and_then(|entity| {
-            let node = entity.tree.nodes[30].as_ref()?;
-            player_sync::camera(node.reader())
-        });
+        let camera = player.and_then(|entity| entity.tree.camera());
         let camera_position = camera.and_then(|camera| match camera.focus {
             CameraFocus::Player => focus,
             CameraFocus::Absolute(point) => Some(point),

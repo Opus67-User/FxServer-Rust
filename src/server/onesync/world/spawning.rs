@@ -108,7 +108,7 @@ impl ScriptWorld {
             return None;
         }
         let mut world = self.read();
-        if world.events.len() >= MAX_PENDING_EVENTS {
+        if world.redm || world.events.len() >= MAX_PENDING_EVENTS {
             return None;
         }
         let handle = world.next_handle;
@@ -142,6 +142,8 @@ impl ScriptWorld {
                 first_owner_dropped: false,
                 server_created: true,
                 net_type: kind.wire_type(),
+                wire_type: kind.wire_type(),
+                mount: None,
                 model,
                 population: if matches!(kind, SpawnKind::Object { .. }) {
                     0

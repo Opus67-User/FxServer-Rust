@@ -298,21 +298,26 @@ Heartbeats go out every three minutes and within 15 seconds after the player cou
 
 ### Client settings check
 
-`sv_pure_verify_client_settings` and its timeout can be set and read, but do nothing. In the original server, the setting opens a connection between the closed `adhesive` client component and the `svadhesive` server component, which checks `sv_pureLevel`, script hook and other settings ([Cfx docs](https://docs.fivem.net/docs/developers/server-security/)). The messages are not public, so this server does not imitate them. A guess could kick regular players.
+`sv_pure_verify_client_settings` and its timeout can be set and read, but clients are not checked. The console says so when the server starts with the setting on. In the original server, the setting opens a connection between the closed `adhesive` client component and the `svadhesive` server component, which checks `sv_pureLevel`, script hook and other settings ([Cfx docs](https://docs.fivem.net/docs/developers/server-security/)). The messages are not public, so this server does not imitate them. A guess could kick regular players.
 
-## RedM admission
+## RedM
 
-```toml
-local_game = true
-local_onesync = false
-
-[convars]
-gamename = "rdr3"
+```cfg
+set gamename rdr3
+set onesync on
 ```
 
 - The default build is 1491. Bundled GTA V resources are excluded.
 - Resources declaring `rdr3` need FXv2 manifests and the exact `rdr3_warning` first.
-- The Cfx bridge and OneSync need GTA V. No RedM gameplay was tested.
+- OneSync synchronizes all 30 RDR3 entity types, such as players, horses, animals, wagons, prop sets and herds. The packet layouts are generated from the source of build 38790.
+- OneSync is `on` or `off`. `legacy` becomes `on`. A player sees up to 30 others at once, as in stock, because the game has 32 player slots.
+- `GetMount`, `IsPedOnMount`, `GetSeatPedIsUsing`, `GetVehiclePedIsIn` and the position, rotation, speed, model and script natives read RDR3 data. Health, weapons and vehicle appearance are not in the source and return defaults, as in stock.
+- The RDR3 game events reach scripts with the names and fields of stock, such as `weaponDamageEvent`, `explosionEvent` and `pickupCarriableEvent`.
+- `GetPedInVehicleSeat` also works for wagons. Stock always returns 0 for RDR3.
+- `CreateVehicleServerSetter` returns 0. Stock does not have it for RedM.
+- [Fog of War](fog-of-war.md) needs the GTA V map and stays off.
+
+The layouts were checked with generated packets of every type. **No RedM client was available, so nothing here was tested in the game.** Online mode and Asset Escrow for RedM pass the game name to the Cfx components, also untested.
 
 Check with `cargo test --locked redm_`.
 

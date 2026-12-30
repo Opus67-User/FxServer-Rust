@@ -1,23 +1,31 @@
 use super::{
-    BitOutput, Bits, CREATE, EntityFlags, Health, MAX_TREE_BITS, NODE_COUNT, Node, NodeData,
-    NodeKind, PlayerSync, SyncTree, TrainState, UPDATE, VehicleAppearance, codec,
+    BitOutput, Bits, CREATE, EntityFlags, GTA_NODES, Health, MAX_TREE_BITS, Node, NodeData,
+    NodeKind, PlayerSync, Schema, SyncTree, TrainState, UPDATE, VehicleAppearance, codec,
 };
 
 impl SyncTree {
-    pub(super) fn new(schema: &'static Node, payload: &[u8], extended_ids: bool) -> Option<Self> {
+    pub(super) fn new(
+        schema: impl Into<Schema>,
+        payload: &[u8],
+        extended_ids: bool,
+    ) -> Option<Self> {
         let mut tree = Self {
             extended_ids,
             ..Self::empty(schema)
         };
         tree.apply(CREATE, payload)?;
-        tree.nodes[0].as_ref().filter(|data| data.len != 0)?;
+        if tree.redm.is_none() {
+            tree.nodes[0].as_ref().filter(|data| data.len != 0)?;
+        }
         Some(tree)
     }
 
-    pub(super) fn empty(schema: &'static Node) -> Self {
+    pub(super) fn empty(schema: impl Into<Schema>) -> Self {
+        let Schema { root, redm } = schema.into();
         Self {
-            schema,
-            nodes: [const { None }; NODE_COUNT],
+            schema: root,
+            redm,
+            nodes: vec![None; redm.map_or(GTA_NODES, |tree| tree.node_count())].into(),
             extended_ids: false,
             health: Health::default(),
             flags: EntityFlags::default(),
@@ -27,12 +35,15 @@ impl SyncTree {
         }
     }
 
-    pub(super) fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<u32> {
+    pub(super) fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<u64> {
         if payload.is_empty() {
             return Some(0);
         }
         let mut reader = Bits::new(payload);
         let additional = mode == UPDATE && reader.read(1)? != 0;
+        if self.redm.is_some() {
+            reader.skip(1)?;
+        }
         let mut next = self.nodes.clone();
         let changed = self.schema.parse(
             &mut reader,
@@ -49,13 +60,16 @@ impl SyncTree {
     }
 
     pub(super) fn encode(&self, mode: u8, first: bool) -> Option<Vec<u8>> {
-        self.encode_nodes(mode, first, u32::MAX)
+        self.encode_nodes(mode, first, u64::MAX)
     }
 
-    pub(super) fn encode_nodes(&self, mode: u8, first: bool, selected: u32) -> Option<Vec<u8>> {
+    pub(super) fn encode_nodes(&self, mode: u8, first: bool, selected: u64) -> Option<Vec<u8>> {
         let mut writer = BitOutput::default();
         if mode == UPDATE {
             writer.write(1, 1);
+        }
+        if self.redm.is_some() {
+            writer.write(1, 0);
         }
         let wrote = self
             .schema
@@ -72,7 +86,7 @@ impl Node {
         additional: bool,
         node_length_bits: usize,
         nodes: &mut [Option<NodeData>],
-    ) -> Option<u32> {
+    ) -> Option<u64> {
         if self.modes & mode == 0 || (self.additional && !additional) {
             return Some(0);
         }
@@ -87,7 +101,7 @@ impl Node {
                 }
             }
             NodeKind::Data(index) => {
-                changed |= 1 << index;
+                changed |= 1_u64 << index;
                 let len = reader.read(node_length_bits)?;
                 let mut output = BitOutput::default();
                 output.copy_from(reader, len)?;
@@ -106,7 +120,7 @@ impl Node {
         mode: u8,
         first: bool,
         nodes: &[Option<NodeData>],
-        selected: u32,
+        selected: u64,
     ) -> bool {
         if self.modes & mode == 0 || (self.additional && mode == CREATE) {
             return false;
@@ -125,7 +139,7 @@ impl Node {
             NodeKind::Data(index) => {
                 let data = nodes[index]
                     .as_ref()
-                    .filter(|_| (!first || self.additional) && selected & (1 << index) != 0);
+                    .filter(|_| (!first || self.additional) && selected & (1_u64 << index) != 0);
                 if self.gate & mode != 0 {
                     output.write(1, usize::from(data.is_some()));
                 }

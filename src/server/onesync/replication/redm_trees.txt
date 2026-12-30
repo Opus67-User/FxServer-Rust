@@ -1,0 +1,760 @@
+0 Animal
+ both - group
+  create - group
+   create - AnimalCreation
+  both update group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both Unknown_1435984c0
+     both both PedScriptGameStateUncommon
+     both both Unknown_1435981a0
+     both both Unknown_143598fb0
+     both both Unknown_143598e20
+     both both Unknown_143598b00
+     both both Unknown_143594ab8
+     both both Unknown_14359b8a8
+    both both group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script PedScriptGameState
+     both both script Unknown_1435992d0
+     both both script EntityScriptInfo
+     both both Unknown_14359e920
+     both both script Unknown_14359e790
+   both both script Unknown_143599dc0
+   both both group
+    both both Unknown_1435995f0
+    both both Unknown_143599780
+    both both Unknown_143599910
+   both both group
+    both both Unknown_143599aa0
+    both both Unknown_143599c30
+   both both Unknown_143599f50
+   both both Unknown_14359a8b0
+   update update Unknown_14359aa40
+   both both Unknown_143598c90
+   both both Unknown_14359eab0
+   both both Unknown_14359ec40
+   both both Unknown_14359a590
+  both both group
+   both both PedStandingOnObject
+   both both PedOrientation
+   both both PhysicalVelocity
+   both both PedMovement
+   both both group
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+   both both Sector
+   both both PedSectorPosMap
+   both both PedSectorPosNavMesh
+   both both Unknown_14359a270
+1 Automobile
+ both - group
+  create - group
+   create - VehicleCreation
+   create - AutomobileCreation
+  both both group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both VehicleGameState
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script VehicleScriptGameState
+     both both script EntityScriptInfo
+   both both PhysicalAttach
+   both both VehicleAppearance
+   both both VehicleCommon
+   both both VehicleDamageStatus
+   both both VehicleComponentReservation
+   both both Unknown_143594ab8
+   both both VehicleHealth
+   both both VehicleTask
+  both update group
+   both both Sector
+   both both SectorPosition
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both VehicleAngVelocity
+   both update group
+    update update VehicleSteering
+    both both VehicleControl
+    both both VehicleGadget
+2 Bike
+ both - group
+  create - group
+   create - VehicleCreation
+  both both group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both VehicleGameState
+     both both BikeGameState
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script VehicleScriptGameState
+     both both script EntityScriptInfo
+   both both PhysicalAttach
+   both both VehicleAppearance
+   both both VehicleCommon
+   both both VehicleDamageStatus
+   both both VehicleComponentReservation
+   both both Unknown_143594ab8
+   both both VehicleHealth
+   both both VehicleTask
+  both update group
+   both both Sector
+   both both SectorPosition
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both VehicleAngVelocity
+   both update group
+    update update VehicleSteering
+    both both VehicleControl
+    both both VehicleGadget
+3 Boat
+ both - group
+  create - group
+   create - VehicleCreation
+  both both group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both VehicleGameState
+     both both BoatGameState
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script VehicleScriptGameState
+     both both script EntityScriptInfo
+   both both PhysicalAttach
+   both both VehicleAppearance
+   both both VehicleCommon
+   both both VehicleDamageStatus
+   both both VehicleComponentReservation
+   both both Unknown_143594ab8
+   both both VehicleHealth
+   both both VehicleTask
+  both update group
+   both both Sector
+   both both SectorPosition
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both VehicleAngVelocity
+   both update group
+    update update VehicleSteering
+    both both VehicleControl
+    both both VehicleGadget
+4 Door
+ both - group
+  create - group
+   create - DoorCreation
+  both both group
+   both both GlobalFlags
+   both both DoorDamage
+  both both group
+   both both DoorMovement
+5 Heli
+ both - group
+  create - group
+   create - VehicleCreation
+   create - AutomobileCreation
+  both update group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both VehicleGameState
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script VehicleScriptGameState
+     both both script EntityScriptInfo
+   both both PhysicalAttach
+   both both VehicleAppearance
+   both both VehicleCommon
+   both both VehicleDamageStatus
+   both both VehicleComponentReservation
+   both both Unknown_143594ab8
+   both both VehicleHealth
+   both both VehicleTask
+   update update HeliHealth
+  both update group
+   both both Sector
+   both both SectorPosition
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both VehicleAngVelocity
+   both update group
+    update update VehicleSteering
+    both both VehicleControl
+    both both VehicleGadget
+    update update HeliControl
+6 Object
+ both - group
+  create - group
+   create - ObjectCreation
+  both both group
+   both both Unknown_143594478
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both Unknown_143594dd8
+     both both ObjectAITask
+     both both ObjectAITask
+     both both Unknown_143594ab8
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script EntityScriptInfo
+     both both script ObjectScriptGameState
+   both both PhysicalAttach
+  both both group
+   both both ObjectSector
+   both both ObjectSectorPos
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both PhysicalAngVelocity
+7 Ped
+ both - group
+  create - group
+   create - PedCreation
+   create - script PedScriptCreation
+  both update group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both Unknown_1435984c0
+     both both PedScriptGameStateUncommon
+     both both Unknown_1435981a0
+     both both Unknown_143598fb0
+     both both Unknown_143598e20
+     both both Unknown_143598b00
+     both both Unknown_143594ab8
+     both both Unknown_14359b8a8
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script PedScriptGameState
+     both both script Unknown_1435992d0
+     both both script EntityScriptInfo
+   both both script Unknown_143599dc0
+   both both group
+    both both Unknown_1435995f0
+    both both Unknown_143599780
+    both both Unknown_143599910
+   both both group
+    both both Unknown_143599aa0
+    both both Unknown_143599c30
+   both both Unknown_143599f50
+   both both Unknown_14359a8b0
+   update update Unknown_14359aa40
+   both both Unknown_143598c90
+   both both Unknown_14359a400
+   both both PedFacialAppearance
+   both both Unknown_14359b588
+   both both PedWeapon
+   both both PedVehicle
+   both both Unknown_14359ba38
+   both both Unknown_14359bbc8
+   both both script Unknown_14359b0d8
+  both both group
+   both both PedStandingOnObject
+   both both PedOrientation
+   both both PhysicalVelocity
+   both both PedMovement
+   both both group
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+   both both Sector
+   both both PedSectorPosMap
+   both both PedSectorPosNavMesh
+   both both Unknown_14359a270
+  create - group
+   create - PedInventory
+8 Pickup
+ both - group
+  create - group
+   create - PickupCreation
+  both both group
+   both both group
+    both both GlobalFlags
+    both both DynamicEntityGameState
+   both both script group
+    both both script EntityScriptInfo
+    both both script PickupScriptGameState
+    both both script PhysicalGameState
+    both both script EntityScriptGameState
+    both both script PhysicalScriptGameState
+    both both script PhysicalHealth
+   both both PhysicalAttach
+  both both group
+   both both Sector
+   both both PickupSectorPos
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both PhysicalAngVelocity
+9 PickupPlacement
+ both - group
+  create - PickupPlacementCreation
+  both both GlobalFlags
+  both both PickupPlacementState
+10 Plane
+ both - group
+  create - group
+   create - VehicleCreation
+  both both group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both VehicleGameState
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script VehicleScriptGameState
+     both both script EntityScriptInfo
+   both both PhysicalAttach
+   both both VehicleAppearance
+   both both VehicleCommon
+   both both VehicleDamageStatus
+   both both VehicleComponentReservation
+   both both Unknown_143594ab8
+   both both VehicleHealth
+   both both VehicleTask
+   both both Unknown_1435a0a20
+  both update group
+   both both Sector
+   both both SectorPosition
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both VehicleAngVelocity
+   both update group
+    update update VehicleSteering
+    both both VehicleControl
+    both both VehicleGadget
+    update update PlaneControl
+11 Submarine
+ both - group
+  create - group
+   create - VehicleCreation
+  both both group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both VehicleGameState
+     both both SubmarineGameState
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script VehicleScriptGameState
+     both both script EntityScriptInfo
+   both both PhysicalAttach
+   both both VehicleAppearance
+   both both VehicleCommon
+   both both VehicleDamageStatus
+   both both VehicleComponentReservation
+   both both Unknown_143594ab8
+   both both VehicleHealth
+   both both VehicleTask
+  both update group
+   both both Sector
+   both both SectorPosition
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both VehicleAngVelocity
+   both update group
+    update update VehicleSteering
+    both both VehicleControl
+    both both VehicleGadget
+    update update SubmarineControl
+12 Player
+ both - group
+  create - group
+   create - PlayerCreation
+  both update group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both Unknown_1435984c0
+     both both PedScriptGameStateUncommon
+     both both Unknown_1435981a0
+     both both Unknown_143598fb0
+     both both Unknown_143598e20
+     both both Unknown_143598b00
+     both both Unknown_143594ab8
+     both both Unknown_14359b8a8
+    both both group
+     both both script EntityScriptGameState
+     both both Unknown_14359cd00
+     both both Unknown_14359ce90
+     both both Unknown_14359d020
+   both both script Unknown_143599dc0
+   both both group
+    both both Unknown_1435995f0
+    both both Unknown_143599780
+    both both Unknown_143599910
+   both both group
+    both both Unknown_143599aa0
+    both both Unknown_143599c30
+   both both Unknown_143599f50
+   both both Unknown_14359a8b0
+   update update Unknown_14359aa40
+   both both Unknown_143598c90
+   both both PlayerAppearance
+   both both PlayerCharacterCreator
+   update update PlayerAmbientModelStreaming
+   both both PlayerGamer
+   both both Unknown_14359db10
+   both both PlayerVoice
+   both both PlayerWeaponInventory
+   both both PedWeapon
+   both both PedVehicle
+   both both PlayerHealth
+   both both PlayerSpawnSearch
+   both both PlayerAudioScriptBank
+   both both Unknown_14359dfc0
+   both both Unknown_14359dfc0
+   both both Unknown_14359dfc0
+   both both Unknown_14359dfc0
+   both both Unknown_14359dfc0
+   both both PlayerGoals
+   both both script Unknown_14359b0d8
+   both both PedFacialAppearance
+  both update group
+   both both PedStandingOnObject
+   both both PedOrientation
+   both both PhysicalVelocity
+   both both PedMovement
+   both both group
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+   both both Sector
+   both both PlayerSectorPos
+   update update PlayerCamera
+   update update PlayerCameraUncommon
+   update update Unknown_14359d660
+13 Trailer
+ both - group
+  create - group
+   create - VehicleCreation
+   create - AutomobileCreation
+  both both group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both VehicleGameState
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script VehicleScriptGameState
+     both both script EntityScriptInfo
+   both both PhysicalAttach
+   both both VehicleAppearance
+   both both VehicleCommon
+   both both VehicleDamageStatus
+   both both VehicleComponentReservation
+   both both Unknown_143594ab8
+   both both VehicleHealth
+   both both VehicleTask
+  both update group
+   both both Sector
+   both both SectorPosition
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both VehicleAngVelocity
+   both update group
+    update update VehicleSteering
+    both both VehicleControl
+    both both VehicleGadget
+14 Train
+ both - group
+  create - group
+   create - VehicleCreation
+  both both group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both VehicleGameState
+     both both TrainGameStateUncommon
+     both both TrainGameState
+     both both TrainControl
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script VehicleScriptGameState
+     both both script EntityScriptInfo
+   both both PhysicalAttach
+   both both VehicleAppearance
+   both both VehicleCommon
+   both both VehicleDamageStatus
+   both both VehicleComponentReservation
+   both both Unknown_143594ab8
+   both both VehicleHealth
+   both both VehicleTask
+  both update group
+   both both Sector
+   both both SectorPosition
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both VehicleAngVelocity
+   both update group
+    update update VehicleSteering
+    both both VehicleControl
+    both both VehicleGadget
+15 DraftVeh
+ both - group
+  create - group
+   create - VehicleCreation
+   create - AutomobileCreation
+   create - DraftVehCreation
+  both update group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both VehicleGameState
+    both both script group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script VehicleScriptGameState
+     both both script EntityScriptInfo
+   both both PhysicalAttach
+   both both VehicleAppearance
+   both both VehicleCommon
+   both both VehicleDamageStatus
+   both both VehicleComponentReservation
+   both both Unknown_143594ab8
+   both both VehicleHealth
+   both both VehicleTask
+   both both DraftVehGameState
+   both both DraftVehHorseGameState
+   update update DraftVehHorseHealth
+  both update group
+   both both Sector
+   both both SectorPosition
+   both both EntityOrientation
+   both both PhysicalVelocity
+   both both VehicleAngVelocity
+   both update group
+    update update VehicleSteering
+    both both VehicleControl
+    both both VehicleGadget
+   both both DraftVehControl
+16 StatsTracker
+ both both group
+  both both StatsTrackerGameState
+17 PropSet
+ both - group
+  create - PropSetCreation
+  both both EntityScriptInfo
+  both both GlobalFlags
+  both both PropSetGameState
+  both both PropSetUncommonGameState
+18 AnimScene
+ both - group
+  both - group
+   create - AnimSceneCreation
+   both both EntityScriptInfo
+  both both group
+   both both GlobalFlags
+   both both AnimSceneInfrequent
+  update update group
+   update update AnimSceneFrequent
+19 GroupScenario
+ both - group
+  both - group
+   create - GroupScenarioCreation
+   both both EntityScriptInfo
+  both both group
+   both both GlobalFlags
+   both both GroupScenarioEntities
+  update update group
+   update update GroupScenarioFrequent
+20 Herd
+ both - group
+  both both EntityScriptInfo
+  both both GlobalFlags
+  both both HerdGame
+  both both HerdMember
+  both both HerdPosition
+21 Horse
+ both - group
+  create - group
+   create - AnimalCreation
+  both update group
+   both both group
+    both both group
+     both both GlobalFlags
+     both both DynamicEntityGameState
+     both both PhysicalGameState
+     both both Unknown_1435984c0
+     both both PedScriptGameStateUncommon
+     both both Unknown_1435981a0
+     both both Unknown_143598fb0
+     both both Unknown_143598e20
+     both both Unknown_143598b00
+     both both Unknown_143594ab8
+     both both Unknown_14359b8a8
+    both both group
+     both both script EntityScriptGameState
+     both both script PhysicalScriptGameState
+     both both script PedScriptGameState
+     both both script Unknown_1435992d0
+     both both script EntityScriptInfo
+     both both Unknown_14359e920
+     both both script Unknown_14359e790
+   both both script Unknown_143599dc0
+   both both group
+    both both Unknown_1435995f0
+    both both Unknown_143599780
+    both both Unknown_143599910
+   both both group
+    both both Unknown_143599aa0
+    both both Unknown_143599c30
+   both both Unknown_143599f50
+   both both Unknown_14359a8b0
+   update update Unknown_14359aa40
+   both both Unknown_143598c90
+   both both Unknown_14359eab0
+   both both Unknown_14359ec40
+   both both Unknown_14359a590
+  both both group
+   both both PedStandingOnObject
+   both both PedOrientation
+   both both PhysicalVelocity
+   both both PedMovement
+   both both group
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+    both both Unknown_14359abd0
+    both both Unknown_14359ad88
+   both both Sector
+   both both PedSectorPosMap
+   both both PedSectorPosNavMesh
+   both both Unknown_14359a270
+22 WorldState
+ both both group
+  both both WorldStateBase
+  both both GlobalFlags
+23 WorldProjectile
+ both - group
+  create - group
+   create - ProjectileCreation
+  both both group
+   both both GlobalFlags
+   both both ProjectileAttach
+  both both group
+   both both WorldProjectile
+24 Incident
+ both - group
+  create - IncidentCreate
+  both both IncidentState
+  both both IncidentCrimeScene
+  both both IncidentPointOfInterestFinder
+  both both IncidentDispatch
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both IncidentOrder
+  both both EntityScriptInfo
+  both both GlobalFlags
+25 Guardzone
+ both - group
+  create - GuardzoneCreate
+  both both GuardZoneState
+  both both GuardZoneGuard
+  both both GuardZonePointOfInterestFinder
+  both both GuardZonePointOfInterestFinder
+  both both GuardZonePointOfInterestFinder
+  both both GuardZonePointOfInterestFinder
+  both both Unknown_143595bf0
+  both both Unknown_143595bf0
+  both both Unknown_143595bf0
+  both both Unknown_143595bf0
+  both both EntityScriptInfo
+  both both GlobalFlags
+26 PedGroup
+ both - group
+  create - PedGroupCreate
+  both both GlobalFlags
+  both both Unknown_1435929e0
+  both both Unknown_143592b70
+  both both Unknown_143592e90
+  both both Unknown_143592d00
+  both both EntityScriptInfo
+27 CombatDirector
+ both - group
+  both both CombatDirectorCreateUpdate
+  both both Unknown_14359bef0
+  both both Unknown_14359c080
+  both both Unknown_14359c210
+  both both Unknown_14359c3a0
+  both both Sector
+  both both SectorPosition
+  both both GlobalFlags
+28 PedSharedTargeting
+ both - group
+  both both Unknown_1435a1e78
+  both both Unknown_1435a2010
+  both both Unknown_1435a21a0
+  both both Unknown_1435a2330
+  both both Sector
+  both both SectorPosition
+  both both GlobalFlags
+29 Persistent
+ both - group
+  create - Unknown_1435a24c0
+  both both Unknown_1435a2658
+  both both GlobalFlags

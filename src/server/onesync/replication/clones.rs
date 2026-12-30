@@ -1,6 +1,6 @@
 use super::{
     Ack, ClientClone, ClientPacket, CloneAckBatch, Entity, EntityAdmissionError, EntityData,
-    MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, Motion, NODE_COUNT, OwnerFrame, PLAYER_TYPE,
+    MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, Motion, OwnerFrame, PLAYER_TYPE,
     PREVIOUS_OWNER_MILLIS, Replication, SyncTree, UPDATE, control, entity_schema, is_newer,
     is_vehicle,
 };
@@ -135,7 +135,7 @@ impl Replication {
                         Err("duplicate")
                     } else if player.owned.len() == MAX_OWNED_ENTITIES {
                         Err("entity limit")
-                    } else if let Some(schema) = entity_schema(entity_type) {
+                    } else if let Some(schema) = entity_schema(entity_type, self.redm) {
                         SyncTree::new(schema, &payload, self.extended_ids).ok_or("invalid tree")
                     } else {
                         Err("unsupported type")
@@ -173,7 +173,7 @@ impl Replication {
                                 revision: 1,
                                 node_revisions: (is_vehicle(entity_type)
                                     || entity_type == PLAYER_TYPE)
-                                    .then(|| Box::new([1; NODE_COUNT])),
+                                    .then(|| vec![1; tree.nodes.len()].into()),
                                 awaiting_owner: false,
                                 last_received: now,
                                 server_slot: false,

@@ -106,9 +106,9 @@ pub(crate) fn configure_game(
         !key.is_empty() && key.len() <= 256 && key.bytes().all(|c| c.is_ascii_graphic()),
         "expected a private sv_licenseKey in an executed CFG or CFX_BENCH_LICENSE_KEY"
     );
-    ensure!(!config.is_redm(), "The Cfx bridge only supports GTA V");
     let convars = config.startup_convars();
     let settings = json!({
+        "game": convars["gamename"],
         "build": convars["sv_enforcegamebuild"],
         "capacity": config.max_clients(),
         "population": config.local_onesync_population,

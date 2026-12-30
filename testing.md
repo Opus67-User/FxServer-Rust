@@ -43,6 +43,11 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Host vote without OneSync: three players, end the host's process, another player becomes host.
 - [ ] Mumble program with `mumble_allowExternalConnections` and `mumble_adminPass`: talk, mute, kick.
 
+## RedM
+
+- [ ] Two RedM clients on build 1491 with `gamename rdr3` and `onesync on`: both see each other walk, ride a horse, drive a wagon and shoot. Leave and return to the area, then reconnect.
+- [ ] `GetMount` and `GetVehiclePedIsIn` while riding and driving. A horse and a wagon stay when their owner leaves.
+
 ## Signed accounts and external services
 
 - [ ] 38790 upgrade: fresh and upgraded profile, `/tx`, restart.

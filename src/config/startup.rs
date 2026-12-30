@@ -340,6 +340,10 @@ pub(super) fn configure_with_license(
             config.local_onesync_big = true;
             config.local_onesync_extended_ids = true;
         }
+        if config.is_redm() {
+            config.local_onesync_big = config.local_onesync;
+            config.local_onesync_extended_ids = false;
+        }
         config.local_onesync_population = config.local_onesync
             && config
                 .convars
