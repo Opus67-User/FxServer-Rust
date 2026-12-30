@@ -1,7 +1,7 @@
 use std::{
     io::BufReader,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -31,6 +31,7 @@ pub(super) fn metadata(manifest: &Manifest, assemblies: Vec<String>) -> Vec<(Str
         .collect()
 }
 
+#[cfg(windows)]
 fn host_executable() -> Result<PathBuf> {
     let executable = std::env::current_exe()?;
     let directory = executable.parent().context("missing server directory")?;
@@ -46,12 +47,41 @@ fn host_executable() -> Result<PathBuf> {
         .context("C# needs the original Cfx runtime. Start FXServer.exe once without arguments, it downloads the runtime")
 }
 
+#[cfg(windows)]
+fn host_command(scratch: &Path) -> Result<Command> {
+    let mut command = isolated(&host_executable()?);
+    command.arg("--cfx-csharp-worker").arg(scratch);
+    Ok(command)
+}
+
+#[cfg(not(windows))]
+fn host_command(_scratch: &Path) -> Result<Command> {
+    let executable = std::env::current_exe()?;
+    let directory = executable.parent().context("missing server directory")?;
+    let runtime = directory.join("cfx");
+    let loader = runtime.join("ld-musl-x86_64.so.1");
+    ensure!(
+        loader.is_file(),
+        "C# needs the original Cfx runtime. Run ./start.sh --csharp once, it downloads the runtime"
+    );
+    let libraries = [
+        runtime.clone(),
+        runtime.join("lib"),
+        runtime.join("usr-lib"),
+    ];
+    let mut command = isolated(&loader);
+    command
+        .arg("--library-path")
+        .arg(std::env::join_paths(libraries)?)
+        .arg("--")
+        .arg(directory.join("csharp-host"));
+    Ok(command)
+}
+
 pub(super) fn launch(root: &Path) -> Result<Process> {
     std::thread::spawn(|| remove_abandoned_folders(&std::env::temp_dir()));
     let scratch = tempfile::Builder::new().prefix(CSHARP_PREFIX).tempdir()?;
-    let mut child = isolated(&host_executable()?)
-        .arg("--cfx-csharp-worker")
-        .arg(scratch.path())
+    let mut child = host_command(scratch.path())?
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

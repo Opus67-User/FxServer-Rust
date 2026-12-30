@@ -1,0 +1,81 @@
+name: Package Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/package-linux.yml'
+      - 'tools/linux/**'
+      - 'tools/packaging/build_escrow.py'
+      - 'src/components/csharp_host.cpp'
+      - 'src/components/script_host.cpp'
+      - 'src/scripting/csharp.rs'
+      - 'src/scripting/remote.rs'
+
+permissions:
+  contents: read
+
+jobs:
+  csharp-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build the C# host against the original Linux libraries
+        run: |
+          url=$(sed -n 's/^CFX=//p' tools/linux/start.sh)
+          sha=$(sed -n 's/^CFX_SHA=//p' tools/linux/start.sh)
+          curl -fL --retry 3 -o fx.tar.xz "$url"
+          echo "$sha  fx.tar.xz" | sha256sum --check
+          mkdir runtime && tar -xJf fx.tar.xz -C runtime
+          docker run --rm -v "$PWD:/work" -w /work alpine:3.21 sh -c '
+            apk add --no-cache clang g++ git linux-headers python3 py3-six >/dev/null
+            git config --global --add safe.directory "*"
+            python3 -B tools/packaging/build_escrow.py runtime/alpine/opt/cfx-server --cache /cache --csharp-host csharp-host
+          '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: csharp-host
+          path: csharp-host
+          if-no-files-found: error
+
+  package:
+    needs: csharp-host
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: csharp-host
+          path: host
+      - name: Build the package
+        run: bash tools/linux/package.sh host/csharp-host "$RUNNER_TEMP/FXServer-linux-x64.tar.gz"
+      - name: Start the package and compare C# with the original output
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy mono-mcs >/dev/null
+          mkdir "$RUNNER_TEMP/server" && cd "$RUNNER_TEMP/server"
+          tar -xzf ../FXServer-linux-x64.tar.gz
+          cd FXServer
+          ./start.sh --setup
+          ./start.sh --csharp
+          (sleep 20; echo quit) | timeout 60 ./start.sh > start.log 2>&1 &
+          for attempt in $(seq 15); do
+            sleep 1
+            curl -sf http://127.0.0.1:30120/info.json > info.json && break
+          done
+          wait || true
+          cat start.log
+          grep -q spawnmanager info.json
+          cd "$GITHUB_WORKSPACE"
+          FXSERVER_CSHARP_BINARY="$RUNNER_TEMP/server/FXServer/fxserver-rust" python3 -B -m unittest tests/test_csharp.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: FXServer-linux-x64
+          path: ${{ runner.temp }}/FXServer-linux-x64.tar.gz
+          if-no-files-found: error

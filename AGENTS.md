@@ -58,6 +58,8 @@ FxServer-Rust is a FiveM server written in Rust. The goal is to behave like the 
 | Voice chat | `crates/mumble/` |
 | Dependencies kept in the repository | `vendor/` |
 | Cfx components and Asset Escrow | `src/components/`, `src/escrow.rs`, `tools/packaging/` |
+| RedM | `src/server/onesync/replication/redm.rs`, `src/server/onesync/events/redm.rs` |
+| Linux package | `tools/linux/`, `src/components/csharp_host.cpp` |
 
 Finding code:
 

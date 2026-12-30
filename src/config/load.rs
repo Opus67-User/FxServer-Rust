@@ -62,7 +62,7 @@ impl ServerConfig {
         dashboard: bool,
     ) -> Result<()> {
         self.node_executable
-            .get_or_insert_with(|| package.join("node.exe"));
+            .get_or_insert_with(|| package.join(if cfg!(windows) { "node.exe" } else { "node" }));
         self.portable = true;
         let dashboard_root = package.join("txRuntime/rust-resources");
         let system = if dashboard && dashboard_root.is_dir() {

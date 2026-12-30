@@ -1,6 +1,6 @@
 # Local server setup
 
-For the Windows download, follow [txAdmin](txadmin.md).
+For the Windows download, follow [txAdmin](txadmin.md). For Linux, follow [Linux](linux.md).
 
 **From source:** install stable Rust, Visual Studio C++ Build Tools and the Windows SDK. Run `setup.cmd` in the repository root. Start the server later with `server-data\run.cmd`.
 
@@ -152,7 +152,7 @@ stream {
 | --- | --- |
 | Lua | Shared scripts run before server scripts. |
 | Node.js | Included in the portable setup. From source, set `node_executable` to an absolute path in `server.toml`. Optional `[node_versions]` maps a manifest major version to an executable. |
-| C# | Windows only. Add `add_unsafe_csharp_permission RESOURCE` to `server.cfg`. See [C# resources](csharp.md). |
+| C# | Add `add_unsafe_csharp_permission RESOURCE` to `server.cfg`. See [C# resources](csharp.md). |
 
 Use only trusted scripts.
 

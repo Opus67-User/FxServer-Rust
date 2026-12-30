@@ -2,7 +2,10 @@
 
 C# server scripts run in the original Cfx Mono runtime, in a separate process. A crash there stops the C# resources and leaves the server running.
 
-**Needs:** Windows and the Cfx runtime that `FXServer.exe` downloads on its first start.
+**Needs:** the original Cfx runtime.
+
+- **Windows:** `FXServer.exe` downloads it on its first start.
+- **Linux:** run `./start.sh --csharp` once.
 
 C# code has full access to the computer. Allow each resource you trust in `server.cfg`, before its `ensure` line:
 
@@ -34,4 +37,6 @@ $env:FXSERVER_CSHARP_BINARY = 'C:\Cfx\38781\fxserver-rust.exe'
 python -B -m unittest tests/test_csharp.py
 ```
 
-The binary must be built with the [Cfx bridge](svadhesive.md) and sit beside `components.json`. `tests/fixtures/csharp/stock.txt` holds the output of the original server.
+On Linux install `mono-mcs` and point the variable at `fxserver-rust` in the [Linux package](linux.md). GitHub runs this check for every change of the C# host.
+
+On Windows the binary must be built with the [Cfx bridge](svadhesive.md) and sit beside `components.json`. `tests/fixtures/csharp/stock.txt` holds the output of the original server.

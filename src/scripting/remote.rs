@@ -630,6 +630,9 @@ impl Host {
         natives.0.remove(4);
         self.write(natives)?;
         let worker = Reader(&self.wait(false)?).number()?;
+        if !cfg!(windows) {
+            return Ok(());
+        }
         let (channel, handles) = Channel::open(worker).context("sharing memory")?;
         let message = handles.iter().fold(Message::new(b'M'), |message, handle| {
             message.raw(&handle.to_le_bytes())

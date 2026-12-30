@@ -4,12 +4,12 @@ Open bugs and missing features, most important first. Measured results are in [c
 
 ## Commands and settings
 
-- [ ] **`sv_pure_verify_client_settings`.** The value and its timeout are kept, but clients are not checked. The original check runs inside the closed Cfx client and server components ([details](docs/native-compatibility.md#client-settings-check)). Needs a supported way to use them.
+- [ ] **`sv_pure_verify_client_settings`.** The value and its timeout are kept, but clients are not checked, and the console says so. The original check runs inside the closed Cfx client and server components ([details](docs/native-compatibility.md#client-settings-check)). Needs a supported way to use them.
 
 ## Linux
 
-- [ ] **C#, Asset Escrow and a download.** C# and protected resources work only on Windows, and there is no Linux release.
+- [ ] **Online mode, Asset Escrow and txAdmin.** The [Linux package](docs/linux.md) runs Lua, JavaScript and C#, but only in Local mode. The Cfx components that check a player's sign-in and protected resources are used only on Windows. Porting them needs a Linux computer with a license key for the tests.
 
 ## Other games
 
-- [ ] **RedM.** Players can be [admitted](docs/native-compatibility.md#redm-admission), but RDR3 entities and mounts are not synchronized.
+- [ ] **RedM in the game.** RDR3 entities, mounts and events are [synchronized](docs/native-compatibility.md#redm), but no RedM client has joined yet. The steps are in [testing.md](testing.md#redm).
