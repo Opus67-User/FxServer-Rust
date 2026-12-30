@@ -291,6 +291,8 @@ Compared on December 29, 2026 with stock 38790 on loopback: same key, settings, 
 - When both run with one key, they share one entry. Cfx can ignore the newcomer for about three minutes, so this server sends no heartbeat while the original loads the profile, and waits up to five minutes.
 - In the Cfx directory of that day, all 33,002 servers had a name starting with `FXServer-`. 74 of them carried the same `Invalid server` text.
 
+On December 30, 2026 a server with Beta 36 ran on a public address in Online mode. Cfx created a public entry for it (`private: false`) with its own data, but with `valid: false`, the name `Invalid server (internal validation failed)` and the address `127.0.0.1:4242`. That address is a placeholder of Cfx: 66 of the 73 refused servers in the directory had it. 72 of those 73 reported an `FXServer-` name, most of them development builds of special branches. None of the 32,179 accepted servers had another program name.
+
 So the known protocol differences are gone and Cfx still refuses the entry. The program name is the likely reason, but Cfx does not publish its rule. A listing needs the approval of Cfx.
 
 Heartbeats go out every three minutes and within 15 seconds after the player count changes. A `Retry-After` in seconds from Cfx is respected.

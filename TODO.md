@@ -4,7 +4,7 @@ Open bugs and missing features, most important first. Measured results are in [c
 
 ## Public server list
 
-- [ ] **Listing.** Cfx refuses the entry, although the heartbeat differs from the original only in the name of the program ([comparison](docs/native-compatibility.md#public-server-list)). Needs the approval of Cfx. Not yet tried with a server that Cfx can reach from the internet. Players can join by address.
+- [ ] **Listing.** Cfx refuses the entry, although the heartbeat differs from the original only in the name of the program ([comparison](docs/native-compatibility.md#public-server-list)). A public server with Beta 36 got the same answer. Needs the approval of Cfx. Players can join by address.
 
 ## Commands and settings
 

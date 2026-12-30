@@ -52,7 +52,7 @@ Cfx checks the server over the internet, so forward TCP and UDP port 30120 to th
 | `Listed publicly: https://cfx.re/join/CODE` | The server is in the list. |
 | `sv_master1 is empty, so this server does not ask ...` | `server.cfg` has `sv_master1 ""`. Remove the line and restart the server. |
 | `Cfx could not check this server: ...` | Cfx could not reach it. Check the port forwarding and the firewall. |
-| `Cfx refused this server in the public list: ...` | Cfx does not accept it. |
+| `Cfx refused this server in the public list: ...` | Cfx does not accept it. Its page then shows `127.0.0.1:4242` as address, a placeholder of Cfx. |
 | `Cfx does not show this server in the public list` | No entry after ten minutes. |
 | `Cfx does not list this server yet. The private entry ...` | The page at Cfx still shows the original FXServer, marked as private. Your own server has no entry. Check the port forwarding. |
 
