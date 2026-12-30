@@ -2,14 +2,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::Read,
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-use super::super::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ};
 use crate::{
     escrow::{Imports, MAX_FILE},
     scripting::manifest,
@@ -24,21 +22,46 @@ pub(super) struct Package {
     remaining: usize,
 }
 
+#[cfg(windows)]
+fn linked(attributes: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    attributes.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn linked(attributes: &fs::Metadata) -> bool {
+    attributes.is_symlink()
+}
+
+#[cfg(windows)]
+fn open(path: &Path) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+}
+
+#[cfg(unix)]
+fn open(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
 fn regular(path: &Path) -> Result<fs::Metadata> {
     let attributes = path.symlink_metadata()?;
-    ensure!(
-        attributes.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-        "linked asset path"
-    );
+    ensure!(!linked(&attributes), "linked asset path");
     Ok(attributes)
 }
 
 pub(super) fn read(path: &Path, limit: usize) -> Result<Vec<u8>> {
     ensure!(regular(path)?.is_file(), "not a regular asset");
-    let file = File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(path)?;
+    let file = open(path)?;
     let len = file.metadata()?.len();
     ensure!(len <= limit as u64, "asset exceeds size limit");
     let mut bytes = Vec::with_capacity(len as usize);

@@ -17,6 +17,19 @@
 #include <condition_variable>
 #include <filesystem>
 
+#ifdef _WIN32
+using Pipe = HANDLE;
+#define BRIDGE_EXPORT extern "C" __declspec(dllexport)
+#else
+#include <string.h>
+using Pipe = int;
+#define BRIDGE_EXPORT extern "C"
+
+static void SecureZeroMemory(void* data, size_t size) {
+    explicit_bzero(data, size);
+}
+#endif
+
 namespace net {
 HttpRequest::HttpRequest(int major, int minor, const HeaderString& method, const HeaderString& path,
     const HeaderMap& headers, const PeerAddress& peer)
@@ -106,7 +119,7 @@ void GameServer::DropClientv(const ClientSharedPtr& client, const std::string&, 
 void GameServer::ForceHeartbeatSoon() {}
 }
 
-bool run_scripts(HANDLE input, HANDLE output, fwRefContainer<fx::ResourceManager> resources) noexcept;
+bool run_scripts(Pipe input, Pipe output, fwRefContainer<fx::ResourceManager> resources) noexcept;
 
 namespace {
 using Send = void (*)(void*, const uint8_t*, size_t);
@@ -311,7 +324,7 @@ public:
 ResourceHost* host = nullptr;
 }
 
-extern "C" __declspec(dllexport) bool cfx_escrow_initialize(Activate activate, void* services,
+BRIDGE_EXPORT bool cfx_escrow_initialize(Activate activate, void* services,
     const char* key, size_t size, const char* settings, size_t length) noexcept {
     if (host || !activate || !services || !key || size == 0 || !settings) return false;
     try {
@@ -326,7 +339,7 @@ extern "C" __declspec(dllexport) bool cfx_escrow_initialize(Activate activate, v
     }
 }
 
-extern "C" __declspec(dllexport) bool cfx_escrow_invoke(const char* data, size_t size,
+BRIDGE_EXPORT bool cfx_escrow_invoke(const char* data, size_t size,
     uint8_t* bytes, size_t length, Send send, void* state) noexcept {
     if (!host || !data || !send || (length && !bytes)) return false;
     try {
@@ -338,6 +351,6 @@ extern "C" __declspec(dllexport) bool cfx_escrow_invoke(const char* data, size_t
     }
 }
 
-extern "C" __declspec(dllexport) bool cfx_escrow_run(HANDLE input, HANDLE output) noexcept {
+BRIDGE_EXPORT bool cfx_escrow_run(Pipe input, Pipe output) noexcept {
     return host && run_scripts(input, output, host->resources());
 }

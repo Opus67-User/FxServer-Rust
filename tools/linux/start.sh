@@ -56,12 +56,26 @@ setup() {
         mv "$stage/dictionary.bin" onesync-dictionary.bin
     fi
 
-    [ -e network-mode.txt ] || echo local > network-mode.txt
     rm -rf "$stage"
     trap - EXIT
 }
 
-csharp() {
+choose_mode() {
+    local answer=1
+    if [ -t 0 ]; then
+        echo "Who can join this server?"
+        echo "  1) Local: only this computer, for development"
+        echo "  2) Online: players from the internet, needs sv_licenseKey in server.cfg"
+        read -rp "Choose 1 or 2 [1]: " answer || answer=1
+    fi
+    case "${answer:-1}" in
+        1) echo local > network-mode.txt ;;
+        2) echo online > network-mode.txt ;;
+        *) fail "Choose 1 or 2." ;;
+    esac
+}
+
+runtime() {
     [ -e cfx/ld-musl-x86_64.so.1 ] && return
     local stage
     stage=$(mktemp -d ./.setup.XXXXXX)
@@ -74,15 +88,21 @@ csharp() {
     mv "$stage/alpine/opt/cfx-server" cfx
     rm -rf "$stage"
     trap - EXIT
-    echo "C# resources can run now."
+    echo "C# resources and Online mode can run now."
 }
 
 setup
 case "${1-}" in
     --setup) exit 0 ;;
-    --csharp) csharp; exit 0 ;;
+    --cfx | --csharp) runtime; exit 0 ;;
+    --network-setup) rm -f network-mode.txt; choose_mode; shift ;;
 esac
+[ -e network-mode.txt ] || choose_mode
 if [ $# -eq 0 ]; then
     set -- +exec server.cfg
+fi
+if [[ "$(cat network-mode.txt)" == online* && "$1" != --* ]]; then
+    runtime
+    set -- --cfx-escrow "$@"
 fi
 exec ./fxserver-rust "$@"

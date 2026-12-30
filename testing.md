@@ -59,6 +59,15 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] [Escrow](docs/asset-escrow.md) and Tebex with entitled resources and a test store. Include one with protected server scripts and a menu that calls the server.
 - [ ] [LAN and listing](docs/txadmin.md#lan-discovery) from a second PC.
 
+## Linux
+
+These need the [Linux package](docs/linux.md) and a real `sv_licenseKey`.
+
+- [ ] Online start: `./start.sh --network-setup`, choose Online. The console shows `Cfx license authentication succeeded`.
+- [ ] Sign-in: a FiveM client joins, spawns, leaves and joins again. Its identifiers are the same as on Windows.
+- [ ] Protected scripts: `tests/test_protected_scripts.py` with `FXSERVER_ESCROW_BINARY` set to `fxserver-rust` of a package in Local mode.
+- [ ] Escrow: an entitled resource with stream files loads in the client.
+
 ## Report
 
 Record commit, build, OneSync mode, steps, stock result, this server's result, and matched, differed or blocked.

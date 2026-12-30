@@ -1,5 +1,5 @@
 mod pause;
-mod requests;
+pub(crate) mod requests;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -41,6 +41,7 @@ const RESOURCE_PREFIX: &str = "fx-resource-";
 pub(crate) const CSHARP_PREFIX: &str = "fx-csharp-";
 const RESOURCE_LIFETIME: Duration = Duration::from_secs(60);
 
+#[cfg(windows)]
 pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
     ensure!(
         cfg!(cfx_escrow_bridge),
@@ -57,6 +58,45 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
         .and_then(Path::parent)
         .filter(|root| cfg!(fxserver_escrow_host) || root.join("portable-setup.exe").is_file());
     configure_game(args, package, false)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
+    let package = std::env::current_exe()?;
+    let package = package.parent().context("missing server directory")?;
+    ensure!(
+        cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            && package.join(LICENSE_HOST).is_file(),
+        "--cfx-escrow needs {LICENSE_HOST} from the Linux package beside the server. See docs/linux.md"
+    );
+    original_host(package, LICENSE_HOST)?;
+    let package = package.join("start.sh").is_file().then_some(package);
+    configure_game(args, package, false)
+}
+
+#[cfg(not(windows))]
+pub(crate) const LICENSE_HOST: &str = "license-host";
+
+#[cfg(not(windows))]
+pub(crate) fn original_host(directory: &Path, host: &str) -> Result<Command> {
+    let runtime = directory.join("cfx");
+    let loader = runtime.join("ld-musl-x86_64.so.1");
+    ensure!(
+        loader.is_file(),
+        "the original Cfx runtime is missing. Run ./start.sh --cfx once, it downloads the runtime"
+    );
+    let libraries = [
+        runtime.clone(),
+        runtime.join("lib"),
+        runtime.join("usr-lib"),
+    ];
+    let mut command = isolated(&loader);
+    command
+        .arg("--library-path")
+        .arg(std::env::join_paths(libraries)?)
+        .arg("--")
+        .arg(directory.join(host));
+    Ok(command)
 }
 
 pub(crate) fn configure_game(
@@ -220,7 +260,8 @@ fn authenticate(
     crate::console::line(
         crate::console::SERVER,
         format_args!(
-            "Windows {} Cfx license authentication succeeded. Rust owns the game transport.",
+            "{} {} Cfx license authentication succeeded. Rust owns the game transport.",
+            if cfg!(windows) { "Windows" } else { "Linux" },
             String::from_utf8_lossy(&ready)
         ),
         !crate::console::styled(),
@@ -518,9 +559,9 @@ impl Service {
         }
         let license = key.clone();
         let listener = requests::Listener::new()?;
+        command.arg("--cfx-escrow-worker");
+        listener.pass_to(&mut command);
         let mut child = command
-            .arg("--cfx-escrow-worker")
-            .arg(listener.name())
             .current_dir(root.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

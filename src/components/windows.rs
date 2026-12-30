@@ -28,11 +28,13 @@ use windows_sys::{
     core::w,
 };
 
-use super::{Component, plan};
+use super::{
+    catalog::{Component, plan, require_manual_server},
+    fingerprint,
+};
 
 mod csharp;
 mod escrow;
-mod hashing;
 mod monitor;
 pub(crate) use csharp::worker as csharp_worker;
 pub(crate) use escrow::worker;
@@ -247,18 +249,9 @@ impl Artifact {
                 .with_context(|| format!("cannot lock {name}"))?;
             locked.push((name, file, [0u8; 32]));
         }
-        let workers = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(4);
-        hashing::hash_files(&mut locked, workers)?;
-        let mut hash = Sha256::new();
-        for (name, file, digest) in locked {
-            hash.update(name.as_bytes());
-            hash.update([0]);
-            hash.update(digest);
-            files.push(file);
-        }
-        Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+        let fingerprint = fingerprint(&mut locked)?;
+        files.extend(locked.into_iter().map(|(_, file, _)| file));
+        Ok(fingerprint)
     }
 
     fn library(&self, name: &str, flags: u32) -> Result<HMODULE> {
@@ -452,7 +445,7 @@ pub(crate) fn load(directory: &Path, initialize: bool) -> Result<ProcessComponen
             .context("expected original citizen/clr2 beside the Rust executable")?;
     }
     let components = artifact.catalog()?;
-    super::require_manual_server(&components)?;
+    require_manual_server(&components)?;
     let order = plan(&components, "svadhesive")?;
     ensure!(
         order.last() == Some(&"svadhesive"),
@@ -493,7 +486,7 @@ fn svadhesive_requires_server_impl_without_server_main() -> Result<()> {
     let directory = std::env::var_os("CFX_COMPONENT_DIR").context("missing CFX_COMPONENT_DIR")?;
     let artifact = Artifact::verify(Path::new(&directory))?;
     let mut catalog = artifact.catalog()?;
-    super::require_manual_server(&catalog)?;
+    require_manual_server(&catalog)?;
     let order = plan(&catalog, "svadhesive")?;
     assert!(!order.contains(&"citizen:server:main"));
     assert!(order.contains(&"citizen:server:impl"));

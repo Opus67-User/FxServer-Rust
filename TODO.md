@@ -8,7 +8,8 @@ Open bugs and missing features, most important first. Measured results are in [c
 
 ## Linux
 
-- [ ] **Online mode, Asset Escrow and txAdmin.** The [Linux package](docs/linux.md) runs Lua, JavaScript and C#, but only in Local mode. The Cfx components that check a player's sign-in and protected resources are used only on Windows. Porting them needs a Linux computer with a license key for the tests.
+- [ ] **Prove Online mode and Asset Escrow.** The [Linux package](docs/linux.md) loads the original Cfx components and reports a refused key. A successful license check, a player sign-in and a protected resource need a real license key. The steps are in [testing.md](testing.md#linux).
+- [ ] **txAdmin and the server profile of the Cfx Portal.** Both work only on Windows.
 
 ## Other games
 

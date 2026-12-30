@@ -1,21 +1,97 @@
+#[cfg(unix)]
+pub(crate) use unix::{Listener, inherited};
 #[cfg(windows)]
 pub(super) use windows::Listener;
 
-#[cfg(not(windows))]
-pub(super) struct Listener;
+#[cfg(unix)]
+mod unix {
+    use std::{
+        fs::File,
+        io::Error,
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::{net::UnixStream, process::CommandExt},
+        },
+        process::Command,
+    };
 
-#[cfg(not(windows))]
-impl Listener {
-    pub(super) fn new() -> anyhow::Result<Self> {
-        anyhow::bail!("protected resources need Windows")
+    use anyhow::{Context, Result, ensure};
+
+    pub(crate) struct Listener {
+        own: UnixStream,
+        child: UnixStream,
     }
 
-    pub(super) fn name(&self) -> &str {
-        ""
+    impl Listener {
+        pub(crate) fn new() -> Result<Self> {
+            let (own, child) =
+                UnixStream::pair().context("cannot create the Cfx request socket")?;
+            Ok(Self { own, child })
+        }
+
+        pub(crate) fn pass_to(&self, command: &mut Command) {
+            let socket = self.child.as_raw_fd();
+            command.arg(socket.to_string());
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::fcntl(socket, libc::F_SETFD, 0) < 0 {
+                        return Err(Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+
+        pub(crate) fn accept(self, _worker: u32) -> Result<File> {
+            Ok(File::from(OwnedFd::from(self.own)))
+        }
     }
 
-    pub(super) fn accept(self, _worker: u32) -> anyhow::Result<std::fs::File> {
-        anyhow::bail!("protected resources need Windows")
+    pub(crate) fn inherited(name: &str) -> Result<File> {
+        let socket: i32 = name.parse().context("invalid Cfx request socket")?;
+        ensure!(
+            socket > 2 && unsafe { libc::fcntl(socket, libc::F_SETFD, libc::FD_CLOEXEC) } == 0,
+            "the Cfx request socket was not passed to this process"
+        );
+        Ok(unsafe { File::from_raw_fd(socket) })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::{io::Read, process::Stdio};
+
+        use super::*;
+
+        #[test]
+        fn only_the_started_child_gets_the_request_socket() {
+            let listener = Listener::new().unwrap();
+            let socket = listener.child.as_raw_fd();
+            let script = |command: &mut Command| {
+                command
+                    .args(["-c", "eval \"echo ready >&$0\""])
+                    .stderr(Stdio::null());
+            };
+            let mut other = Command::new("bash");
+            script(&mut other);
+            assert!(!other.arg(socket.to_string()).status().unwrap().success());
+
+            let mut started = Command::new("bash");
+            script(&mut started);
+            listener.pass_to(&mut started);
+            let mut child = started.spawn().unwrap();
+            assert!(child.wait().unwrap().success());
+            let mut text = String::new();
+            let mut requests = listener.accept(child.id()).unwrap();
+            requests.read_to_string(&mut text).unwrap();
+            assert_eq!(text, "ready\n");
+        }
+
+        #[test]
+        fn a_missing_request_socket_is_refused() {
+            for name in ["", "x", "-1", "0", "2", "1000000"] {
+                assert!(inherited(name).is_err(), "{name}");
+            }
+        }
     }
 }
 
@@ -25,6 +101,7 @@ mod windows {
         fs::File,
         io::Error,
         os::windows::io::{AsRawHandle, FromRawHandle},
+        process::Command,
         ptr,
     };
 
@@ -72,8 +149,8 @@ mod windows {
             Ok(Self { pipe, name })
         }
 
-        pub(in crate::escrow) fn name(&self) -> &str {
-            &self.name
+        pub(in crate::escrow) fn pass_to(&self, command: &mut Command) {
+            command.arg(&self.name);
         }
 
         pub(in crate::escrow) fn accept(self, worker: u32) -> Result<File> {

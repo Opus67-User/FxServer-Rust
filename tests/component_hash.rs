@@ -1,4 +1,4 @@
-#[path = "../src/components/windows/hashing.rs"]
+#[path = "../src/components/hashing.rs"]
 mod hashing;
 
 use sha2::{Digest, Sha256};

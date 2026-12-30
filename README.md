@@ -25,7 +25,7 @@
 
 **Upgrade:** stop the server, back up your data and replace only `FXServer.exe`.<br>
 **Without txAdmin:** `.\FXServer.exe +exec server.cfg`<br>
-**Linux:** for development only, see [Linux](docs/linux.md).
+**Linux:** Local mode for development, Online mode is still untested with players, see [Linux](docs/linux.md).
 
 ## Features
 

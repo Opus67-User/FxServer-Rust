@@ -6,7 +6,7 @@ Runs protected resources with your own license key.
 
 1. Put the licensed resource and dependencies under the profile's `resources` folder. Keep the hidden `.fxap` and the original manifest.
 2. Set `sv_licenseKey` in the private `server.cfg` or a private CFG loaded with `exec`. Never put keys in command arguments, resource files or Git.
-3. Add `ensure NAME` after dependencies and start in [txAdmin](txadmin.md), or run `FXServer.exe --escrow`.
+3. Add `ensure NAME` after dependencies and start in [txAdmin](txadmin.md), or run `FXServer.exe --escrow`. On Linux choose [Online mode](linux.md#online-mode).
 
 Look for `Cfx license authentication succeeded` and a started resource. Authentication does not prove you own the asset. If a start fails, check the account, dependencies and network access to Cfx.
 
@@ -20,7 +20,7 @@ A protected resource with Lua server scripts runs only when you allow it. List i
 escrow_lua_resources = ["tuff-hud"]
 ```
 
-> Its scripts run in the original Cfx runtime under your Windows account, without the Lua VM limits. Allow only resources you trust.
+> Its scripts run in the original Cfx runtime under the account of the server, without the Lua VM limits. Allow only resources you trust.
 
 The scripts run in a separate process and work with the rest of the server: events, exports and callbacks in both directions, players, entities, state bags, commands, HTTP, KVP and files. Other resources stay in the server. Libraries such as `ox_lib` do not have to be listed, also when the protected resource loads one of their files with `@ox_lib/init.lua`.
 
@@ -42,8 +42,9 @@ The test also needs a key in `CFX_BENCH_LICENSE_KEY` and a binary with the [Cfx 
 ## Limits
 
 - A missing entitlement shows as a rejected package or manifest. The resource stays stopped, and the message does not say why.
+- On Linux the original components load, but no real key and no protected resource was tested.
 - Gameplay anti-cheat enforcement is unverified.
 
 ## Build and run
 
-A normal Cargo build omits the bridge. See [Windows bridge build](svadhesive.md).
+A normal Cargo build omits the bridge. See [Windows bridge build](svadhesive.md) and [Linux](linux.md#build-it).

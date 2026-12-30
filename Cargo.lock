@@ -484,6 +484,7 @@ dependencies = [
  "hashlink",
  "httparse",
  "hyper-util",
+ "libc",
  "lz4_flex",
  "memmap2",
  "mimalloc",

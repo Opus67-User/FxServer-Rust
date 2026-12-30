@@ -7,7 +7,11 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use super::{manifest::Manifest, remote::Process};
-use crate::escrow::{CSHARP_PREFIX, isolated, read_packet, remove_abandoned_folders};
+#[cfg(windows)]
+use crate::escrow::isolated;
+#[cfg(not(windows))]
+use crate::escrow::original_host;
+use crate::escrow::{CSHARP_PREFIX, read_packet, remove_abandoned_folders};
 
 pub(super) fn assembly(path: &str) -> bool {
     path.ends_with(".net.dll")
@@ -58,24 +62,7 @@ fn host_command(scratch: &Path) -> Result<Command> {
 fn host_command(_scratch: &Path) -> Result<Command> {
     let executable = std::env::current_exe()?;
     let directory = executable.parent().context("missing server directory")?;
-    let runtime = directory.join("cfx");
-    let loader = runtime.join("ld-musl-x86_64.so.1");
-    ensure!(
-        loader.is_file(),
-        "C# needs the original Cfx runtime. Run ./start.sh --csharp once, it downloads the runtime"
-    );
-    let libraries = [
-        runtime.clone(),
-        runtime.join("lib"),
-        runtime.join("usr-lib"),
-    ];
-    let mut command = isolated(&loader);
-    command
-        .arg("--library-path")
-        .arg(std::env::join_paths(libraries)?)
-        .arg("--")
-        .arg(directory.join("csharp-host"));
-    Ok(command)
+    original_host(directory, "csharp-host").context("C# resources cannot run")
 }
 
 pub(super) fn launch(root: &Path) -> Result<Process> {
