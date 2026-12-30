@@ -74,9 +74,14 @@ fn point_ahead(
     from: [f32; 3],
 ) -> Option<[f32; 3]> {
     let [x, y, z] = motion?.offset(now)?;
+    let beside = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [(x * cos - y * sin) * cos, (x * sin + y * cos) * cos, 0.0]
+    };
     [[x, y, z], [x, y, 0.0], [x * 0.5, y * 0.5, z * 0.5]]
-        .map(|step| std::array::from_fn(|axis| from[axis] + step[axis]))
         .into_iter()
+        .chain([30.0, -30.0, 60.0, -60.0].map(beside))
+        .map(|step| std::array::from_fn(|axis| from[axis] + step[axis]))
         .find(|&point| map.clear_segment(from, point))
 }
 
@@ -340,11 +345,19 @@ impl StreamScope<'_> {
         let camera = recipient.fog_origin(map)?;
         let camera_ahead = recipient.fog_ahead(map, self.now_millis);
         let moving = sight.ahead.is_some() || camera_ahead.is_some();
+        if moving
+            && map.target_visible(
+                camera_ahead.unwrap_or(camera),
+                sight.ahead.unwrap_or(target),
+                sight.heading,
+            )
+        {
+            return Some(true);
+        }
         let turn = self.now_millis / TICK_MILLIS + u64::from(recipient.id) + u64::from(object);
-        let (from, to) = match turn % 4 {
-            1 if moving => (camera_ahead, sight.ahead),
-            2 if moving => (None, sight.ahead),
-            3 if moving => (camera_ahead, None),
+        let (from, to) = match turn % 3 {
+            1 if moving => (None, sight.ahead),
+            2 if moving => (camera_ahead, None),
             _ if sight.vehicle.is_none() => {
                 let eye = eye_position(recipient.focus?);
                 return Some(map.player_visible(camera, eye, target, known));
