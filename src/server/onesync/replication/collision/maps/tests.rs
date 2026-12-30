@@ -256,7 +256,7 @@ fn interiors_use_their_map_placement_and_rotation() {
 }
 
 #[test]
-fn a_scripted_interior_with_several_possible_places_is_skipped() {
+fn a_scripted_interior_blocks_everywhere_it_can_appear_unless_another_one_shares_the_place() {
     let mut server = Server::new();
     server.write(
         "resources/club/stream/club_room.ybn",
@@ -264,15 +264,48 @@ fn a_scripted_interior_with_several_possible_places_is_skipped() {
     );
     let mut places = placed("club_room", 160, [2000., 500., 40.], QUARTER_TURN);
     places.extend(placed("club_room", 160, [3000., 500., 40.], QUARTER_TURN));
+    places.extend(placed("other_room", 160, [3000., 500., 40.], QUARTER_TURN));
     server.write(
         "resources/club/stream/club.ymap",
         &Builder::meta(&[map_data(1), ("CMloInstanceDef", places)]),
     );
-    assert!(server.update(&["club"]).unwrap().is_none());
+    let map = server.update(&["club"]).unwrap().unwrap();
+    assert!(blocked_along_y(&map, [2000., 510., 40.]));
+    assert!(!blocked_along_y(&map, [3000., 510., 40.]));
 }
 
 #[test]
-fn a_resource_collision_file_replaces_the_game_walls_of_that_interior() {
+fn a_resource_collision_file_replaces_the_game_walls_where_the_game_places_the_interior() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("interior_shell", false)],
+            &[
+                ("shops", "shop", "interior_shell", [300., 0., 30.]),
+                ("event", "shop", "interior_shell", [400., 0., 30.]),
+            ],
+        ),
+    );
+    let mut map = open_world();
+    map.set_layers(server.layers(&[]).unwrap());
+    for x in [300., 400.] {
+        assert!(blocked_along_x(&map, [x, 0., 30.]));
+    }
+    server.write(
+        "resources/custom/stream/hi@shop.ybn",
+        &ybn([10., 0., 0.], 1),
+    );
+    map.set_layers(server.layers(&["custom"]).unwrap());
+    for x in [300., 400.] {
+        assert!(!blocked_along_x(&map, [x, 0., 30.]));
+        assert!(blocked_along_x(&map, [x + 10., 0., 30.]));
+    }
+    assert!(!blocked_along_x(&map, [10., 0., 0.]));
+}
+
+#[test]
+fn a_custom_map_can_place_a_game_interior_somewhere_else() {
     let mut server = Server::new();
     server.write(
         FILE,
@@ -281,15 +314,47 @@ fn a_resource_collision_file_replaces_the_game_walls_of_that_interior() {
             &[("shops", "shop", "interior_shell", [300., 0., 30.])],
         ),
     );
+    server.write(
+        "resources/custom/stream/second_shop.ymap",
+        &Builder::meta(&[
+            map_data(0),
+            (
+                "CMloInstanceDef",
+                placed("shop", 160, [700., 0., 30.], [0., 0., 0., 1.]),
+            ),
+        ]),
+    );
+    let mut map = open_world();
+    map.set_layers(server.layers(&["custom"]).unwrap());
+    for x in [300., 700.] {
+        assert!(blocked_along_x(&map, [x, 0., 30.]), "{x}");
+    }
+}
+
+#[test]
+fn replacing_one_style_of_a_game_apartment_opens_the_walls_all_styles_share() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("interior_shell", false)],
+            &[
+                ("flat_a", "style_a", "interior_shell", [300., 0., 30.]),
+                ("flat_b", "style_b", "interior_shell", [300., 0., 30.]),
+            ],
+        ),
+    );
     let mut map = open_world();
     map.set_layers(server.layers(&[]).unwrap());
     assert!(blocked_along_x(&map, [300., 0., 30.]));
     server.write(
-        "resources/custom/stream/hi@shop.ybn",
+        "resources/custom/stream/style_a.ybn",
         &ybn([10., 0., 0.], 1),
     );
     map.set_layers(server.layers(&["custom"]).unwrap());
-    assert!(!blocked_along_x(&map, [300., 0., 30.]));
+    for x in [300., 310.] {
+        assert!(!blocked_along_x(&map, [x, 0., 30.]), "{x}");
+    }
 }
 
 #[test]
@@ -426,7 +491,8 @@ fn prop_library(models: &[(&str, bool)], groups: &[(&str, &str, &str, Point)]) -
     let mut shapes = Vec::new();
     for (name, movable) in models {
         data.extend(rage_hash(name.bytes()).to_le_bytes());
-        data.extend(u16::from(*movable).to_le_bytes());
+        let shell = name.starts_with("interior_shell");
+        data.extend((u16::from(*movable) | u16::from(shell) << 1).to_le_bytes());
         let triangles = panel(0.);
         data.extend((triangles.len() as u16).to_le_bytes());
         let shape: Vec<u8> = triangles
@@ -730,7 +796,10 @@ fn game_props_close_the_sight_lines_the_exterior_map_leaves_open() {
     let root = PathBuf::from(std::env::var_os("FX_FOG_ROOT").unwrap());
     let started = std::time::Instant::now();
     let mut map = CollisionMap::load(&root).unwrap();
-    let placed = Library::load(&root).unwrap().placed(|_, _| false).unwrap();
+    let placed = Library::load(&root)
+        .unwrap()
+        .placed(|_, _, _| false)
+        .unwrap();
     let mut sites = Vec::new();
     for (model, transform) in &placed {
         let ([x0, y0, z0], [x1, y1, z1]) = model.extent();

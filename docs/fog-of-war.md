@@ -76,8 +76,10 @@ Custom maps in started resources block sight too. They load in the background at
 | `.ybn` | World position. Interiors follow the MLO in the `.ymap`; name the `.ybn` after the MLO archetype. A `hi@` or `ma@` in front is fine. |
 | Game props in an active `.ymap` or MLO | Use `fog-of-war-props.bin`. |
 | `.ydr` with embedded collision | Needs a `.ytyp` declaration and an active placement. Door physics models stay transparent. |
-| Replaced game `.ymap`, interior `.ytyp` or interior `.ybn` | Only the resource's walls and props count. |
-| Script-loaded `.ymap` | Skipped, except for an interior with its own `.ybn` and exactly one placement in all started resources. The server cannot see whether the script has loaded it. |
+| Replaced game `.ymap` or interior `.ybn` | Only the resource's walls and props count. With a replaced `.ytyp` alone, the game's walls stay and its props go. |
+| `.ybn` of an interior without a `.ymap` in the resource | Placed where the game places that interior, for example the heist yacht. |
+| `.ymap` that places a game interior | The game's walls are added there. |
+| Script-loaded `.ymap` | The walls of its interiors always block sight, at every place they can appear. Its props are skipped. The server cannot see whether the script has loaded it. |
 
 Up to 20 million triangles. The console lists files that could not be used.
 
@@ -90,7 +92,9 @@ Up to 20 million triangles. The console lists files that could not be used.
 - Models under 0.5 m high or 0.4 m wide are skipped. A prop must cover the whole player to hide them.
 - A pushed or broken prop stops blocking. A modified client could forge this for movable props only.
 - Props hidden by scripts still block. Props spawned by scripts do not.
-- The walls of 274 original interiors are in the same file. They need about 150 MB of memory. A resource that replaces such an interior also removes its original walls.
+- The walls of the game's own interiors are in the same file, also of those that a script loads, such as yachts, offices, garages and bunkers. All interior walls together need about 200 MB of memory.
+- Some script-loaded interiors share one place, such as the styles of an office or apartment. Only the walls that every style has block sight there. If a resource replaces one of these styles, no interior walls block at that place.
+- An interior without any known placement is skipped with a warning. Without a `.ymap` the game cannot show it either, unless the map is protected.
 
 ## Build a custom collision file
 
@@ -155,7 +159,7 @@ What the server cannot decide:
 > Fog of War is not complete anti-cheat.
 
 - Connected-player lists, voice, global state, other objects, blips and script messages can still reveal positions. Do not broadcast hidden positions from scripts.
-- Doors, script-hidden or spawned props, script-loaded original interiors, broken objects and visual-only surfaces can differ from the map.
+- Doors, script-hidden or spawned props, script-loaded interiors that are not loaded (such as a yacht at sea), broken objects and visual-only surfaces can differ from the map.
 - All routing buckets share one geometry. Crouching players and long vehicles can be misjudged.
 - With a camera beyond the limit, for example behind a large plane, a player who is only visible from the real camera position can still be missing.
 - The view of a free, spectator or cinematic camera cannot be told apart from a forged one. A script that needs it calls `SetCanSeePlayer(serverId, true, true)` for that player and `SetCanSeePlayer(serverId, true)` afterwards.

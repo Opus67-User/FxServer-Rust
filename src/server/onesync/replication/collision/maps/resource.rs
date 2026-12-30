@@ -2,7 +2,10 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Point, Triangle, dot};
+use super::{
+    super::{props::SAME_PLACE, subtract},
+    Point, Triangle, dot,
+};
 use crate::hash::rage_hash;
 
 const HEADER: usize = 16;
@@ -79,6 +82,11 @@ impl Transform {
             parent.rotate(c),
             parent.apply(origin),
         ])
+    }
+
+    pub(in super::super) fn shares_origin(self, other: Self) -> bool {
+        let step = subtract(self.origin(), other.origin());
+        dot(step, step) <= SAME_PLACE.powi(2)
     }
 
     pub(super) fn distance(self) -> f32 {

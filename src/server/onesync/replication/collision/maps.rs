@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, File},
     io::{BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -262,7 +262,7 @@ fn build(server_root: &Path, assets: &[Asset], resources: usize) -> Result<MapLa
         let Some(data) = load(&file.path, &mut issues) else {
             continue;
         };
-        let Some(transforms) = models.bound_transforms(file, &data) else {
+        let Some(transforms) = models.bound_transforms(file, &data, library.as_ref()) else {
             issues.unplaced.push(format!("{name}.ybn"));
             continue;
         };
@@ -353,14 +353,57 @@ impl Models {
             .collect()
     }
 
-    fn only_scripted_placement(&self, hash: u32) -> Option<Transform> {
-        let mut placements = self
-            .placements
+    fn interiors(&self) -> impl Iterator<Item = &Placement> {
+        self.placements
             .iter()
             .flatten()
-            .filter(|placement| placement.archetype == hash);
-        let only = placements.next()?;
-        placements.next().is_none().then(|| self.transform(only))
+            .filter(|placement| placement.interior || self.is_interior(placement.archetype))
+    }
+
+    fn resource_places(&self, hash: u32, library: Option<&Library>) -> Vec<Transform> {
+        let scripted = self
+            .interiors()
+            .filter(|placement| !placement.active && placement.archetype == hash)
+            .map(|placement| self.transform(placement))
+            .filter(|&place| !self.is_shared_place(hash, place, library));
+        self.placement(hash).into_iter().chain(scripted).collect()
+    }
+
+    fn places(&self, hash: u32, library: Option<&Library>) -> Vec<Transform> {
+        let game = library
+            .into_iter()
+            .flat_map(Library::interior_places)
+            .filter(|&(interior, map, place)| {
+                interior == hash
+                    && !self.maps.contains(&map)
+                    && !self.is_shared_place(hash, place, library)
+            })
+            .map(|(_, _, place)| place);
+        let mut places: Vec<Transform> = Vec::new();
+        for place in self.resource_places(hash, library).into_iter().chain(game) {
+            if !places.iter().any(|known| known.shares_origin(place)) {
+                places.push(place);
+            }
+        }
+        places
+    }
+
+    fn is_shared_place(&self, hash: u32, place: Transform, library: Option<&Library>) -> bool {
+        self.interiors()
+            .any(|other| other.archetype != hash && self.transform(other).shares_origin(place))
+            || library.is_some_and(|library| {
+                library
+                    .interior_places()
+                    .any(|(interior, _, other)| interior != hash && other.shares_origin(place))
+            })
+    }
+
+    fn is_removed(&self, hash: u32, library: Option<&Library>) -> bool {
+        library.is_some_and(|library| {
+            library
+                .interior_places()
+                .any(|(interior, map, _)| interior == hash && self.maps.contains(&map))
+        })
     }
 
     fn has_bounds(&self, hash: u32) -> bool {
@@ -379,27 +422,31 @@ impl Models {
             .transform(placement.interior || self.is_interior(placement.archetype))
     }
 
-    fn bound_transforms(&self, file: &PathAndHash, data: &[u8]) -> Option<Vec<Transform>> {
+    fn bound_transforms(
+        &self,
+        file: &PathAndHash,
+        data: &[u8],
+        library: Option<&Library>,
+    ) -> Option<Vec<Transform>> {
         let known = self.is_interior(file.hash)
             || self
-                .placements
-                .iter()
-                .flatten()
-                .any(|placement| placement.interior && placement.archetype == file.hash);
+                .interiors()
+                .any(|placement| placement.archetype == file.hash)
+            || library.is_some_and(|library| library.has_interior(file.hash));
         if known {
-            let mut transforms = self.placement(file.hash);
-            if transforms.is_empty() {
-                transforms.extend(self.only_scripted_placement(file.hash));
-            }
-            return (!transforms.is_empty()).then_some(transforms);
+            let transforms = self.places(file.hash, library);
+            let is_placed = !transforms.is_empty() || self.is_removed(file.hash, library);
+            return is_placed.then_some(transforms);
         }
         let interiors = &self.archetypes[file.resource].interiors;
-        if interiors.is_empty() || !resource::is_near_origin(data, LOCAL_ORIGIN_DISTANCE) {
+        if interiors.keys().all(|&hash| self.has_bounds(hash))
+            || !resource::is_near_origin(data, LOCAL_ORIGIN_DISTANCE)
+        {
             return Some(vec![Transform::IDENTITY]);
         }
         let transforms: Vec<_> = interiors
             .keys()
-            .flat_map(|&hash| self.placement(hash))
+            .flat_map(|&hash| self.places(hash, library))
             .collect();
         if transforms
             .iter()
@@ -451,12 +498,30 @@ impl Models {
         let mut placed = Vec::new();
         let mut failure = None;
         if let Some(library) = &mut library {
-            match library.placed(|map, interior| {
+            let replaced = |map, interior, shell: bool| {
                 self.maps.contains(&map)
-                    || interior != 0 && (self.is_interior(interior) || self.has_bounds(interior))
-            }) {
+                    || self.has_bounds(interior)
+                    || !shell && self.is_interior(interior)
+            };
+            match library.placed(replaced) {
                 Ok(props) => placed = props,
                 Err(error) => failure = Some(error),
+            }
+            let moved: BTreeSet<u32> = self
+                .interiors()
+                .map(|placement| placement.archetype)
+                .filter(|&hash| library.has_interior(hash) && !self.has_bounds(hash))
+                .collect();
+            for hash in moved {
+                let places = self.resource_places(hash, Some(library));
+                match library.shell(hash) {
+                    Ok(shell) => placed.extend(
+                        places
+                            .into_iter()
+                            .flat_map(|place| shell.iter().map(move |part| (part.clone(), place))),
+                    ),
+                    Err(error) => failure = Some(error),
+                }
             }
         }
         let mut custom = HashMap::new();

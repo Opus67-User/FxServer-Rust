@@ -36,15 +36,25 @@ public sealed class PropExport
     {
         public uint Hash;
         public bool Movable;
+        public bool Shell;
         public DrawableBase Drawable;
         public Bounds Bound;
         public Face[] Faces;
     }
 
+    private sealed class Room
+    {
+        public uint Map;
+        public bool Scripted;
+        public YmapEntityDef Entity;
+        public uint[] Variants;
+    }
+
     private readonly GameFileCache cache;
     private readonly List<Model> models = new List<Model>();
     private readonly Dictionary<uint, int> indices = new Dictionary<uint, int>();
-    private readonly Dictionary<uint, List<int>> shells = new Dictionary<uint, List<int>>();
+    private readonly Dictionary<string, List<int>> shells = new Dictionary<string, List<int>>();
+    private readonly List<Room> rooms = new List<Room>();
     private int examined;
     private int failed;
 
@@ -72,7 +82,7 @@ public sealed class PropExport
         {
             var shape = Compress(Shape(model));
             writer.Write(model.Hash);
-            writer.Write((ushort)(model.Movable ? 1 : 0));
+            writer.Write((ushort)(model.Movable ? 1 : model.Shell ? 2 : 0));
             writer.Write((ushort)model.Faces.Length);
             writer.Write((uint)shapes.Length);
             writer.Write(shape.Length);
@@ -83,7 +93,7 @@ public sealed class PropExport
         if (export.models.Count == 0 || placed == 0) throw new InvalidDataException("No props with collision found.");
         Save(index.ToArray(), shapes.ToArray(), destination);
         Console.WriteLine("{0} of {1} prop models, {2} interior shells, {3} triangles, {4} placements, {5} unreadable", props,
-            export.examined, export.shells.Count, export.models.Sum(m => m.Faces.Length), placed, export.failed);
+            export.examined, export.shells.Values.Count(parts => parts.Count != 0), export.models.Sum(m => m.Faces.Length), placed, export.failed);
     }
 
     private static byte[] Shape(Model model)
@@ -158,33 +168,67 @@ public sealed class PropExport
         foreach (var manifest in cache.AllManifests)
             foreach (var interior in manifest.Interiors ?? new YmfInterior[0])
                 files[interior.Interior.Name.Hash] = interior.Bounds.Select(name => name.Hash).ToArray();
-        foreach (uint hash in Maps().SelectMany(map => Interiors(map.Value)).Select(ArchetypeHash).Distinct())
+        foreach (var map in Maps())
+            foreach (var entity in Interiors(map.Value))
+                rooms.Add(new Room { Map = map.Key, Scripted = IsScripted(map.Value), Entity = entity });
+        foreach (var place in rooms.GroupBy(room => room.Scripted ? room.Entity.Position.ToString() : ""))
+            foreach (var room in place)
+                room.Variants = room.Scripted
+                    ? place.Select(other => ArchetypeHash(other.Entity)).Distinct().OrderBy(hash => hash).ToArray()
+                    : new[] { ArchetypeHash(room.Entity) };
+        var collisions = new Dictionary<uint, Face[]>();
+        foreach (var room in rooms)
         {
-            uint[] names;
-            if (!files.TryGetValue(hash, out names)) names = new[] { hash };
-            var collision = new List<Face>();
-            foreach (uint name in names)
-            {
-                var entry = cache.GetYbnEntry(name);
-                if (entry == null) continue;
-                var file = cache.RpfMan.GetFile<YbnFile>(entry);
-                if (file == null || file.Bounds == null) failed++;
-                else Visit(file.Bounds, Matrix.Identity, true, collision);
-            }
-            if (collision.Count == 0) continue;
-            var faces = collision.ToArray();
+            string key = ShellKey(room);
+            if (shells.ContainsKey(key)) continue;
+            foreach (uint hash in room.Variants)
+                if (!collisions.ContainsKey(hash)) collisions.Add(hash, InteriorFaces(hash, files));
+            var faces = CommonFaces(room.Variants.Select(hash => collisions[hash]).ToArray());
             Order(faces, 0, faces.Length);
-            shells.Add(hash, new List<int>());
+            shells.Add(key, new List<int>());
             for (int start = 0; start < faces.Length; start += ShellTriangles)
             {
-                shells[hash].Add(models.Count);
+                shells[key].Add(models.Count);
                 models.Add(new Model
                 {
-                    Hash = JenkHash.GenHash("interior_shell_" + hash + "_" + start),
+                    Hash = JenkHash.GenHash("interior_shell_" + key + "_" + start),
+                    Shell = true,
                     Faces = faces.Skip(start).Take(ShellTriangles).ToArray()
                 });
             }
         }
+    }
+
+    private static string ShellKey(Room room)
+    {
+        return String.Join("_", room.Variants);
+    }
+
+    private Face[] InteriorFaces(uint hash, Dictionary<uint, uint[]> files)
+    {
+        uint[] names;
+        if (!files.TryGetValue(hash, out names)) names = new[] { hash };
+        var faces = new List<Face>();
+        foreach (uint name in names)
+        {
+            var entry = cache.GetYbnEntry(name);
+            if (entry == null) continue;
+            var file = cache.RpfMan.GetFile<YbnFile>(entry);
+            if (file == null || file.Bounds == null) failed++;
+            else Visit(file.Bounds, Matrix.Identity, true, faces);
+        }
+        return faces.ToArray();
+    }
+
+    private static Face[] CommonFaces(Face[][] variants)
+    {
+        var others = variants.Skip(1).Select(faces => new Surface((Face[])faces.Clone())).ToArray();
+        return variants[0].Where(face => others.All(other => other.Covers(face))).ToArray();
+    }
+
+    private static bool IsScripted(YmapFile map)
+    {
+        return (map._CMapData.flags & Scripted) != 0;
     }
 
     private IEnumerable<KeyValuePair<uint, YmapFile>> Maps()
@@ -194,7 +238,7 @@ public sealed class PropExport
             YmapFile map = null;
             try { map = cache.RpfMan.GetFile<YmapFile>(pair.Value); }
             catch (Exception) { failed++; }
-            if (map != null && map.AllEntities != null && (map._CMapData.flags & Scripted) == 0)
+            if (map != null && map.AllEntities != null)
                 yield return new KeyValuePair<uint, YmapFile>(pair.Key, map);
         }
     }
@@ -299,18 +343,16 @@ public sealed class PropExport
         var groups = new List<KeyValuePair<uint[], List<KeyValuePair<int, YmapEntityDef>>>>();
         foreach (var pair in Maps())
         {
+            if (IsScripted(pair.Value)) continue;
             pair.Value.InitYmapEntityArchetypes(cache);
             Group(groups, pair.Key, 0, Placed(pair.Value.AllEntities));
             foreach (var entity in Interiors(pair.Value))
-            {
-                uint interior = ArchetypeHash(entity);
-                List<int> shell;
-                if (shells.TryGetValue(interior, out shell))
-                    Group(groups, pair.Key, interior, shell.Select(index => new KeyValuePair<int, YmapEntityDef>(index, entity)));
                 if (entity.IsMlo && entity.MloInstance.Entities != null)
-                    Group(groups, pair.Key, interior, Placed(entity.MloInstance.Entities));
-            }
+                    Group(groups, pair.Key, ArchetypeHash(entity), Placed(entity.MloInstance.Entities));
         }
+        foreach (var room in rooms)
+            Group(groups, room.Map, ArchetypeHash(room.Entity),
+                shells[ShellKey(room)].Select(index => new KeyValuePair<int, YmapEntityDef>(index, room.Entity)));
         writer.Write(groups.Count);
         int count = 0;
         foreach (var group in groups)
@@ -488,6 +530,13 @@ public sealed class PropExport
                 foreach (var geometry in model.Geometries) Read(geometry, transform, visible);
             }
             faces = visible.ToArray();
+            Order(faces, 0, faces.Length);
+            Index(0, faces.Length);
+        }
+
+        public Surface(Face[] visible)
+        {
+            faces = visible;
             Order(faces, 0, faces.Length);
             Index(0, faces.Length);
         }
