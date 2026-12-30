@@ -32,6 +32,8 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | --- | --- |
 | `set sv_enableFogOfWar false` | Turns Fog of War off while the server runs. `true` turns it back on if the server started with it. |
 | `remove_ace group.admin bypassFOW allow` | Takes the right away at once. |
+| `rustperf` | Lists the players, their ping and the Lua memory of every resource. |
+| `rustperf on` | Also shows every 5 seconds how much CPU time each Lua resource used and its longest tick. `rustperf off` stops it. |
 
 ## Server natives
 

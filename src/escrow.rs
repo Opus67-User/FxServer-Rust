@@ -44,7 +44,7 @@ const RESOURCE_LIFETIME: Duration = Duration::from_secs(60);
 pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
     ensure!(
         cfg!(cfx_escrow_bridge),
-        "--cfx-escrow requires a Windows x64 build with the optional Cfx bridge. See docs/svadhesive.md"
+        "--cfx-escrow requires a Windows x64 build with the optional Cfx bridge. See docs/asset-escrow.md"
     );
     ensure!(
         !cfg!(target_feature = "crt-static"),

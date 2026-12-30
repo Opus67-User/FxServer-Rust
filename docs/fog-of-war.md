@@ -22,7 +22,7 @@ Put them in the server data folder (the txAdmin profile data folder, or the TOML
 - A corrupt or unreadable file disables the filter. Repair or replace it.
 - For offline use, install both files before starting. If a download fails, check GitHub access, disk space and write permission.
 
-**Publishing a new map:** replace the files in that one release. Builds up to Beta 13 use the newest release containing the file, so do not attach them to other new releases.
+**Publishing a new map:** replace the files in that one release. Beta 41 and older leave out the script-loaded interiors in the current props file.
 
 ```sh
 gh release upload fog-of-war fog-of-war.bin fog-of-war-props.bin --clobber
@@ -35,8 +35,6 @@ A working Fog of War prints nothing on the server. Only problems, downloads and 
 The FiveM client writes `rust_client` in its own F8 log, as it does for every resource. The server cannot turn that off.
 
 After a start with the filter enabled, type `set sv_enableFogOfWar false` or `true` in the console. To load a new file, restart. With a TOML profile you can set `sv_enableFogOfWar = "true"` under `[convars]`.
-
-If you mirror client packages yourself, use `rust_client` in place of `rust_blips` and `rust_fog`.
 
 ## Let admins see through cover
 
@@ -109,7 +107,7 @@ powershell.exe -NoProfile -File tools/onesync/build_fog_of_war.ps1 -CodeWalker '
 
 | Option | Use |
 | --- | --- |
-| `-ServerExe` | Pack the map. Omit it for a raw file for older servers. |
+| `-ServerExe` | Pack the map. Without it the file stays raw and large. |
 | `-PropsOnly` | Rebuild only the props file. |
 | `-YbnDirectory` | Flat folder of unpacked world-space `.ybn` files. Same names replace game files. Omit `-Game` to use only this folder. |
 
@@ -121,8 +119,6 @@ Pack or re-sort an existing file (no game export needed, about 3 GB temporary sp
 ```powershell
 .\target\release\fxserver-rust.exe --pack-fog-of-war 'D:\Maps\old\fog-of-war.bin' 'D:\Maps\compact\fog-of-war.bin'
 ```
-
-Keep the raw file if you may roll back to an older server.
 
 ## How visibility works
 
@@ -144,7 +140,7 @@ Hooked natives, a changed `rust_client` or edited packets can send any value. Th
 
 | Forged value | What the server does |
 | --- | --- |
-| Camera position | On foot at most 6.5 m away and 6 m up. In a car or on a bike 14 m and 13 m, in one of the [97 large game vehicles](../src/server/onesync/replication/large_vehicles.txt) such as a bus or truck 30 m and 28 m. In a helicopter 36 m and 32 m, in a plane 75 m and 66 m, in other vehicles 24 m and 22 m. A camera outside this is moved along its line to the player until it is inside, so a forged one gains nothing beyond the limit. If a wall is in between, the player's own eyes count. The limits are a little above the farthest camera measured with a game client on December 30, 2026. Large add-on vehicles count as cars. |
+| Camera position | On foot at most 6.5 m away and 6 m up. In a car or on a bike 14 m and 13 m, in one of the [97 large game vehicles](../src/server/onesync/replication/large_vehicles.txt) such as a bus or truck 30 m and 28 m. In a helicopter 36 m and 32 m, in a plane 75 m and 66 m, in other vehicles 24 m and 22 m. A camera outside this is moved along its line to the player until it is inside, so a forged one gains nothing beyond the limit. If a wall is in between, the player's own eyes count. The limits are a little above the farthest camera measured in the game. Large add-on vehicles count as cars. |
 | Seat in a vehicle | Counts only for a vehicle that the server has already sent to this client or that the client owns. A hidden car with its driver cannot be claimed. |
 | Position | After a jump the player sees no new players for 350 ms. A jump is faster than 40 m/s on foot or 150 m/s in a vehicle, or a step over 3 m (10 m in a vehicle) through a wall. A position that switches back and forth reveals nobody. |
 | Speed and ping | The prediction counts at most 12 m/s on foot, 75 m/s in a vehicle and 500 ms, and never goes through a wall. |
@@ -190,42 +186,7 @@ cargo test --locked --bin fxserver-rust replication::collision
 python -B tools/verification/check_server_setup.py server-data --fog-of-war
 ```
 
-### Corner timing
-
-Simulated players on the real map, December 28, 2026, Windows 11, release build without LTO, one PC. They sprint and turn at random for 15 seconds, the server ticks every 20 ms and gets a position every 60 ms. Middle of three runs. Game rendering is not included.
-
-| | Before | After |
-| --- | ---: | ---: |
-| Players sent less than 100 ms before they come into view, 32 players | 91% | **8%** |
-| Same with 128 players | 88% | **7%** |
-| Players who disappear and return within one second, 32 players | 2,058 | **550** |
-| Tick time, 32 sprinting players | **0.92 ms** | 1.02 ms (slower) |
-| Tick time, 128 sprinting players | **2.84 ms** | 3.64 ms (slower) |
-| Tick time, 128 standing players | 0.83 ms | 0.81 ms |
-| Hidden pairs that are sent anyway, 32 sprinting players | **2.5%** | 29.6% |
-| Same with 128 standing players | **2.5%** | 3.4% |
-
-Peeks from standstill on the same map, December 30, 2026. 320 simulated peeks each, with a position every 60 ms that arrives 40 ms late. "Late" means that the player came into view before the server sent them.
-
-| | Before | After |
-| --- | ---: | ---: |
-| Target sprints out: late | 18% | **11%** |
-| Target sprints out: middle head start | 100 ms | **206 ms** |
-| Observer sprints out: late | 24% | **14%** |
-| Observer sprints out: middle head start | 80 ms | **180 ms** |
-| Target drives out: late | 11% | **6%** |
-| Tick time, 32 sprinting players | **1.10 ms** | 1.31 ms (slower) |
-| Tick time, 128 sprinting players | **3.6 ms** | 4.25 ms (slower) |
-| Tick time, 128 standing players | 0.83 ms | 0.83 ms |
-| Hidden pairs that are sent anyway, 32 sprinting players | **29.6%** | 30.4% |
-
-A player who stands right behind a corner can come into view before the first new position reaches the server. No prediction can prevent that.
-
-Repeat with `FX_FOG_ROOT` set to a folder with both map files:
-
-```sh
-cargo test --release --locked --bin fxserver-rust players_profile -- --ignored --nocapture
-```
+[Timing and tick cost](benchmarks.md#fog-of-war)
 
 ### Live client checks
 
@@ -237,8 +198,4 @@ Two FiveM Legacy 3889 clients passed these on loopback with scripted positions. 
 | `fogchase` | Camera height and moving cars |
 | `fogprops` | Game, custom map and pushable props |
 
-The run ends with `FOG|done` in the server log.
-
-### Props
-
-Run `fogprops` before restarting other resources. In one earlier test, both clients lost the fixture's portable toilet after a script resource restart, while the server still used it as cover. The restart tells the clients only about that one resource, `rust_client` does not touch props, and the server does not load the maps again. Why the game dropped the prop is not known. It was not repeated since, and stock was not compared.
+The run ends with `FOG|done` in the server log. Run `fogprops` before restarting other resources: in one earlier test both clients lost a prop of the fixture after a restart, while the server still used it as cover. The cause is not known.

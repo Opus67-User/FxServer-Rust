@@ -37,13 +37,29 @@ $env:FX_ONESYNC_DICTIONARY = 'C:\Cfx\onesync-dictionary.bin'
 python -B -m unittest tests/test_protected_scripts.py
 ```
 
-The test also needs a key in `CFX_BENCH_LICENSE_KEY` and a binary with the [Cfx bridge](svadhesive.md) beside `components.json`.
+The test also needs a key in `CFX_BENCH_LICENSE_KEY` and a binary with the [Cfx bridge](#build-from-source) beside `components.json`.
 
 ## Limits
 
 - A missing entitlement shows as a rejected package or manifest. The resource stays stopped, and the message does not say why.
 - Gameplay anti-cheat enforcement is unverified.
 
-## Build and run
+## Build from source
 
-A normal Cargo build omits the bridge. See [Windows bridge build](svadhesive.md).
+A normal Cargo build leaves out the bridge to the Cfx components. To build it you need Rust x64 MSVC, Visual Studio C++ Build Tools, the Windows SDK, Git, Python 3.12+ with `six`, and one unmodified Windows artifact (38781 or 38790) outside `resources`. Keep its `components.json`, DLLs and `citizen` folder together.
+
+```powershell
+$artifact = 'C:\Cfx\38790'
+python -B tools/packaging/build_escrow.py $artifact
+Copy-Item target\release\fxserver-rust.exe $artifact
+```
+
+Start it in the private server data folder:
+
+```powershell
+C:\Cfx\38790\fxserver-rust.exe --cfx-escrow +exec server.cfg
+```
+
+`--cfx-components` and `--cfx-init` only load the components and do not unlock assets.
+
+**One EXE:** run the builder with `--bridge-only`, set `CFX_ESCROW_BRIDGE` to the DLL path it prints, then run `cargo xtask package D:\Builds\Preview` with a new folder. Give away only the top-level EXE.

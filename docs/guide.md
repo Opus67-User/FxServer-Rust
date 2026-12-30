@@ -19,7 +19,7 @@ Use `restart NAME` to reload and `quit` to stop the server.
 
 ### Server name and logo
 
-Set the name, tagline, description, tags, language, banner and logo in the [Cfx Portal](https://portal.cfx.re/). Beta 14 and later load them when `sv_licenseKey` is set. Restart the server after a Portal change.
+Set the name, tagline, description, tags, language, banner and logo in the [Cfx Portal](https://portal.cfx.re/). The server loads them when `sv_licenseKey` is set. Restart the server after a Portal change.
 
 - The console shows `Loaded the server profile from the Cfx Portal`, usually within a minute of the first start.
 - This works in txAdmin and with `FXServer.exe --escrow`. A plain `+exec server.cfg` start ignores the license key.
@@ -45,6 +45,8 @@ In Online mode (`FXServer.exe --network-setup`) with a license key, the server a
 sv_master1 ""
 ```
 
+Other `sv_master` addresses are ignored while a license key is set.
+
 Cfx checks the server over the internet, so forward TCP and UDP port 30120 to this PC. The console shows what Cfx answers:
 
 | Message | Meaning |
@@ -52,11 +54,11 @@ Cfx checks the server over the internet, so forward TCP and UDP port 30120 to th
 | `Listed publicly: https://cfx.re/join/CODE` | The server is in the list. |
 | `sv_master1 is empty, so this server does not ask ...` | `server.cfg` has `sv_master1 ""`. Remove the line and restart the server. |
 | `Cfx could not check this server: ...` | Cfx could not reach it. Check the port forwarding and the firewall. |
-| `Cfx refused this server in the public list: ...` | Cfx does not accept it. Update `FXServer.exe`: versions before Beta 37 were refused. |
+| `Cfx refused this server in the public list: ...` | Cfx does not accept it. Update `FXServer.exe`. |
 | `Cfx does not show this server in the public list` | No entry after ten minutes. |
 | `Cfx does not list this server yet. ...` | Your own server has no entry yet. Check the port forwarding. |
 
-Since Beta 37 the server reports the program name `FXServer-master SERVER v1.0.0.38435 win32` to Cfx ([details](native-compatibility.md#public-server-list)).
+To Cfx the server reports the program name `FXServer-master SERVER v1.0.0.38435 win32` ([details](native-compatibility.md#public-server-list)).
 
 ### Missing client files
 
@@ -75,7 +77,7 @@ Packaging still fails for a missing manifest, invalid paths, files outside the r
 
 Asset Escrow staging has separate limits.
 
-Stream files are sent straight from their folder, like in FXServer. The first start reads every file once for its checksum and saves the result in `.fxserver-stream-index-v1` in the server root. Later starts only list the folders and read changed files. After an update from Beta 30 or older, the first start replaces the large copies in that folder with small lists.
+Stream files are sent straight from their folder, like in FXServer. The first start reads every file once for its checksum and saves the result in `.fxserver-stream-index-v1` in the server root. Later starts only list the folders and read changed files.
 
 After the start, the server makes a hard link for each stream file in the `.links` folders inside `.fxserver-stream-index-v1`, like the `stream_cache` folders of FXServer. They take no extra space, although Explorer counts them and a copy of the folder contains full files. You can delete them while the server is stopped. They need a drive with hard links (NTFS), and both folders must be on it.
 
@@ -83,11 +85,7 @@ If you delete a stream file while its resource runs, or replace it with a new fi
 
 If a program writes into the existing file instead, the old contents are gone. The server notices it at the next download and reads the changed files in the background. Players who join from then on get the new ones, and connected players need `restart NAME`.
 
-While the server is running, `start`, `ensure` and `restart` from the console or txAdmin package resources with a `stream` folder in the background. The server keeps running, and a category starts one resource at a time. Later resource commands wait their turn. For a resource with JavaScript server files, the new Node.js process starts in the background while the old one still runs. Console lines wait for it, so their order stays the same.
-
-When the server starts, the Node.js processes of all configured resources start side by side, and the stream folders and Lua files of the next resources are read ahead. Scripts still run in the configured order. A file that changes before the turn of its resource is read again.
-
-`StartResource` and script calls to `ExecuteCommand` for a single resource still finish before they return. So that a large resource does not freeze the server there, the stream files of all stopped resources are read in the background after the server starts and after `refresh`. Protected resources, and resources with JavaScript or C# server files, are also packaged while they start.
+On a running server, `start`, `ensure` and `restart` from the console or txAdmin prepare the resource in the background, one at a time, so the server does not freeze. `StartResource` and script calls to `ExecuteCommand` finish before they return, as on FXServer. The stream files of stopped resources are therefore read ahead after the start and after `refresh`. Protected resources, and resources with JavaScript or C# server files, are still packaged while they start.
 
 ### nginx and other proxies
 
@@ -221,8 +219,8 @@ The first allows `worker_threads`. The second allows `child_process`, `cluster` 
 
 **Files and network**
 
-- Scripts can read and write only their own resource folder. Use `path.join(GetResourcePath(GetCurrentResourceName()), 'data.json')`.
-- Relative paths, `@` mounts, other resources and links return `ERR_ACCESS_DENIED`.
+- Scripts can write only to their own resource folder. Use `path.join(GetResourcePath(GetCurrentResourceName()), 'data.json')`. For another folder add `add_filesystem_permission RESOURCE write OTHER_RESOURCE` to `server.cfg`.
+- `fs` can read the resource folders that were there when the resource started. `require` loads files only from the own resource. Everything else returns `ERR_ACCESS_DENIED`.
 - Network access is open, including local services. Restrict it with the host firewall.
 - The Node executable check is cached in `.fxserver-node-flag-v1-*` in the server root. It is safe to delete while stopped.
 
@@ -246,7 +244,7 @@ The destination is the Rust `db/<sv_kvsName>` directory.
 | --- | --- |
 | Run workspace tests | `cargo xtask test` or `cargo xtask test --release` |
 | Format, Clippy, tests and inventory | `cargo xtask verify` |
-| Build one Windows EXE | [Prepare the bridge](svadhesive.md), then `cargo xtask package D:\Builds\Preview` |
+| Build one Windows EXE | [Prepare the bridge](asset-escrow.md#build-from-source), then `cargo xtask package D:\Builds\Preview` |
 | Start the source checkout without resources | `cargo run --locked` |
 | Start a custom profile | `cargo run --release --locked -- server.toml +exec server.cfg` |
 | Check starter data | `python -B tools/verification/check_server_setup.py server-data` |

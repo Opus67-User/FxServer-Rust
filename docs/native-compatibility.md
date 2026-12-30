@@ -2,7 +2,7 @@
 
 Reference: [Windows FXServer 38781](https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z) · [Native inventory](server-native-inventory.csv) · [Open work](../TODO.md)
 
-The portable runtime and the manifest `/server` requirement use build 38790. Older captures below used 38781. The full older text is [here](https://github.com/Opus67-User/FxServer-Rust/tree/b590a50f494b2740145ae578653d22d6e8b523dc/docs).
+The installed runtime and the manifest `/server` requirement use build 38790. The comparisons below used 38781 unless a row says otherwise.
 
 ```sh
 python -B tools/native_inventory.py
@@ -267,34 +267,21 @@ cargo test --locked --bin fxserver-rust -- departing_ped exposes_player_sync_pos
 
 ### Server profile from the Cfx Portal
 
-- Stock 38781 does not load the Portal profile itself. After a stock heartbeat, Cfx returns it at `https://frontend.cfx-services.net/api/servers/single/CODE`.
-- This server does not use its own heartbeat to get the profile. It starts the installed original FXServer with the same key, no resources and a loopback port, reads the published profile and stops it.
-- The original always reports itself to Cfx once its key is accepted. `sv_master1 ""` only marks the entry as private. The directory of Cfx then holds the name and slot count with `private-placeholder.cfx.re` as address.
+- Cfx publishes a Portal profile only after a heartbeat of the original FXServer. This server therefore starts the installed original with the same key, no resources and a loopback port, reads the published profile and stops it. This takes 15 to 25 seconds.
+- The original always reports itself to Cfx once its key is accepted. `sv_master1 ""` only marks the entry as private.
 - A profile loaded in the last ten minutes is used again, without starting the original.
-- The key is written to a temporary file that is deleted within a few seconds, once the original has read it. If Cfx rate-limits the key check (HTTP 429), the original exits, the saved profile or `server.cfg` is used, and the server tries again after 1, 2, 4, 8 and then every 15 minutes.
-- A profile was still available four minutes after the last stock heartbeat and gone after eight.
-- December 26, 2026, with no published profile and no saved file: name and logo loaded 15 to 25 seconds after the start in three runs. No process or key file remained.
+- The key is written to a temporary file that is deleted within a few seconds, once the original has read it.
+- If Cfx refuses the key check for a while (HTTP 429), the saved profile or `server.cfg` is used. The server tries again after 1, 2, 4 and 8 minutes, then every 15 minutes.
 
 Setup steps: [server name and logo](guide.md#server-name-and-logo).
 
 ### Public server list
 
-Since Beta 37 this server reports the program name `FXServer-master SERVER v1.0.0.38435 win32`, and Cfx lists it. Up to Beta 36 it reported `FxServer-Rust` and was refused.
-
-Compared on December 29, 2026, before that change, with stock 38790 on loopback: same key, settings, resource and `private: true`.
-
-- With server.cfg values and no Portal profile, the heartbeat has the same 34 fields, types, order and values. Only `info.server` differs, and `version` and `iv`, which are a hash of the same data. The `User-Agent` names each program.
-- With a Portal profile, this server also sends the Portal texts and logo. The original sends its `server.cfg` values.
+- Cfx refused the program name `FxServer-Rust`, and every listed server has one that starts with `FXServer-`. This server therefore reports `FXServer-master SERVER v1.0.0.38435 win32`.
+- With `server.cfg` values, the heartbeat has the same 34 fields, types and order as stock 38790. With a Portal profile, this server also sends the Portal texts and logo. The original sends its `server.cfg` values.
 - `info.json`, `dynamic.json`, `players.json` and `getinfo` have the same form.
-- Both heartbeats got `{"success":true}`. Cfx then showed the original by its Portal name, and this server as `Invalid server (internal validation failed)` with `valid: false`.
-- The original in the background is not the cause: without it, the result was the same for over ten minutes.
-- The original in the background also registers its own port at `cfx.re` with the same key. Up to Beta 35 that replaced the port of this server, and the address behind the join code led to a closed port. Now this server registers its port again as soon as the original has stopped, before it asks for the list.
-- When both run with one key, they share one entry. Cfx can ignore the newcomer for about three minutes, so this server sends no heartbeat while the original loads the profile, and waits up to five minutes.
-- In the Cfx directory of that day, all 33,002 servers had a name starting with `FXServer-`. 74 of them carried the same `Invalid server` text.
-
-On December 30, 2026 a server with Beta 36 ran on a public address in Online mode. Cfx created a public entry for it (`private: false`) with its own data, but with `valid: false`, the name `Invalid server (internal validation failed)` and the address `127.0.0.1:4242`. That address is a placeholder of Cfx: 66 of the 73 refused servers in the directory had it. 72 of those 73 reported an `FXServer-` name, most of them development builds of special branches. None of the 32,179 accepted servers had another program name.
-
-Heartbeats go out every three minutes and within 15 seconds after the player count changes. A `Retry-After` in seconds from Cfx is respected.
+- While the original loads the Portal profile it uses the same key and the same entry. This server waits up to five minutes for it, then registers its own port again and asks for the list.
+- Heartbeats go out every three minutes and within 15 seconds after the player count changes. A `Retry-After` in seconds from Cfx is respected.
 
 ### Client settings check
 

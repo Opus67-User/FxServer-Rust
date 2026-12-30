@@ -6,8 +6,8 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 
 ## Single-client checks
 
-- [ ] Disconnect position: `drop_position`, `playerDropped` reports the last ped position.
-- [ ] Connection metrics: `drop_position`, temporary and assigned ID values.
+- [ ] Disconnect position: `player-sync-positions`, `playerDropped` reports the last ped position.
+- [ ] Connection metrics: `player-sync-positions`, temporary and assigned ID values.
 - [ ] Ped health and death: `audit_38781_events`, order, attacker and weapon.
 - [ ] Raw Node events: `raw_event_wire`, run `raw_wire` in F8.
 - [ ] Latent queue: `latent_queue_probe` with 17, 1024 and 1025 events.
@@ -31,7 +31,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Hidden driver: hide A with `SetCanSeePlayer(A, false)`, let A enter and drive a car that B used last. A must get in and drive normally.
 - [ ] Strict lockdown: turn `SetRoutingBucketEntityLockdownMode(0, 'strict')` on and off with both players connected. No client-created entity may appear while it is on.
 - [ ] Routing buckets: `onesync_culling_live`, stale clones and state bags.
-- [ ] Leaving scope: `drop_position`, scope and drop events.
+- [ ] Leaving scope: `player-sync-positions`, scope and drop events.
 - [ ] Ownership: `onesync_handoff_live`, A to B to A while moving.
 - [ ] Removal and reorder: deleted vehicles stay gone under packet loss.
 - [ ] Orphans: `onesync_orphan_live`, objects after owner disconnect.
@@ -40,8 +40,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] RPC and blips: `onesync_rpc_focus`, `onesync_rpc_outcomes`, `onesync_blip_cycles`.
 - [ ] Events: `onesync_network_events`, then `network_probe_rate`.
 - [ ] Voice: `onesync_voice_transport`, near, far, whisper, pma-voice with player IDs above 256.
-- [ ] Props: map resource cover after a resource restart ([steps](docs/fog-of-war.md#props)).
-
+- [ ] Props: map resource cover after a resource restart ([steps](docs/fog-of-war.md#live-client-checks)).
 - [ ] Host vote without OneSync: three players, end the host's process, another player becomes host.
 - [ ] Mumble program with `mumble_allowExternalConnections` and `mumble_adminPass`: talk, mute, kick.
 

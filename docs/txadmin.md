@@ -6,7 +6,6 @@
 
 - The launcher installs runtime dependencies. It leaves existing server files alone.
 - **Upgrade:** stop the game and dashboard, keep `txRuntime` and `txData`, replace only `FXServer.exe`.
-- On `tar.exe: LZMA codec is unsupported`, replace the EXE with a [current dev build](guide.md#developer-commands).
 
 | Launch | Purpose |
 | --- | --- |
@@ -34,11 +33,7 @@ In a terminal the setup shows one line that updates in place. When the output go
 
 The launcher pins the [build 38790 archive](https://cfx-downloads.akamaized.net/prod/01a260ac-f333-769c-9376-ad0c8e680179/server.7z), SHA-256 `871075af90455c0ac78ae1af7b77e68c49d58f57616d52270c2e0c7ea9ab5406`, with txAdmin 8.1.3 and its Node 22 runtime.
 
-**Upgrading from 38781**
-
-1. Stop both processes, back up the installation and leave room for both versions.
-2. Start the new EXE. Old folders are renamed to `txRuntime.38781` and `escrowRuntime.38781`.
-3. If a backup with that name exists, setup stops. Move it away and retry.
+When a new version brings a newer Cfx build, the old folders are renamed, for example to `txRuntime.38781`. Leave room for both. If a backup with that name exists, setup stops. Move it away and retry.
 
 - Custom files inside the old runtime stay in the backup. Keep custom resources in your profile.
 - Keep the `txData` backup if you may roll back.
@@ -90,9 +85,9 @@ When txAdmin enables `txAdmin-checkPlayerJoin`, the server asks the local panel 
 - If there is no ambient population, look for `set onesync_population false`.
 - Portable profiles without `server.toml` default to `sv_stateBagStrictMode true` and `sv_protectServerEntities true`. CFG settings win. Check resources that write state bags from the client.
 - The panel serves selected pages, player actions and allowlist actions. The live console works in game too: reading needs the txAdmin permission `console.view`, commands need `console.write`. Other dashboard routes are blocked in game.
-- The first upgrade keeps the previous menu in `txRuntime/monitor-before-panel`, and the previous `menu.lua` as `txRuntime/menu-before-*.lua`. An edited `menu.lua` is not replaced; put your changes into the new one to get the live console fix.
+- An upgrade keeps the previous menu files in `txRuntime` as `monitor-before-panel` and `menu-before-*.lua`. An edited `menu.lua` is not replaced, so it does not get later fixes.
 - The menu pages were tested in a browser. Rendering inside FiveM is unverified.
-- The default Node host samples processes with PowerShell CIM. The Cfx dashboard host may need WMIC.
+- `--txadmin-cfx` may need the Windows tool WMIC: `FXServer.exe --install-wmic`.
 
 Check the bridge with `cargo test --locked txadmin::menu`.
 
@@ -119,7 +114,3 @@ exec @vMenu.Enhanced/config/configuration.cfg
 `[fxserver-rust]` is the server, `[resources]` marks starts and stops, `[script:NAME]` is script output. `^7` resets colors. Set `NO_COLOR` to disable colors.
 
 Selecting text in a Windows console window pauses every program that writes to it. This froze txAdmin (`txAdmin was frozen`, `monitor request failed: Timeout`) and can stop the game server too. The server therefore turns off selection by dragging. Copy text from the txAdmin live console. **Mark** in the window menu works too: the server keeps running, and the window shows the waiting lines when you press Esc. After a long pause, one line says how many were left out.
-
-## Public server list
-
-On in Online mode, see [the guide](guide.md#public-server-list). It needs Online mode, a non-loopback TCP listener and a valid `sv_licenseKey`. Local mode sends no listing, and custom masters are ignored when a license is active.
