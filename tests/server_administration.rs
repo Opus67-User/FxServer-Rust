@@ -1060,7 +1060,14 @@ fn caps_tcp_connections_by_source_across_listeners() -> Result<()> {
     first.shutdown(std::net::Shutdown::Write)?;
     let mut remaining = Vec::new();
     first.read_to_end(&mut remaining)?;
-    assert_eq!(info(addresses[1], "/dynamic.json", "")?["clients"], 0);
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        match info(addresses[1], "/dynamic.json", "") {
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            status => break status?,
+        }
+    };
+    assert_eq!(status["clients"], 0);
     Ok(())
 }
 
