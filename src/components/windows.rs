@@ -14,6 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use windows_sys::{
     Win32::{
