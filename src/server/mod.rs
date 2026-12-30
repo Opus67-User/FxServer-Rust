@@ -28,7 +28,7 @@ use std::{
 
 pub(crate) use listing::PUBLIC_LIST;
 
-pub(crate) const NAME: &str = "FxServer-Rust";
+pub(crate) const NAME: &str = "FXServer-master SERVER v1.0.0.38435 win32";
 const USER_AGENT: &str = concat!("FxServer-Rust/", env!("CARGO_PKG_VERSION"));
 
 pub(crate) use client_resources::{ChangedStreams, CustomResources, Prepared};
