@@ -18,6 +18,7 @@ use super::natives::{
 pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 const INCOMPLETE: &str = "msgpack format data is incomplete";
 const MAX_DEPTH: usize = 32;
+const MAX_SIZED_FIELDS: usize = 64;
 const RESOURCE_TABLE_DEPTH: usize = 16;
 const FUNCTION_REF: i8 = 10;
 const LOCAL_FUNCTION_REF: i8 = 11;
@@ -303,6 +304,7 @@ enum ReadMode {
 
 struct Reader<'a> {
     remaining: &'a [u8],
+    slots: usize,
     mode: ReadMode,
 }
 
@@ -369,6 +371,7 @@ impl<'a> Reader<'a> {
     fn for_resource(lua: &Lua, bytes: &'a [u8]) -> Self {
         Self {
             remaining: bytes,
+            slots: bytes.len(),
             mode: if Options::current(lua).sentinel {
                 ReadMode::Sentinel
             } else {
@@ -519,6 +522,14 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 
+    fn reserve(&mut self, count: usize) -> usize {
+        if count > self.slots {
+            return 0;
+        }
+        self.slots -= count;
+        count
+    }
+
     fn array(&mut self, lua: &Lua, count: usize, depth: usize) -> mlua::Result<Value> {
         if count > self.remaining.len() && !self.mode.resource() {
             return Err(self.mode.incomplete());
@@ -526,7 +537,7 @@ impl<'a> Reader<'a> {
         let capacity = if count > self.remaining.len() {
             0
         } else {
-            count
+            self.reserve(count)
         };
         let entries = lua.create_table_with_capacity(capacity, 0)?;
         for index in 1..=count {
@@ -539,11 +550,14 @@ impl<'a> Reader<'a> {
         if count > self.remaining.len() / 2 && !self.mode.resource() {
             return Err(self.mode.incomplete());
         }
-        let entries = if self.mode.resource() {
-            lua.create_table()?
-        } else {
-            lua.create_table_with_capacity(0, count)?
+        let first = self.remaining.first().map(|&tag| Marker::from_u8(tag));
+        let capacity = match first {
+            Some(Marker::FixStr(_) | Marker::Str8 | Marker::Str16 | Marker::Str32) => {
+                self.reserve(count.min(MAX_SIZED_FIELDS))
+            }
+            _ => 0,
         };
+        let entries = lua.create_table_with_capacity(0, capacity)?;
         for _ in 0..count {
             let key = self.entry(lua, depth)?;
             let value = self.value(lua, depth)?;
@@ -570,6 +584,7 @@ pub(super) fn unpack(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
     }
     Reader {
         remaining: bytes,
+        slots: bytes.len(),
         mode: ReadMode::Transfer,
     }
     .value(lua, 0)
@@ -591,6 +606,7 @@ pub(super) fn unpack_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
     }
     let mut reader = Reader {
         remaining: bytes,
+        slots: bytes.len(),
         mode: ReadMode::State,
     };
     let value = reader.value(lua, 0)?;

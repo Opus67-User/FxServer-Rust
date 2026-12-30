@@ -9,7 +9,7 @@
 #define THREAD_LOCAL _Thread_local
 #endif
 
-enum { MAX_TABLE_DEPTH = 16, MAX_BYTES = 64 * 1024 * 1024, KEPT_BYTES = 256 * 1024 };
+enum { MAX_TABLE_DEPTH = 16, MAX_SIZED_FIELDS = 64, MAX_BYTES = 64 * 1024 * 1024, KEPT_BYTES = 256 * 1024 };
 
 struct buffer {
     uint8_t *bytes;
@@ -231,7 +231,15 @@ int fxserver_msgpack_pack(lua_State *state) {
 struct input {
     const uint8_t *next;
     const uint8_t *end;
+    uint64_t slots;
 };
+
+static int reserve_slots(struct input *input, uint64_t slots) {
+    if (slots > input->slots)
+        return 0;
+    input->slots -= slots;
+    return 1;
+}
 
 static int read_field(struct input *input, int size, uint64_t *value) {
     if (input->end - input->next < size)
@@ -277,7 +285,7 @@ static int read_extension(lua_State *state, struct input *input, const uint8_t *
 }
 
 static int read_array(lua_State *state, struct input *input, uint64_t count, int depth) {
-    if (count > (uint64_t)(input->end - input->next) || !lua_checkstack(state, 6))
+    if (count > (uint64_t)(input->end - input->next) || !reserve_slots(input, count) || !lua_checkstack(state, 6))
         return 0;
     lua_createtable(state, (int)count, 0);
     for (uint64_t index = 1; index <= count; index++) {
@@ -288,10 +296,15 @@ static int read_array(lua_State *state, struct input *input, uint64_t count, int
     return 1;
 }
 
+static int is_string_marker(uint8_t marker) {
+    return (marker >= 0xa0 && marker < 0xc0) || (marker >= 0xd9 && marker <= 0xdb);
+}
+
 static int read_map(lua_State *state, struct input *input, uint64_t count, int depth) {
-    if (count > (uint64_t)(input->end - input->next) || !lua_checkstack(state, 6))
+    if (count > (uint64_t)(input->end - input->next) || !reserve_slots(input, 2 * count) || !lua_checkstack(state, 6))
         return 0;
-    lua_createtable(state, 0, 0);
+    const int sized = count > 0 && is_string_marker(*input->next);
+    lua_createtable(state, 0, !sized ? 0 : count < MAX_SIZED_FIELDS ? (int)count : MAX_SIZED_FIELDS);
     for (uint64_t index = 0; index < count; index++) {
         if (!read_value(state, input, depth + 1) || !read_value(state, input, depth + 1))
             return 0;
@@ -407,7 +420,7 @@ int fxserver_msgpack_unpack(lua_State *state) {
     if (count == 1 && lua_type(state, 1) == LUA_TSTRING && is_plain(state)) {
         size_t size;
         const char *bytes = lua_tolstring(state, 1, &size);
-        struct input input = {(const uint8_t *)bytes, (const uint8_t *)bytes + size};
+        struct input input = {(const uint8_t *)bytes, (const uint8_t *)bytes + size, size};
         if (size > 0 && size <= MAX_BYTES && read_value(state, &input, 0) && input.next == input.end)
             return 1;
     }
