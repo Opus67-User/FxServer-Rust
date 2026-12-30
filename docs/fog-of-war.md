@@ -12,7 +12,7 @@ set sv_enableFogOfWar true
 | File | Purpose |
 | --- | --- |
 | `fog-of-war.bin` | Map collision. Required. |
-| `fog-of-war-props.bin` | Game props and the walls of the game's own interiors. Without it players stay visible behind them. |
+| `fog-of-war-props.bin` | Game props, the walls of the game's own interiors and walls the collision files of the game leave open. Without it players stay visible behind them. |
 
 Put them in the server data folder (the txAdmin profile data folder, or the TOML file's folder).
 
@@ -73,7 +73,7 @@ Custom maps in started resources block sight too. They load in the background at
 
 | Content | Behaviour |
 | --- | --- |
-| `.ybn` | World position. Interiors follow the MLO in the `.ymap`; name the `.ybn` after the MLO archetype. A `hi@` or `ma@` in front is fine. |
+| `.ybn` | World position. Interiors follow the MLO in the `.ymap`; name the `.ybn` after the MLO archetype. A `!`, `hi@` or `ma@` in front is fine. |
 | Game props in an active `.ymap` or MLO | Use `fog-of-war-props.bin`. |
 | `.ydr` with embedded collision | Needs a `.ytyp` declaration and an active placement. Door physics models stay transparent. |
 | Replaced game `.ymap` or interior `.ybn` | Only the resource's walls and props count. With a replaced `.ytyp` alone, the game's walls stay and its props go. |
@@ -94,7 +94,9 @@ Up to 20 million triangles. The console lists files that could not be used.
 - Props hidden by scripts still block. Props spawned by scripts do not.
 - The walls of the game's own interiors are in the same file, also of those that a script loads, such as yachts, offices, garages and bunkers. All interior walls together need about 200 MB of memory.
 - Some script-loaded interiors share one place, such as the styles of an office or apartment. Only the walls that every style has block sight there. If a resource replaces one of these styles, no interior walls block at that place.
-- An interior without any known placement is skipped with a warning. Without a `.ymap` the game cannot show it either, unless the map is protected.
+- A `.ybn` of an interior that no `.ymap` places is left out without a message, because the game cannot show it either. If a protected map may place it, put an open `.ybn` with world positions in `fog-of-war-maps`.
+- If a custom map puts its own interior where a script could load one of the game, such as a hospital or a car dealer, the walls of the game's interior are left out there.
+- Painted windows and similar surfaces are solid to the eye but glass in the game's collision. They block sight where the game draws them opaque.
 
 ## Build a custom collision file
 

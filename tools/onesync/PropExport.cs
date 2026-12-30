@@ -1,11 +1,14 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks;
 using CodeWalker.GameFiles;
+using CodeWalker.World;
 using SharpDX;
 
 public sealed class PropExport
@@ -23,7 +26,11 @@ public sealed class PropExport
     private const int Sides = 6;
     private const int Workers = 4;
     private const int Leaf = 8;
-    private const int ShellTriangles = 4096;
+    private const int PartTriangles = 4096;
+    private const float SmallestWall = 0.75f;
+    private const float LowestWall = 1;
+    private const float Cell = 64;
+    private const float Region = 512;
 
     private struct Face
     {
@@ -50,11 +57,25 @@ public sealed class PropExport
         public uint[] Variants;
     }
 
+    private sealed class Scenery
+    {
+        public uint Map;
+        public YmapEntityDef Entity;
+        public BoundingBox Box;
+    }
+
+    private sealed class Collision
+    {
+        public Face[] Open;
+        public Surface Solid;
+    }
+
     private readonly GameFileCache cache;
     private readonly List<Model> models = new List<Model>();
     private readonly Dictionary<uint, int> indices = new Dictionary<uint, int>();
     private readonly Dictionary<string, List<int>> shells = new Dictionary<string, List<int>>();
     private readonly List<Room> rooms = new List<Room>();
+    private readonly SortedDictionary<uint, List<int>> walls = new SortedDictionary<uint, List<int>>();
     private int examined;
     private int failed;
 
@@ -74,6 +95,7 @@ public sealed class PropExport
         export.Models();
         int props = export.models.Count;
         export.Shells();
+        export.Walls();
         var shapes = new MemoryStream();
         var index = new MemoryStream();
         var writer = new BinaryWriter(index);
@@ -92,8 +114,9 @@ public sealed class PropExport
         writer.Flush();
         if (export.models.Count == 0 || placed == 0) throw new InvalidDataException("No props with collision found.");
         Save(index.ToArray(), shapes.ToArray(), destination);
-        Console.WriteLine("{0} of {1} prop models, {2} interior shells, {3} triangles, {4} placements, {5} unreadable", props,
-            export.examined, export.shells.Values.Count(parts => parts.Count != 0), export.models.Sum(m => m.Faces.Length), placed, export.failed);
+        Console.WriteLine("{0} of {1} prop models, {2} interior shells, {3} drawn wall triangles, {4} triangles, {5} placements, {6} unreadable", props,
+            export.examined, export.shells.Values.Count(parts => parts.Count != 0),
+            export.walls.Values.Sum(parts => parts.Sum(part => export.models[part].Faces.Length)), export.models.Sum(m => m.Faces.Length), placed, export.failed);
     }
 
     private static byte[] Shape(Model model)
@@ -184,19 +207,193 @@ public sealed class PropExport
             foreach (uint hash in room.Variants)
                 if (!collisions.ContainsKey(hash)) collisions.Add(hash, InteriorFaces(hash, files));
             var faces = CommonFaces(room.Variants.Select(hash => collisions[hash]).ToArray());
-            Order(faces, 0, faces.Length);
-            shells.Add(key, new List<int>());
-            for (int start = 0; start < faces.Length; start += ShellTriangles)
+            shells.Add(key, Parts("interior_shell_" + key, faces, true));
+        }
+    }
+
+    private List<int> Parts(string name, Face[] faces, bool shell)
+    {
+        var parts = new List<int>();
+        Order(faces, 0, faces.Length);
+        for (int start = 0; start < faces.Length; start += PartTriangles)
+        {
+            parts.Add(models.Count);
+            models.Add(new Model
             {
-                shells[key].Add(models.Count);
-                models.Add(new Model
+                Hash = JenkHash.GenHash(name + "_" + start),
+                Shell = shell,
+                Faces = faces.Skip(start).Take(PartTriangles).ToArray()
+            });
+        }
+        return parts;
+    }
+
+    private void Walls()
+    {
+        var space = new Space();
+        space.Init(cache, delegate { });
+        var min = new Vector3(-28000);
+        var max = new Vector3(28000);
+        var items = space.BoundsStore.GetItems(ref min, ref max, null).Where(item => (item.Layer & 255) <= 1)
+            .GroupBy(item => item.Name.Hash).Select(same => same.First()).ToList();
+        var scenery = SceneryCells();
+        var found = new ConcurrentBag<KeyValuePair<uint, Face>>();
+        var regions = items.GroupBy(item => CellOf(item.Min, Region)).OrderByDescending(region => region.Count());
+        Parallel.ForEach(Partitioner.Create(regions, EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = Workers }, region =>
+        {
+            var collisions = new Dictionary<uint, Collision>();
+            var surfaces = new Dictionary<uint, Surface>();
+            foreach (var item in region)
+            {
+                var open = Cached(collisions, item.Name.Hash, ReadCollision).Open;
+                if (open.Length == 0) continue;
+                var box = new BoundingBox(item.Min, item.Max);
+                var around = items.Where(other => box.Intersects(new BoundingBox(other.Min, other.Max))).ToArray();
+                foreach (var face in open)
                 {
-                    Hash = JenkHash.GenHash("interior_shell_" + key + "_" + start),
-                    Shell = true,
-                    Faces = faces.Skip(start).Take(ShellTriangles).ToArray()
-                });
+                    uint map;
+                    if (IsDrawn(face, scenery, surfaces, out map)
+                        && !around.Any(other => Cached(collisions, other.Name.Hash, ReadCollision).Solid.Covers(face)))
+                        found.Add(new KeyValuePair<uint, Face>(map, face));
+                }
+            }
+        });
+        foreach (var map in found.GroupBy(wall => wall.Key).OrderBy(map => map.Key))
+            walls.Add(map.Key, Parts("drawn_walls_" + map.Key, map.Select(wall => wall.Value)
+                .OrderBy(face => face.A.X).ThenBy(face => face.A.Y).ThenBy(face => face.A.Z)
+                .ThenBy(face => face.B.X).ThenBy(face => face.B.Y).ThenBy(face => face.B.Z)
+                .ThenBy(face => face.C.X).ThenBy(face => face.C.Y).ThenBy(face => face.C.Z).ToArray(), false));
+    }
+
+    private static T Cached<T>(Dictionary<uint, T> known, uint hash, Func<uint, T> read)
+    {
+        T value;
+        if (!known.TryGetValue(hash, out value)) known.Add(hash, value = read(hash));
+        return value;
+    }
+
+    private Collision ReadCollision(uint hash)
+    {
+        var solid = new List<Face>();
+        var open = new List<Face>();
+        var entry = cache.GetYbnEntry(hash);
+        var file = entry == null ? null : cache.RpfMan.GetFile<YbnFile>(entry);
+        if (file != null && file.Bounds != null) Visit(file.Bounds, Matrix.Identity, true, solid, open);
+        return new Collision
+        {
+            Solid = new Surface(solid.ToArray()),
+            Open = OneSided(open.Where(IsWall))
+        };
+    }
+
+    private static bool IsWall(Face face)
+    {
+        var normal = Vector3.Cross(face.B - face.A, face.C - face.A);
+        float size = normal.Length();
+        float height = Math.Max(face.A.Z, Math.Max(face.B.Z, face.C.Z)) - Math.Min(face.A.Z, Math.Min(face.B.Z, face.C.Z));
+        return size >= 2 * SmallestWall && height >= LowestWall && Math.Abs(normal.Z) < 0.7f * size;
+    }
+
+    private static Face[] OneSided(IEnumerable<Face> faces)
+    {
+        var kept = new Dictionary<Tuple<int, int, int>, List<Face>>();
+        var walls = new List<Face>();
+        foreach (var face in faces)
+        {
+            var center = (face.A + face.B + face.C) / 3;
+            var normal = Vector3.Cross(face.B - face.A, face.C - face.A);
+            var near = from x in new[] { -1, 0, 1 } from y in new[] { -1, 0, 1 } from z in new[] { -1, 0, 1 }
+                let cell = Tuple.Create((int)Math.Floor(center.X) + x, (int)Math.Floor(center.Y) + y, (int)Math.Floor(center.Z) + z)
+                where kept.ContainsKey(cell) from other in kept[cell] select other;
+            if (near.Any(other => IsBackOf(other, center, normal))) continue;
+            var own = Tuple.Create((int)Math.Floor(center.X), (int)Math.Floor(center.Y), (int)Math.Floor(center.Z));
+            if (!kept.ContainsKey(own)) kept.Add(own, new List<Face>());
+            kept[own].Add(face);
+            walls.Add(face);
+        }
+        return walls.ToArray();
+    }
+
+    private static bool IsBackOf(Face other, Vector3 center, Vector3 normal)
+    {
+        var back = Vector3.Cross(other.B - other.A, other.C - other.A);
+        float ratio = back.Length() / normal.Length();
+        return ratio > 0.9f && ratio < 1.1f && Vector3.Distance((other.A + other.B + other.C) / 3, center) < Tolerance
+            && Math.Abs(Vector3.Dot(back, normal)) > 0.95f * back.Length() * normal.Length();
+    }
+
+    private Dictionary<Tuple<int, int>, List<Scenery>> SceneryCells()
+    {
+        var cells = new Dictionary<Tuple<int, int>, List<Scenery>>();
+        foreach (var pair in Maps())
+        {
+            if (IsScripted(pair.Value)) continue;
+            pair.Value.InitYmapEntityArchetypes(cache);
+            foreach (var entity in pair.Value.AllEntities.Where(IsScenery))
+            {
+                var place = new Scenery { Map = pair.Key, Entity = entity, Box = new BoundingBox(entity.BBMin, entity.BBMax) };
+                var first = CellOf(entity.BBMin, Cell);
+                var last = CellOf(entity.BBMax, Cell);
+                for (int x = first.Item1; x <= last.Item1; x++)
+                    for (int y = first.Item2; y <= last.Item2; y++)
+                    {
+                        var cell = Tuple.Create(x, y);
+                        if (!cells.ContainsKey(cell)) cells.Add(cell, new List<Scenery>());
+                        cells[cell].Add(place);
+                    }
             }
         }
+        return cells;
+    }
+
+    private static Tuple<int, int> CellOf(Vector3 point, float size)
+    {
+        return Tuple.Create((int)Math.Floor(point.X / size), (int)Math.Floor(point.Y / size));
+    }
+
+    private bool IsScenery(YmapEntityDef entity)
+    {
+        var level = entity._CEntityDef.lodLevel;
+        if (entity.IsMlo || entity.Archetype == null || !cache.YdrDict.ContainsKey(ArchetypeHash(entity))
+            || level != rage__eLodType.LODTYPES_DEPTH_HD && level != rage__eLodType.LODTYPES_DEPTH_ORPHANHD) return false;
+        uint flags = entity.Archetype._BaseArchetypeDef.flags;
+        return (flags & Door) == 0 && ((flags & Dynamic) == 0 || (flags & Fixed) != 0);
+    }
+
+    private bool IsDrawn(Face face, Dictionary<Tuple<int, int>, List<Scenery>> cells, Dictionary<uint, Surface> surfaces, out uint map)
+    {
+        var min = new Vector3(float.MaxValue);
+        var max = new Vector3(float.MinValue);
+        Extend(face, ref min, ref max);
+        var box = new BoundingBox(min - Tolerance, max + Tolerance);
+        List<Scenery> around;
+        map = 0;
+        if (!cells.TryGetValue(CellOf((min + max) * 0.5f, Cell), out around)) return false;
+        foreach (var place in around)
+        {
+            if (!place.Box.Intersects(box)) continue;
+            var surface = Cached(surfaces, ArchetypeHash(place.Entity), ReadSurface);
+            var turn = Quaternion.Invert(place.Entity.Orientation);
+            var local = new Face { A = Local(face.A, place.Entity, turn), B = Local(face.B, place.Entity, turn), C = Local(face.C, place.Entity, turn) };
+            if (!surface.Covers(local)) continue;
+            map = place.Map;
+            return true;
+        }
+        return false;
+    }
+
+    private static Vector3 Local(Vector3 point, YmapEntityDef entity, Quaternion turn)
+    {
+        var local = Vector3.Transform(point - entity.Position, turn);
+        return new Vector3(local.X / entity._CEntityDef.scaleXY, local.Y / entity._CEntityDef.scaleXY, local.Z / entity._CEntityDef.scaleZ);
+    }
+
+    private Surface ReadSurface(uint hash)
+    {
+        YdrFile file = null;
+        try { file = cache.RpfMan.GetFile<YdrFile>(cache.YdrDict[hash]); }
+        catch (Exception) { }
+        return file == null || file.Drawable == null ? new Surface(new Face[0]) : new Surface(file.Drawable);
     }
 
     private static string ShellKey(Room room)
@@ -233,12 +430,12 @@ public sealed class PropExport
 
     private IEnumerable<KeyValuePair<uint, YmapFile>> Maps()
     {
-        foreach (var pair in cache.YmapDict.OrderBy(p => p.Key))
+        foreach (var pair in cache.YmapDict.Concat(cache.AllYmapsDict.Where(p => !cache.YmapDict.ContainsKey(p.Key))).OrderBy(p => p.Key))
         {
             YmapFile map = null;
             try { map = cache.RpfMan.GetFile<YmapFile>(pair.Value); }
             catch (Exception) { failed++; }
-            if (map != null && map.AllEntities != null)
+            if (map != null && map.AllEntities != null && (cache.YmapDict.ContainsKey(pair.Key) || IsScripted(map)))
                 yield return new KeyValuePair<uint, YmapFile>(pair.Key, map);
         }
     }
@@ -351,8 +548,15 @@ public sealed class PropExport
                     Group(groups, pair.Key, ArchetypeHash(entity), Placed(entity.MloInstance.Entities));
         }
         foreach (var room in rooms)
+        {
+            if (room.Scripted) Scale(room.Entity, 0);
             Group(groups, room.Map, ArchetypeHash(room.Entity),
                 shells[ShellKey(room)].Select(index => new KeyValuePair<int, YmapEntityDef>(index, room.Entity)));
+        }
+        var world = new YmapEntityDef { Orientation = Quaternion.Identity };
+        Scale(world, 1);
+        foreach (var map in walls)
+            Group(groups, map.Key, 0, map.Value.Select(index => new KeyValuePair<int, YmapEntityDef>(index, world)));
         writer.Write(groups.Count);
         int count = 0;
         foreach (var group in groups)
@@ -375,6 +579,14 @@ public sealed class PropExport
             count += group.Value.Count;
         }
         return count;
+    }
+
+    private static void Scale(YmapEntityDef entity, float scale)
+    {
+        var definition = entity._CEntityDef;
+        definition.scaleXY = scale;
+        definition.scaleZ = 1;
+        entity._CEntityDef = definition;
     }
 
     private IEnumerable<KeyValuePair<int, YmapEntityDef>> Placed(YmapEntityDef[] entities)
@@ -409,26 +621,28 @@ public sealed class PropExport
             || material >= 177 && material <= 179 || material >= 181 && material <= 182);
     }
 
-    private static void Visit(Bounds bound, Matrix parent, bool root, List<Face> faces)
+    private static void Visit(Bounds bound, Matrix parent, bool root, List<Face> faces, List<Face> open = null)
     {
         var composite = bound as BoundComposite;
         if (composite != null)
         {
             if (composite.Children == null || composite.Children.data_items == null) return;
             foreach (var child in composite.Children.data_items)
-                if (child != null) Visit(child, child is BoundGeometry ? parent : child.Transform * parent, false, faces);
+                if (child != null) Visit(child, child is BoundGeometry ? parent : child.Transform * parent, false, faces, open);
             return;
         }
         var flags = bound.CompositeFlags1.Flags1;
-        if (!root && flags != 0 && (flags & EBoundCompositeFlags.MAP_WEAPON) == 0) return;
+        if (!root && flags != 0 && (flags & EBoundCompositeFlags.MAP_WEAPON) == 0) faces = open;
+        if (faces == null) return;
         var geometry = bound as BoundGeometry;
         if (geometry != null)
         {
             if (geometry.Polygons != null)
-                foreach (var polygon in geometry.Polygons) Polygon(polygon, parent, faces);
+                foreach (var polygon in geometry.Polygons) Polygon(polygon, parent, faces, open);
             return;
         }
-        if (!Opaque(bound.MaterialIndex, bound.PolyFlags)) return;
+        if (!Opaque(bound.MaterialIndex, bound.PolyFlags)) faces = open;
+        if (faces == null) return;
         var center = (bound.BoxMin + bound.BoxMax) * 0.5f;
         var half = (bound.BoxMax - bound.BoxMin) * 0.5f;
         if (bound is BoundBox) Box(parent, center, new Vector3(half.X, 0, 0), new Vector3(0, half.Y, 0), new Vector3(0, 0, half.Z), faces);
@@ -441,9 +655,10 @@ public sealed class PropExport
         }
     }
 
-    private static void Polygon(BoundPolygon polygon, Matrix parent, List<Face> faces)
+    private static void Polygon(BoundPolygon polygon, Matrix parent, List<Face> faces, List<Face> open)
     {
-        if (!Opaque(polygon.Material.Type.Index, (int)(ushort)polygon.Material.Flags)) return;
+        if (!Opaque(polygon.Material.Type.Index, (int)(ushort)polygon.Material.Flags)) faces = open;
+        if (faces == null) return;
         var triangle = polygon as BoundPolygonTriangle;
         var box = polygon as BoundPolygonBox;
         var cylinder = polygon as BoundPolygonCylinder;

@@ -24,7 +24,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Kill and shot sync: kills, `IsPedShooting`, bullet impacts.
 - [ ] Player visibility: `SetCanSeePlayer` with `false` and with the bypass, and the `bypassFOW` ACE with a wall between the players, on foot and in a vehicle ([setup](docs/fog-of-war.md)).
 - [ ] Fog of War corners: B watches a corner while A sprints, walks and drives around it, then steps back and forth. A must not pop in or blink. Repeat with 100 ms ping, and with A starting to sprint from a standstill behind a door and a corner.
-- [ ] Fog of War interiors: A stands in the hall of Rogers Salvage (-598, -1610, 27), B outside behind the metal wall. B must not receive A, and both must see each other through the open gate and inside.
+- [ ] Fog of War interiors: A stands in the hall of Rogers Salvage (-598, -1610, 27), B outside behind the metal wall. B must not receive A, and both must see each other through the two open doorways and inside. Repeat behind the painted windows of the building.
 - [ ] Fog of War script-loaded interiors: load an office, an apartment and the heist yacht with an IPL script. A inside must be hidden from B outside, and two players in the same room must always see each other, in every style.
 - [ ] Fog of War after a teleport: script teleport, elevator, garage, warp into a vehicle and leaving a vehicle. Others appear within half a second, and nobody blinks when leaving a vehicle.
 - [ ] Attacker behind cover: with Fog of War on, let A shoot B from behind cover that hides A. B must lose armour and health on both screens.

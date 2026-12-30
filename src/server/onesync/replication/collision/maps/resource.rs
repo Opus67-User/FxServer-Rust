@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    super::{props::SAME_PLACE, subtract},
+    super::{props::SAME_PLACE, subtract, tree::Bounds},
     Point, Triangle, dot,
 };
 use crate::hash::rage_hash;
@@ -195,12 +195,17 @@ pub(super) fn drawable_bound(data: &[u8]) -> Option<usize> {
     pointer(data, DRAWABLE_BOUND)?
 }
 
+pub(super) fn extent(data: &[u8]) -> Option<Bounds> {
+    Some(Bounds::around(&[vector(data, 48)?, vector(data, 32)?]))
+}
+
 pub(super) fn is_near_origin(data: &[u8], limit: f32) -> bool {
-    [32, 48]
-        .into_iter()
-        .filter_map(|offset| vector::<3>(data, offset))
-        .flatten()
-        .all(|value| value.abs() < limit)
+    extent(data).is_some_and(|extent| {
+        [extent.min, extent.max]
+            .iter()
+            .flatten()
+            .all(|value| value.abs() < limit)
+    })
 }
 
 pub(super) fn triangles(

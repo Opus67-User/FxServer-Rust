@@ -13,6 +13,7 @@ use super::{
     CollisionMap, Point, dot, pack,
     props::{FILE, Library, Model, Props},
     storage,
+    tree::Bounds,
 };
 use crate::hash::rage_hash;
 
@@ -155,6 +156,7 @@ fn stem(path: &Path) -> String {
 }
 
 fn collision_owner(name: &str) -> &str {
+    let name = name.trim_start_matches('!');
     ["hi@", "ma@"]
         .into_iter()
         .find_map(|prefix| name.strip_prefix(prefix))
@@ -406,6 +408,42 @@ impl Models {
         })
     }
 
+    fn can_appear(&self, hash: u32, library: Option<&Library>) -> bool {
+        self.interiors()
+            .any(|placement| placement.archetype == hash)
+            || library.is_some_and(|library| {
+                library
+                    .interior_places()
+                    .any(|(interior, _, _)| interior == hash)
+            })
+    }
+
+    fn rooms(&self, issues: &mut Issues) -> Vec<(u32, Bounds)> {
+        let mut extents = HashMap::new();
+        for file in self.bounds.values() {
+            if self
+                .interiors()
+                .any(|p| p.active && p.archetype == file.hash)
+                && let Some(extent) =
+                    load(&file.path, issues).and_then(|data| resource::extent(&data))
+            {
+                let known = extents.entry(file.hash).or_insert(extent);
+                *known = known.join(extent);
+            }
+        }
+        self.interiors()
+            .filter(|placement| placement.active)
+            .map(|placement| {
+                let extent = extents
+                    .get(&placement.archetype)
+                    .copied()
+                    .unwrap_or(Bounds::around(&[[0.; 3]]));
+                let room = extent.transformed(self.transform(placement));
+                (placement.archetype, room)
+            })
+            .collect()
+    }
+
     fn has_bounds(&self, hash: u32) -> bool {
         self.bounds.values().any(|file| file.hash == hash)
     }
@@ -435,26 +473,27 @@ impl Models {
             || library.is_some_and(|library| library.has_interior(file.hash));
         if known {
             let transforms = self.places(file.hash, library);
-            let is_placed = !transforms.is_empty() || self.is_removed(file.hash, library);
-            return is_placed.then_some(transforms);
+            let is_unclear = transforms.is_empty()
+                && self.can_appear(file.hash, library)
+                && !self.is_removed(file.hash, library);
+            return (!is_unclear).then_some(transforms);
         }
         let interiors = &self.archetypes[file.resource].interiors;
-        if interiors.keys().all(|&hash| self.has_bounds(hash))
-            || !resource::is_near_origin(data, LOCAL_ORIGIN_DISTANCE)
-        {
-            return Some(vec![Transform::IDENTITY]);
-        }
         let transforms: Vec<_> = interiors
             .keys()
+            .filter(|&&hash| !self.has_bounds(hash))
             .flat_map(|&hash| self.places(hash, library))
             .collect();
+        if transforms.is_empty() || !resource::is_near_origin(data, LOCAL_ORIGIN_DISTANCE) {
+            return Some(vec![Transform::IDENTITY]);
+        }
         if transforms
             .iter()
             .any(|transform| transform.distance() < LOCAL_ORIGIN_DISTANCE)
         {
             return None;
         }
-        (interiors.len() == 1 && !transforms.is_empty()).then_some(transforms)
+        (interiors.len() == 1).then_some(transforms)
     }
 
     fn placed(&self) -> Vec<(u32, Transform)> {
@@ -503,7 +542,13 @@ impl Models {
                     || self.has_bounds(interior)
                     || !shell && self.is_interior(interior)
             };
-            match library.placed(replaced) {
+            let rooms = self.rooms(issues);
+            let occupied = |interior, extent: Bounds| {
+                rooms
+                    .iter()
+                    .any(|&(other, room)| other != interior && room.shares_space(extent))
+            };
+            match library.placed(replaced, occupied) {
                 Ok(props) => placed = props,
                 Err(error) => failure = Some(error),
             }

@@ -56,6 +56,15 @@ impl Bounds {
         bounds
     }
 
+    pub(super) fn shares_space(self, other: Self) -> bool {
+        self.holds_center(other) || other.holds_center(self)
+    }
+
+    fn holds_center(self, other: Self) -> bool {
+        let center = other.center();
+        (0..3).all(|axis| (2. * self.min[axis]..=2. * self.max[axis]).contains(&center[axis]))
+    }
+
     pub(super) fn half_area(self) -> f32 {
         let [x, y, z] = std::array::from_fn(|axis| (self.max[axis] - self.min[axis]).max(0.));
         x * y + y * z + z * x

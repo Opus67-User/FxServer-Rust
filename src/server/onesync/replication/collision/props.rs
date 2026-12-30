@@ -41,6 +41,7 @@ struct Placement {
 struct Group {
     map: u32,
     interior: u32,
+    scripted: bool,
     placements: Vec<Placement>,
 }
 
@@ -200,15 +201,20 @@ impl Library {
         }
         for _ in 0..reader.word()? {
             let (map, interior) = (reader.word()?, reader.word()?);
+            let mut scripted = false;
             let placements = (0..reader.word()?)
                 .map(|_| {
                     let index = reader.word()? as usize;
                     let model = *self.hashes.get(index).context("invalid prop model index")?;
-                    let entity = Entity {
+                    let mut entity = Entity {
                         position: reader.vector()?,
                         rotation: reader.vector()?,
                         scale: reader.vector()?,
                     };
+                    if entity.scale[0] == 0. {
+                        scripted = true;
+                        entity.scale[0] = 1.;
+                    }
                     Ok(Placement {
                         model,
                         transform: entity.transform(true),
@@ -230,6 +236,7 @@ impl Library {
             self.groups.push(Group {
                 map,
                 interior,
+                scripted,
                 placements,
             });
         }
@@ -302,9 +309,20 @@ impl Library {
         Ok(Some(model))
     }
 
+    fn extent(&mut self, group: &Group) -> Result<Bounds> {
+        let mut extent = Bounds::EMPTY;
+        for placement in &group.placements {
+            if let Some(model) = self.model(placement.model)? {
+                extent = extent.join(model.bounds.transformed(placement.transform));
+            }
+        }
+        Ok(extent)
+    }
+
     pub(super) fn placed(
         &mut self,
         replaced: impl Fn(u32, u32, bool) -> bool,
+        occupied: impl Fn(u32, Bounds) -> bool,
     ) -> Result<Vec<(Arc<Model>, Transform)>> {
         let mut placed = Vec::new();
         let mut shells = HashSet::new();
@@ -321,6 +339,9 @@ impl Library {
             !replaced
         });
         for group in groups {
+            if group.scripted && occupied(group.interior, self.extent(&group)?) {
+                continue;
+            }
             for placement in group.placements {
                 if self.is_shell(placement.model) && !shells.insert(placement.key()) {
                     continue;
