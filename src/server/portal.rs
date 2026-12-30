@@ -283,7 +283,7 @@ pub(super) async fn report_listing(state: SharedStartupState) {
             "Cfx lists this server as private. Players can still join by address."
         ),
         Visibility::Original => crate::console::error!(
-            "Cfx does not list this server yet. The private entry on its page belongs to the original FXServer that loads the Portal name and logo. Check that the TCP and UDP port of this server is open to the internet. Players can still join by address."
+            "Cfx does not list this server yet. Check that the TCP and UDP port of this server is open to the internet. Players can still join by address."
         ),
         Visibility::Public | Visibility::Unknown => crate::console::error!(
             "Cfx does not show this server in the public list. Check that its TCP and UDP port is open to the internet. Players can still join by address."

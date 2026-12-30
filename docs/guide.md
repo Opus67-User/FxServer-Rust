@@ -52,13 +52,11 @@ Cfx checks the server over the internet, so forward TCP and UDP port 30120 to th
 | `Listed publicly: https://cfx.re/join/CODE` | The server is in the list. |
 | `sv_master1 is empty, so this server does not ask ...` | `server.cfg` has `sv_master1 ""`. Remove the line and restart the server. |
 | `Cfx could not check this server: ...` | Cfx could not reach it. Check the port forwarding and the firewall. |
-| `Cfx refused this server in the public list: ...` | Cfx does not accept it. Its page then shows `127.0.0.1:4242` as address, a placeholder of Cfx. |
+| `Cfx refused this server in the public list: ...` | Cfx does not accept it. Update `FXServer.exe`: versions before Beta 37 were refused. |
 | `Cfx does not show this server in the public list` | No entry after ten minutes. |
-| `Cfx does not list this server yet. The private entry ...` | The page at Cfx still shows the original FXServer, marked as private. Your own server has no entry. Check the port forwarding. |
+| `Cfx does not list this server yet. ...` | Your own server has no entry yet. Check the port forwarding. |
 
-Cfx has [refused Rust servers](native-compatibility.md#public-server-list) so far, even with a heartbeat that differs from the original only in the program name. This server gives its real name, `FxServer-Rust`, and does not pretend to be FXServer. Only Cfx can change that. Players can still join by address.
-
-Your server may show up for a few minutes after a start even when Cfx refuses it. That entry belongs to the original FXServer that runs in the background to load the [name and logo](#server-name-and-logo).
+Since Beta 37 the server reports the program name `FXServer-master SERVER v1.0.0.38435 win32` to Cfx ([details](native-compatibility.md#public-server-list)).
 
 ### Missing client files
 

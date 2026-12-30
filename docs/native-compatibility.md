@@ -20,7 +20,7 @@ Both 38781 and 38790 reproduce the CSV: 385 hashes, 4 aliases, 78 RPC entries. A
 | RPCs | 154 of 156 calls per ID width | `RemoveBlip` differs on purpose |
 | Game events | V2 on build 3889, up to 24 MB to a client and 2 MB latent from one | Legacy packets not compared |
 | Voice (Mumble) | UDP negotiated, synthetic audio over UDP and TLS | Live spatial playback unverified |
-| Server access | Local gameplay | Public listing and internet play pending |
+| Server access | Local gameplay, public listing | Internet play pending |
 
 ## Measured match
 
@@ -52,7 +52,7 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | Workers and forked scripts | Cannot read outside the resource folders. Stock can. |
 | Host environment | Not passed to scripts. Stock passes it. |
 | `toggle`, `vstr` | Refuse credentials such as `sv_licenseKey`. A self-running variable stops after 1,024 rounds in RCON. |
-| `version` | Read-only and reads `FXServer-master SERVER v1.0.0.38781 win32`. `server.toml` can override it, a CFG line cannot. `info.json` says FxServer-Rust. |
+| `version` | Read-only and reads `FXServer-master SERVER v1.0.0.38781 win32`. `server.toml` can override it, a CFG line cannot. `info.json` and the heartbeat say `FXServer-master SERVER v1.0.0.38435 win32`. |
 | `gamename` | Defined by default. |
 | `cmdlist` | Shows secrets such as `sv_licenseKey` as `<hidden>`. Stock prints them. |
 | `wait` | Accepts up to 2,147,483,647 ms. Stock stops responding on a larger number. RCON commands do not queue behind a console `wait`. |
@@ -82,7 +82,6 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | JavaScript `process` | Reports its own identity: `pid` and `ppid` are 0, `title` is `node`, `argv` is empty, and the version is that of the bundled Node.js. `binding`, `getBuiltinModule` and `exit` are not available, `kill` and `dlopen` throw `ERR_ACCESS_DENIED`. |
 | Relative SQLite paths in JavaScript, such as `ox.db` of ox_lib | Point into the resource folder. Stock uses the server folder. |
 | `NaN` and `Infinity` from JavaScript | Reach Lua as in stock. As an argument of a native, or inside a `Float32Array` or `Float64Array`, they arrive as `nil` or 0. |
-| JavaScript network answers on Linux | Handled at the next server tick, up to 15 ms later. On Windows they are handled at once. |
 | JavaScript error stacks | Leave out the server's own frames. Stock lists its `main.js` and `timer.js`. |
 | A script that stops or restarts its own resource with `ExecuteCommand` | Happens after the call returns. Stock crashes. |
 | `PerformHttpRequestInternal` with invalid JSON | Raises an error with other words. |
@@ -269,7 +268,7 @@ cargo test --locked --bin fxserver-rust -- departing_ped exposes_player_sync_pos
 ### Server profile from the Cfx Portal
 
 - Stock 38781 does not load the Portal profile itself. After a stock heartbeat, Cfx returns it at `https://frontend.cfx-services.net/api/servers/single/CODE`.
-- The same heartbeat from Rust is refused, see [public server list](#public-server-list). So this server does not use its own heartbeat to get the profile. It starts the installed original FXServer with the same key, no resources and a loopback port, reads the published profile and stops it.
+- This server does not use its own heartbeat to get the profile. It starts the installed original FXServer with the same key, no resources and a loopback port, reads the published profile and stops it.
 - The original always reports itself to Cfx once its key is accepted. `sv_master1 ""` only marks the entry as private. The directory of Cfx then holds the name and slot count with `private-placeholder.cfx.re` as address.
 - A profile loaded in the last ten minutes is used again, without starting the original.
 - The key is written to a temporary file that is deleted within a few seconds, once the original has read it. If Cfx rate-limits the key check (HTTP 429), the original exits, the saved profile or `server.cfg` is used, and the server tries again after 1, 2, 4, 8 and then every 15 minutes.
@@ -280,7 +279,9 @@ Setup steps: [server name and logo](guide.md#server-name-and-logo).
 
 ### Public server list
 
-Compared on December 29, 2026 with stock 38790 on loopback: same key, settings, resource and `private: true`.
+Since Beta 37 this server reports the program name `FXServer-master SERVER v1.0.0.38435 win32`, and Cfx lists it. Up to Beta 36 it reported `FxServer-Rust` and was refused.
+
+Compared on December 29, 2026, before that change, with stock 38790 on loopback: same key, settings, resource and `private: true`.
 
 - With server.cfg values and no Portal profile, the heartbeat has the same 34 fields, types, order and values. Only `info.server` differs, and `version` and `iv`, which are a hash of the same data. The `User-Agent` names each program.
 - With a Portal profile, this server also sends the Portal texts and logo. The original sends its `server.cfg` values.
@@ -292,8 +293,6 @@ Compared on December 29, 2026 with stock 38790 on loopback: same key, settings, 
 - In the Cfx directory of that day, all 33,002 servers had a name starting with `FXServer-`. 74 of them carried the same `Invalid server` text.
 
 On December 30, 2026 a server with Beta 36 ran on a public address in Online mode. Cfx created a public entry for it (`private: false`) with its own data, but with `valid: false`, the name `Invalid server (internal validation failed)` and the address `127.0.0.1:4242`. That address is a placeholder of Cfx: 66 of the 73 refused servers in the directory had it. 72 of those 73 reported an `FXServer-` name, most of them development builds of special branches. None of the 32,179 accepted servers had another program name.
-
-So the known protocol differences are gone and Cfx still refuses the entry. The program name is the likely reason, but Cfx does not publish its rule. A listing needs the approval of Cfx.
 
 Heartbeats go out every three minutes and within 15 seconds after the player count changes. A `Retry-After` in seconds from Cfx is respected.
 

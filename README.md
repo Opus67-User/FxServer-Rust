@@ -15,7 +15,7 @@
 </div>
 
 > [!NOTE]
-> This is an experimental beta for local servers. Not every FXServer feature works yet, and Cfx has not accepted it in the public server list so far.
+> This is an experimental beta. Not every FXServer feature works yet.
 
 ## Quick start
 
