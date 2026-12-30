@@ -12,7 +12,7 @@ set sv_enableFogOfWar true
 | File | Purpose |
 | --- | --- |
 | `fog-of-war.bin` | Map collision. Required. |
-| `fog-of-war-props.bin` | Game props. Without it players stay visible behind props. |
+| `fog-of-war-props.bin` | Game props and the walls of the game's own interiors. Without it players stay visible behind them. |
 
 Put them in the server data folder (the txAdmin profile data folder, or the TOML file's folder).
 
@@ -73,11 +73,11 @@ Custom maps in started resources block sight too. They load in the background at
 
 | Content | Behaviour |
 | --- | --- |
-| `.ybn` | World position. Interiors follow the MLO in the `.ymap`; name the `.ybn` after the MLO archetype. |
+| `.ybn` | World position. Interiors follow the MLO in the `.ymap`; name the `.ybn` after the MLO archetype. A `hi@` or `ma@` in front is fine. |
 | Game props in an active `.ymap` or MLO | Use `fog-of-war-props.bin`. |
 | `.ydr` with embedded collision | Needs a `.ytyp` declaration and an active placement. Door physics models stay transparent. |
-| Replaced game `.ymap` or interior `.ytyp` | Only the resource's props count. |
-| Script-loaded `.ymap` | Skipped. |
+| Replaced game `.ymap`, interior `.ytyp` or interior `.ybn` | Only the resource's walls and props count. |
+| Script-loaded `.ymap` | Skipped, except for an interior with its own `.ybn` and exactly one placement in all started resources. The server cannot see whether the script has loaded it. |
 
 Up to 20 million triangles. The console lists files that could not be used.
 
@@ -90,6 +90,7 @@ Up to 20 million triangles. The console lists files that could not be used.
 - Models under 0.5 m high or 0.4 m wide are skipped. A prop must cover the whole player to hide them.
 - A pushed or broken prop stops blocking. A modified client could forge this for movable props only.
 - Props hidden by scripts still block. Props spawned by scripts do not.
+- The walls of 274 original interiors are in the same file. They need about 150 MB of memory. A resource that replaces such an interior also removes its original walls.
 
 ## Build a custom collision file
 
@@ -125,6 +126,8 @@ Keep the raw file if you may roll back to an older server.
 - Five points on the target body are tested, plus four extra points around occupied cars.
 - On foot, a player who stands up to about 1.2 m behind a corner is already shown. The margin is 1.6 m for a player who is on screen.
 - The server predicts where the observer and the target will be in 250 ms plus their own ping, at most 500 ms. If they would see each other there, the target is sent early. This works on foot and in vehicles.
+- A player on foot who starts to move counts as sprinting for the first 300 ms, so a fast peek is predicted from the first position that changes.
+- If a wall is in the way, the prediction follows it up to 60 degrees to the side, for example at a door frame.
 - A prediction never goes through a wall. Teleports and jumps faster than 150 m/s are not predicted.
 - A target that goes behind cover stays for up to 600 ms, so it does not blink at a corner. A teleport ends this at once.
 - Hidden players are not sent. Returning players are created again. The collision map never leaves the server.
@@ -152,7 +155,7 @@ What the server cannot decide:
 > Fog of War is not complete anti-cheat.
 
 - Connected-player lists, voice, global state, other objects, blips and script messages can still reveal positions. Do not broadcast hidden positions from scripts.
-- Doors, script-hidden or spawned props, original interior shells, broken objects and visual-only surfaces can differ from the map.
+- Doors, script-hidden or spawned props, script-loaded original interiors, broken objects and visual-only surfaces can differ from the map.
 - All routing buckets share one geometry. Crouching players and long vehicles can be misjudged.
 - With a camera beyond the limit, for example behind a large plane, a player who is only visible from the real camera position can still be missing.
 - The view of a free, spectator or cinematic camera cannot be told apart from a forged one. A script that needs it calls `SetCanSeePlayer(serverId, true, true)` for that player and `SetCanSeePlayer(serverId, true)` afterwards.
@@ -196,10 +199,26 @@ Simulated players on the real map, December 28, 2026, Windows 11, release build 
 | Hidden pairs that are sent anyway, 32 sprinting players | **2.5%** | 29.6% |
 | Same with 128 standing players | **2.5%** | 3.4% |
 
+Peeks from standstill on the same map, December 30, 2026. 320 simulated peeks each, with a position every 60 ms that arrives 40 ms late. "Late" means that the player came into view before the server sent them.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Target sprints out: late | 18% | **11%** |
+| Target sprints out: middle head start | 100 ms | **206 ms** |
+| Observer sprints out: late | 24% | **14%** |
+| Observer sprints out: middle head start | 80 ms | **180 ms** |
+| Target drives out: late | 11% | **6%** |
+| Tick time, 32 sprinting players | **1.10 ms** | 1.31 ms (slower) |
+| Tick time, 128 sprinting players | **3.6 ms** | 4.25 ms (slower) |
+| Tick time, 128 standing players | 0.83 ms | 0.83 ms |
+| Hidden pairs that are sent anyway, 32 sprinting players | **29.6%** | 30.4% |
+
+A player who stands right behind a corner can come into view before the first new position reaches the server. No prediction can prevent that.
+
 Repeat with `FX_FOG_ROOT` set to a folder with both map files:
 
 ```sh
-cargo test --release --locked --bin fxserver-rust walking_players_profile -- --ignored --nocapture
+cargo test --release --locked --bin fxserver-rust players_profile -- --ignored --nocapture
 ```
 
 ### Live client checks
