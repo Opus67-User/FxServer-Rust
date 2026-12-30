@@ -92,7 +92,7 @@ Up to 20 million triangles. The console lists files that could not be used.
 - Props hidden by scripts still block. Props spawned by scripts do not.
 - The walls of the game's own interiors are in the same file, also of those that a script loads, such as yachts, offices, garages and bunkers. All interior walls together need about 200 MB of memory.
 - Some script-loaded interiors share one place, such as the styles of an office or apartment. Only the walls that every style has block sight there. If a resource replaces one of these styles, no interior walls block at that place.
-- A `.ybn` of an interior that no `.ymap` places is left out without a message, because the game cannot show it either. If a protected map may place it, put an open `.ybn` with world positions in `fog-of-war-maps`.
+- A `.ybn` of an interior that no `.ymap` places, or that no map file mentions, is left out without a message, because the game cannot show it either. If a protected map may place it, put an open `.ybn` with world positions in `fog-of-war-maps`.
 - If a custom map puts its own interior where a script could load one of the game, such as a hospital or a car dealer, the walls of the game's interior are left out there.
 - Painted windows and similar surfaces are solid to the eye but glass in the game's collision. They block sight where the game draws them opaque.
 
@@ -186,7 +186,11 @@ cargo test --locked --bin fxserver-rust replication::collision
 python -B tools/verification/check_server_setup.py server-data --fog-of-war
 ```
 
-[Timing and tick cost](benchmarks.md#fog-of-war)
+On the real map, a server tick with Fog of War took 1.3 ms with 32 sprinting players, 4.3 ms with 128 sprinting players and 0.8 ms with 128 standing players (December 30, 2026, i7-13700H, simulated players). In 320 simulated peeks for each case, 11% of the players who sprint out of cover came into view before the server had sent them, 14% when the observer sprints out and 6% in a car. Repeat it with `FX_FOG_ROOT` set to a folder with both map files:
+
+```sh
+cargo test --release --locked --bin fxserver-rust players_profile -- --ignored --nocapture
+```
 
 ### Live client checks
 

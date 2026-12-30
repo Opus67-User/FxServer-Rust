@@ -191,6 +191,13 @@ fn pointer(data: &[u8], offset: usize) -> Option<Option<usize>> {
     (address >> 28 == 5).then_some(Some((address & 0x0fff_ffff) as usize))
 }
 
+pub(super) fn manifest_words(data: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    data.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_be_bytes(*word))
+}
+
 pub(super) fn drawable_bound(data: &[u8]) -> Option<usize> {
     pointer(data, DRAWABLE_BOUND)?
 }

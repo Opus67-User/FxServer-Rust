@@ -437,6 +437,10 @@ fn only_walls_of_an_interior_that_can_appear_are_reported_as_unplaced() {
         "resources/assets/stream/rooms.ymap",
         &Builder::meta(&[map_data(0), ("CMloInstanceDef", rooms)]),
     );
+    assert_eq!(unclear(), ["style_a"]);
+    let mut manifest = b"PSIN".to_vec();
+    manifest.extend(rage_hash(*b"leftover_col").to_be_bytes());
+    server.write("resources/assets/stream/_manifest.ymf", &manifest);
     assert_eq!(unclear(), ["leftover_col", "style_a"]);
 }
 

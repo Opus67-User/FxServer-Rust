@@ -33,9 +33,14 @@ impl ServerConfig {
 
     fn validate_scripts(&self) -> Result<()> {
         if let Some(path) = &self.node_executable {
-            anyhow::ensure!(
-                path.is_absolute() && path.is_file(),
-                "node_executable must be an absolute path to a file"
+            ensure!(
+                path.is_absolute(),
+                "node_executable must be an absolute path"
+            );
+            ensure!(
+                path.is_file(),
+                "Node.js is missing at {}. Close FXServer.exe completely and start it again to install it. If it disappears again, look in the quarantine of your antivirus program. If server.toml sets node_executable, correct that path",
+                path.display()
             );
         }
         for (version, path) in &self.node_versions {

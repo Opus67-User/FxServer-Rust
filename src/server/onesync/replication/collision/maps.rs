@@ -7,7 +7,7 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 
 use super::{
     CollisionMap, Point, dot, pack,
@@ -61,6 +61,7 @@ struct Models {
     drawables: HashMap<u32, PathBuf>,
     archetypes: Vec<Archetypes>,
     placements: Vec<Vec<Placement>>,
+    manifests: HashSet<u32>,
 }
 
 struct PathAndHash {
@@ -130,7 +131,10 @@ fn visit(directory: &Path, resource: usize, depth: usize, assets: &mut Vec<Asset
             }
         } else if kind.is_file()
             && assets.len() < MAX_FILES
-            && matches!(extension(&path).as_str(), "ybn" | "ymap" | "ytyp" | "ydr")
+            && matches!(
+                extension(&path).as_str(),
+                "ybn" | "ymap" | "ytyp" | "ymf" | "ydr"
+            )
             && let Ok(metadata) = entry.metadata()
         {
             assets.push(Asset {
@@ -163,28 +167,30 @@ fn collision_owner(name: &str) -> &str {
         .unwrap_or(name)
 }
 
+fn read(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes)
+}
+
 fn load(path: &Path, issues: &mut Issues) -> Option<Vec<u8>> {
-    let read = || -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        File::open(path)?
-            .take(MAX_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 <= MAX_FILE_BYTES, "file is too large");
-        Ok(bytes)
-    };
-    match read() {
-        Ok(bytes) if !bytes.starts_with(b"RSC7") && is_protected(path, &bytes) => {
+    match read(path) {
+        Some(bytes) if !bytes.starts_with(b"RSC7") && is_protected(path, &bytes) => {
             issues.protected.push(label(path));
             None
         }
-        Ok(bytes) => match resource::unpack(&bytes) {
+        Some(bytes) => match resource::unpack(&bytes) {
             Ok(data) => Some(data),
             Err(_) => {
                 issues.unreadable.push(label(path));
                 None
             }
         },
-        Err(_) => {
+        None => {
             issues.unreadable.push(label(path));
             None
         }
@@ -213,6 +219,7 @@ fn index(assets: &[Asset], resources: usize, issues: &mut Issues) -> Models {
         drawables: HashMap::new(),
         archetypes: (0..=resources).map(|_| Archetypes::default()).collect(),
         placements: (0..=resources).map(|_| Vec::new()).collect(),
+        manifests: HashSet::new(),
     };
     for asset in assets {
         let name = stem(&asset.path);
@@ -227,6 +234,11 @@ fn index(assets: &[Asset], resources: usize, issues: &mut Issues) -> Models {
                         path: asset.path.clone(),
                     },
                 );
+            }
+            "ymf" => {
+                if let Some(data) = read(&asset.path) {
+                    models.manifests.extend(resource::manifest_words(&data));
+                }
             }
             "ydr" => {
                 models.drawables.insert(hash, asset.path.clone());
@@ -484,7 +496,11 @@ impl Models {
             .filter(|&&hash| !self.has_bounds(hash))
             .flat_map(|&hash| self.places(hash, library))
             .collect();
-        if transforms.is_empty() || !resource::is_near_origin(data, LOCAL_ORIGIN_DISTANCE) {
+        let belongs_inside = interiors.len() == 1 || self.manifests.contains(&file.hash);
+        if transforms.is_empty()
+            || !belongs_inside
+            || !resource::is_near_origin(data, LOCAL_ORIGIN_DISTANCE)
+        {
             return Some(vec![Transform::IDENTITY]);
         }
         if transforms
