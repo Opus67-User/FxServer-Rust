@@ -104,6 +104,86 @@ fn invalid_collision_maps_are_rejected_before_serving_players() {
 }
 
 #[test]
+fn the_padding_setting_decides_how_far_behind_a_corner_a_player_is_shown() {
+    let root = profile(&wall(27.0, 97.0, 1, 0));
+    let mut sync = Replication {
+        collision: Some(collision::CollisionMap::load(root.path()).unwrap()),
+        ..Replication::default()
+    };
+    let state = StartupState::new(&crate::config::ServerConfig::default());
+    let eye = [0.0, 0.0, 94.65];
+    for (value, one_meter, two_and_a_half) in [
+        ("1.2", true, false),
+        ("0.5", false, false),
+        ("0", false, false),
+        ("3", true, true),
+        ("-4", false, false),
+        ("100", true, true),
+        ("nan", true, false),
+        ("wide", true, false),
+    ] {
+        StartupState::write(&state).set_convar(b"sv_fogOfWarPadding", value.as_bytes());
+        sync.update_settings(ReplicationSettings {
+            fog_of_war: true,
+            ..ReplicationSettings::from_state(&StartupState::read(&state))
+        });
+        let map = sync.collision.as_ref().unwrap();
+        let shown = |y| map.player_visible(eye, eye, [28.0, y, 94.0], false);
+        assert_eq!(
+            (shown(1.0), shown(-0.5)),
+            (one_meter, two_and_a_half),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn several_threads_hide_the_same_players_as_one() {
+    const PLAYERS: u16 = 96;
+    let records: Vec<u8> = (0..40)
+        .flat_map(|i| panel(20. + i as f32 * 7., 6. + (i % 5) as f32 * 9., 97., 1, 0))
+        .collect();
+    let root = profile(&records);
+    let order: Vec<u16> = (1..=PLAYERS).collect();
+    let mut servers = [1, 4].map(|threads| {
+        let (mut sync, world) = big_world(PLAYERS);
+        sync.collision = Some(collision::CollisionMap::load(root.path()).unwrap());
+        sync.settings.fog_of_war = true;
+        (sync, world, threads)
+    });
+    let (mut shown, mut hidden) = (0, 0);
+    for step in 1..=60_u64 {
+        let frames = servers.each_mut().map(|(sync, _, threads)| {
+            let now = 1_000_000 + step * 20;
+            for id in (1..=PLAYERS).filter(|&id| (step + u64::from(id)).is_multiple_of(3)) {
+                let (lane, row) = (f32::from(id % 12), f32::from(id / 12));
+                let walked = step as f32 * 0.14 * if id % 2 == 0 { 1. } else { -1. };
+                let position = [22. + lane * 23. + walked, row * 7. - 24. + walked, 94.];
+                sync.handle_clones(id, vec![position_at(id, position)], |_| true, now);
+            }
+            if step == 40 {
+                sync.collision.as_mut().unwrap().clear_cache();
+            }
+            sync.follow_players(now);
+            sync.frame_work = std::time::Duration::from_secs(1);
+            let index = sync.spatial_index();
+            let occupied = sync.occupied_vehicles();
+            sync.frames_for_tick(&order, now, None, &occupied, index.as_ref(), *threads, None)
+        });
+        assert_eq!(frames[0], frames[1], "step {step}");
+        for id in &order {
+            let [alone, together] = servers
+                .each_ref()
+                .map(|(sync, _, _)| sync.players[id].visible.keys().copied().collect::<Vec<_>>());
+            assert_eq!(alone, together, "step {step}, player {id}");
+            shown += alone.len();
+            hidden += usize::from(PLAYERS) - alone.len();
+        }
+    }
+    assert!(shown > 10_000 && hidden > 10_000, "{shown} {hidden}");
+}
+
+#[test]
 fn enabling_without_a_loaded_map_cannot_hide_everyone() {
     let root = tempfile::tempdir().unwrap();
     let mut sync = OneSync::for_test(2);
@@ -223,7 +303,7 @@ fn camera_pair(root: &tempfile::TempDir) -> OneSync {
 fn fog_origin(sync: &OneSync, player: u16) -> Option<[f32; 3]> {
     sync.replication
         .recipient(player, None, 0)
-        .fog_origin(sync.replication.collision.as_ref()?)
+        .fog_origin(sync.replication.collision.as_ref()?.view())
 }
 
 fn receives_car(sync: &mut Replication, player: u16, car: u16) {

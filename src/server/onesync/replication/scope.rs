@@ -11,7 +11,7 @@ use super::{
     BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, Footing, Motion, OBJECT_TYPE, Ordering,
     PLAYER_TYPE, Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope,
     World,
-    collision::CollisionMap,
+    collision::{CollisionMap, MapView},
     is_ped, is_vehicle,
     redm::{self, Place},
 };
@@ -67,12 +67,7 @@ pub(super) struct Sight {
     ahead: Option<[f32; 3]>,
 }
 
-fn point_ahead(
-    map: &CollisionMap,
-    motion: Option<Motion>,
-    now: u64,
-    from: [f32; 3],
-) -> Option<[f32; 3]> {
+fn point_ahead(map: MapView, motion: Option<Motion>, now: u64, from: [f32; 3]) -> Option<[f32; 3]> {
     let [x, y, z] = motion?.offset(now)?;
     let beside = |degrees: f32| {
         let (sin, cos) = degrees.to_radians().sin_cos();
@@ -133,7 +128,7 @@ impl Entity {
 }
 
 impl Recipient {
-    pub(super) fn fog_origin(&self, map: &CollisionMap) -> Option<[f32; 3]> {
+    pub(super) fn fog_origin(&self, map: MapView) -> Option<[f32; 3]> {
         let eye = eye_position(self.focus?);
         Some(*self.fog_origin.get_or_init(|| {
             self.fog_cameras
@@ -144,7 +139,7 @@ impl Recipient {
         }))
     }
 
-    fn fog_ahead(&self, map: &CollisionMap, now: u64) -> Option<[f32; 3]> {
+    fn fog_ahead(&self, map: MapView, now: u64) -> Option<[f32; 3]> {
         *self
             .fog_ahead
             .get_or_init(|| point_ahead(map, self.motion, now, self.fog_origin(map)?))
@@ -475,6 +470,9 @@ impl Replication {
         if !self.settings.fog_of_war {
             return;
         }
+        if let Some(map) = &mut self.collision {
+            map.trim();
+        }
         let places: Vec<_> = self
             .players
             .keys()
@@ -487,7 +485,7 @@ impl Replication {
             let Some(player) = self.players.get_mut(&id) else {
                 continue;
             };
-            let map = self.collision.as_ref();
+            let map = self.collision.as_ref().map(CollisionMap::view);
             player
                 .footing
                 .get_or_insert_with(|| Footing::new(position, now))

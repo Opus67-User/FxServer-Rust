@@ -13,7 +13,9 @@ use super::{
     MAX_PENDING_REMOVALS, MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE, PLAYER_TYPE, Player, Population,
     REMOVAL_RETRY_FRAMES, RETRY_FRAMES, Recipient, Replication, ReplicationSettings, Reverse,
     ScriptWorld, SentEntity, ServerClone, Sighting, SlotEvent, StreamScope, UPDATE, Visibility,
-    codec, collision::CollisionMap, control, is_vehicle,
+    codec,
+    collision::{CollisionMap, MapView, WorkerMap},
+    control, is_vehicle,
 };
 
 use crate::server::onesync::event_log::{self, event_log};
@@ -103,14 +105,15 @@ impl Replication {
         let started = Instant::now();
         let mut frames = Vec::with_capacity(order.len());
         let mut scope_events = Vec::new();
-        if workers < 2 || self.collision.is_some() {
+        if workers < 2 {
+            let collision = self.collision.as_ref().map(CollisionMap::view);
             for (position, (&id, recipient)) in order.iter().zip(&mut recipients).enumerate() {
                 if expired(position) {
                     break;
                 }
                 let frame = recipient.take().and_then(|recipient| {
                     let player = self.players.get_mut(&id)?;
-                    builder.build(id, player, &recipient, self.collision.as_ref())
+                    builder.build(id, player, &recipient, collision)
                 });
                 frames.push(frame.map(|(fragments, events)| {
                     scope_events.push((id, events));
@@ -126,7 +129,12 @@ impl Replication {
                 .collect();
             let next = AtomicUsize::new(0);
             let stopped = AtomicBool::new(false);
-            let work = || {
+            let mut maps: Vec<_> = match &mut self.collision {
+                Some(map) => map.workers(workers).map(Some).collect(),
+                None => std::iter::repeat_with(|| None).take(workers).collect(),
+            };
+            let work = |map: Option<WorkerMap>| {
+                let collision = map.as_ref().map(WorkerMap::view);
                 while !stopped.load(Ordering::Relaxed) {
                     let position = next.fetch_add(1, Ordering::Relaxed);
                     let (Some(&id), Some(job)) = (order.get(position), jobs.get(position)) else {
@@ -135,7 +143,7 @@ impl Replication {
                     let mut job = job.lock().expect("replica job");
                     let (player, recipient, frame) = &mut *job;
                     *frame = Some(player.as_deref_mut().zip(recipient.as_ref()).and_then(
-                        |(player, recipient)| builder.build(id, player, recipient, None),
+                        |(player, recipient)| builder.build(id, player, recipient, collision),
                     ));
                     if expired(position + 1) {
                         stopped.store(true, Ordering::Relaxed);
@@ -143,16 +151,18 @@ impl Replication {
                 }
             };
             std::thread::scope(|scope| {
-                for _ in 1..workers {
+                let work = &work;
+                let own = maps.pop().flatten();
+                for map in maps {
                     if std::thread::Builder::new()
                         .name("replicas".into())
-                        .spawn_scoped(scope, work)
+                        .spawn_scoped(scope, move || work(map))
                         .is_err()
                     {
                         break;
                     }
                 }
-                work();
+                work(own);
             });
             for (&id, job) in order.iter().zip(jobs) {
                 let Some(frame) = job.into_inner().expect("replica job").2 else {
@@ -213,7 +223,7 @@ impl FrameBuilder<'_> {
         net_id: u16,
         player: &mut Player,
         recipient: &Recipient,
-        collision: Option<&CollisionMap>,
+        collision: Option<MapView>,
     ) -> Option<Frame> {
         let now_millis = self.now_millis;
         let world = self.script_world.map(ScriptWorld::shared);

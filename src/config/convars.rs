@@ -66,7 +66,7 @@ const VALUE_ONLY_CONVARS: [(&str, bool); 5] = [
     ("sv_threadedclienthttp", true),
     ("sv_useaccuratesends", true),
 ];
-const STOCK_DEFAULTS: [(&str, &str); 20] = [
+const STOCK_DEFAULTS: [(&str, &str); 21] = [
     ("mumble_allowExternalConnections", "false"),
     ("mumble_disableServer", "false"),
     ("mumble_logLevel", "0"),
@@ -77,6 +77,7 @@ const STOCK_DEFAULTS: [(&str, &str); 20] = [
     ("sv_debugLatentEventAcks", "false"),
     ("sv_filterRequestControl", "0"),
     ("sv_filterRequestControlSettleTimer", "30000"),
+    ("sv_fogOfWarPadding", "1.2"),
     ("sv_forceIndirectListing", "false"),
     ("sv_httpHandlerConnectionTimeoutSeconds", "300"),
     ("sv_listingHostOverride", ""),

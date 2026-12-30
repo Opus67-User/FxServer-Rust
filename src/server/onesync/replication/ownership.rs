@@ -566,7 +566,10 @@ impl Replication {
             entities: &self.entities,
             big: self.big,
             settings: self.settings,
-            collision: self.collision.as_ref(),
+            collision: self
+                .collision
+                .as_ref()
+                .map(super::collision::CollisionMap::view),
             world: world.as_deref(),
             population,
             occupied,

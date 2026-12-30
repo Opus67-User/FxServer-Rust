@@ -59,9 +59,26 @@ fn packed_pages_keep_exact_opaque_vertices_including_the_partial_tail() {
     for root in [&clear, &compact(&clear)] {
         let map = CollisionMap::load(root.path()).unwrap();
         assert!(map.visible([0.; 3], [10.; 3]));
-        assert!(map.cache.borrow().pages.is_empty());
-        assert_eq!(map.cache.borrow().answers.capacity(), 0);
+        assert_eq!((pages(&map).len(), answers(&map)), (0, 0));
     }
+}
+
+fn pages(map: &CollisionMap) -> Vec<usize> {
+    let geometry = &map.geometry;
+    let loaded = locked(&geometry.loader).loaded.clone();
+    assert!(
+        loaded
+            .iter()
+            .all(|&key| geometry.pages[key].get().is_some())
+    );
+    let filled = geometry.pages.iter().filter(|page| page.get().is_some());
+    assert_eq!(filled.count(), loaded.len());
+    loaded
+}
+
+fn answers(map: &CollisionMap) -> usize {
+    let answers = map.geometry.answers.iter();
+    answers.map(|answers| locked(answers).len()).sum()
 }
 
 fn wall(i: usize) -> (u8, Triangle) {
@@ -100,7 +117,7 @@ fn eviction_and_small_movements_cannot_reuse_a_stale_visibility_answer() {
     let dir = fixture(8192, wall);
     for root in [&dir, &compact(&dir)] {
         let mut map = CollisionMap::load(root.path()).unwrap();
-        map.cache.get_mut().capacity = 2;
+        map.geometry.capacity = 2;
         for i in (0..4096).step_by(127).chain([0, 127, 4095]) {
             let x = i as f32 * 2.;
             let observer = [x - 0.25, 0., 0.];
@@ -108,13 +125,11 @@ fn eviction_and_small_movements_cannot_reuse_a_stale_visibility_answer() {
             assert!(map.visible(observer, [x - 0.01, 0., 0.]));
             assert!(!map.visible([x + 0.01, 0., 0.], observer));
             assert!(map.visible([x, 3., 0.], [x, 4., 0.]));
-            let cache = map.cache.borrow();
-            assert!(cache.pages.len() <= 2);
-            for (slot, page) in cache.pages.iter().enumerate() {
-                assert_eq!(usize::from(cache.slots[page.key]), slot);
-            }
+            assert!(pages(&map).len() <= 4);
+            map.trim();
+            assert!(pages(&map).len() <= 2);
         }
-        assert_eq!(map.cache.borrow().pages.len(), 2);
+        assert_eq!(pages(&map).len(), 2);
         map.clear_cache();
         assert!(!map.visible([-1., 0., 0.], [1., 0., 0.]));
     }
@@ -139,19 +154,19 @@ fn idle_and_disabled_servers_release_geometry_and_answers() {
         for i in 0..=MAX_ANSWERS {
             assert!(!map.visible([-1., 0., 0.], [1. + i as f32, 0., 0.]));
         }
-        assert_eq!(map.cache.borrow().pages.len(), 1);
-        assert!(map.cache.borrow().answers.len() <= MAX_ANSWERS);
+        assert_eq!(pages(map).len(), 1);
+        assert!((1..=MAX_ANSWERS).contains(&answers(map)));
         if disable {
             sync.update_settings(ReplicationSettings::default());
         } else {
             sync.remove_peer(2);
         }
-        let cache = sync.collision.as_ref().unwrap().cache.borrow();
-        assert_eq!(cache.pages.capacity(), 0);
-        assert_eq!(cache.answers.capacity(), 0);
-        assert_eq!(cache.hints.capacity(), 0);
+        let map = sync.collision.as_ref().unwrap();
+        assert_eq!((pages(map).len(), answers(map)), (0, 0));
+        let scratch = map.scratch.borrow();
+        assert_eq!(scratch.hints.capacity(), 0);
         let ray = Ray::new([-1., 0., 0.65], [2., 0., 0.]);
-        assert!(cache.recent.blocker(ray).is_none());
+        assert!(scratch.recent.blocker(ray).is_none());
     }
 }
 
@@ -201,15 +216,12 @@ fn malformed_page_hides_affected_targets_without_discarding_healthy_pages() {
     bytes[16..20].copy_from_slice(&digest.finalize().to_le_bytes());
     fs::write(file, bytes).unwrap();
     let mut map = CollisionMap::load(dir.path()).unwrap();
-    map.cache.get_mut().capacity = 1;
+    map.geometry.capacity = 1;
     assert!(map.visible([512.25, 0., 0.], [513.75, 0., 0.]));
     for _ in 0..2 {
         assert!(!map.visible([0.25, 0., 0.], [1.75, 0., 0.]));
-        let cache = map.cache.borrow();
-        assert!(cache.reported_error);
-        assert_eq!(cache.pages.len(), 1);
-        assert_eq!(cache.pages[0].key, 1);
-        assert_eq!(cache.answers.len(), 1);
+        assert!(map.geometry.reported_error.load(Ordering::Relaxed));
+        assert_eq!((pages(&map), answers(&map)), (vec![1], 1));
     }
     assert!(map.visible([513.75, 0., 0.], [512.25, 0., 0.]));
 }
@@ -219,29 +231,21 @@ fn malformed_page_hides_affected_targets_without_discarding_healthy_pages() {
 fn full_map_cache_sweep() {
     let root = std::env::var_os("FX_FOG_ROOT").unwrap();
     let mut map = CollisionMap::load(Path::new(&root)).unwrap();
-    let cache = map.cache.get_mut();
+    let geometry = &map.geometry;
     let mut count = 0;
-    for (key, block) in map.blocks.iter().enumerate() {
-        let page = cache.page(key, block).unwrap();
-        assert_eq!(page.key, key);
+    for (key, block) in geometry.blocks.iter().enumerate() {
+        geometry
+            .page_blocker(key, Ray::new([0.; 3], [0.; 3]))
+            .unwrap();
         count += usize::from(block.triangles);
     }
-    let live = cache.pages.len();
-    assert_eq!(live, cache.capacity.min(map.blocks.len()));
-    assert_eq!(
-        cache.slots.iter().filter(|&&slot| slot != MISSING).count(),
-        live
-    );
-    for (slot, page) in cache.pages.iter().enumerate() {
-        assert_eq!(usize::from(cache.slots[page.key]), slot);
-    }
-    println!(
-        "FOG_SWEEP triangles={count} blocks={} cached={live} capacity={}",
-        map.blocks.len(),
-        cache.capacity
-    );
+    let (blocks, capacity) = (geometry.blocks.len(), geometry.capacity);
+    assert_eq!(pages(&map).len(), (2 * capacity).min(blocks));
+    map.trim();
+    assert_eq!(pages(&map).len(), capacity.min(blocks));
+    println!("FOG_SWEEP triangles={count} blocks={blocks} capacity={capacity}");
     map.clear_cache();
-    assert_eq!(map.cache.get_mut().pages.capacity(), 0);
+    assert!(pages(&map).is_empty());
     assert!(!map.visible([301., -980., 36.8], [308., -980., 36.8]));
     assert!(map.visible([306., -961., 36.8], [306., -966., 36.8]));
 }

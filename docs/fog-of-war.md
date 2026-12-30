@@ -36,6 +36,13 @@ The FiveM client writes `rust_client` in its own F8 log, as it does for every re
 
 After a start with the filter enabled, type `set sv_enableFogOfWar false` or `true` in the console. To load a new file, restart. With a TOML profile you can set `sv_enableFogOfWar = "true"` under `[convars]`.
 
+## Change the margin at corners
+
+`set sv_fogOfWarPadding 1.2` in `server.cfg` or the console sets how far behind a corner, in meters, a player on foot is already shown. It takes `0` to `5` and works at once.
+
+- Players appear too late when they step out: raise it, for example to `2`.
+- Cheaters see too much at corners: lower it, for example to `0.6`. `0` turns the margin off. The [prediction](#how-visibility-works) stays on.
+
 ## Let admins see through cover
 
 ```cfg
@@ -126,7 +133,7 @@ Pack or re-sort an existing file (no game export needed, about 3 GB temporary sp
 - The client script reports its camera offset and vehicle. The server limits it (see [forged client data](#forged-client-data)) and rejects cameras behind walls. A camera that is farther away counts at the point where its line from the player leaves the limit. Reports expire after 600 ms.
 - Without a valid report, a OneSync camera position is used, else a point 0.65 m above the player.
 - Five points on the target body are tested, plus four extra points around occupied cars.
-- On foot, a player who stands up to about 1.2 m behind a corner is already shown. The margin is 1.6 m for a player who is on screen.
+- On foot, a player who stands up to about 1.2 m behind a corner is already shown. The margin is 0.4 m larger for a player who is on screen. `sv_fogOfWarPadding` changes it, see [Change the margin at corners](#change-the-margin-at-corners).
 - The server predicts where the observer and the target will be in 250 ms plus their own ping, at most 500 ms. If they would see each other there, the target is sent early. This works on foot and in vehicles.
 - A player on foot who starts to move counts as sprinting for the first 300 ms, so a fast peek is predicted from the first position that changes.
 - If a wall is in the way, the prediction follows it up to 60 degrees to the side, for example at a door frame.
@@ -186,7 +193,17 @@ cargo test --locked --bin fxserver-rust replication::collision
 python -B tools/verification/check_server_setup.py server-data --fog-of-war
 ```
 
-On the real map, a server tick with Fog of War took 1.3 ms with 32 sprinting players, 4.3 ms with 128 sprinting players and 0.8 ms with 128 standing players (December 30, 2026, i7-13700H, simulated players). In 320 simulated peeks for each case, 11% of the players who sprint out of cover came into view before the server had sent them, 14% when the observer sprints out and 6% in a car. Repeat it with `FX_FOG_ROOT` set to a folder with both map files:
+On the real map, a server tick with Fog of War took this long (median, December 31, 2026, i7-13700H, simulated players, other programs were open). `sv_syncThreads` sets the number of cores, every number shows exactly the same players:
+
+| Players | 1 core | 2 cores | 4 cores |
+| --- | ---: | ---: | ---: |
+| 32 sprinting | 1.7 ms | 1.5 ms | 1.5 ms |
+| 128 standing | 1.1 ms | 0.9 ms | 0.9 ms |
+| 128 sprinting | 5.7 ms | 3.0 ms | 1.9 ms |
+| 256 standing | 26.9 ms | 14.7 ms | 8.6 ms |
+| 256 sprinting | 34.3 ms | 16.0 ms | 9.5 ms |
+
+In 320 simulated peeks for each case, 11% of the players who sprint out of cover came into view before the server had sent them, 14% when the observer sprints out and 6% in a car. Repeat it with `FX_FOG_ROOT` set to a folder with both map files:
 
 ```sh
 cargo test --release --locked --bin fxserver-rust players_profile -- --ignored --nocapture

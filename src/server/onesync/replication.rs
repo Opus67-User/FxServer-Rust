@@ -88,6 +88,7 @@ pub(super) struct ReplicationSettings {
     force_migration: bool,
     protect_server_entities: bool,
     pub(super) threads: usize,
+    fog_padding: f32,
 }
 
 impl Default for ReplicationSettings {
@@ -101,6 +102,7 @@ impl Default for ReplicationSettings {
             force_migration: true,
             protect_server_entities: false,
             threads: 1,
+            fog_padding: collision::DEFAULT_PADDING,
         }
     }
 }
@@ -117,8 +119,19 @@ impl ReplicationSettings {
             force_migration: enabled(b"onesync_forcemigration"),
             protect_server_entities: enabled(b"sv_protectserverentities"),
             threads: sync_threads(state),
+            fog_padding: fog_padding(state),
         }
     }
+}
+
+fn fog_padding(state: &StartupState) -> f32 {
+    state
+        .convar(b"sv_fogofwarpadding")
+        .and_then(|value| std::str::from_utf8(value).ok()?.trim().parse::<f32>().ok())
+        .filter(|padding| padding.is_finite())
+        .map_or(collision::DEFAULT_PADDING, |padding| {
+            padding.clamp(0.0, collision::MAX_PADDING)
+        })
 }
 
 fn sync_threads(state: &StartupState) -> usize {
@@ -230,7 +243,7 @@ struct StreamScope<'a> {
     entities: &'a BTreeMap<u16, Entity>,
     big: bool,
     settings: ReplicationSettings,
-    collision: Option<&'a collision::CollisionMap>,
+    collision: Option<collision::MapView<'a>>,
     world: Option<&'a World>,
     population: Option<&'a Population>,
     occupied: &'a BTreeSet<u16>,
@@ -761,6 +774,9 @@ impl Replication {
                     known.reset_delivery();
                 }
             }
+        }
+        if let Some(map) = &mut self.collision {
+            map.set_padding(settings.fog_padding);
         }
         self.settings = settings;
     }
