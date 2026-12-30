@@ -189,6 +189,11 @@ async fn serve(config: ServerConfig, citizen: Option<&std::path::Path>) -> Resul
             }
         });
     }
+    if StartupState::read(&state).convar(b"sv_pure_verify_client_settings") == Some(b"true") {
+        crate::console::error!(
+            "sv_pure_verify_client_settings has no effect: this server cannot check the settings of clients. sv_pureLevel still works."
+        );
+    }
     if licensed && listing.is_none() {
         if listing::requested(&StartupState::read(&state)) {
             crate::console::error!(
