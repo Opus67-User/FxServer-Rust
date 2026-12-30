@@ -700,17 +700,21 @@ fn a_moved_prop_stops_hiding_players_until_the_game_puts_it_back() {
     let mut map = open_world();
     map.set_layers(server.layers(&[]).unwrap());
     assert!(blocked_along_x(&map, [200., 0., 30.]));
+    let path = ([197., 0., 30.], [203., 0., 30.]);
+    assert!(!map.clear_segment(path.0, path.1));
     map.displace_prop(7, [200., 0., 31.]);
     assert!(blocked_along_x(&map, [200., 0., 30.]));
     map.displace_prop(7, [200.1, -0.1, 30.1]);
     map.displace_prop(8, [200., 0., 30.]);
     map.displace_prop(9, [100., 0., 30.]);
     assert!(!blocked_along_x(&map, [200., 0., 30.]));
+    assert!(map.clear_segment(path.0, path.1));
     assert!(blocked_along_x(&map, [100., 0., 30.]));
     map.restore_prop(7);
     assert!(!blocked_along_x(&map, [200., 0., 30.]));
     map.restore_prop(8);
     assert!(blocked_along_x(&map, [200., 0., 30.]));
+    assert!(!map.clear_segment(path.0, path.1));
 }
 
 #[test]

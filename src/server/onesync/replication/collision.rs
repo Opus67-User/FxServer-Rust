@@ -19,7 +19,7 @@ use storage::{Block, Storage};
 use tree::{Bounds, LANES, Tree};
 
 const MAX_CACHED_TRIANGLES: usize = 1_572_864;
-const MAX_ANSWERS: usize = 16_384;
+const MAX_ANSWERS: usize = 131_072;
 const HINTS: usize = 8192;
 const HINT_METERS: f32 = 2.;
 const EDGE_DEPTH: f32 = 3.0;
@@ -45,6 +45,7 @@ pub(super) struct CollisionMap {
 enum Sightline {
     Player([[u32; 3]; 3], bool),
     Vehicle([[u32; 3]; 2], Option<u32>),
+    Segment([[u32; 3]; 2]),
 }
 
 struct Cache {
@@ -168,20 +169,23 @@ impl CollisionMap {
     }
 
     pub(super) fn clear_segment(&self, from: Point, to: Point) -> bool {
-        let direction @ [dx, dy, _] = subtract(to, from);
-        let mut cache = self.cache.borrow_mut();
-        match self.map_blocker(Ray::new(from, direction), &mut cache) {
-            Ok(None) => {}
-            Ok(Some(_)) => return false,
-            Err(error) => return cache.read_failure(error),
-        }
-        let Some(props) = &self.props else {
-            return true;
-        };
-        let scale = PROP_MARGIN / dx.hypot(dy).max(0.01);
-        [0., -scale, scale].into_iter().any(|side| {
-            let start = [from[0] + dy * side, from[1] - dx * side, from[2]];
-            props.blocker(Ray::new(start, direction)).is_none()
+        let key = Sightline::Segment([from, to].map(|p| p.map(f32::to_bits)));
+        self.cached(key, |cache| {
+            let direction @ [dx, dy, _] = subtract(to, from);
+            if self
+                .map_blocker(Ray::new(from, direction), cache)?
+                .is_some()
+            {
+                return Ok(false);
+            }
+            let Some(props) = &self.props else {
+                return Ok(true);
+            };
+            let scale = PROP_MARGIN / dx.hypot(dy).max(0.01);
+            Ok([0., -scale, scale].into_iter().any(|side| {
+                let start = [from[0] + dy * side, from[1] - dx * side, from[2]];
+                props.blocker(Ray::new(start, direction)).is_none()
+            }))
         })
     }
 
