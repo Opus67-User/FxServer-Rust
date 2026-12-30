@@ -195,7 +195,7 @@ These are Rust host limits. Scripts may run as long as they need. If one never r
 server thread hitch warning: timer interval of 301 milliseconds (resource "garage", callback "event:garage:open" took 299 ms)
 ```
 
-The callback is an event, `tick` for threads and timers, `start` for a resource that starts, or `command or handler`. Such a warning can only be fixed in that resource. Without a name, the time went to the server itself or to many small callbacks. Many programs that keep the computer busy can also cause it.
+The callback is an event, `tick` for threads and timers, `start` for a resource that starts, or `command or handler`. Such a warning can only be fixed in that resource. When more than half of that time went to one of these functions, the warning adds it, for example `151 ms of it in 96 SetResourceKvp calls`: KVP writes, `LoadResourceFile`, `SaveResourceFile`, `GetPasswordHash`, `VerifyPasswordHash` and `json.decode`. Without that part, the time went to the code of the script or to other functions. Without a name, the time went to the server itself or to many small callbacks. Many programs that keep the computer busy can also cause it.
 
 ### Node.js verification
 

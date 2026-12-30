@@ -34,19 +34,18 @@ end
 
 pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
     let hash_bytes = lua.create_function(|_, password: LuaString| {
-        hash_password(&password.as_bytes()).map_err(mlua::Error::external)
+        crate::watchdog::work("GetPasswordHash", || hash_password(&password.as_bytes()))
+            .map_err(mlua::Error::external)
     })?;
-    let verify_bytes =
-        lua.create_function(
-            |lua, (password, hash): (LuaString, LuaString)| match verify_password(
-                &password.as_bytes(),
-                &hash.as_bytes(),
-            ) {
-                Ok(true) => Ok((Value::Integer(1), None)),
-                Ok(false) => Ok((Value::Boolean(false), None)),
-                Err(message) => Ok((Value::Boolean(false), Some(lua.create_string(message)?))),
-            },
-        )?;
+    let verify_bytes = lua.create_function(|lua, (password, hash): (LuaString, LuaString)| {
+        match crate::watchdog::work("VerifyPasswordHash", || {
+            verify_password(&password.as_bytes(), &hash.as_bytes())
+        }) {
+            Ok(true) => Ok((Value::Integer(1), None)),
+            Ok(false) => Ok((Value::Boolean(false), None)),
+            Err(message) => Ok((Value::Boolean(false), Some(lua.create_string(message)?))),
+        }
+    })?;
     let (get_hash, verify_hash) = crate::scripting::builtin::load!(
         lua,
         "Password natives",

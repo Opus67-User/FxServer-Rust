@@ -61,6 +61,13 @@ struct Activity {
 struct Slowest {
     time: Duration,
     label: Label,
+    work: Option<Work>,
+}
+
+struct Work {
+    name: &'static str,
+    calls: u32,
+    time: Duration,
 }
 
 #[derive(Clone)]
@@ -74,6 +81,7 @@ thread_local! {
     static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
     static NESTED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     static SLOWEST: RefCell<Option<Slowest>> = const { RefCell::new(None) };
+    static WORK: RefCell<Vec<Work>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(crate) struct Monitor {
@@ -181,6 +189,7 @@ pub(crate) struct Scope {
     previous: Option<Label>,
     started: Instant,
     nested: Duration,
+    work: Vec<Work>,
 }
 
 impl Drop for Scope {
@@ -190,14 +199,38 @@ impl Drop for Scope {
         let label = lock(&self.active.lanes)[self.active.lane as usize]
             .as_mut()
             .and_then(|activity| std::mem::replace(&mut activity.label, self.previous.take()));
+        let work = WORK.replace(std::mem::take(&mut self.work));
         SLOWEST.with_borrow_mut(|slowest| {
             if let Some(label) = label
                 && slowest.as_ref().is_none_or(|slowest| slowest.time < time)
             {
-                *slowest = Some(Slowest { time, label });
+                let work = work
+                    .into_iter()
+                    .max_by_key(|work| work.time)
+                    .filter(|work| work.time * 2 > time);
+                *slowest = Some(Slowest { time, label, work });
             }
         });
     }
+}
+
+pub(crate) fn work<T>(name: &'static str, run: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let result = run();
+    let time = started.elapsed();
+    WORK.with_borrow_mut(|all| {
+        if let Some(work) = all.iter_mut().find(|work| work.name == name) {
+            work.calls = work.calls.saturating_add(1);
+            work.time += time;
+        } else {
+            all.push(Work {
+                name,
+                calls: 1,
+                time,
+            });
+        }
+    });
+    result
 }
 
 pub(crate) fn resource(resource: &str, callback: impl FnOnce() -> String) -> Option<Scope> {
@@ -245,6 +278,7 @@ fn label(build: impl FnOnce() -> Label) -> Option<Scope> {
             previous,
             started: Instant::now(),
             nested: NESTED.replace(Duration::ZERO),
+            work: WORK.take(),
         })
     })
 }
@@ -286,13 +320,25 @@ impl Hitch {
             .filter(|slowest| slowest.time * 2 > interval)
             .map(|slowest| {
                 let time = slowest.time.as_millis();
-                format!(" ({} took {time} ms)", slowest.label.describe())
+                let work = slowest.work.map(Work::describe).unwrap_or_default();
+                format!(" ({} took {time} ms{work})", slowest.label.describe())
             })
             .unwrap_or_default();
         Some(format!(
             "{name} thread hitch warning: timer interval of {} milliseconds{cause}\n",
             interval.as_millis()
         ))
+    }
+}
+
+impl Work {
+    fn describe(self) -> String {
+        let Self { name, calls, time } = self;
+        let plural = if calls == 1 { "" } else { "s" };
+        format!(
+            ", {} ms of it in {calls} {name} call{plural}",
+            time.as_millis()
+        )
     }
 }
 
@@ -436,6 +482,35 @@ mod tests {
             hitch.tick(after(400)).as_deref(),
             Some("server thread hitch warning: timer interval of 200 milliseconds\n")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_hitch_names_the_server_function_that_took_most_of_the_callback() -> Result<()> {
+        let monitor = Monitor::start(WatchdogSettings {
+            warn_after_ms: 60_000,
+            shutdown_after_ms: 0,
+        })?;
+        let mut hitch = Hitch::new("svMain");
+        let start = hitch.last;
+        let sleep = |ms| thread::sleep(Duration::from_millis(ms));
+        let mut warning = |after, outside, inside| {
+            monitor.run(Lane::Main, || {
+                let _event = resource("shop", || "event:buy".into());
+                work("LoadResourceFile", || ());
+                work("SetResourceKvp", || sleep(inside));
+                work("SetResourceKvp", || sleep(inside));
+                sleep(outside);
+            });
+            hitch.tick(start + Duration::from_millis(after)).unwrap()
+        };
+        let named = warning(200, 0, 60);
+        assert!(
+            named.ends_with(" ms of it in 2 SetResourceKvp calls)\n"),
+            "{named}"
+        );
+        let own_code = warning(400, 120, 5);
+        assert!(!own_code.contains("of it in"), "{own_code}");
         Ok(())
     }
 

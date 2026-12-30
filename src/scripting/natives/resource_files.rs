@@ -66,7 +66,9 @@ pub(super) fn register(
         let bytes = path.as_bytes();
         let data = find_resource(&resource_paths, &name)
             .zip(std::str::from_utf8(c_string(&bytes)).ok())
-            .and_then(|((_, resource), path)| read_file(&resource.root, path));
+            .and_then(|((_, resource), path)| {
+                crate::watchdog::work("LoadResourceFile", || read_file(&resource.root, path))
+            });
         data.map(|data| lua.create_string(data)).transpose()
     })?;
     let asset_resources = Rc::clone(&resources);
@@ -165,10 +167,12 @@ return named, raw
                 } else {
                     options.truncate(true);
                 }
-                options
-                    .open(&output)
-                    .and_then(|mut file| file.write_all(bytes))
-                    .is_ok()
+                crate::watchdog::work("SaveResourceFile", || {
+                    options
+                        .open(&output)
+                        .and_then(|mut file| file.write_all(bytes))
+                        .is_ok()
+                })
             });
             Ok(if saved {
                 Value::Integer(1)

@@ -106,19 +106,22 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
                     None if decode_settings.raw_get::<bool>("null")? => Value::Nil,
                     None => Value::Function(null_sentinel.clone()),
                 };
-                decode(
-                    lua,
-                    input,
-                    position,
-                    null,
-                    (args.get(1), args.get(2)),
-                    (&object_meta, &array_meta),
-                    decode_settings
-                        .raw_get::<LuaString>("decoder_preset")?
-                        .as_bytes()
-                        .as_ref()
-                        == b"extended",
-                )
+                let extended = decode_settings
+                    .raw_get::<LuaString>("decoder_preset")?
+                    .as_bytes()
+                    .as_ref()
+                    == b"extended";
+                crate::watchdog::work("json.decode", || {
+                    decode(
+                        lua,
+                        input,
+                        position,
+                        null,
+                        (args.get(1), args.get(2)),
+                        (&object_meta, &array_meta),
+                        extended,
+                    )
+                })
             },
         )?,
     )?;
