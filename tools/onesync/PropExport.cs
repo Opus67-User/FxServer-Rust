@@ -23,6 +23,7 @@ public sealed class PropExport
     private const int Sides = 6;
     private const int Workers = 4;
     private const int Leaf = 8;
+    private const int ShellTriangles = 4096;
 
     private struct Face
     {
@@ -43,6 +44,7 @@ public sealed class PropExport
     private readonly GameFileCache cache;
     private readonly List<Model> models = new List<Model>();
     private readonly Dictionary<uint, int> indices = new Dictionary<uint, int>();
+    private readonly Dictionary<uint, List<int>> shells = new Dictionary<uint, List<int>>();
     private int examined;
     private int failed;
 
@@ -60,6 +62,8 @@ public sealed class PropExport
     {
         var export = new PropExport(game);
         export.Models();
+        int props = export.models.Count;
+        export.Shells();
         var shapes = new MemoryStream();
         var index = new MemoryStream();
         var writer = new BinaryWriter(index);
@@ -78,8 +82,8 @@ public sealed class PropExport
         writer.Flush();
         if (export.models.Count == 0 || placed == 0) throw new InvalidDataException("No props with collision found.");
         Save(index.ToArray(), shapes.ToArray(), destination);
-        Console.WriteLine("{0} of {1} prop models, {2} triangles, {3} placements, {4} unreadable", export.models.Count,
-            export.examined, export.models.Sum(m => m.Faces.Length), placed, export.failed);
+        Console.WriteLine("{0} of {1} prop models, {2} interior shells, {3} triangles, {4} placements, {5} unreadable", props,
+            export.examined, export.shells.Count, export.models.Sum(m => m.Faces.Length), placed, export.failed);
     }
 
     private static byte[] Shape(Model model)
@@ -146,6 +150,63 @@ public sealed class PropExport
             indices.Add(model.Hash, models.Count);
             models.Add(model);
         }
+    }
+
+    private void Shells()
+    {
+        var files = new Dictionary<uint, uint[]>();
+        foreach (var manifest in cache.AllManifests)
+            foreach (var interior in manifest.Interiors ?? new YmfInterior[0])
+                files[interior.Interior.Name.Hash] = interior.Bounds.Select(name => name.Hash).ToArray();
+        foreach (uint hash in Maps().SelectMany(map => Interiors(map.Value)).Select(ArchetypeHash).Distinct())
+        {
+            uint[] names;
+            if (!files.TryGetValue(hash, out names)) names = new[] { hash };
+            var collision = new List<Face>();
+            foreach (uint name in names)
+            {
+                var entry = cache.GetYbnEntry(name);
+                if (entry == null) continue;
+                var file = cache.RpfMan.GetFile<YbnFile>(entry);
+                if (file == null || file.Bounds == null) failed++;
+                else Visit(file.Bounds, Matrix.Identity, true, collision);
+            }
+            if (collision.Count == 0) continue;
+            var faces = collision.ToArray();
+            Order(faces, 0, faces.Length);
+            shells.Add(hash, new List<int>());
+            for (int start = 0; start < faces.Length; start += ShellTriangles)
+            {
+                shells[hash].Add(models.Count);
+                models.Add(new Model
+                {
+                    Hash = JenkHash.GenHash("interior_shell_" + hash + "_" + start),
+                    Faces = faces.Skip(start).Take(ShellTriangles).ToArray()
+                });
+            }
+        }
+    }
+
+    private IEnumerable<KeyValuePair<uint, YmapFile>> Maps()
+    {
+        foreach (var pair in cache.YmapDict.OrderBy(p => p.Key))
+        {
+            YmapFile map = null;
+            try { map = cache.RpfMan.GetFile<YmapFile>(pair.Value); }
+            catch (Exception) { failed++; }
+            if (map != null && map.AllEntities != null && (map._CMapData.flags & Scripted) == 0)
+                yield return new KeyValuePair<uint, YmapFile>(pair.Key, map);
+        }
+    }
+
+    private static IEnumerable<YmapEntityDef> Interiors(YmapFile map)
+    {
+        return map.AllEntities.Where(entity => entity.MloInstance != null);
+    }
+
+    private static uint ArchetypeHash(YmapEntityDef entity)
+    {
+        return entity._CEntityDef.archetypeName.Hash;
     }
 
     private Model Load(uint hash)
@@ -235,18 +296,20 @@ public sealed class PropExport
 
     private int Placements(BinaryWriter writer)
     {
-        var groups = new List<KeyValuePair<uint[], List<YmapEntityDef>>>();
-        foreach (var pair in cache.YmapDict.OrderBy(p => p.Key))
+        var groups = new List<KeyValuePair<uint[], List<KeyValuePair<int, YmapEntityDef>>>>();
+        foreach (var pair in Maps())
         {
-            YmapFile map = null;
-            try { map = cache.RpfMan.GetFile<YmapFile>(pair.Value); }
-            catch (Exception) { failed++; }
-            if (map == null || map.AllEntities == null || (map._CMapData.flags & Scripted) != 0) continue;
-            map.InitYmapEntityArchetypes(cache);
-            Group(groups, pair.Key, 0, map.AllEntities);
-            foreach (var entity in map.AllEntities)
-                if (entity.IsMlo && entity.MloInstance != null && entity.MloInstance.Entities != null)
-                    Group(groups, pair.Key, entity._CEntityDef.archetypeName.Hash, entity.MloInstance.Entities);
+            pair.Value.InitYmapEntityArchetypes(cache);
+            Group(groups, pair.Key, 0, Placed(pair.Value.AllEntities));
+            foreach (var entity in Interiors(pair.Value))
+            {
+                uint interior = ArchetypeHash(entity);
+                List<int> shell;
+                if (shells.TryGetValue(interior, out shell))
+                    Group(groups, pair.Key, interior, shell.Select(index => new KeyValuePair<int, YmapEntityDef>(index, entity)));
+                if (entity.IsMlo && entity.MloInstance.Entities != null)
+                    Group(groups, pair.Key, interior, Placed(entity.MloInstance.Entities));
+            }
         }
         writer.Write(groups.Count);
         int count = 0;
@@ -255,9 +318,10 @@ public sealed class PropExport
             writer.Write(group.Key[0]);
             writer.Write(group.Key[1]);
             writer.Write(group.Value.Count);
-            foreach (var entity in group.Value)
+            foreach (var placement in group.Value)
             {
-                writer.Write(indices[entity._CEntityDef.archetypeName.Hash]);
+                var entity = placement.Value;
+                writer.Write(placement.Key);
                 Write(writer, entity.Position);
                 writer.Write(entity.Orientation.X);
                 writer.Write(entity.Orientation.Y);
@@ -271,12 +335,20 @@ public sealed class PropExport
         return count;
     }
 
-    private void Group(List<KeyValuePair<uint[], List<YmapEntityDef>>> groups, uint map, uint interior, YmapEntityDef[] entities)
+    private IEnumerable<KeyValuePair<int, YmapEntityDef>> Placed(YmapEntityDef[] entities)
     {
-        var kept = entities.Where(entity => !entity.IsMlo
+        return entities.Where(entity => !entity.IsMlo
             && (entity._CEntityDef.flags & CollisionDisabled) == 0
-            && indices.ContainsKey(entity._CEntityDef.archetypeName.Hash)).ToList();
-        if (kept.Count != 0) groups.Add(new KeyValuePair<uint[], List<YmapEntityDef>>(new[] { map, interior }, kept));
+            && indices.ContainsKey(ArchetypeHash(entity)))
+            .Select(entity => new KeyValuePair<int, YmapEntityDef>(indices[ArchetypeHash(entity)], entity));
+    }
+
+    private static void Group(List<KeyValuePair<uint[], List<KeyValuePair<int, YmapEntityDef>>>> groups, uint map, uint interior,
+        IEnumerable<KeyValuePair<int, YmapEntityDef>> placements)
+    {
+        var kept = placements.ToList();
+        if (kept.Count != 0)
+            groups.Add(new KeyValuePair<uint[], List<KeyValuePair<int, YmapEntityDef>>>(new[] { map, interior }, kept));
     }
 
     private static void Write(BinaryWriter writer, Vector3 point)

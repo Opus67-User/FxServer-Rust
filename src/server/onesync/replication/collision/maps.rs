@@ -154,6 +154,13 @@ fn stem(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn collision_owner(name: &str) -> &str {
+    ["hi@", "ma@"]
+        .into_iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name)
+}
+
 fn load(path: &Path, issues: &mut Issues) -> Option<Vec<u8>> {
     let read = || -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -207,7 +214,7 @@ fn index(assets: &[Asset], resources: usize, issues: &mut Issues) -> Models {
     };
     for asset in assets {
         let name = stem(&asset.path);
-        let hash = rage_hash(name.bytes());
+        let hash = rage_hash(collision_owner(&name).bytes());
         match extension(&asset.path).as_str() {
             "ybn" => {
                 models.bounds.insert(
@@ -346,6 +353,20 @@ impl Models {
             .collect()
     }
 
+    fn only_scripted_placement(&self, hash: u32) -> Option<Transform> {
+        let mut placements = self
+            .placements
+            .iter()
+            .flatten()
+            .filter(|placement| placement.archetype == hash);
+        let only = placements.next()?;
+        placements.next().is_none().then(|| self.transform(only))
+    }
+
+    fn has_bounds(&self, hash: u32) -> bool {
+        self.bounds.values().any(|file| file.hash == hash)
+    }
+
     fn is_interior(&self, hash: u32) -> bool {
         self.archetypes
             .iter()
@@ -366,7 +387,10 @@ impl Models {
                 .flatten()
                 .any(|placement| placement.interior && placement.archetype == file.hash);
         if known {
-            let transforms = self.placement(file.hash);
+            let mut transforms = self.placement(file.hash);
+            if transforms.is_empty() {
+                transforms.extend(self.only_scripted_placement(file.hash));
+            }
             return (!transforms.is_empty()).then_some(transforms);
         }
         let interiors = &self.archetypes[file.resource].interiors;
@@ -428,7 +452,8 @@ impl Models {
         let mut failure = None;
         if let Some(library) = &mut library {
             match library.placed(|map, interior| {
-                self.maps.contains(&map) || interior != 0 && self.is_interior(interior)
+                self.maps.contains(&map)
+                    || interior != 0 && (self.is_interior(interior) || self.has_bounds(interior))
             }) {
                 Ok(props) => placed = props,
                 Err(error) => failure = Some(error),
@@ -521,7 +546,7 @@ impl Issues {
             ),
             (
                 &mut self.unplaced,
-                "belong to interiors without one active placement in a .ymap",
+                "belong to interiors without one clear placement, so players stay visible through their walls. Add the .ymap that places the interior to a started resource",
             ),
             (&mut self.unreadable, "could not be read"),
         ] {

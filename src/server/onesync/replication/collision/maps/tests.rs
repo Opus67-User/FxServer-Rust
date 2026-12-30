@@ -223,10 +223,11 @@ fn a_resource_layer_combines_with_the_base_map_and_can_be_replaced() {
 #[test]
 fn interiors_use_their_map_placement_and_rotation() {
     let position = [2000., 500., 40.];
-    for (file, scripted, expected) in [
-        ("club_room.ybn", 0, true),
-        ("club_shell_col.ybn", 0, true),
-        ("club_room.ybn", 1, false),
+    for (file, scripted) in [
+        ("club_room.ybn", 0),
+        ("club_shell_col.ybn", 0),
+        ("club_room.ybn", 1),
+        ("hi@club_room.ybn", 1),
     ] {
         let mut server = Server::new();
         server.write(
@@ -247,14 +248,75 @@ fn interiors_use_their_map_placement_and_rotation() {
                 ),
             ]),
         );
-        let map = server.update(&["club"]).unwrap();
-        assert_eq!(map.is_some(), expected, "{file}");
-        if let Some(map) = map {
-            assert!(blocked_along_y(&map, [2000., 510., 40.]));
-            assert!(!blocked_along_x(&map, [2010., 500., 40.]));
-            assert!(!blocked_along_x(&map, [10., 0., 0.]));
-        }
+        let map = server.update(&["club"]).unwrap().expect(file);
+        assert!(blocked_along_y(&map, [2000., 510., 40.]));
+        assert!(!blocked_along_x(&map, [2010., 500., 40.]));
+        assert!(!blocked_along_x(&map, [10., 0., 0.]));
     }
+}
+
+#[test]
+fn a_scripted_interior_with_several_possible_places_is_skipped() {
+    let mut server = Server::new();
+    server.write(
+        "resources/club/stream/club_room.ybn",
+        &ybn([10., 0., 0.], 1),
+    );
+    let mut places = placed("club_room", 160, [2000., 500., 40.], QUARTER_TURN);
+    places.extend(placed("club_room", 160, [3000., 500., 40.], QUARTER_TURN));
+    server.write(
+        "resources/club/stream/club.ymap",
+        &Builder::meta(&[map_data(1), ("CMloInstanceDef", places)]),
+    );
+    assert!(server.update(&["club"]).unwrap().is_none());
+}
+
+#[test]
+fn a_resource_collision_file_replaces_the_game_walls_of_that_interior() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("interior_shell", false)],
+            &[("shops", "shop", "interior_shell", [300., 0., 30.])],
+        ),
+    );
+    let mut map = open_world();
+    map.set_layers(server.layers(&[]).unwrap());
+    assert!(blocked_along_x(&map, [300., 0., 30.]));
+    server.write(
+        "resources/custom/stream/hi@shop.ybn",
+        &ybn([10., 0., 0.], 1),
+    );
+    map.set_layers(server.layers(&["custom"]).unwrap());
+    assert!(!blocked_along_x(&map, [300., 0., 30.]));
+}
+
+#[test]
+#[ignore = "requires FX_FOG_ROOT with both exported game collision files"]
+fn the_walls_of_the_scrapyard_hall_hide_players() {
+    let root = PathBuf::from(std::env::var_os("FX_FOG_ROOT").unwrap());
+    let mut map = CollisionMap::load(&root).unwrap();
+    let row = |y: f32| (0..12).map(move |step| [-618. + step as f32 * 4., y, 28.]);
+    let inside: Vec<Point> = row(-1628.).chain(row(-1616.)).collect();
+    let outside: Vec<Point> = row(-1642.).chain(row(-1650.)).collect();
+    let visible = |map: &CollisionMap, from: &[Point], to: &[Point]| {
+        from.iter()
+            .flat_map(|&from| to.iter().map(move |&to| (from, to)))
+            .filter(|&(from, to)| from != to && map.visible(from, to))
+            .count()
+    };
+    let through_walls = visible(&map, &outside, &inside);
+    let indoors = visible(&map, &inside, &inside);
+    map.set_layers(MapCollision::default().update(&root, &[]).unwrap());
+    let still_through_walls = visible(&map, &outside, &inside);
+    let still_indoors = visible(&map, &inside, &inside);
+    println!(
+        "FOG_HALL pairs={} through_walls={through_walls}->{still_through_walls} indoors={indoors}->{still_indoors}",
+        outside.len() * inside.len()
+    );
+    assert!(still_through_walls * 4 < through_walls);
+    assert!(still_indoors > 0);
 }
 
 #[test]
