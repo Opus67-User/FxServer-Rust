@@ -163,13 +163,23 @@ fn latent_datagram(id: u64, index: u16, count: u16, data: &[u8]) -> Packet {
 async fn next_probe_event(client: &mut Host<StdUdpSocket>) -> (Vec<u8>, Vec<u8>) {
     loop {
         let (_, packet) = next_kind(client, packet_type("msgNetEvent")).await;
-        let (_, message) = read_message(packet.data()).unwrap();
-        let (event, payload) = split_client_event(&message[2..]).unwrap();
-        if event.starts_with(b"probe:") || event == b"__cfx_internal:serverPrint" {
-            assert_eq!(&message[..2], &u16::MAX.to_le_bytes());
-            return (event.to_vec(), payload.to_vec());
+        if let Some(event) = probe_event(&packet) {
+            return event;
         }
     }
+}
+
+fn probe_event(packet: &Packet) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (kind, message) = read_message(packet.data())?;
+    if kind != packet_type("msgNetEvent") {
+        return None;
+    }
+    let (event, payload) = split_client_event(&message[2..]).unwrap();
+    if !event.starts_with(b"probe:") && event != b"__cfx_internal:serverPrint" {
+        return None;
+    }
+    assert_eq!(&message[..2], &u16::MAX.to_le_bytes());
+    Some((event.to_vec(), payload.to_vec()))
 }
 
 fn game_datagram(targets: &[u8], name: &str, id: u16, reply: bool, data: &[u8]) -> Packet {

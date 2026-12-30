@@ -8,6 +8,37 @@ async fn applies_admitted_v2_state_bag_writes_through_lua_and_replicates_them() 
     Ok(())
 }
 
+async fn next_bag_change(client: &mut Host<StdUdpSocket>) -> (Vec<u8>, Option<(u8, Vec<u8>)>) {
+    let mut events = Vec::new();
+    let mut update = None;
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while events.len() < 2 || update.is_none() {
+        let Ok((channel, packet)) = tokio::time::timeout_at(deadline, next_packet(client)).await
+        else {
+            break;
+        };
+        let Some((kind, body)) = read_message(packet.data()) else {
+            continue;
+        };
+        if kind == packet_type(state_bag_ingress::LEGACY) {
+            assert!(update.is_none());
+            update = Some((channel, body.to_vec()));
+        } else if let Some(event) = probe_event(&packet) {
+            events.push(event);
+            if events.len() == 2 {
+                deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+            }
+        }
+    }
+    let [(key, payload), (bag, bag_payload)] = events.try_into().unwrap();
+    assert_eq!(
+        (key.as_slice(), bag.as_slice()),
+        (&b"probe:key"[..], &b"probe:bag"[..])
+    );
+    assert_eq!(bag_payload, payload);
+    (payload, update)
+}
+
 async fn check_player_bag_delivery(big: bool) -> Result<()> {
     use crate::{
         config::{ServerConfig, StartupState},
@@ -106,11 +137,7 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
                 .send(DATA_CHANNEL, &message(kind, &[body]))?;
         }
         client.flush();
-        let (event, payload) = next_probe_event(&mut client).await;
-        assert_eq!(event, b"probe:key");
-        let (event, bag_payload) = next_probe_event(&mut client).await;
-        assert_eq!(event, b"probe:bag");
-        assert_eq!(bag_payload, payload);
+        let (payload, update) = next_bag_change(&mut client).await;
         let fields: (String, String, String, u16, bool, Option<String>) =
             rmp_serde::from_slice(&payload)?;
         assert_eq!(
@@ -124,22 +151,8 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
                 None
             )
         );
-        if big {
-            let (channel, packet) =
-                next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
-            assert_eq!(channel, DATA_CHANNEL);
-            assert_eq!(
-                read_message(packet.data()).unwrap().1,
-                b"\x00\x09player:1\0\x00\x04key\0\xc4\x03a\0b"
-            );
-        } else {
-            let update = next_kind(&mut client, packet_type(state_bag_ingress::LEGACY));
-            assert!(
-                tokio::time::timeout(Duration::from_millis(150), update)
-                    .await
-                    .is_err()
-            );
-        }
+        let replicated = b"\x00\x09player:1\0\x00\x04key\0\xc4\x03a\0b";
+        assert_eq!(update, big.then(|| (DATA_CHANNEL, replicated.to_vec())));
         assert_eq!(world.state_bag_value(b"global", b"key"), None);
         assert_eq!(world.state_bag_value(b"player:2", b"key"), None);
 
@@ -148,11 +161,7 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
             &message(state_bag_ingress::V2, &[b"\x08\x00player:1\x03\x00key\xc0"]),
         )?;
         client.flush();
-        let (event, payload) = next_probe_event(&mut client).await;
-        assert_eq!(event, b"probe:key");
-        let (event, bag_payload) = next_probe_event(&mut client).await;
-        assert_eq!(event, b"probe:bag");
-        assert_eq!(bag_payload, payload);
+        let (payload, update) = next_bag_change(&mut client).await;
         let fields: (String, String, Option<String>, u16, bool, String) =
             rmp_serde::from_slice(&payload)?;
         assert_eq!(
@@ -166,20 +175,8 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
                 "a\0b".into()
             )
         );
-        if big {
-            let (_, packet) = next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
-            assert_eq!(
-                read_message(packet.data()).unwrap().1,
-                b"\x00\x09player:1\0\x00\x04key\0\xc0"
-            );
-        } else {
-            let update = next_kind(&mut client, packet_type(state_bag_ingress::LEGACY));
-            assert!(
-                tokio::time::timeout(Duration::from_millis(150), update)
-                    .await
-                    .is_err()
-            );
-        }
+        let replicated = b"\x00\x09player:1\0\x00\x04key\0\xc0";
+        assert_eq!(update, big.then(|| (DATA_CHANNEL, replicated.to_vec())));
         Ok::<(), anyhow::Error>(())
     };
     tokio::select! {
