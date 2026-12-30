@@ -88,7 +88,7 @@ impl Listing {
         state: &SharedStartupState,
     ) {
         let mut problem = String::new();
-        let mut first = true;
+        let mut residual_until = None;
         let mut refresh = StartupState::read(state).listing_refresh.subscribe();
         let mut next = *self.allowed.lock().unwrap();
         let mut players = 0;
@@ -160,13 +160,13 @@ impl Listing {
                     next = next.max(allowed);
                 }
                 let current = match sent {
-                    Ok(Ok(reply)) if first => {
-                        drop(reply);
-                        String::new()
+                    Ok(Ok(reply)) => {
+                        let until = *residual_until.get_or_insert(next);
+                        query_error(&reply)
+                            .filter(|_| Instant::now() >= until)
+                            .map(|error| format!("Cfx could not check this server: {error}"))
+                            .unwrap_or_default()
                     }
-                    Ok(Ok(reply)) => query_error(&reply)
-                        .map(|error| format!("Cfx could not check this server: {error}"))
-                        .unwrap_or_default(),
                     Ok(Err(error)) => format!("Could not reach the server list: {error}"),
                     Err(error) => format!("Could not reach the server list: {error}"),
                 };
@@ -175,7 +175,6 @@ impl Listing {
                 }
                 problem = current;
             }
-            first = false;
         }
     }
 }
