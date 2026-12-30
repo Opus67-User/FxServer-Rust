@@ -65,17 +65,19 @@ Started from txAdmin or with `--escrow`, a server with a license key takes its n
 
 ## Benchmarks
 
-Measured on Windows 11 with an i7-13700H.
+Beta 42 against the original FXServer 38790 on Windows 11 with an i7-13700H.
 
-| Compared with FXServer 38781 | FXServer | Rust |
+| | FXServer | Rust |
 | --- | ---: | ---: |
-| Startup with 128 Lua resources | 1.150 s | **0.518 s** |
-| HTTP requests, 8 open connections | 8,784/s | **12,761/s** |
-| HTTP requests, 8 workers opening new connections | 26,992/s | **40,421/s** |
+| Startup with 128 Lua resources | 1.25 s | **0.49 s** |
+| First start with 1 GB of stream files | 22.3 s | **3.4 s** |
+| Memory with 128 Lua resources | 134 MB | **80 MB** |
+| HTTP requests, 8 open connections | 8,004/s | **16,624/s** |
+| HTTP requests, 8 workers opening new connections | 22,150/s | **32,496/s** |
 
-![Lua batch times against FXServer 38781](docs/images/benchmarks.svg)
+![Lua batch times against FXServer 38790](docs/images/benchmarks.svg)
 
-The FXServer comparison used Preview 15. FXServer also checked its license during startup and Rust did not. Results depend on your PC and resources. [All results and how to repeat them](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust)
+`GetHashKey`, `json.encode` and password checks are slower than on FXServer, and JavaScript resources need more memory. FXServer also checked its license during startup and Rust did not. [All results and how to repeat them](docs/benchmarks.md)
 
 ## Build from source
 

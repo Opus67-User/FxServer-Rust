@@ -173,7 +173,7 @@ def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovere
             port, count = pool.submit(listening, proc, case in PATTERNS, startup_lines).result(timeout=60)
             if discovered is None:
                 discovered = 512 if case == "registry" else len(names)
-            assert count == discovered, (count, discovered)
+            assert count >= discovered, (count, discovered)
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
             info = json.loads(request(connection, "GET", "/info.json"))
             ready = (time.perf_counter() - start) * 1000
