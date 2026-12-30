@@ -95,7 +95,10 @@ fn menu_route(method: &str, path: &str) -> bool {
     }
     if matches!(
         path,
-        "/history/revokeAction"
+        "/fxserver/controls"
+            | "/fxserver/commands"
+            | "/fxserver/schedule"
+            | "/history/revokeAction"
             | "/whitelist/requests/approve"
             | "/whitelist/requests/deny"
             | "/whitelist/requests/deny_all"
@@ -274,6 +277,9 @@ mod tests {
         assert!(menu_route("GET", "/player?mutex=current&netid=12"));
         assert!(menu_route("POST", "/player/warn?mutex=current&netid=1"));
         for path in [
+            "/fxserver/controls",
+            "/fxserver/commands",
+            "/fxserver/schedule",
             "/history/revokeAction",
             "//whitelist/requests/approve",
             "//whitelist/requests/deny",
