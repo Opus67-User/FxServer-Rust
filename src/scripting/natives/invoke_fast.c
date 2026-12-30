@@ -4,6 +4,9 @@
 #include <string.h>
 
 int fxserver_marker(const void *value);
+uint32_t fxserver_hash_string(const char *source);
+
+#define GET_HASH_KEY 0x98eff6f1LL
 
 enum result_mode {
     INTEGER_RESULT = 0,
@@ -210,6 +213,10 @@ static int dispatch(lua_State *state) {
             result = type < 0 ? -1 : modes[type];
         }
         const int parameters = count - 1 - marker;
+        if (hash == GET_HASH_KEY && result == INTEGER_RESULT && parameters == 1 && lua_type(state, 2) == LUA_TSTRING) {
+            lua_pushinteger(state, (int32_t)fxserver_hash_string(lua_tostring(state, 2)));
+            return 1;
+        }
         const int last_type = parameters == 2 ? lua_type(state, 3) : LUA_TNONE;
         const int scalar = last_type == LUA_TBOOLEAN || (last_type == LUA_TNUMBER && lua_isinteger(state, 3));
 

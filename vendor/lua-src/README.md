@@ -26,6 +26,9 @@ the top each time.
 `tostring` and `%p` write a hash of the address in 16 lowercase hex
 digits, and a light userdata has no address, as in CfxLua.
 
+`tostring` returns a string argument at once when the metatable of strings
+has no `__tostring`.
+
 Errors name a function with several names like CfxLua does, and not by
 the random order of the table.
 

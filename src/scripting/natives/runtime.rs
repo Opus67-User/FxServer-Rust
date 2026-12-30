@@ -224,6 +224,38 @@ assert(HashCalls() == CacheEntries + 4)
     }
 
     #[test]
+    fn the_hash_in_c_matches_the_general_one_for_every_byte() {
+        unsafe extern "C" {
+            fn fxserver_hash_string(source: *const std::ffi::c_char) -> u32;
+        }
+        let mut samples: Vec<Vec<u8>> = (0..=255).map(|byte| vec![b'a', byte, b'Z']).collect();
+        samples.extend([vec![], b"adder\0ignored".to_vec(), vec![0xff; 300]]);
+        for mut sample in samples {
+            let expected = hash_model_name(&sample);
+            sample.push(0);
+            let hash = unsafe { fxserver_hash_string(sample.as_ptr().cast()) };
+            assert_eq!(hash as i32, expected, "{sample:?}");
+        }
+    }
+
+    #[test]
+    fn a_changed_string_metatable_still_reaches_tostring() -> mlua::Result<()> {
+        Lua::new()
+            .load(
+                r#"
+local methods = getmetatable("")
+assert(tostring("a") == "a" and select('#', tostring("a", 2)) == 1)
+methods.__tostring = function(text) return "changed " .. text end
+assert(tostring("a") == "changed a")
+methods.__tostring = nil
+assert(tostring("a") == "a")
+assert(not pcall(tostring))
+"#,
+            )
+            .exec()
+    }
+
+    #[test]
     fn matches_the_generated_hash_wrapper_and_signed_results() -> mlua::Result<()> {
         let lua = Lua::new();
         let globals = lua.globals();
