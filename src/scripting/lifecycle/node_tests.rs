@@ -1709,3 +1709,69 @@ GlobalState.whole = 2147483647;
     assert!(BROKEN_SCRIPTS.take().is_empty());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_packs_values_like_the_server_does() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("probe");
+    std::fs::create_dir(&root)?;
+    std::fs::write(
+        root.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'test.lua', 'test.js'}",
+    )?;
+    std::fs::write(
+        root.join("test.lua"),
+        "exports('echo', function(...) return ... end) exports('kind', function(value) return math.type(value) or type(value) end)",
+    )?;
+    std::fs::write(
+        root.join("test.js"),
+        r#"
+const assert = require('assert');
+const deep = count => Array.from({ length: count }).reduce(value => ({ value }), 1);
+const texts = [0, 1, 15, 16, 31, 32, 255, 256, 65535, 65536].flatMap(size => ['x'.repeat(size), 'é'.repeat(size)]);
+const numbers = [0, -0, 1.5, 1e300, 2 ** 53].concat([5, 7, 8, 15, 16, 31, 32].flatMap(bits =>
+    [-1, 0, 1].flatMap(step => [2 ** bits + step, -(2 ** bits) + step])));
+const lists = [0, 15, 16, 65535, 65536].map(length => Array.from({ length }, (_, i) => i % 200));
+const maps = [15, 16, 300].map(size => Object.fromEntries(lists[2].concat(lists[3]).slice(0, size).map((_, i) => ['key' + String(i).padStart(4, '0'), i])));
+const plain = [null, true, false, '😀', [], {}, [null, [1, {}]], { a: null, b: [{ c: 'd' }], ř: 1 }, deep(10), ...[29, 30, 31, 32, 33, 50].map(deep),
+    ...texts, ...numbers, ...lists, ...maps];
+const hex = value => Buffer.from(msgpack_pack(value)).toString('hex');
+for (const value of plain) {
+    const direct = hex([value]), throughServer = hex([value, new Date(0)]);
+    assert.ok(direct.startsWith('91') && throughServer === '92' + direct.slice(2) + '80', JSON.stringify(value).slice(0, 80));
+    assert.deepEqual(msgpack_unpack(msgpack_pack(value)), value);
+    assert.deepEqual(msgpack_unpack(msgpack_pack([value, new ArrayBuffer(1)]))[0], value);
+}
+assert.strictEqual(hex([undefined, { a: undefined }, 'a\ud800']), '93c081a161c0a461efbfbd');
+assert.deepEqual(Object.keys(msgpack_unpack(msgpack_pack({ b: 1, a: 2 }))), ['b', 'a']);
+assert.strictEqual(hex({ get inner() { return msgpack_pack({ x: 1 }).length; }, y: 2 }), '82a5696e6e657204a17902');
+const kept = value => !/null|{}/.test(JSON.stringify(value)) && JSON.stringify(value).split('{').length < 16;
+for (const value of plain.filter(kept)) assert.deepEqual(exports.probe.echo(value), value);
+assert.strictEqual(exports.probe.kind(5), 'integer');
+assert.strictEqual(exports.probe.kind(2 ** 31), 'float');
+let heard;
+on('probe:heard', (...values) => { heard = values; });
+emit('probe:heard', NaN, -Infinity, { b: 1 }, 'x'.repeat(200000));
+assert.ok(Number.isNaN(heard[0]) && heard[1] === -Infinity && heard[2].b === 1 && heard[3].length === 200000);
+const snapshot = { count: 1 };
+exports('snapshot', () => { Promise.resolve().then(() => { snapshot.count = 2; }); return snapshot; });
+for (const broken of ['', '93', 'a3ff', 'dc', 'dd7fffffff', 'df7fffffff', 'db7fffffff', '81', 'c1'])
+    assert.throws(() => msgpack_unpack(new Uint8Array(Buffer.from(broken, 'hex'))), undefined, broken);
+"#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["probe".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    assert!(BROKEN_SCRIPTS.take().is_empty());
+    let resource = runtime.lifecycle.resources.borrow()[0].clone();
+    let node = resource.node.borrow();
+    assert_eq!(node.as_ref().unwrap().shares_memory(), cfg!(windows));
+    drop(node);
+    resource
+        .test_lua()
+        .load("assert(exports.probe:snapshot().count == 1)")
+        .exec()?;
+    Ok(())
+}

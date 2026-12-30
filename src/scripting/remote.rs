@@ -1,4 +1,4 @@
-mod channel;
+pub(super) mod channel;
 
 use std::{
     cell::{Cell, RefCell},

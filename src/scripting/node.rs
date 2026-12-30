@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    ffi::c_int,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
@@ -15,10 +16,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{ScriptResources, StartupScripts, read_source, resolve_file};
+use super::{ScriptResources, StartupScripts, read_source, remote::channel::Channel, resolve_file};
 
 use crate::server::ScriptWorld;
-use mlua::{Function, Lua, Table, Value};
+use mlua::{Function, Lua, Table, Value, ffi};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
@@ -87,6 +88,7 @@ struct Worker {
 struct Pipe {
     started: mpsc::Receiver<ChildStdin>,
     input: RefCell<Option<ChildStdin>>,
+    channel: RefCell<Option<Channel>>,
     output: mpsc::Receiver<Vec<u8>>,
     booted: Arc<AtomicBool>,
     awake: Arc<AtomicBool>,
@@ -442,7 +444,6 @@ pub(super) fn start(
     }
     command.args([
         "--max-old-space-size=512",
-        "--expose-gc",
         "--zero-fill-buffers",
         "--experimental-vm-modules",
         "--disable-warning=ExperimentalWarning",
@@ -456,6 +457,7 @@ pub(super) fn start(
         "\n}\nfunction loadMsgpack() {",
         include_str!("node/msgpack.js"),
         "\n}\n",
+        include_str!("node/codec.js"),
         include_str!("node.js")
     );
     let mut options = vec![if runtime.ahead { "ahead" } else { "now" }];
@@ -560,6 +562,7 @@ fn launch(
         pipe: Rc::new(Pipe {
             started,
             input: RefCell::new(None),
+            channel: RefCell::new(None),
             output,
             booted: Arc::clone(&booted),
             awake: Arc::clone(&awake),
@@ -648,21 +651,26 @@ const PACKED_LIMIT: usize = super::messagepack::MAX_BYTES;
 const REPLY_LIMIT: u64 = 512 * 1024 * 1024;
 
 fn packet_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut result = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        write!(result, "{byte:02x}").unwrap();
+        result.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        result.push(char::from(DIGITS[usize::from(byte & 15)]));
     }
     result
 }
 
 fn packet_bytes(hex: &str) -> Option<Vec<u8>> {
-    if hex.len() > PACKED_LIMIT * 2 || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+    let (pairs, []) = hex.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    if pairs.len() > PACKED_LIMIT {
         return None;
     }
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    pairs
+        .iter()
+        .map(|&[high, low]| Some((digit(high)? << 4 | digit(low)?) as u8))
         .collect()
 }
 
@@ -802,7 +810,7 @@ impl Pipe {
             message.insert(0, b'@');
         }
         self.depth.set(depth + 1);
-        let result = self.run(message, handler);
+        let result = self.run(message, handler, depth > 0);
         self.depth.set(depth);
         if result.is_err() {
             self.failed.set(true);
@@ -819,6 +827,48 @@ impl Pipe {
             .as_mut()
             .context("Node input closed")?
             .write_all(message)?;
+        Ok(())
+    }
+
+    fn grant(&self, message: &mut Vec<u8>) -> Result<()> {
+        if let Some(channel) = self.channel.borrow_mut().as_mut() {
+            self.awake.store(false, Ordering::Release);
+            if channel.claim() {
+                return Ok(crate::escrow::write_packet(channel, message)?);
+            }
+        }
+        message.push(b'\n');
+        self.send(message)
+    }
+
+    fn answer(&self, message: &mut Vec<u8>) -> Result<()> {
+        if let Some(channel) = self.channel.borrow_mut().as_mut() {
+            return Ok(crate::escrow::write_packet(channel, message)?);
+        }
+        message.push(b'\n');
+        self.send(message)
+    }
+
+    fn receive(&self) -> Result<Vec<u8>> {
+        if let Some(channel) = self.channel.borrow_mut().as_mut() {
+            return Ok(crate::escrow::read_packet(channel, REPLY_LIMIT as usize)?);
+        }
+        Ok(self.output.recv()?)
+    }
+
+    fn share_memory(&self, process: u32) -> Result<()> {
+        let Ok((channel, handles)) = Channel::open(process) else {
+            return Ok(());
+        };
+        self.send(format!("{{\"channel\":{handles:?}}}\n").as_bytes())?;
+        let reply = self
+            .output
+            .recv()
+            .context("Node host exited before responding")?;
+        self.awake.store(true, Ordering::Release);
+        if reply.starts_with(b"[\"channel\",true") {
+            *self.channel.borrow_mut() = Some(channel);
+        }
         Ok(())
     }
 
@@ -857,15 +907,19 @@ impl Pipe {
         }
     }
 
-    fn run(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
+    fn run(&self, mut message: Vec<u8>, handler: &Function, mut asked: bool) -> Result<String> {
         loop {
             if !message.is_empty() {
-                message.push(b'\n');
-                self.send(&message).context("sending Node input")?;
+                let sent = if asked {
+                    self.answer(&mut message)
+                } else {
+                    self.grant(&mut message)
+                };
+                sent.context("sending Node input")?;
             }
+            asked = true;
             let response = self
-                .output
-                .recv()
+                .receive()
                 .context("Node host exited before responding")?;
             let mut request = std::str::from_utf8(&response)?;
             let operation = request
@@ -997,6 +1051,11 @@ impl Host {
         self.worker.tick()
     }
 
+    #[cfg(test)]
+    pub(super) fn shares_memory(&self) -> bool {
+        self.worker.pipe.channel.borrow().is_some()
+    }
+
     pub(super) fn awake(&self) -> bool {
         self.worker.pipe.awake.load(Ordering::Acquire)
     }
@@ -1119,6 +1178,62 @@ impl CallbackProjection<'_> {
     }
 }
 
+const PLAIN_DEPTH: usize = 60;
+const PLAIN_VALUES: usize = 1 << 20;
+
+unsafe fn plain_value(
+    state: *mut ffi::lua_State,
+    index: c_int,
+    depth: usize,
+    remaining: &mut usize,
+) -> bool {
+    if *remaining == 0 {
+        return false;
+    }
+    *remaining -= 1;
+    unsafe {
+        match ffi::lua_type(state, index) {
+            ffi::LUA_TFUNCTION => ffi::lua_rawequal(state, index, 2) != 0,
+            ffi::LUA_TNUMBER => {
+                ffi::lua_isinteger(state, index) != 0 || ffi::lua_tonumber(state, index).is_finite()
+            }
+            ffi::LUA_TSTRING => {
+                let mut length = 0;
+                let text = ffi::lua_tolstring(state, index, &mut length);
+                std::str::from_utf8(std::slice::from_raw_parts(text.cast(), length)).is_ok()
+            }
+            ffi::LUA_TTABLE => {
+                if depth == PLAIN_DEPTH
+                    || ffi::lua_checkstack(state, 4) == 0
+                    || ffi::lua_getmetatable(state, index) != 0
+                {
+                    return false;
+                }
+                ffi::lua_pushnil(state);
+                while ffi::lua_next(state, index) != 0 {
+                    let child = ffi::lua_gettop(state);
+                    if !plain_value(state, child, depth + 1, remaining) {
+                        return false;
+                    }
+                    ffi::lua_settop(state, child - 1);
+                }
+                true
+            }
+            _ => true,
+        }
+    }
+}
+
+unsafe extern "C-unwind" fn is_plain(state: *mut ffi::lua_State) -> c_int {
+    unsafe {
+        ffi::lua_settop(state, 2);
+        let plain = plain_value(state, 1, 0, &mut PLAIN_VALUES.clone());
+        ffi::lua_settop(state, 0);
+        ffi::lua_pushboolean(state, c_int::from(plain));
+    }
+    1
+}
+
 fn project_callbacks(lua: &Lua, (values, null): (Value, Function)) -> mlua::Result<(Value, Table)> {
     let mut projection = CallbackProjection {
         lua,
@@ -1201,7 +1316,14 @@ impl Worker {
                         use base64::{Engine as _, engine::general_purpose::STANDARD};
                         Ok(STANDARD.encode(data.as_bytes()))
                     })?,
+                    unsafe { lua.create_c_function(is_plain) }?,
                     lua.create_function(project_callbacks)?,
+                    lua.create_function(|lua, hex: mlua::LuaString| {
+                        let bytes = hex.to_str().ok().and_then(|hex| packet_bytes(&hex));
+                        let bytes =
+                            bytes.ok_or_else(|| mlua::Error::runtime("Invalid byte sequence"))?;
+                        lua.create_string(bytes)
+                    })?,
                     lua.named_registry_value::<Function>("raw_node_payload")?,
                     lua.create_function(raw_event)?,
                     lua.named_registry_value::<Table>("raw_node_events")?,
@@ -1209,7 +1331,7 @@ impl Worker {
                     take_released,
                 ))?,
         );
-        Ok(())
+        self.pipe.share_memory(self.child.id())
     }
 
     fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {

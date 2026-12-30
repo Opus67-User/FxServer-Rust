@@ -1,6 +1,6 @@
-local dispatch, readBag, extraNatives, encodeBody, projectCallbacks, rawPayload, rawEvent, rawListeners, leaseCallback, releasedCallbacks = ...
+local dispatch, readBag, extraNatives, encodeBody, isPlain, projectCallbacks, bytes, rawPayload, rawEvent, rawListeners, leaseCallback, releasedCallbacks = ...
 local decode, jsonEncode, unpack, null = json.decode, json.encode, table.unpack, json.null
-local packArguments = msgpack.pack_args
+local packArguments, unpackArguments = msgpack.pack_args, msgpack.unpack
 local options = {pretty = false, vectorarray = true, empty_table_as_array = true}
 local function encode(value)
     return jsonEncode(value, options)
@@ -178,7 +178,8 @@ local function arguments(event, ...)
         if value == nil then value = null end
         values[i] = value
     end
-    local projected, refs = projectCallbacks(values, null)
+    local projected, refs = values, {}
+    if not isPlain(values, null) then projected, refs = projectCallbacks(values, null) end
     for _, pair in ipairs(refs) do
         if type(pair[2]) ~= "string" then pair[2] = remember(pair[2]) end
     end
@@ -224,6 +225,7 @@ local nonFinite = {
     ["-Infinity"] = -math.huge,
 }
 function incoming(packet)
+    if packet.packed then return unpack(unpackArguments(bytes(packet.packed)), 1, packet.count) end
     local values = packet.values
     for _, pair in ipairs(packet.callbacks) do
         local path, id = pair[1], pair[2]
@@ -241,10 +243,6 @@ function incoming(packet)
     end
     flushReleased()
     return unpack(values, 1, packet.count)
-end
-local function bytes(hex)
-    if #hex % 2 ~= 0 or hex:find("[^0-9a-f]") then error("Invalid byte sequence") end
-    return (hex:gsub("..", function(pair) return string.char(tonumber(pair, 16)) end))
 end
 local function run(call, describe)
     local ticket, ok, result

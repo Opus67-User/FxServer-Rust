@@ -1,21 +1,25 @@
 #[cfg(windows)]
-pub(super) use windows::Channel;
+pub(in crate::scripting) use windows::Channel;
 
 #[cfg(not(windows))]
-pub(super) use other::Channel;
+pub(in crate::scripting) use other::Channel;
 
 #[cfg(not(windows))]
 mod other {
     use std::io::{Read, Result, Write};
 
-    pub(in crate::scripting::remote) enum Channel {}
+    pub(in crate::scripting) enum Channel {}
 
     impl Channel {
-        pub(in crate::scripting::remote) fn open(_process: u32) -> Result<(Self, [u64; 3])> {
+        pub(in crate::scripting) fn open(_process: u32) -> Result<(Self, [u64; 3])> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
 
-        pub(in crate::scripting::remote) fn spin(&mut self, _busy: bool) {
+        pub(in crate::scripting) fn spin(&mut self, _busy: bool) {
+            match *self {}
+        }
+
+        pub(in crate::scripting) fn claim(&self) -> bool {
             match *self {}
         }
     }
@@ -66,6 +70,7 @@ mod windows {
     const SPIN: Duration = Duration::from_micros(50);
     const YIELD: Duration = Duration::from_millis(2);
     const CHECKS: u32 = 32;
+    const LISTENING: u32 = 2;
     const CAPACITY: usize = 64 * 1024;
     const PAGE_READWRITE: u32 = 4;
     const FILE_MAP_WRITE: u32 = 2;
@@ -148,7 +153,7 @@ mod windows {
         }
     }
 
-    pub(in crate::scripting::remote) struct Channel {
+    pub(in crate::scripting) struct Channel {
         spins: bool,
         incoming: Cursor,
         outgoing: Cursor,
@@ -182,7 +187,7 @@ mod windows {
     }
 
     impl Channel {
-        pub(in crate::scripting::remote) fn open(process: u32) -> Result<(Self, [u64; 3])> {
+        pub(in crate::scripting) fn open(process: u32) -> Result<(Self, [u64; 3])> {
             let access = PROCESS_DUP_HANDLE | PROCESS_SYNCHRONIZE;
             let process = owned(unsafe { OpenProcess(access, 0, process) })?;
             let section = owned(unsafe {
@@ -229,8 +234,15 @@ mod windows {
             Ok((channel, handles))
         }
 
-        pub(in crate::scripting::remote) fn spin(&mut self, busy: bool) {
+        pub(in crate::scripting) fn spin(&mut self, busy: bool) {
             self.spins = busy;
+        }
+
+        pub(in crate::scripting) fn claim(&self) -> bool {
+            let waiting = self.outgoing.waiting();
+            waiting
+                .compare_exchange(LISTENING, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
         }
 
         fn received(&self, order: Ordering) -> Result<usize> {
@@ -380,6 +392,17 @@ mod windows {
             }
             write_packet(&mut server, b"").unwrap();
             echo.join().unwrap();
+        }
+
+        #[test]
+        fn only_a_listening_peer_is_claimed_and_only_once() {
+            let (server, host) = pair();
+            assert!(!server.claim());
+            host.incoming.waiting().store(1, Ordering::SeqCst);
+            assert!(!server.claim());
+            host.incoming.waiting().store(LISTENING, Ordering::SeqCst);
+            assert!(server.claim());
+            assert!(!server.claim());
         }
 
         #[test]
