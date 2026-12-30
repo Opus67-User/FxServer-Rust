@@ -516,6 +516,38 @@ assert(#sent == 1 and sent[1] == 'rust_client:ready')
     }
 
     #[test]
+    fn unseen_hits_hurt_only_a_player_who_can_be_hurt() -> mlua::Result<()> {
+        client_script(
+            r#"
+dead, invincible, protected, log = false, false, false, {}
+function PlayerPedId() return 7 end
+function PlayerId() return 1 end
+function IsEntityDead(ped) assert(ped == 7) return dead end
+function GetPlayerInvincible(player) assert(player == 1) return invincible end
+function GetEntityCanBeDamaged(ped) assert(ped == 7) return not protected end
+function SetEntityHealth(ped, health) log[#log+1] = ('health %d %d'):format(ped, health) end
+function ApplyDamageToPed(ped, damage, armour)
+    log[#log+1] = ('damage %d %d %s'):format(ped, damage, armour)
+end
+"#,
+        )?
+        .load(
+            r#"
+local hit = events['rust_client:damage']
+hit(34, false)
+hit(457, true)
+assert(table.concat(log, ',') == 'damage 7 34 true,health 7 0')
+dead = true hit(457, true) dead = false
+invincible = true hit(457, true) invincible = false
+protected = true hit(34, false) protected = false
+source = 1 hit(457, true)
+assert(#log == 2)
+"#,
+        )
+        .exec()
+    }
+
+    #[test]
     fn fog_appearance_only_resets_new_visible_remote_peds() -> mlua::Result<()> {
         client_script(
             r#"

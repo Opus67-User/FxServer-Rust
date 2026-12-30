@@ -298,21 +298,26 @@ impl GameHost {
         let Some(sender) = self.sessions.connected_snapshot(source) else {
             return;
         };
-        let targets = event
-            .target_ids()
-            .into_iter()
-            .filter_map(|recipient| {
-                self.player_peers.get(&recipient)?;
-                if !onesync.can_route_game_event(source, recipient, &event, config.as_deref()) {
-                    return None;
-                }
-                self.sessions.connected_snapshot(recipient)
-            })
-            .collect();
+        let (mut targets, mut hits) = (Vec::new(), Vec::new());
+        for recipient in event.target_ids() {
+            if !self.player_peers.contains_key(&recipient)
+                || !onesync.can_route_game_event(source, recipient, &event, config.as_deref())
+            {
+                continue;
+            }
+            let Some(target) = self.sessions.connected_snapshot(recipient) else {
+                continue;
+            };
+            match onesync.unseen_hit(source, recipient, &event) {
+                Some(hit) => hits.push((target, hit)),
+                None => targets.push(target),
+            }
+        }
         drop(config);
         let relay = GameEventRelay {
             source: sender,
             targets,
+            hits,
             name: event.name,
             event: event.event().to_vec(),
         };
@@ -375,6 +380,17 @@ impl GameHost {
         let Some(source) = event.source.id() else {
             return;
         };
+        for (snapshot, hit) in &event.hits {
+            if let Some(target) = snapshot.id()
+                && let Some(&peer) = self.player_peers.get(&target)
+            {
+                let packet = client_event(
+                    b"rust_client:damage\0",
+                    &rmp_serde::to_vec(&(hit.damage, hit.kills)).unwrap(),
+                );
+                let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
+            }
+        }
         if event.targets.is_empty() {
             return;
         }

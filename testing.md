@@ -26,7 +26,7 @@ Use fresh logs, one test resource at a time (fixtures are in `tests/fixtures`), 
 - [ ] Fog of War corners: B watches a corner while A sprints, walks and drives around it, then steps back and forth. A must not pop in or blink. Repeat with 100 ms ping.
 - [ ] Fog of War camera limits: farthest camera distance on foot, in a car, truck, helicopter and plane, looking steeply down. Players in view must not disappear.
 - [ ] Fog of War after a teleport: script teleport, elevator, garage, warp into a vehicle and leaving a vehicle. Others appear within half a second, and nobody blinks when leaving a vehicle.
-- [ ] Hidden attacker: hide A with `SetCanSeePlayer(A, false)`, let A shoot and blow up B. B must lose health and die on both screens, and A must stay invisible to B.
+- [ ] Hidden attacker: hide A with `SetCanSeePlayer(A, false)`, let A shoot and blow up B. B must lose armour and health and die on both screens, and A must stay invisible to B. Repeat with body shots and with A behind cover.
 - [ ] Hidden driver: hide A with `SetCanSeePlayer(A, false)`, let A enter and drive a car that B used last. A must get in and drive normally.
 - [ ] Strict lockdown: turn `SetRoutingBucketEntityLockdownMode(0, 'strict')` on and off with both players connected. No client-created entity may appear while it is on.
 - [ ] Routing buckets: `onesync_culling_live`, stale clones and state bags.

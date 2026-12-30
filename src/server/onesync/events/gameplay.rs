@@ -53,6 +53,12 @@ impl Payload<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::server) struct PlayerHit {
+    pub(in crate::server) damage: u32,
+    pub(in crate::server) kills: bool,
+}
+
 #[derive(Serialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub(super) enum Gameplay {
@@ -138,6 +144,19 @@ impl Gameplay {
             Self::Blast(_) => b"explosionEvent",
             Self::Projectile(_) => b"startProjectileEvent",
         }
+    }
+
+    pub(super) fn player_hit(&self, ped: u16) -> Option<PlayerHit> {
+        let Self::Damage(damage) = self else {
+            return None;
+        };
+        (damage.damage_type == 3
+            && damage.hit_global_ids.contains(&ped)
+            && (damage.will_kill || damage.weapon_damage != 0))
+            .then_some(PlayerHit {
+                damage: damage.weapon_damage,
+                kills: damage.will_kill,
+            })
     }
 
     pub(super) fn resolve(&mut self, ids: impl Iterator<Item = u16>) {

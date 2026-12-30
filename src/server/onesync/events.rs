@@ -7,6 +7,7 @@ use serde::{Serialize, Serializer};
 use crate::{config::StartupState, hash::rage_hash};
 
 use super::codec::BitReader;
+pub(in crate::server) use gameplay::PlayerHit;
 use scene::SceneEvent;
 
 pub(in crate::server) const MESSAGE: &str = "msgNetGameEventV2";
@@ -249,6 +250,13 @@ impl<'a> GameEvent<'a> {
                 | "GIVE_CONTROL_EVENT"
                 | VEHICLE_COMPONENT_CONTROL
         )
+    }
+
+    pub(super) fn player_hit(&self, ped: u16) -> Option<PlayerHit> {
+        match &self.extra {
+            Some(ExtraEvent::Gameplay(event)) => event.player_hit(ped),
+            _ => None,
+        }
     }
 
     pub(super) fn targets(&self, player: u16) -> bool {
@@ -583,14 +591,7 @@ mod tests {
         StartupState::write(&state).set_convar(b"sv_enforceGameBuild", b"3095");
         let onesync = super::super::OneSync::for_test_with_state(2, false, state);
         for (payload, weapon, damage) in [
-            (
-                [
-                    0xef, 0xf8, 0x95, 0xb5, 0x20, 0x00, 0x04, 0x02, 0x00, 0xe4, 0xb0, 0x00, 0xe0,
-                    0x03, 0xa0, 0x1c, 0xe5, 0x2b, 0xcc, 0x8b, 0x10, 0x05, 0xa4,
-                ],
-                0xbfe2_56d4_u32,
-                457,
-            ),
+            (super::super::HEADSHOT, 0xbfe2_56d4_u32, 457),
             (
                 [
                     0xc6, 0xc1, 0xb5, 0x5c, 0x60, 0x00, 0x04, 0x02, 0x00, 0xb3, 0x20, 0x04, 0x40,

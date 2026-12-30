@@ -649,6 +649,37 @@ fn damage_from_an_unseen_player_reaches_the_victim_and_nothing_else_does() {
 }
 
 #[test]
+fn hits_from_an_unseen_player_are_handed_to_the_script_of_the_victim() {
+    let world = ScriptWorld::default();
+    let mut sync = wire_pair(Some(&world));
+    for (player, object) in [(1, 1), (2, 65)] {
+        sync.route(
+            player,
+            &clone_wire(&[create(object), position(object, 512)]),
+        )
+        .unwrap();
+    }
+    received(&mut sync, 1);
+    received(&mut sync, 2);
+    let mut hit = vec![1, 2, 0];
+    hit.extend(crate::hash::rage_hash("WEAPON_DAMAGE_EVENT".bytes()).to_le_bytes());
+    hit.extend([1, 0, 0]);
+    let mut vehicle_hit = hit.clone();
+    hit.extend(crate::server::onesync::HEADSHOT);
+    vehicle_hit.extend([0; 32]);
+    let unseen = |sync: &OneSync, body: &[u8]| {
+        let event = sync.read_game_event(1, body).unwrap();
+        sync.unseen_hit(1, 2, &event)
+    };
+    assert_eq!(unseen(&sync, &hit), None);
+    world.set_player_visibility(1, false, false);
+    received(&mut sync, 2);
+    let found = unseen(&sync, &hit).unwrap();
+    assert_eq!((found.damage, found.kills), (457, true));
+    assert_eq!(unseen(&sync, &vehicle_hit), None);
+}
+
+#[test]
 fn an_unseen_player_can_still_use_the_vehicle_of_another_player() {
     let world = ScriptWorld::default();
     let mut sync = wire_pair(Some(&world));
