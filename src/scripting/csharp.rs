@@ -1,6 +1,6 @@
 use std::{
     io::BufReader,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -32,7 +32,7 @@ pub(super) fn metadata(manifest: &Manifest, assemblies: Vec<String>) -> Vec<(Str
 }
 
 #[cfg(windows)]
-fn host_executable() -> Result<PathBuf> {
+fn host_executable() -> Result<std::path::PathBuf> {
     let executable = std::env::current_exe()?;
     let directory = executable.parent().context("missing server directory")?;
     let beside = cfg!(cfx_escrow_bridge).then(|| executable.clone());
