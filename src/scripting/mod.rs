@@ -68,6 +68,8 @@ struct InstructionBudget(Cell<u32>);
 pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
 pub(crate) use node::check_ahead as check_node_ahead;
+#[cfg(fxserver_bundle)]
+pub(crate) use node::trust_bundled as trust_bundled_node;
 
 struct StartedResource {
     sample: Cell<lifecycle::dashboard::Sample>,

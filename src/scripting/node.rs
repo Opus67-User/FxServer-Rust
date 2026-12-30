@@ -208,6 +208,8 @@ pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &st
 }
 
 pub(crate) use network::check_ahead;
+#[cfg(fxserver_bundle)]
+pub(crate) use network::trust_bundled;
 
 pub(super) struct Runtime<'a> {
     pub(super) server_root: &'a Path,

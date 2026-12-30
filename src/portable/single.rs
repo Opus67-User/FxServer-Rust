@@ -99,6 +99,7 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
     let mode = setup::network_setup(root, 40120, false)?;
     standalone_defaults(root, mode)?;
     setup::base(root)?;
+    crate::scripting::trust_bundled_node(root.join("node.exe"));
     if matches!(args, [flag] if flag == "--setup") {
         crate::console::info!(
             "Setup complete. Start FXServer.exe for txAdmin or FXServer.exe +exec server.cfg for standalone."

@@ -73,8 +73,22 @@ pub(crate) fn check_ahead(config: &ServerConfig) {
     }
 }
 
+static KNOWN: Mutex<BTreeMap<PathBuf, (Stamp, Support)>> = Mutex::new(BTreeMap::new());
+
+#[cfg(any(fxserver_bundle, test))]
+const BUNDLED: Support = Support::new(true, true);
+
+#[cfg(any(fxserver_bundle, test))]
+pub(crate) fn trust_bundled(executable: PathBuf) {
+    if let Some(current) = stamp(&executable) {
+        KNOWN
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(executable, (current, BUNDLED));
+    }
+}
+
 fn support(executable: &Path, server_root: &Path) -> Result<Support> {
-    static KNOWN: Mutex<BTreeMap<PathBuf, (Stamp, Support)>> = Mutex::new(BTreeMap::new());
     let mut known = KNOWN.lock().unwrap_or_else(|error| error.into_inner());
     let Some(current) = stamp(executable) else {
         return probe(executable);
@@ -192,6 +206,26 @@ fn cached_flag(
         let _ = save_record(path, record(hash, value).as_ref());
     }
     Ok(value)
+}
+
+#[test]
+fn the_verified_bundled_node_is_not_started_to_ask_for_its_flags() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let executable = directory.path().join("node.exe");
+    fs::write(&executable, b"not a program")?;
+    trust_bundled(executable.clone());
+    assert_eq!(support(&executable, directory.path())?, BUNDLED);
+    fs::write(&executable, b"another file")?;
+    assert!(support(&executable, directory.path()).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE with the bundled Node.js version"]
+fn node_bundled_flags_match_the_program() -> Result<()> {
+    let executable = PathBuf::from(std::env::var("NODE_EXECUTABLE")?);
+    assert_eq!(probe(&executable)?, BUNDLED);
+    Ok(())
 }
 
 #[test]
