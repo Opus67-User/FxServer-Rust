@@ -3,6 +3,8 @@ use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
+    sync::mpsc,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -13,6 +15,7 @@ use super::{DELETE, KeyFilter, UPSERT};
 const MAX_BYTES: usize = 1024 * 1024;
 const HEADER: usize = 12;
 const DELETED: u32 = u32::MAX;
+const FLUSH_DELAY: Duration = Duration::from_millis(10);
 
 pub(super) enum JournalWrite {
     Direct,
@@ -27,6 +30,25 @@ pub(super) struct Journal {
     frame: Vec<u8>,
     pub(super) pending: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     sql_keys: Option<KeyFilter>,
+    flusher: Option<mpsc::SyncSender<()>>,
+}
+
+fn start_flusher(file: File) -> std::io::Result<mpsc::SyncSender<()>> {
+    let (wake, requests) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("kvp-flush".into())
+        .spawn(move || {
+            while requests.recv().is_ok() {
+                std::thread::sleep(FLUSH_DELAY);
+                let _ = requests.try_recv();
+                if let Err(error) = file.sync_all() {
+                    crate::console::error!(
+                        "Resource KVP could not be saved to the disk: {error}. Check the disk of the server data folder."
+                    );
+                }
+            }
+        })?;
+    Ok(wake)
 }
 
 impl Journal {
@@ -83,6 +105,7 @@ impl Journal {
             frame: Vec::new(),
             pending,
             sql_keys: None,
+            flusher: None,
         })
     }
 
@@ -143,6 +166,24 @@ impl Journal {
             Ok(JournalWrite::SameMembership)
         } else {
             Ok(JournalWrite::Journaled)
+        }
+    }
+
+    pub(super) fn flush_soon(&mut self) -> Result<()> {
+        if self.flusher.is_none() {
+            let started = self.file.try_clone().and_then(start_flusher);
+            self.flusher = started.ok();
+        }
+        match &self.flusher {
+            Some(flusher)
+                if !matches!(
+                    flusher.try_send(()),
+                    Err(mpsc::TrySendError::Disconnected(()))
+                ) =>
+            {
+                Ok(())
+            }
+            _ => self.flush(),
         }
     }
 

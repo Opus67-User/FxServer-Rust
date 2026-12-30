@@ -286,8 +286,10 @@ impl KvpStore {
     }
 
     pub(super) fn put(&self, resource: &str, key: &[u8], value: &[u8], sync: bool) -> Result<()> {
-        self.mutate(resource, key, Some(value), sync)
-            .context("could not write resource KVP")
+        crate::watchdog::work("SetResourceKvp", || {
+            self.mutate(resource, key, Some(value), sync)
+        })
+        .context("could not write resource KVP")
     }
 
     fn put_int(&self, resource: &str, key: &[u8], value: i32, sync: bool) -> Result<()> {
@@ -316,11 +318,10 @@ impl KvpStore {
         Self::write_key(full_key, resource, c_string(key));
         let db = self.connection()?;
         let mut journal = db.journal.borrow_mut();
-        let write = if sync {
-            JournalWrite::Direct
-        } else {
-            journal.record(&db.sql, full_key, value)?
-        };
+        let write = journal.record(&db.sql, full_key, value)?;
+        if sync && !matches!(write, JournalWrite::Direct) {
+            journal.flush_soon()?;
+        }
         if matches!(write, JournalWrite::Direct) {
             journal.checkpoint(&db.sql)?;
             if let Some(value) = value {
@@ -401,8 +402,10 @@ impl KvpStore {
     }
 
     fn delete(&self, resource: &str, key: &[u8], sync: bool) -> Result<()> {
-        self.mutate(resource, key, None, sync)
-            .context("could not delete resource KVP")
+        crate::watchdog::work("DeleteResourceKvp", || {
+            self.mutate(resource, key, None, sync)
+        })
+        .context("could not delete resource KVP")
     }
 
     fn invalidate_snapshot(&self, key: &[u8], write: JournalWrite, present: bool) {
@@ -518,7 +521,8 @@ impl KvpStore {
     }
 
     fn flush(&self) -> Result<()> {
-        self.connection()?.journal.borrow().flush()
+        let connection = self.connection()?;
+        crate::watchdog::work("FlushResourceKvp", || connection.journal.borrow().flush())
     }
 }
 

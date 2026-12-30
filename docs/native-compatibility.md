@@ -154,7 +154,7 @@ Rifles, melee and vehicle damage were not repeated on 3095.
 
 | Area | Open |
 | --- | --- |
-| KVP storage | Stock uses RocksDB, this server SQLite. [Import](guide.md#import-fxserver-kvp-data) a copy and check your data. |
+| KVP storage | Stock uses RocksDB, this server SQLite. [Import](guide.md#import-fxserver-kvp-data) a copy and check your data. `SetResourceKvp` and `DeleteResourceKvp` do not wait for the disk: the value is in the file at once and forced to the disk shortly after. A server crash loses nothing, a power failure can lose the last moments. `FlushResourceKvp` waits. |
 | Raw Node events | Paired stock run |
 | Temporary player ID | Ping and last-message values |
 | Latent events | Incomplete transfer timeout |
