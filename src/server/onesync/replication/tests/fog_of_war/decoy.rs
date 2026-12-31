@@ -851,11 +851,14 @@ fn a_place_in_plain_sight_never_shows_the_decoy() {
 }
 
 #[test]
-fn a_place_behind_a_wall_shows_the_decoy_at_once_and_only_while_it_is_hidden() {
+fn a_place_behind_a_wall_shows_the_decoy_soon_and_only_while_it_is_hidden() {
     let mut scene = Scene::new();
     scene.teach();
     scene.order(Some(HIDDEN));
-    scene.tick(&[]);
+    while scene.decoy_place().is_none() {
+        scene.tick(&[]);
+        assert!(scene.sync.decoys.contains_key(&SUSPECT));
+    }
     let object = scene.sync.decoys[&SUSPECT].object;
     let created = |records: &[Sent]| {
         records
@@ -1461,7 +1464,7 @@ fn a_manual_test_replaces_a_random_one() {
 #[test]
 fn uncertain_data_takes_the_decoy_away() {
     type Change = fn(&mut Scene);
-    let changes: [(&str, Change); 5] = [
+    let changes: [(&str, Change); 6] = [
         ("camera far away", |scene| scene.camera = [0.0, -9.0, 1.2]),
         ("slow connection", |scene| {
             scene.sync.report_latency(SUSPECT, 900);
@@ -1470,6 +1473,9 @@ fn uncertain_data_takes_the_decoy_away() {
             scene.world.set_player_visibility(SUSPECT, true, true);
         }),
         ("maps changed", |scene| scene.sync.maps_changed = true),
+        ("is under the ground", |scene| {
+            scene.tick(&[(SUSPECT, [0.0, 0.0, 60.0])]);
+        }),
         ("falls fast", |scene| {
             for step in 0..10 {
                 let z = 134.0 - step as f32 * 4.0;
@@ -1487,5 +1493,25 @@ fn uncertain_data_takes_the_decoy_away() {
             scene.tick(&[]);
         }
         assert!(scene.decoy_place().is_none(), "{name}");
+    }
+}
+
+#[test]
+fn a_place_must_stay_hidden_for_a_while_before_the_decoy_appears() {
+    let mut scene = Scene::new();
+    scene.order(Some(HIDDEN));
+    let begin = scene.now;
+    while scene.decoy_place().is_none() {
+        scene.tick(&[]);
+        assert!(scene.now - begin < 2000);
+    }
+    assert!(scene.now - begin >= 500);
+
+    let mut scene = Scene::new();
+    scene.order(Some([-40.0, 0.0, 94.0]));
+    for step in 0..100 {
+        let height = if step % 10 == 0 { 60.0 } else { 94.0 };
+        scene.tick(&[(SUSPECT, [0.0, 0.0, height])]);
+        assert!(scene.decoy_place().is_none());
     }
 }

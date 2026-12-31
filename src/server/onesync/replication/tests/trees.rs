@@ -87,3 +87,31 @@ fn reads_extended_sync_tree_lengths_and_embedded_object_ids() {
     });
     assert_eq!(tree.position(28, 29, true), Some([54.0, 0.0]));
 }
+
+#[test]
+fn a_player_standing_on_an_object_keeps_the_real_position() {
+    let bits = |text: &str| NodeData {
+        bits: text
+            .as_bytes()
+            .chunks(8)
+            .map(|byte| {
+                byte.iter()
+                    .enumerate()
+                    .fold(0, |value, (index, bit)| value | (bit - b'0') << (7 - index))
+            })
+            .collect(),
+        len: text.len(),
+    };
+    let mut tree = SyncTree {
+        extended_ids: true,
+        ..SyncTree::empty(&PLAYER_TREE)
+    };
+    tree.nodes[28] = Some(bits("01111101010111100001011000"));
+    tree.nodes[29] = Some(bits(
+        "100100000000001111011000000000000100010000000000011111000000111101110011000010110001101111101101100000",
+    ));
+    let position = tree.decoded_position(PLAYER_TYPE).unwrap();
+    for (found, expected) in position.into_iter().zip([-569.74, -1636.51, 20.03]) {
+        assert!((found - expected).abs() < 0.05, "{position:?}");
+    }
+}

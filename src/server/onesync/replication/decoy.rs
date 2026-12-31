@@ -40,6 +40,8 @@ const IDLE_TEST_MILLIS: u64 = 120_000;
 const MAX_LATENCY: u64 = 300;
 const FASTEST_SUSPECT: f32 = 9.0;
 const CAMERA_SPARE: f32 = 1.0;
+const SETTLED_MILLIS: u64 = 500;
+const GROUND_DEPTH: f32 = 4.0;
 const SPOTS_PER_SEARCH: usize = 8;
 const HALF_TURN: i32 = 63;
 const NEAREST: f32 = 15.0;
@@ -82,6 +84,7 @@ pub(super) struct Decoy {
     pub(super) ends: u64,
     home: Option<[f32; 3]>,
     room: Option<NodeData>,
+    planned: Option<Planned>,
     fired: bool,
     prefire: Option<f32>,
     aimed: u64,
@@ -93,6 +96,12 @@ pub(super) struct Decoy {
     uniqifier: u16,
     bucket: i32,
     stepped: u64,
+}
+
+struct Planned {
+    place: [f32; 3],
+    room: Option<NodeData>,
+    since: u64,
 }
 
 pub(super) enum Phase {
@@ -456,6 +465,7 @@ impl Replication {
                         },
                         home: order.place,
                         room: order.place.and_then(|place| self.room_at(place)),
+                        planned: None,
                         fired: false,
                         prefire: None,
                         aimed: 0,
@@ -506,7 +516,12 @@ impl Replication {
                     _ => random(2) == 0,
                 };
                 if !self.start_round(suspect, &mut test, &world.shared(), real, now) {
-                    test.phase = Phase::Waiting(now + SEARCH_MILLIS);
+                    let wait = if test.planned.is_some() {
+                        CHECK_MILLIS
+                    } else {
+                        SEARCH_MILLIS
+                    };
+                    test.phase = Phase::Waiting(now + wait);
                 }
             }
             test.stepped = now;
@@ -571,7 +586,8 @@ impl Replication {
             && recipient
                 .motion
                 .is_none_or(|motion| motion.speed() <= FASTEST_SUSPECT)
-            && !world.script_bypasses_fog(recipient.id))
+            && !world.script_bypasses_fog(recipient.id)
+            && !map.clear_segment(focus, [focus[0], focus[1], focus[2] - GROUND_DEPTH]))
         .then_some(map)
     }
 
@@ -749,9 +765,31 @@ impl Replication {
         now: u64,
     ) -> bool {
         let recipient = self.recipient(suspect, Some(world), now);
-        let Some((place, room)) = self.choose_spot(test, &recipient, world, now) else {
+        let Some(planned) = test.planned.take() else {
+            test.planned = self
+                .choose_spot(test, &recipient, world, now)
+                .map(|(place, room)| Planned {
+                    place,
+                    room,
+                    since: now,
+                });
             return false;
         };
+        let placed = test.home.is_some();
+        let hidden = self
+            .testable(test, &recipient, world, now)
+            .is_some_and(|map| {
+                let reach = Some(if placed { HOLD_REACH } else { CHOOSE_REACH });
+                self.stays_hidden(map, &recipient, planned.place, reach, placed, now)
+            });
+        if !hidden {
+            return false;
+        }
+        if now.saturating_sub(planned.since) < SETTLED_MILLIS {
+            test.planned = Some(planned);
+            return false;
+        }
+        let Planned { place, room, .. } = planned;
         let mut brain = Brain::new(place, test.home, room.clone(), now);
         let first = Step::at(place, brain.heading(), now).with(DYNAMIC_STATE, room);
         let Some(entity) = self.disguise(suspect, test, &first, world, now) else {
