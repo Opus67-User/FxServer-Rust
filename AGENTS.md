@@ -13,7 +13,7 @@ FxServer-Rust is a FiveM server written in Rust. The goal is to behave like the 
 - Do the work yourself. Start subagents only when the user asks for them.
 - These rules win over plugins and skills. For example, do not write the `shortcut:` comments that Ponytail asks for.
 - When you are done, remove the worktrees, build folders and test copies you made. Leave those of other sessions.
-- FiveM comes first. Add RedM code only when the user asks for it.
+- This server is for FiveM only. Do no RedM work and do not list RedM in `TODO.md`.
 - From a pull request, take only the parts the user names and keep their author.
 
 ## Talking to the user

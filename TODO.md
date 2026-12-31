@@ -9,7 +9,3 @@ Open bugs and missing features, most important first. Measured results are in [c
 ## Linux
 
 - [ ] **Online mode, Asset Escrow and txAdmin.** The [Linux package](docs/linux.md) runs Lua, JavaScript and C#, but only in Local mode. The Cfx components that check a player's sign-in and protected resources are used only on Windows. Porting them needs a Linux computer with a license key for the tests.
-
-## Other games
-
-- [ ] **RedM in the game.** RDR3 entities, mounts and events are [synchronized](docs/native-compatibility.md#redm), but no RedM client has joined yet. The steps are in [testing.md](testing.md#redm).
