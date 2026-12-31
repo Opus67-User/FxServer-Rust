@@ -495,12 +495,9 @@ impl FrameBuilder<'_> {
                             } else {
                                 frame - sent >= REMOVAL_RETRY_FRAMES
                             }
-                        })))
-                .then_some((
-                    pending.last_sent,
-                    key,
-                    pending.culled_type.is_some(),
-                ))
+                        })
+                        && !candidates.iter().any(|&(_, _, id, ..)| id == key.0)))
+                .then_some((pending.last_sent, key, pending.culled_type.is_some()))
             })
             .collect();
         if removals.len() > MAX_REMOVALS_PER_FRAME {
