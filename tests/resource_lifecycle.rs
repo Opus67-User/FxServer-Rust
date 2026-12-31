@@ -695,7 +695,7 @@ end, false)
     fs::write(
         root.join("server.toml"),
         "bind = '127.0.0.1:0'\nstart_resources = ['watchdog_probe']\n\
-         [watchdog]\nwarn_after_ms = 150\nshutdown_after_ms = 700\n",
+         [watchdog]\nwarn_after_ms = 500\nshutdown_after_ms = 1500\n",
     )?;
     let (mut server, mut input) = launch(root)?;
     let path = root.join("server.log");
