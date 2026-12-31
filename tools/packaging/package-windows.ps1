@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Destination,
     [Parameter(ParameterSetName='Legacy',Mandatory)][string]$RuntimeDll,
-    [Parameter(ParameterSetName='Single',Mandatory)][switch]$SingleFile
+    [Parameter(ParameterSetName='Single',Mandatory)][switch]$SingleFile,
+    [Parameter(ParameterSetName='Single')][switch]$Fast
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
@@ -72,7 +73,13 @@ try {
     if ($SingleFile) {
         $oldBundle = $env:FXSERVER_BUNDLE
         $oldFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+        $oldLto = $env:CARGO_PROFILE_RELEASE_LTO
+        $oldUnits = $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
         try {
+            if ($Fast) {
+                $env:CARGO_PROFILE_RELEASE_LTO = 'off'
+                $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'
+            }
             $env:FXSERVER_BUNDLE = $null
             $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $null
             cargo rustc --locked --release --bin fxserver-rust -- --cfg fxserver_escrow_host
@@ -87,6 +94,8 @@ try {
         } finally {
             $env:FXSERVER_BUNDLE = $oldBundle
             $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $oldFlags
+            $env:CARGO_PROFILE_RELEASE_LTO = $oldLto
+            $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $oldUnits
         }
         return
     }
