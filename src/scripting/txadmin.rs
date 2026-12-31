@@ -93,6 +93,12 @@ impl fmt::Debug for Intercom {
     }
 }
 
+struct Reply {
+    status: u32,
+    html: bool,
+    body: Vec<u8>,
+}
+
 impl Intercom {
     pub(crate) fn from_args(args: &[OsString]) -> Option<Self> {
         let setting = |name: &str| {
@@ -262,8 +268,8 @@ impl Intercom {
     }
 
     fn request(&self, path: &str, headers: List, payload: Option<&[u8]>) -> Result<(u32, Value)> {
-        let (status, response) = self.request_bytes(path, headers, payload)?;
-        Ok((status, serde_json::from_slice(&response)?))
+        let reply = self.request_bytes(path, headers, payload)?;
+        Ok((reply.status, serde_json::from_slice(&reply.body)?))
     }
 
     fn request_bytes(
@@ -271,16 +277,16 @@ impl Intercom {
         path: &str,
         mut headers: List,
         payload: Option<&[u8]>,
-    ) -> Result<(u32, Vec<u8>)> {
+    ) -> Result<Reply> {
         let mut handle = Easy::new();
         handle.url(&format!("http://{}{path}", self.0.destination))?;
         handle.proxy("")?;
         handle.follow_location(false)?;
-        let live = path.starts_with("/socket.io/");
+        let own = path == "/auth/self" || path.starts_with("/intercom/");
         handle.timeout(Duration::from_secs(match path {
-            "/player/checkJoin" | "/cfgEditor/save" | "/fxserver/controls" => 30,
-            _ if live => 45,
-            _ => 2,
+            _ if own => 2,
+            _ if path.starts_with("/socket.io/") => 45,
+            _ => 30,
         }))?;
         headers.append("Content-Type: application/json")?;
         headers.append("Expect:")?;
@@ -288,7 +294,7 @@ impl Intercom {
         if let Some(payload) = payload {
             handle.post_fields_copy(payload)?;
         }
-        let limit = if live { 2 * 1024 * 1024 } else { 256 * 1024 };
+        let limit = if own { 256 * 1024 } else { 2 * 1024 * 1024 };
         let mut response = Vec::new();
         {
             let mut transfer = handle.transfer();
@@ -301,7 +307,13 @@ impl Intercom {
             })?;
             transfer.perform()?;
         }
-        Ok((handle.response_code()?, response))
+        Ok(Reply {
+            status: handle.response_code()?,
+            html: handle
+                .content_type()?
+                .is_some_and(|kind| kind.starts_with("text/html")),
+            body: response,
+        })
     }
 }
 

@@ -11,30 +11,6 @@ use crate::scripting::natives::players::Players;
 
 const MAX_BODY: usize = 128 * 1024;
 
-fn panel_page(path: &str) -> bool {
-    matches!(
-        path.split('?').next().unwrap_or_default(),
-        "/" | "/server/console"
-            | "/server/server-log"
-            | "/legacy/serverLog"
-            | "/admins"
-            | "/legacy/adminManager"
-            | "/players"
-            | "/history"
-            | "/server/resources"
-            | "/legacy/resources"
-            | "/server/cfg-editor"
-            | "/legacy/cfgEditor"
-            | "/system/diagnostics"
-            | "/system/action-log"
-            | "/system/console-log"
-            | "/insights/player-drops"
-            | "/allowlist"
-            | "/legacy/allowlist"
-            | "/ban-identifiers"
-    )
-}
-
 fn panel_path(path: &str) -> String {
     format!("/{}", path.trim_start_matches('/'))
 }
@@ -50,7 +26,7 @@ fn live_route(method: &str, path: &str) -> bool {
                 rooms += 1;
                 matches!(
                     value.as_ref(),
-                    "status" | "dashboard" | "serverlog" | "liveconsole"
+                    "status" | "dashboard" | "playerlist" | "serverlog" | "liveconsole"
                 )
             }
             "transport" => value == "polling",
@@ -67,69 +43,27 @@ fn menu_route(method: &str, path: &str) -> bool {
     {
         return false;
     }
-    if live_route(method, path) {
-        return true;
+    if path.starts_with("/socket.io/") {
+        return live_route(method, path);
     }
-    if method == "GET"
-        && (panel_page(path)
-            || matches!(
-                path.split('?')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_end_matches('/'),
-                "/serverLog/partial"
-                    | "/player/search"
-                    | "/player/stats"
-                    | "/history/search"
-                    | "/history/stats"
-                    | "/history/action"
-                    | "/diagnostics/getDiagnostics"
-                    | "/playerDropsData"
-                    | "/systemLog/action"
-                    | "/systemLog/console"
-                    | "/whitelist/requests"
-                    | "/whitelist/approvals"
-                    | "/settings/banTemplates"
-                    | "/perfChartData/svMain"
-                    | "/perfChartData/svNetwork"
-                    | "/perfChartData/svSync"
-            ))
-    {
-        return true;
-    }
-    if matches!(
-        path,
-        "/cfgEditor/save"
-            | "/fxserver/controls"
-            | "/fxserver/commands"
-            | "/fxserver/schedule"
-            | "/history/revokeAction"
-            | "/whitelist/requests/approve"
-            | "/whitelist/requests/deny"
-            | "/whitelist/requests/deny_all"
-            | "/whitelist/approvals/add"
-            | "/whitelist/approvals/remove"
-    ) {
-        return method == "POST";
-    }
-    let Some((route, id)) = path.split_once("?mutex=current&netid=") else {
+    let route = path.split('?').next().unwrap_or_default();
+    let route = route.trim_start_matches('/').to_ascii_lowercase();
+    let plain = route
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_'));
+    if !matches!(method, "GET" | "POST") || !plain || route.contains("//") {
         return false;
-    };
-    id.parse::<u16>()
-        .is_ok_and(|n| n != 0 && n.to_string() == id)
-        && matches!(
-            (method, route),
-            ("GET", "/player")
-                | (
-                    "POST",
-                    "/player/message"
-                        | "/player/warn"
-                        | "/player/kick"
-                        | "/player/ban"
-                        | "/player/save_note"
-                        | "/player/whitelist"
-                )
-        )
+    }
+    let (section, page) = route.split_once('/').unwrap_or((&route, ""));
+    match section {
+        "intercom" | "host" | "dev" => false,
+        "auth" => matches!(
+            (method, page),
+            ("GET", "getidentifiers") | ("POST", "changepassword" | "changeidentifiers")
+        ),
+        "player" => page.trim_end_matches('/') != "checkjoin",
+        _ => true,
+    }
 }
 
 fn signed_identifiers(ids: &[String]) -> Option<String> {
@@ -169,20 +103,16 @@ impl Intercom {
                 let Ok(runtime) = tokio::runtime::Handle::try_current() else {
                     return Ok(None);
                 };
-                let html = panel_page(&path);
-                let live = live_route(&method, &path);
                 let client = connection.clone();
                 let (send, mut receive) = oneshot::channel();
                 runtime.spawn_blocking(move || {
                     let payload = (method == "POST").then_some(body.as_bytes());
-                    let result = if html {
-                        client.panel_request(&identifiers, &path)
-                    } else if live {
-                        client.live_request(&identifiers, &path, payload)
-                    } else {
+                    let result = if auth {
                         client
-                            .menu_request(&identifiers, &path, payload)
-                            .map(|(status, data)| (status, data.to_string()))
+                            .authenticate(&identifiers)
+                            .map(|(status, account)| (status, account.to_string(), false))
+                    } else {
+                        client.menu_request(&identifiers, &path, payload)
                     };
                     let _ = send.send(result);
                 });
@@ -196,7 +126,7 @@ impl Intercom {
                         return Ok((Some(410), String::new(), false));
                     }
                     match receive.try_recv() {
-                        Ok(Ok((status, body))) => Ok((Some(status), body, html)),
+                        Ok(Ok((status, body, html))) => Ok((Some(status), body, html)),
                         Err(TryRecvError::Empty) => Ok((None, String::new(), false)),
                         _ => Ok((
                             Some(502),
@@ -211,22 +141,21 @@ impl Intercom {
         lua.globals().raw_set("__txAdminMenuRequest", begin)
     }
 
-    fn live_request(
+    fn menu_request(
         &self,
         identifiers: &str,
         path: &str,
         payload: Option<&[u8]>,
-    ) -> Result<(u32, String)> {
-        let (status, data) = self.request_bytes(path, self.menu_headers(identifiers)?, payload)?;
-        Ok((status, String::from_utf8(data)?))
-    }
-
-    fn panel_request(&self, identifiers: &str, path: &str) -> Result<(u32, String)> {
-        let (status, data) = self.request_bytes(path, self.menu_headers(identifiers)?, None)?;
-        let html = String::from_utf8(data)?
+    ) -> Result<(u32, String, bool)> {
+        let reply = self.request_bytes(path, self.menu_headers(identifiers)?, payload)?;
+        let body = String::from_utf8(reply.body)?;
+        if !reply.html {
+            return Ok((reply.status, body, false));
+        }
+        let html = body
             .replace("nui://monitor/panel/", "https://monitor/WebPipe/")
             .replace("nui://monitor/web/public/", "https://monitor/WebPipe/");
-        Ok((status, html))
+        Ok((reply.status, html, true))
     }
 
     fn menu_headers(&self, identifiers: &str) -> Result<List> {
@@ -236,16 +165,8 @@ impl Intercom {
         Ok(headers)
     }
 
-    fn menu_request(
-        &self,
-        identifiers: &str,
-        path: &str,
-        payload: Option<&[u8]>,
-    ) -> Result<(u32, Value)> {
-        let (status, data) = self.request(path, self.menu_headers(identifiers)?, payload)?;
-        if path != "/auth/self" {
-            return Ok((status, data));
-        }
+    fn authenticate(&self, identifiers: &str) -> Result<(u32, Value)> {
+        let (status, data) = self.request("/auth/self", self.menu_headers(identifiers)?, None)?;
         if status != 200
             || data.get("error").is_some()
             || !matches!(data.get("logout"), None | Some(Value::Bool(false)))
@@ -281,67 +202,64 @@ mod tests {
         );
         assert!(menu_route("GET", "/player?mutex=current&netid=12"));
         assert!(menu_route("POST", "/player/warn?mutex=current&netid=1"));
-        for path in [
-            "/cfgEditor/save",
-            "/fxserver/controls",
-            "/fxserver/commands",
-            "/fxserver/schedule",
-            "/history/revokeAction",
-            "//whitelist/requests/approve",
-            "//whitelist/requests/deny",
-            "//whitelist/requests/deny_all",
-            "//whitelist/approvals/add",
-            "//whitelist/approvals/remove",
+        for (method, path) in [
+            ("POST", "/cfgEditor/save"),
+            ("POST", "/fxserver/controls"),
+            ("POST", "//whitelist/requests/approve"),
+            ("POST", "/settings/configs/general"),
+            ("POST", "/adminManager/getModal/edit"),
+            ("POST", "/adminManager/edit"),
+            ("POST", "/auth/changePassword"),
+            ("GET", "/auth/getIdentifiers"),
+            ("GET", "/player?mutex=current&netid=1&license=abc"),
+            ("GET", "/settings/ban-templates"),
+            ("GET", "/legacy/masterActions?refresh12345678"),
+            ("GET", "/serverLog/partial?dir=older&ref=1234567890123"),
+            ("GET", "/perfChartData/svMain/"),
+            ("GET", "/"),
         ] {
-            let path = &panel_path(path);
-            assert!(menu_route("POST", path));
-            assert!(!menu_route("GET", path));
+            assert!(menu_route(method, path), "{method} {path}");
+            assert!(!menu_route("DELETE", path), "{path}");
         }
-        assert!(!menu_route("POST", "/whitelist/approvals/clear"));
-        for path in [
-            "/server/console",
-            "/admins?name=Example",
-            "/legacy/adminManager?name=Example",
-            "/systemLog/action",
-            "/systemLog/console",
-            "/perfChartData/svMain/",
-            "/server/cfg-editor",
-            "/legacy/cfgEditor?refresh12345678",
-            "/server/server-log?refresh12345678",
-            "/legacy/serverLog",
-            "/serverLog/partial?dir=older&ref=1234567890123",
-            "//whitelist/requests?",
-            "//whitelist/approvals",
+        for room in [
+            "status",
+            "dashboard",
+            "playerlist",
+            "serverlog",
+            "liveconsole",
         ] {
-            let path = &panel_path(path);
-            assert!(menu_route("GET", path));
-            assert!(!menu_route("POST", path));
-        }
-        for room in ["status", "dashboard", "serverlog", "liveconsole"] {
             let path = format!("/socket.io/?rooms={room}&EIO=4&transport=polling&t=x&sid=y");
             assert!(menu_route("GET", &path) && menu_route("POST", &path));
             assert!(!menu_route("DELETE", &path));
         }
         for query in [
-            "",
-            "EIO=4&transport=polling",
-            "rooms=playerlist&transport=polling",
-            "rooms=status%2Cliveconsole&transport=polling",
-            "rooms=status&rooms=liveconsole&transport=polling",
+            "rooms=unknown&transport=polling",
+            "rooms=status&rooms=unknown&transport=polling",
             "rooms=status&transport=websocket",
+            "transport=polling",
         ] {
             assert!(!menu_route("GET", &format!("/socket.io/?{query}")));
         }
-        assert!(!menu_route("GET", "/server/server-log/../intercom/monitor"));
-        assert!(!menu_route("GET", "/server/server-log?refresh\r\nX-Test:1"));
         for path in [
             "/auth/self",
+            "/auth/self/",
+            "/auth/password",
+            "/auth/addMaster/save",
             "/intercom/monitor",
-            "/player?mutex=current&netid=-1",
-            "/player?mutex=current&netid=1&admin=1",
-            "/player/kick?mutex=current&netid=1",
+            "//Intercom/monitor",
+            "/intercom",
+            "/player/checkJoin",
+            "/player/checkjoin/",
+            "/host/status",
+            "/dev/x",
+            "/server/server-log/../intercom/monitor",
+            "/server/%2e%2e/intercom/monitor",
+            "/x//intercom/monitor",
+            "/server/server-log?refresh\r\nX-Test:1",
         ] {
-            assert!(!menu_route("GET", path));
+            for method in ["GET", "POST"] {
+                assert!(!menu_route(method, path), "{method} {path}");
+            }
         }
     }
 
@@ -383,7 +301,8 @@ mod tests {
             );
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         });
-        let (status, html) = client.panel_request("fivem:42", path)?;
+        let (status, html, is_html) = client.menu_request("fivem:42", path, None)?;
+        assert!(is_html);
         server.join().unwrap();
         assert_eq!(status, 200);
         assert!(html.contains(r#"<base href="https://monitor/WebPipe/">"#));
@@ -449,7 +368,7 @@ mod tests {
             .unwrap();
         });
         let reply = client.menu_request("fivem:42", "/cfgEditor/save", Some(body.as_bytes()))?;
-        assert_eq!(reply, (200, json!({"type":"success"})));
+        assert_eq!(reply, (200, r#"{"type":"success"}"#.into(), false));
         server.join().unwrap();
         Ok(())
     }
@@ -484,12 +403,12 @@ mod tests {
             }
         });
         assert_eq!(
-            client.live_request("fivem:42", PATH, None)?,
-            (200, "42[\"status\",{}]".into())
+            client.menu_request("fivem:42", PATH, None)?,
+            (200, "42[\"status\",{}]".into(), false)
         );
         assert_eq!(
-            client.live_request("fivem:42", PATH, Some(b"40"))?,
-            (200, "ok".into())
+            client.menu_request("fivem:42", PATH, Some(b"40"))?,
+            (200, "ok".into(), false)
         );
         server.join().unwrap();
         Ok(())
@@ -516,7 +435,10 @@ mod tests {
             )
             .unwrap();
         });
-        assert_eq!(client.live_request("fivem:42", PATH, None)?, (200, history));
+        assert_eq!(
+            client.menu_request("fivem:42", PATH, None)?,
+            (200, history, false)
+        );
         server.join().unwrap();
         Ok(())
     }
@@ -551,7 +473,7 @@ mod tests {
                 write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
             }
         });
-        let check = || client.menu_request("fivem:42", "/auth/self", None);
+        let check = || client.authenticate("fivem:42");
         assert_eq!(
             check()?,
             (
