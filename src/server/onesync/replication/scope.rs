@@ -80,7 +80,7 @@ fn point_ahead(map: MapView, motion: Option<Motion>, now: u64, from: [f32; 3]) -
         .find(|&point| map.clear_segment(from, point))
 }
 
-fn eye_position([x, y, z]: [f32; 3]) -> [f32; 3] {
+pub(super) fn eye_position([x, y, z]: [f32; 3]) -> [f32; 3] {
     [x, y, z + 0.65]
 }
 
@@ -139,7 +139,7 @@ impl Recipient {
         }))
     }
 
-    fn fog_ahead(&self, map: MapView, now: u64) -> Option<[f32; 3]> {
+    pub(super) fn fog_ahead(&self, map: MapView, now: u64) -> Option<[f32; 3]> {
         *self.fog_ahead.get_or_init(|| {
             let origin = self.fog_origin(map)?;
             let eye = eye_position(self.focus?);

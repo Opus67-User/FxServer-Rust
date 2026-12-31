@@ -1,7 +1,12 @@
 use super::*;
 use tokio::sync::watch;
 
-fn send(client: &mut Host<StdUdpSocket>, peer: PeerID, name: &[u8], args: &[u8]) -> Result<()> {
+pub(super) fn send(
+    client: &mut Host<StdUdpSocket>,
+    peer: PeerID,
+    name: &[u8],
+    args: &[u8],
+) -> Result<()> {
     let packet = message(
         SERVER_EVENT,
         &[&(name.len() as u16).to_le_bytes(), name, args],
@@ -48,7 +53,7 @@ async fn culled(client: &mut Host<StdUdpSocket>, object: u64) -> Result<()> {
     Ok(())
 }
 
-fn walled_map() -> Result<tempfile::TempDir> {
+pub(super) fn walled_map() -> Result<tempfile::TempDir> {
     walls_at(&[27.], -43.)
 }
 
@@ -66,7 +71,12 @@ fn walls_at(places: &[f32], top: f32) -> Result<tempfile::TempDir> {
     Ok(root)
 }
 
-fn spawn_behind_wall(client: &mut Host<StdUdpSocket>, peer: PeerID, object: u64, x: u64) {
+pub(super) fn spawn_behind_wall(
+    client: &mut Host<StdUdpSocket>,
+    peer: PeerID,
+    object: u64,
+    x: u64,
+) {
     send_transform_test_clones(
         client,
         peer,

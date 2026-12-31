@@ -1,4 +1,5 @@
 mod bags;
+mod decoys;
 mod entities;
 mod ownership;
 mod players;
@@ -21,6 +22,11 @@ use super::{
 };
 
 use crate::config::{EntityLockdown, SharedStartupState, StartupState};
+
+#[cfg(test)]
+pub(super) use decoys::DecoyReport;
+pub(super) use decoys::DecoySupport;
+pub(crate) use decoys::{DecoyResult, NEEDS_ONESYNC as DECOY_NEEDS_ONESYNC};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
@@ -78,6 +84,7 @@ struct SharedWorld {
     changed: Notify,
     objects: Arc<Mutex<ObjectIds>>,
     config: Option<SharedStartupState>,
+    decoys: Mutex<decoys::Decoys>,
 }
 
 pub(super) struct World {
@@ -710,6 +717,7 @@ pub(crate) enum WorldEvent {
         departing: Option<Arc<Entity>>,
     },
     StateBagWrite(ClientStateBagWrite),
+    DecoyFinished(DecoyResult),
 }
 
 pub(crate) struct PedHealthChange {

@@ -26,8 +26,9 @@ pub(super) use events::{GameEvent, Hit, MESSAGE as GAME_EVENT_MESSAGE};
 pub(super) use replication::ShotThroughWall;
 pub(crate) use replication::pack_fog_of_war;
 pub(crate) use world::{
-    ClientStateBagWrite, Entity as ScriptEntity, ObjectIdCounts, OrphanMode, PlayerModifiers,
-    PlayerProtection, PlayerWanted, ScriptWorld, SpawnKind, WorldEvent,
+    ClientStateBagWrite, DECOY_NEEDS_ONESYNC, DecoyResult, Entity as ScriptEntity, ObjectIdCounts,
+    OrphanMode, PlayerModifiers, PlayerProtection, PlayerWanted, ScriptWorld, SpawnKind,
+    WorldEvent,
 };
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
@@ -251,7 +252,23 @@ impl OneSync {
                 objects.transfer(object, previous, owner);
             }
         }
+        self.replication.run_decoys(now, &self.objects);
         occupied
+    }
+
+    pub(super) fn takes_decoy_hit(&self, sender: u16, event: &GameEvent<'_>) -> bool {
+        let Some(decoy) = self.replication.decoy_of(sender) else {
+            return false;
+        };
+        if event.name != "WEAPON_DAMAGE_EVENT" || !event.targets(decoy) {
+            return false;
+        }
+        if let Some(world) = self.replication.script_world() {
+            world.update_decoy(sender, |report| {
+                report.shots = report.shots.saturating_add(1);
+            });
+        }
+        event.target_ids().len() == 1
     }
 
     pub(super) fn keep_dropped_player(&self, player: u16) {

@@ -594,7 +594,7 @@ impl SyncTree {
         Some([axis()?, axis()?])
     }
 
-    fn sector_offset(&self, node: usize, player: bool) -> Option<Bits<'_>> {
+    pub(super) fn sector_offset(&self, node: usize, player: bool) -> Option<Bits<'_>> {
         let mut offset = self.nodes[node].as_ref()?.reader();
         if player && offset.read(1)? != 0 {
             offset.read(2)?;

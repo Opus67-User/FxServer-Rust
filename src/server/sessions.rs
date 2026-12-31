@@ -13,6 +13,7 @@ use crate::{
 
 use super::voice::Voice;
 
+const MAX_DECOY_IDS: usize = 64;
 const JOIN_TIMEOUT: Duration = Duration::from_secs(120);
 pub(super) const PEER_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECTED_TIMEOUT: Duration = Duration::from_secs(PEER_TIMEOUT.as_secs() + 15);
@@ -36,6 +37,7 @@ struct Registry {
     peers: HashSet<SocketAddr>,
     free_slots: BTreeSet<usize>,
     next_net_id: u16,
+    decoy_ids: VecDeque<u16>,
     legacy_host: Option<PlayerSnapshot>,
     order: RegistryOrder,
     connecting: HashMap<u32, ConnectingPlayer>,
@@ -102,7 +104,7 @@ impl Registry {
         loop {
             let id = self.next_net_id;
             self.next_net_id = if id == u16::MAX - 1 { 1 } else { id + 1 };
-            if !self.by_id.contains_key(&id) {
+            if !self.by_id.contains_key(&id) && !self.decoy_ids.contains(&id) {
                 return id;
             }
         }
@@ -276,6 +278,7 @@ impl Sessions {
                 peers: HashSet::new(),
                 free_slots: (0..usize::from(capacity)).collect(),
                 next_net_id: 1,
+                decoy_ids: VecDeque::new(),
                 legacy_host: None,
                 order: RegistryOrder::new(),
                 connecting: HashMap::new(),
@@ -597,6 +600,16 @@ impl Sessions {
             name: session.name.clone(),
             previous: session.temporary_id.take(),
         })
+    }
+
+    pub(crate) fn reserve_decoy_id(&self) -> u16 {
+        let mut entries = self.live_entries();
+        let id = entries.allocate_net_id();
+        if entries.decoy_ids.len() == MAX_DECOY_IDS {
+            entries.decoy_ids.pop_front();
+        }
+        entries.decoy_ids.push_back(id);
+        id
     }
 
     pub(super) fn validate_pending(&self, peer: SocketAddr, guid: &str, token: &str) -> bool {

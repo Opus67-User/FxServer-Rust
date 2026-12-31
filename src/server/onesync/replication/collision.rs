@@ -288,6 +288,10 @@ impl CollisionMap {
 }
 
 impl MapView<'_> {
+    pub(super) fn is_complete(&self) -> bool {
+        !self.geometry.reported_error.load(Ordering::Relaxed)
+    }
+
     pub(super) fn clear_segment(&self, from: Point, to: Point) -> bool {
         let key = Sightline::Segment([from, to].map(|p| p.map(f32::to_bits)));
         self.cached(key, |_| {

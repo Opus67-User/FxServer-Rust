@@ -403,6 +403,12 @@ impl ScriptRuntime {
                         }
                     }
                 }
+                WorldEvent::DecoyFinished(result) => {
+                    crate::console::info!("{}", result.describe());
+                    if let Err(error) = self.registry.events.trigger_decoy_result(&result) {
+                        crate::console::error!("could not dispatch playerDecoyResult: {error:#}");
+                    }
+                }
                 WorldEvent::StateBagWrite(update) => {
                     if let Err(error) = self.registry.state_bags.write_from_client(&update) {
                         crate::console::error!(

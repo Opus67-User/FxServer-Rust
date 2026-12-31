@@ -38,6 +38,7 @@ mod appearance;
 mod bits;
 mod clones;
 mod collision;
+mod decoy;
 mod entity_data;
 mod frames;
 mod health;
@@ -162,6 +163,7 @@ pub(super) struct Replication {
     map_collisions: Option<mpsc::Receiver<collision::MapLayers>>,
     players: BTreeMap<u16, Player>,
     entities: BTreeMap<u16, Entity>,
+    decoys: BTreeMap<u16, decoy::Decoy>,
     trace_enabled: bool,
     script_world: Option<ScriptWorld>,
     retired_server_ids: BTreeSet<u16>,

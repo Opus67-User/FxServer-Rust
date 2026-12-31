@@ -18,7 +18,7 @@ use crate::{
         StartupCommand, StartupState, VOICE_ADMIN_PASSWORD, private_convar,
     },
     console::filters,
-    server::{ObjectIdCounts, PlayerSnapshot, ScriptWorld, Sessions},
+    server::{DECOY_NEEDS_ONESYNC, ObjectIdCounts, PlayerSnapshot, ScriptWorld, Sessions},
 };
 
 use self::acl::{Access, Acl, CONSOLE, EVERYONE};
@@ -30,6 +30,8 @@ use super::natives::{convar_listeners::Listeners, references::RetainedReference}
 const MAX_NESTING: usize = 32;
 const MAX_PENDING: usize = 1024;
 const MAX_PLAYER_OUTPUT: usize = 64 * 1024;
+const DECOY_MINUTES: u16 = 10;
+const MAX_DECOY_MINUTES: u16 = 60;
 const BYPASS_FOW: &str = "bypassFOW";
 const BUILTINS: &[(&str, i32)] = &[
     ("+vstr", 2),
@@ -68,6 +70,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("remove_principal", 2),
     ("resource_advisories", -1),
     ("restart", 1),
+    ("rustdecoy", -1),
     ("set", 2),
     ("seta", 2),
     ("setr", 2),
@@ -731,6 +734,7 @@ impl Administration {
                     world.clear_area(bounds);
                 }
             }
+            ("rustdecoy", arguments) => self.console_output(&self.decoy(arguments)),
             ("cmdlist", []) => self.list_commands(),
             ("resource_advisories", arguments) => {
                 let lifecycle = self.lifecycle.borrow().upgrade();
@@ -955,6 +959,35 @@ impl Administration {
                 self.console_output(&line);
             }
             _ => {}
+        }
+    }
+
+    fn decoy(&self, arguments: &[&str]) -> String {
+        let (Some(world), Some(sessions)) = (&self.world, &self.sessions) else {
+            return DECOY_NEEDS_ONESYNC.to_owned();
+        };
+        let id = arguments.get(1).and_then(|id| id.parse::<u16>().ok());
+        let minutes = match arguments.get(2) {
+            Some(minutes) => minutes
+                .parse()
+                .ok()
+                .filter(|minutes| (1..=MAX_DECOY_MINUTES).contains(minutes)),
+            None => Some(DECOY_MINUTES),
+        };
+        match (arguments, id, minutes) {
+            ([], ..) => world.list_decoys(),
+            (["stop", _], Some(id), _) => world.stop_decoy(id),
+            (["start", _] | ["start", _, _], Some(id), Some(minutes)) => {
+                match sessions.player_name(id.into()) {
+                    Some(name) => {
+                        world.start_decoy(id, &name, minutes, || sessions.reserve_decoy_id())
+                    }
+                    None => format!("No player {id} is connected.\n"),
+                }
+            }
+            _ => format!(
+                "Usage: rustdecoy, rustdecoy start PLAYER_ID [MINUTES from 1 to {MAX_DECOY_MINUTES}], rustdecoy stop PLAYER_ID\n"
+            ),
         }
     }
 

@@ -293,6 +293,9 @@ impl GameHost {
         let Some(event) = onesync.read_game_event(source, body) else {
             return;
         };
+        if onesync.takes_decoy_hit(source, &event) {
+            return;
+        }
         let config = self
             .script_events
             .as_ref()

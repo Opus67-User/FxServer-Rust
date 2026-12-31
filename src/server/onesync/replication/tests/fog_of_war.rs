@@ -1,6 +1,7 @@
 use super::*;
 use std::fs;
 
+mod decoy;
 mod forged;
 mod profile;
 mod shots;

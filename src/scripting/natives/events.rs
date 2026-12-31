@@ -12,7 +12,10 @@ use tokio::sync::mpsc;
 
 use crate::{
     config::{SharedStartupState, StartupState},
-    server::{ClientEvent, ConnectionRequest, MAX_EVENT_NAME, MAX_SENT_EVENT_PAYLOAD, ServerEvent},
+    server::{
+        ClientEvent, ConnectionRequest, DecoyResult, MAX_EVENT_NAME, MAX_SENT_EVENT_PAYLOAD,
+        ServerEvent,
+    },
 };
 
 use super::{
@@ -186,6 +189,15 @@ impl Events {
         self.trigger(name, &payload)
     }
 
+    pub(in crate::scripting) fn trigger_decoy_result(
+        &self,
+        result: &DecoyResult,
+    ) -> mlua::Result<bool> {
+        let payload = rmp_serde::to_vec_named(&(result.player.to_string(), &result.report))
+            .map_err(Error::external)?;
+        self.trigger(b"playerDecoyResult", &payload)
+    }
+
     pub(in crate::scripting) fn trigger_network(&self, event: &ClientEvent) {
         if matches!(
             event.name.as_slice(),
@@ -194,6 +206,7 @@ impl Events {
                 | b"playerDropped"
                 | b"onPlayerNameChanged"
                 | b"playerShotThroughWall"
+                | b"playerDecoyResult"
         ) {
             return;
         }

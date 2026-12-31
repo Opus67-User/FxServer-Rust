@@ -15,7 +15,9 @@ use super::{
     Recipient, Replication, ReplicationSettings, Reverse, ScriptWorld, SentEntity, ServerClone,
     Sighting, SlotEvent, StreamScope, UPDATE, Visibility, codec,
     collision::{CollisionMap, MapView, WorkerMap},
-    control, is_vehicle,
+    control,
+    decoy::Decoy,
+    is_vehicle,
 };
 
 use crate::server::onesync::event_log::{self, event_log};
@@ -104,6 +106,7 @@ impl Replication {
         };
         let builder = FrameBuilder {
             entities: &self.entities,
+            decoys: &self.decoys,
             table,
             names: &self.names,
             big: self.big,
@@ -215,7 +218,7 @@ type Frame = (Vec<Vec<u8>>, Vec<(u16, bool)>);
 
 const REDM_RESERVED_SLOT: u8 = 16;
 
-fn usable_slots(redm: bool) -> u128 {
+pub(super) fn usable_slots(redm: bool) -> u128 {
     if redm {
         0x7fff_ffff & !(1 << REDM_RESERVED_SLOT)
     } else {
@@ -237,6 +240,7 @@ struct Tracked<'a> {
 
 struct FrameBuilder<'a> {
     entities: &'a BTreeMap<u16, Entity>,
+    decoys: &'a BTreeMap<u16, Decoy>,
     table: Vec<Tracked<'a>>,
     names: &'a BTreeMap<u16, Arc<str>>,
     big: bool,
@@ -497,6 +501,26 @@ impl FrameBuilder<'_> {
                         .is_ok()
             });
         }
+        let decoy = self
+            .decoys
+            .get(&net_id)
+            .and_then(|test| Some((test.object, test.entity.as_ref()?)))
+            .filter(|&(id, _)| player.entity_id.is_some() && !player.has_pending_removal(id));
+        if let Some((id, entity)) = decoy {
+            let known = player.visible.get(&id);
+            if known
+                .is_none_or(|known| known.sent_frame == 0 || known.sent_revision != entity.revision)
+            {
+                candidates.push((
+                    known.map_or(0, |known| known.sent_frame),
+                    Reverse(0),
+                    id,
+                    entity,
+                    known.is_none_or(|known| known.create_frame.is_none()),
+                ));
+            }
+        }
+        let is_decoy = |id: u16| decoy.is_some_and(|(object, _)| object == id);
         let mut removals: Vec<_> = player
             .pending_removals
             .iter()
@@ -565,7 +589,7 @@ impl FrameBuilder<'_> {
                         selected |= 1_u64 << index;
                     }
                 }
-                match self.index {
+                match self.index.filter(|_| !is_decoy(object_id)) {
                     Some(index) => index.delta(object_id, entity, selected),
                     None => entity
                         .tree
@@ -705,7 +729,11 @@ impl FrameBuilder<'_> {
                 for key in prior {
                     player.pending_removals.remove(&key);
                 }
-                if self.big && entity.entity_type == PLAYER_TYPE && entered_scope {
+                if self.big
+                    && entity.entity_type == PLAYER_TYPE
+                    && entered_scope
+                    && !is_decoy(object_id)
+                {
                     scope_events.push((entity.owner, true));
                 }
                 if !self.settings.arq {
