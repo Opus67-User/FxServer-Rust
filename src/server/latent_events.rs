@@ -18,6 +18,7 @@ use super::script_events::{MAX_EVENT_NAME, MAX_LATENT_EVENT_PAYLOAD, MAX_SENT_EV
 const MAX_EVENT_BYTES: usize = 2 + MAX_EVENT_NAME + 1 + MAX_LATENT_EVENT_PAYLOAD;
 const MAX_PENDING_BYTES: usize = 2 * MAX_EVENT_BYTES;
 const MAX_SENDING_BYTES: usize = 2 * (2 + MAX_EVENT_NAME + MAX_SENT_EVENT_PAYLOAD);
+const MAX_SENDING: usize = 65_536;
 const MAX_COMPLETED: usize = 8192;
 const DEFAULT_BPS: u32 = 25_000;
 const RETRY_DELAY: Duration = Duration::from_millis(250);
@@ -206,6 +207,8 @@ const INVALID_ACK_FLOOD: Limit = Limit {
     burst: 1000.0,
 };
 
+pub(super) struct FirstDrop;
+
 pub(super) struct LatentPeer {
     received: HashMap<TransferKey, Received>,
     pending_limit: usize,
@@ -213,6 +216,7 @@ pub(super) struct LatentPeer {
     pending_bytes: usize,
     sending: VecDeque<Sending>,
     sending_bytes: usize,
+    dropping: bool,
     next_cleanup: Instant,
     legacy_budget: Bucket,
     data_budget: Bucket,
@@ -232,6 +236,7 @@ impl Default for LatentPeer {
             pending_bytes: 0,
             sending: VecDeque::new(),
             sending_bytes: 0,
+            dropping: false,
             next_cleanup: now + CLEANUP_INTERVAL,
             legacy_budget: Bucket::default(),
             data_budget: Bucket::default(),
@@ -402,12 +407,19 @@ impl LatentPeer {
         self.ack_report.take()
     }
 
-    pub(super) fn enqueue(&mut self, id: u64, bytes: Arc<[u8]>, bps: i32, now: Instant) {
-        if self.sending.len() >= MAX_SEND_PER_TICK
-            || bytes.len() > MAX_SENDING_BYTES - self.sending_bytes
+    pub(super) fn enqueue(
+        &mut self,
+        id: u64,
+        bytes: Arc<[u8]>,
+        bps: i32,
+        now: Instant,
+    ) -> Result<(), FirstDrop> {
+        if self.sending.len() >= MAX_SENDING || bytes.len() > MAX_SENDING_BYTES - self.sending_bytes
         {
-            return;
+            let first = !std::mem::replace(&mut self.dropping, true);
+            return if first { Err(FirstDrop) } else { Ok(()) };
         }
+        self.dropping = false;
         let bps = u32::try_from(bps)
             .ok()
             .filter(|bps| *bps > 0)
@@ -430,12 +442,14 @@ impl LatentPeer {
             retry_after: None,
             last_ack: now,
         });
+        Ok(())
     }
 
     fn acknowledge(&mut self, header: Header, now: Instant) -> Reason {
         let Some(event) = self
             .sending
             .iter_mut()
+            .rev()
             .find(|event| event.id == header.key.id)
         else {
             return Reason::UnknownEvent;

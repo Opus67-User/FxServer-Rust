@@ -211,13 +211,13 @@ impl GameHost {
                     .as_ref()
                     .is_some_and(|player| player.id == target)
             {
-                state.latent.enqueue(id, bytes, bps, now);
+                queue_for(state, name, id, bytes, bps, now);
             }
             return;
         }
         for state in self.peers.values_mut() {
             if state.player.is_some() {
-                state.latent.enqueue(id, Arc::clone(&bytes), bps, now);
+                queue_for(state, name, id, Arc::clone(&bytes), bps, now);
             }
         }
     }
@@ -411,6 +411,23 @@ impl GameHost {
 #[cfg(test)]
 #[path = "script_event_queue.rs"]
 mod script_event_queue;
+
+fn queue_for(
+    state: &mut super::GamePeer,
+    name: &[u8],
+    id: u64,
+    bytes: Arc<[u8]>,
+    bps: i32,
+    now: Instant,
+) {
+    if state.latent.enqueue(id, bytes, bps, now).is_err() {
+        let player = state.player.as_ref().map_or(0, |player| player.id);
+        crate::console::error!(
+            "Latent event {} for player {player} was dropped, too much is waiting to be sent. Send fewer or smaller latent events at once.",
+            String::from_utf8_lossy(name)
+        );
+    }
+}
 
 #[cfg(test)]
 #[path = "latent_routing.rs"]
