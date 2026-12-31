@@ -11,6 +11,7 @@ use super::{
     control::ObjectIds,
     frames::usable_slots,
     scope::eye_position,
+    server_spawns::{node, offset, sector_axis},
 };
 use crate::server::onesync::world::DecoySupport;
 
@@ -54,6 +55,7 @@ pub(super) struct Decoy {
     pub(super) entity: Option<Entity>,
     pub(super) phase: Phase,
     pub(super) spots: BTreeMap<[i32; 3], Spot>,
+    fixed: Option<Spot>,
     name: Arc<str>,
     uniqifier: u16,
     ends: u64,
@@ -181,6 +183,22 @@ pub(super) fn concealed(
 }
 
 impl Spot {
+    fn at(position @ [x, y, z]: [f32; 3]) -> Self {
+        let (east, x) = sector_axis(x, 512.0, 54.0);
+        let (north, y) = sector_axis(y, 512.0, 54.0);
+        let (level, z) = sector_axis(z + 1700.0, 0.0, 69.0);
+        let [x, y, z] = [x, y, z].map(|ratio| (12, offset(ratio, 12)));
+        Self {
+            position,
+            nodes: [
+                (DYNAMIC_STATE, None),
+                (ORIENTATION, Some(node(&[(16, 0)]))),
+                (SECTOR, Some(node(&[(10, east), (10, north), (6, level)]))),
+                (SECTOR_OFFSET, Some(node(&[(1, 0), x, y, z]))),
+            ],
+        }
+    }
+
     fn of(entity: &Entity) -> Option<Self> {
         let tree = &entity.tree;
         let position = tree.decoded_position(PLAYER_TYPE)?;
@@ -262,7 +280,13 @@ impl Replication {
             let mut test = match self.decoys.remove(&suspect) {
                 Some(test) => test,
                 None => {
-                    let object = (present && !order.stopped)
+                    let floating = order.place.is_some_and(|place| self.lacks_ground(place));
+                    if floating {
+                        crate::console::error!(
+                            "SetPlayerDecoy: There is no ground under this place. Use the position of a standing player, for example from GetEntityCoords."
+                        );
+                    }
+                    let object = (present && !order.stopped && !floating)
                         .then(|| {
                             let mut objects = objects.lock().expect("OneSync object ID lock");
                             objects.reserve_server(|id| self.id_is_pending(id))
@@ -278,6 +302,7 @@ impl Replication {
                         entity: None,
                         phase: pause(now),
                         spots: BTreeMap::new(),
+                        fixed: order.place.map(Spot::at),
                         name: self.unused_name(),
                         uniqifier: random(u64::from(u16::MAX)) as u16,
                         ends: now + u64::from(order.minutes) * 60_000,
@@ -317,6 +342,14 @@ impl Replication {
             test.stepped = now;
             self.decoys.insert(suspect, test);
         }
+    }
+
+    fn lacks_ground(&self, place @ [x, y, z]: [f32; 3]) -> bool {
+        self.collision
+            .as_ref()
+            .map(CollisionMap::view)
+            .filter(MapView::is_complete)
+            .is_some_and(|map| map.clear_segment(place, [x, y, z - FLOOR_DEPTH]))
     }
 
     fn unused_name(&self) -> Arc<str> {
@@ -374,7 +407,8 @@ impl Replication {
     ) -> Option<(bool, bool)> {
         let recipient = self.recipient(suspect, Some(world), now);
         let map = self.testable(test, &recipient);
-        if let Some(map) = map
+        if test.fixed.is_none()
+            && let Some(map) = map
             && now.saturating_sub(test.sampled) >= SAMPLE_MILLIS
         {
             self.record_spots(test, &recipient, world, map);
@@ -541,6 +575,7 @@ impl Replication {
         let mut spots: Vec<_> = test
             .spots
             .values()
+            .chain(&test.fixed)
             .filter(|spot| {
                 (NEAREST..=FARTHEST).contains(&distance(focus, spot.position))
                     && degrees_off(rotation, origin, spot.position) >= MIN_OFF_VIEW

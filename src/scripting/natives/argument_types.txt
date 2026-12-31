@@ -315,6 +315,7 @@ SetPedToRagdoll iiiibbb
 SetPedToRagdollWithFall iiiiffffffffff
 SetPlayerControl sbi
 SetPlayerCullingRadius sf
+SetPlayerDecoy sifff
 SetPlayerInvincible sb
 SetPlayerModel sh
 SetPlayerName ss

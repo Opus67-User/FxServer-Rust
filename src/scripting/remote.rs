@@ -83,6 +83,7 @@ const FLOATS: &[(&str, u32)] = &[
     ("SetPedHeadOverlay", 0x8),
     ("SetPedToRagdollWithFall", 0x3ff0),
     ("SetPlayerCullingRadius", 0x2),
+    ("SetPlayerDecoy", 0x1c),
     ("SetResourceKvpFloat", 0x2),
     ("SetResourceKvpFloatNoSync", 0x2),
     ("SetVehicleBodyHealth", 0x2),

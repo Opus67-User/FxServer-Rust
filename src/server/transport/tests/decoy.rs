@@ -8,7 +8,7 @@ use crate::{
 };
 
 #[tokio::test]
-async fn an_admin_runs_a_decoy_test_and_only_the_server_reports_its_result() -> Result<()> {
+async fn a_script_runs_a_decoy_test_and_only_the_server_reports_its_result() -> Result<()> {
     let root = walled_map()?;
     let probe = root.path().join("decoy_probe");
     std::fs::create_dir(&probe)?;
@@ -20,6 +20,26 @@ async fn an_admin_runs_a_decoy_test_and_only_the_server_reports_its_result() -> 
         probe.join("server.lua"),
         r#"
 RegisterNetEvent('probe:sync', function() TriggerClientEvent('probe:synced', source) end)
+local function started(...)
+    local result = ...
+    return result ~= false and result ~= 0
+end
+RegisterNetEvent('probe:run', function()
+    local outside = vector3(0.0, 0.0, 9000.0)
+    local hash, explicit = 0xd1a8989d, Citizen.ReturnResultAnyway()
+    TriggerClientEvent('probe:started', source,
+        started(SetPlayerDecoy(9, 5)),
+        started(SetPlayerDecoy(2, 61)),
+        started(SetPlayerDecoy(2, 5, outside.x, outside.y, outside.z)),
+        started(SetPlayerDecoy(2, 5, 0, 0, 9000)),
+        started(Citizen.InvokeNative(hash, '2', 5, outside, explicit)),
+        started(SetPlayerDecoy(2, 0)),
+        started(SetPlayerDecoy(2, 5)),
+        started(SetPlayerDecoy(2, 5)))
+end)
+RegisterNetEvent('probe:stop', function()
+    TriggerClientEvent('probe:stopped', source, started(SetPlayerDecoy(2, 0)))
+end)
 RegisterNetEvent('playerDecoyResult', function(player, result)
     TriggerClientEvent('probe:result', 1, player, source, result.rounds, result.looked,
         result.controlRounds, result.controlLooked, result.shots, result.suspicious,
@@ -59,16 +79,11 @@ end)
     let tokens = [admit(42, "aa")?, admit(43, "bb")?];
     let (incoming, mut client_events) = mpsc::channel(16);
     let (server_events, outgoing) = mpsc::channel(16);
-    let (console, commands) = mpsc::channel(4);
-    let (output, mut outputs) = mpsc::channel(4);
+    let (_console, commands) = mpsc::channel(1);
+    let (output, _outputs) = mpsc::channel(1);
     let mut config = ServerConfig::default();
     config.server_root = root.path().to_path_buf();
     config.start_resources.push("decoy_probe".into());
-    config.startup_commands = crate::config::ConsoleInput::line(
-        "add_ace group.admin command.rustdecoy allow; add_principal identifier.license:aa group.admin",
-    )
-    .map(crate::config::StartupCommand::Console)
-    .collect();
     let mut scripts = ScriptRuntime::start_with_state(
         &ResourceCatalog::discover(root.path())?,
         &config,
@@ -100,59 +115,22 @@ end)
             spawn_behind_wall(client, peer, object, x);
             next_kind(client, packet_type("msgPackedAcks")).await;
         }
-        let run = async |outputs: &mut mpsc::Receiver<_>, player: u16, line: &str| {
-            let snapshot = sessions.connected_snapshot(player).unwrap();
-            console
-                .send(CommandRequest::Player(snapshot, line.into()))
-                .await
-                .unwrap();
-            let answer: (_, String) = tokio::time::timeout(Duration::from_secs(3), outputs.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            answer.1
-        };
-        let denied = "Access denied for command rustdecoy.\n";
-        for line in ["rustdecoy", "rustdecoy start 1", "rustdecoy stop 2"] {
-            assert_eq!(run(&mut outputs, 2, line).await, denied);
-        }
-        assert!(
-            run(&mut outputs, 1, "rustdecoy")
-                .await
-                .contains("No decoy tests")
-        );
-        for line in [
-            "rustdecoy start",
-            "rustdecoy start 2 61",
-            "rustdecoy start 2 0",
-            "rustdecoy x 2",
-        ] {
-            assert!(run(&mut outputs, 1, line).await.starts_with("Usage: "));
-        }
+        send(&mut admin, admin_peer, b"probe:run\0", &[0x90])?;
+        let (name, payload) = next_probe_event(&mut admin).await;
+        assert_eq!(name, b"probe:started");
         assert_eq!(
-            run(&mut outputs, 1, "rustdecoy start 9").await,
-            "No player 9 is connected.\n"
-        );
-        assert_eq!(
-            run(&mut outputs, 1, "rustdecoy start 2 5").await,
-            "Decoy test of bb (2) started for 5 minutes.\n"
-        );
-        assert_eq!(run(&mut outputs, 2, "rustdecoy").await, denied);
-        assert!(
-            run(&mut outputs, 1, "rustdecoy")
-                .await
-                .starts_with("Running, 5 min left. Decoy test of bb (2): not enough data.")
+            rmp_serde::from_slice::<Vec<bool>>(&payload)?,
+            [false, false, false, false, false, false, true, false]
         );
 
         let forged = rmp_serde::to_vec(&("1", [0u8; 1]))?;
         send(&mut suspect, suspect_peer, b"playerDecoyResult\0", &forged)?;
         send(&mut suspect, suspect_peer, b"probe:sync\0", &[0x90])?;
         assert_eq!(next_probe_event(&mut suspect).await.0, b"probe:synced");
-        assert!(
-            run(&mut outputs, 1, "rustdecoy stop 2")
-                .await
-                .contains("stopped")
-        );
+        send(&mut admin, admin_peer, b"probe:stop\0", &[0x90])?;
+        let (name, payload) = next_probe_event(&mut admin).await;
+        assert_eq!(name, b"probe:stopped");
+        assert_eq!(rmp_serde::from_slice::<Vec<bool>>(&payload)?, [true]);
         let (name, payload) = next_probe_event(&mut admin).await;
         assert_eq!(name, b"probe:result");
         type Fields = (String, String, u32, u32, u32, u32, u32, bool, bool, u32);

@@ -9,26 +9,42 @@ The test only reports. It never kicks, bans or changes anything for the player.
 ```cfg
 set onesync on
 set sv_enableFogOfWar true
-add_ace group.admin command.rustdecoy allow
 ```
 
-It uses the player slots of OneSync `on` and the [Fog of War](fog-of-war.md) map to know where walls are. If one is missing, the command says what to set.
+It uses the player slots of OneSync `on` and the [Fog of War](fog-of-war.md) map to know where walls are. If one is missing, the console says what to set.
 
 ## Run a test
 
-| Command | What it does |
+```lua
+SetPlayerDecoy(player, minutes, x, y, z)
+```
+
+| Argument | What it does |
 | --- | --- |
-| `rustdecoy start 12` | Tests player 12 for 10 minutes. `rustdecoy start 12 30` sets the minutes, from 1 to 60. |
-| `rustdecoy stop 12` | Ends the test early. |
-| `rustdecoy` | Lists the running tests and the last 16 results. |
+| `player` | Server ID of the player to test. |
+| `minutes` | How long the test runs, a whole number from 1 to 60. `0` stops a running test. |
+| `x, y, z` | Where the decoy stands. Without them, or with three zeros, the server picks the places itself. |
 
-The commands work in the server console, for resources with the right and for players with the `command.rustdecoy` ACE. Players without it only get "Access denied", also when a test runs. Up to 8 tests can run at once. Without a test nothing is recorded.
+```lua
+SetPlayerDecoy(12, 10)
 
-The tested player has to walk around in a place where players have stood on both sides of walls. In an empty field no round starts.
+local spot = GetEntityCoords(GetPlayerPed(source))
+SetPlayerDecoy(12, 10, spot.x, spot.y, spot.z)
+
+SetPlayerDecoy(12, 0)
+```
+
+It returns whether the test was started or stopped. When a test cannot start, the console says why. Up to 8 tests can run at once, one per player. To change the place, stop the test, wait for `playerDecoyResult` and start a new one.
+
+Server only. It works in Lua and JavaScript, and by hash `0xD1A8989D`. Every server script can call it, so check the rights of the player in your own command.
+
+**With your own place:** use the position of a standing player, about 1 m above solid ground. The decoy only shows up while a wall hides it from the tested player and all rules below are met. If the player never comes near such a view, the result is `not enough data`. Inside an interior, let the server pick the places, because only those carry the room.
+
+**Without a place:** the tested player has to walk around where players have stood on both sides of walls. In an empty field no round starts.
 
 ## How it works
 
-- The server remembers places where players on foot stood on solid ground during the test. The decoy only appears at such a place, 15 to 60 m away, at least 20 degrees beside the current view and with no real player within 5 m.
+- Without a given place, the server remembers where players on foot stood on solid ground during the test and uses these places. The decoy only appears 15 to 60 m away, at least 20 degrees beside the current view and with no real player within 5 m.
 - A round takes 12 to 20 seconds, with a pause of 3 to 10 seconds. In about half of the rounds the decoy is not sent, and everything else stays the same. These control rounds show how often the camera lands on such a place by chance.
 - The choice is random. When one kind of round is two ahead, the other kind follows.
 - The decoy wears the look of another player on foot in the same bucket, or of the tested player if nobody else is there. Its name is made up.

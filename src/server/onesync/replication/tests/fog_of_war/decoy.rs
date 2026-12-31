@@ -111,9 +111,14 @@ impl Scene {
         }
     }
 
+    fn order(&self, place: Option<[f32; 3]>) {
+        self.world
+            .start_decoy(SUSPECT, "Player 1", 10, place, || DECOY)
+            .unwrap();
+    }
+
     fn start(&mut self) -> u16 {
-        let answer = self.world.start_decoy(SUSPECT, "Player 1", 10, || DECOY);
-        assert!(answer.contains("started for 10 minutes"), "{answer}");
+        self.order(None);
         self.run(1200);
         self.tick(&[(2, [140.0, 0.0, 94.0])]);
         self.run(400);
@@ -122,6 +127,10 @@ impl Scene {
     }
 
     fn round(&mut self, real: bool) {
+        self.round_at(real, HIDDEN);
+    }
+
+    fn round_at(&mut self, real: bool, place: [f32; 3]) {
         let before = self.report();
         self.world
             .update_decoy(SUSPECT, |report| {
@@ -141,7 +150,7 @@ impl Scene {
             .unwrap();
         let round = self.active().expect("round started");
         assert_eq!(round.real, real);
-        for (axis, expected) in HIDDEN.into_iter().enumerate() {
+        for (axis, expected) in place.into_iter().enumerate() {
             assert!((round.place[axis] - expected).abs() < 0.05);
         }
     }
@@ -165,6 +174,19 @@ impl Scene {
             round.ends = now;
         }
         self.tick(&[]);
+    }
+
+    fn finished(&self) -> Vec<bool> {
+        self.world
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::DecoyFinished(result) if result.player == SUSPECT => {
+                    Some(result.report.finished)
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn look(&mut self, yaw: f32) {
@@ -514,16 +536,13 @@ fn stopping_and_leaving_clean_up_and_free_the_object_id() {
         if leaves {
             scene.sync.remove_peer(SUSPECT);
         } else {
-            assert!(scene.world.stop_decoy(SUSPECT).contains("stopped"));
+            assert!(scene.world.stop_decoy(SUSPECT));
+            assert!(!scene.world.stop_decoy(SUSPECT));
         }
         scene.tick(&[]);
         assert!(scene.sync.decoys.is_empty());
         assert!(!scene.sync.names.contains_key(&DECOY));
-        assert!(scene.world.list_decoys().starts_with("Stopped early. "));
-        assert!(scene.world.events().iter().any(|event| matches!(
-            event,
-            WorldEvent::DecoyFinished(result) if result.player == SUSPECT && !result.report.finished
-        )));
+        assert_eq!(scene.finished(), [false]);
         if !leaves {
             assert!(scene.sync.id_is_pending(object));
             assert!(scene.frame(SUSPECT).contains(&Sent::Remove(object)));
@@ -534,7 +553,44 @@ fn stopping_and_leaving_clean_up_and_free_the_object_id() {
     scene.start();
     scene.now += 600_000;
     scene.tick(&[]);
-    assert!(scene.world.list_decoys().starts_with("Finished. "));
+    assert_eq!(scene.finished(), [true]);
+}
+
+#[test]
+fn a_given_place_is_used_only_while_a_wall_hides_it_and_needs_ground() {
+    let place = [45.0, -20.0, 94.0];
+    let mut scene = Scene::new();
+    scene.order(Some(place));
+    scene.run(1200);
+    assert!(scene.sync.decoys[&SUSPECT].spots.is_empty());
+    scene.round_at(true, place);
+    let entity = scene.sync.decoys[&SUSPECT].entity.as_ref().unwrap();
+    let position = entity.tree.decoded_position(PLAYER_TYPE).unwrap();
+    for (actual, expected) in position.into_iter().zip(place) {
+        assert!((actual - expected).abs() < 0.05);
+    }
+    scene.world.set_player_bucket(SUSPECT, 4);
+    scene.tick(&[]);
+    assert!(scene.active().is_none());
+    scene.world.set_player_bucket(SUSPECT, 0);
+    scene.tick(&[]);
+    scene.frame(SUSPECT);
+    scene.run(600);
+    scene.round_at(true, place);
+
+    let mut scene = Scene::new();
+    scene.order(Some([-40.0, 0.0, 94.0]));
+    for _ in 0..50 {
+        scene.tick(&[]);
+        scene.sync.decoys.get_mut(&SUSPECT).unwrap().phase = Phase::Waiting(0);
+        assert!(scene.active().is_none());
+    }
+
+    let mut scene = Scene::new();
+    scene.order(Some([45.0, -20.0, 120.0]));
+    scene.tick(&[]);
+    assert!(scene.sync.decoys.is_empty());
+    assert_eq!(scene.finished(), [false]);
 }
 
 #[test]
@@ -674,8 +730,8 @@ fn a_hit_on_the_decoy_is_counted_and_kept_from_scripts() {
     sync.replication.run_decoys(now, &sync.objects);
     assert!(
         world
-            .start_decoy(SUSPECT, "Player 1", 10, || DECOY)
-            .contains("started")
+            .start_decoy(SUSPECT, "Player 1", 10, None, || DECOY)
+            .is_ok()
     );
     sync.replication.run_decoys(now, &sync.objects);
     let hit = |targets: &[u16]| {
@@ -700,25 +756,39 @@ fn a_hit_on_the_decoy_is_counted_and_kept_from_scripts() {
 }
 
 #[test]
-fn missing_requirements_and_running_tests_are_explained() {
+fn missing_requirements_and_wrong_values_are_explained() {
+    let order = |world: &ScriptWorld, id: u16, minutes, place| {
+        world
+            .start_decoy(id, "Player", minutes, place, || DECOY + id)
+            .err()
+            .unwrap_or_default()
+    };
     let world = ScriptWorld::default();
-    let start = |id: u16| world.start_decoy(id, "Player", 10, || DECOY + id);
-    assert!(start(1).contains("set onesync on"));
+    assert!(order(&world, 1, 10, None).contains("set onesync on"));
     world.decoy_orders(DecoySupport::NoMap);
-    assert!(start(1).contains("set sv_enableFogOfWar true"));
+    assert!(order(&world, 1, 10, None).contains("set sv_enableFogOfWar true"));
     world.decoy_orders(DecoySupport::Ready);
-    assert!(start(1).contains("has not spawned yet"));
-    assert!(world.stop_decoy(1).contains("No decoy test"));
+    assert!(order(&world, 1, 10, None).contains("has not spawned yet"));
+    assert!(!world.stop_decoy(1));
 
     let (_sync, world) = big_world(9);
     world.decoy_orders(DecoySupport::Ready);
-    let start = |id: u16| world.start_decoy(id, "Player", 10, || DECOY + id);
-    for id in 1..=8 {
-        assert!(start(id).contains("started for 10 minutes"));
+    for minutes in [-1, 0, 61, i32::MAX, 65_537] {
+        assert!(order(&world, 1, minutes, None).contains("from 1 to 60"));
     }
-    assert!(start(1).contains("already running"));
-    assert!(start(9).contains("Only 8 decoy tests"));
-    assert_eq!(world.list_decoys().lines().count(), 8);
+    for place in [
+        [f32::NAN, 0.0, 0.0],
+        [0.0, f32::INFINITY, 0.0],
+        [30_000.0, 0.0, 0.0],
+        [0.0, 0.0, 2_700.0],
+    ] {
+        assert!(order(&world, 1, 10, Some(place)).contains("outside the world"));
+    }
+    for id in 1..=8 {
+        assert_eq!(order(&world, id, 10, None), "");
+    }
+    assert!(order(&world, 1, 10, None).contains("already running"));
+    assert!(order(&world, 9, 10, None).contains("Only 8 decoy tests"));
 }
 
 #[test]

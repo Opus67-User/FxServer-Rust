@@ -12,7 +12,8 @@ use super::{
 use crate::{
     scripting::{ScriptResources, builtin::Builtin},
     server::{
-        PlayerModifiers, PlayerProtection, PlayerSnapshot, PlayerWanted, ScriptWorld, Sessions,
+        DECOY_NEEDS_ONESYNC, PlayerModifiers, PlayerProtection, PlayerSnapshot, PlayerWanted,
+        ScriptWorld, Sessions,
     },
 };
 
@@ -45,6 +46,7 @@ pub(super) const NUM_IDENTIFIERS_HASH: i64 = 0xff7f_66ab;
 pub(super) const IDENTIFIER_HASH: i64 = 0x7302_dbcf;
 pub(super) const IDENTIFIER_BY_TYPE_HASH: i64 = 0xa61c_8fc6;
 pub(super) const PLAYER_FROM_BAG_HASH: i64 = 0xa561_35e0;
+pub(super) const SET_PLAYER_DECOY: u32 = 0xd1a8_989d;
 
 pub(in crate::scripting) struct Players {
     sessions: Option<Sessions>,
@@ -248,6 +250,52 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     })?;
     let name = "GetPlayerFromStateBagName";
     globals.raw_set(name, wrap_query(lua, lookup, name, PLAYER_FROM_BAG_HASH)?)
+}
+
+pub(super) fn register_decoy(
+    lua: &Lua,
+    globals: &Table,
+    resources: &ScriptResources,
+) -> mlua::Result<()> {
+    let sessions = resources.players.sessions.clone();
+    let world = resources.world.clone();
+    let stringify = string_argument(lua)?;
+    let slot = ScalarArgument::new(lua, SET_PLAYER_DECOY)?;
+    globals.raw_set(
+        "SetPlayerDecoy",
+        lua.create_function(
+            move |_, (player, minutes, x, y, z): (Value, Value, Value, Value, Value)| {
+                let player = convert_string(&stringify, player, SET_PLAYER_DECOY, 0)?;
+                let minutes = slot.word(minutes)?;
+                let mut place = [0.0; 3];
+                for (coordinate, value) in place.iter_mut().zip([x, y, z]) {
+                    *coordinate = match value {
+                        Value::Integer(value) => value as f32,
+                        value => f32::from_bits(slot.word(value)? as u32),
+                    };
+                }
+                let place = Some(place).filter(|place| *place != [0.0; 3]);
+                let (Some(world), Some(sessions)) = (&world, &sessions) else {
+                    crate::console::error!("SetPlayerDecoy: {DECOY_NEEDS_ONESYNC}");
+                    return Ok(0);
+                };
+                let player = player_id(&player.as_bytes());
+                if minutes == 0 {
+                    return Ok(i32::from(player.is_some_and(|id| world.stop_decoy(id))));
+                }
+                let started = player
+                    .and_then(|id| Some((id, sessions.player_name(id.into())?)))
+                    .ok_or_else(|| "This player is not connected.".to_owned())
+                    .and_then(|(id, name)| {
+                        world.start_decoy(id, &name, minutes, place, || sessions.reserve_decoy_id())
+                    });
+                if let Err(reason) = &started {
+                    crate::console::error!("SetPlayerDecoy: {reason}");
+                }
+                Ok(i32::from(started.is_ok()))
+            },
+        )?,
+    )
 }
 
 pub(super) fn register_administration(

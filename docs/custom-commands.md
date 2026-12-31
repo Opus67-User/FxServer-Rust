@@ -24,7 +24,6 @@ ensure vMenu.Enhanced
 | `set sv_performancePage true` | Turns on the [performance page](performance.md) at start and prints its secret link. | `false` |
 | `set sv_updateNotice false` | Hides the message at every start that a newer FxServer-Rust is out. The server asks GitHub in the background and never updates itself. | `true` |
 | `add_ace group.admin bypassFOW allow` | The group sees players through cover. | Nobody |
-| `add_ace group.admin command.rustdecoy allow` | The group can run [decoy tests](decoy.md). | Nobody |
 | `add_unsafe_csharp_permission RESOURCE` | Lets a [C# resource](csharp.md) run. | Not allowed |
 
 > C# code has full access to the computer. Allow only resources you trust.
@@ -38,9 +37,6 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | `set sv_enableFogOfWar false` | Turns Fog of War off while the server runs. `true` turns it back on if the server started with it. |
 | `set sv_shotCheck false` | Turns the [shot check](shot-check.md) off while the server runs. `true` turns it on if the map files were loaded at the start. |
 | `remove_ace group.admin bypassFOW allow` | Takes the right away at once. |
-| `rustdecoy start PLAYER_ID [MINUTES]` | Tests with a [decoy player](decoy.md) whether a player sees through walls. Needs OneSync `on` and Fog of War. |
-| `rustdecoy stop PLAYER_ID` | Ends the test early. |
-| `rustdecoy` | Lists the running tests and the last results. |
 | `rustperf` | Lists the players, their ping and the Lua memory of every resource. |
 | `rustperf on` | Also shows every 5 seconds how much CPU time each Lua resource used and its longest tick. `rustperf off` stops it. |
 | `rustperf page` | Turns on the [performance page](performance.md) and prints its secret link. `rustperf page off` stops it. Only from the server console. |
@@ -50,6 +46,7 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | Native | What it does |
 | --- | --- |
 | `SetCanSeePlayer(player, visible, bypassFOW)` | Hides a player from everyone, or lets that player see through cover. [Details](fog-of-war.md#control-who-is-visible). |
+| `SetPlayerDecoy(player, minutes, x, y, z)` | Tests with a [decoy player](decoy.md) whether a player sees through walls. The place is optional, `0` minutes stops the test. Needs OneSync `on` and Fog of War. |
 
 ## Server events
 

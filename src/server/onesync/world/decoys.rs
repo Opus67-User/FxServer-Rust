@@ -1,20 +1,15 @@
-use std::{
-    collections::{BTreeMap, VecDeque},
-    fmt::Write,
-    sync::MutexGuard,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, sync::MutexGuard};
 
 use serde::Serialize;
 
 use super::{ScriptWorld, WorldEvent};
 
 const MAX_RUNNING: usize = 8;
-const MAX_FINISHED: usize = 16;
+const MAX_MINUTES: u16 = 60;
 const MIN_ROUNDS: u32 = 8;
 const MAX_CHANCE: f64 = 0.01;
-pub(crate) const NEEDS_ONESYNC: &str = "The decoy test needs OneSync with more than 128 player slots. Put \"set onesync on\" in server.cfg and restart the server.\n";
-const NEEDS_FOG: &str = "The decoy test needs the Fog of War map. Put \"set sv_enableFogOfWar true\" in server.cfg and restart the server.\n";
+pub(crate) const NEEDS_ONESYNC: &str = "The decoy test needs OneSync with more than 128 player slots. Put \"set onesync on\" in server.cfg and restart the server.";
+const NEEDS_FOG: &str = "The decoy test needs the Fog of War map. Put \"set sv_enableFogOfWar true\" in server.cfg and restart the server.";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::server::onesync) enum DecoySupport {
@@ -47,7 +42,7 @@ struct Running {
     result: DecoyResult,
     decoy: u16,
     minutes: u16,
-    ends: Instant,
+    place: Option<[f32; 3]>,
     stopped: bool,
 }
 
@@ -55,14 +50,18 @@ struct Running {
 pub(super) struct Decoys {
     support: DecoySupport,
     running: BTreeMap<u16, Running>,
-    finished: VecDeque<DecoyResult>,
 }
 
 pub(in crate::server::onesync) struct DecoyOrder {
     pub(in crate::server::onesync) player: u16,
     pub(in crate::server::onesync) decoy: u16,
     pub(in crate::server::onesync) minutes: u16,
+    pub(in crate::server::onesync) place: Option<[f32; 3]>,
     pub(in crate::server::onesync) stopped: bool,
+}
+
+fn in_world([x, y, z]: [f32; 3]) -> bool {
+    [x, y].iter().all(|value| value.abs() < 27_000.0) && (-1_700.0..2_700.0).contains(&z)
 }
 
 impl DecoyReport {
@@ -133,26 +132,38 @@ impl ScriptWorld {
         &self,
         player: u16,
         name: &str,
-        minutes: u16,
+        minutes: i32,
+        place: Option<[f32; 3]>,
         reserve_id: impl FnOnce() -> u16,
-    ) -> String {
+    ) -> Result<(), String> {
+        let Some(minutes) = u16::try_from(minutes)
+            .ok()
+            .filter(|minutes| (1..=MAX_MINUTES).contains(minutes))
+        else {
+            return Err(format!(
+                "The minutes must be a whole number from 1 to {MAX_MINUTES}, or 0 to stop."
+            ));
+        };
+        if place.is_some_and(|place| !in_world(place)) {
+            return Err("The coordinates are outside the world.".into());
+        }
         let spawned = self.player_ped(player).is_some();
         let mut decoys = self.decoys();
         match decoys.support {
-            DecoySupport::NoOneSync => return NEEDS_ONESYNC.into(),
-            DecoySupport::NoMap => return NEEDS_FOG.into(),
+            DecoySupport::NoOneSync => return Err(NEEDS_ONESYNC.into()),
+            DecoySupport::NoMap => return Err(NEEDS_FOG.into()),
             DecoySupport::Ready => {}
         }
         if !spawned {
-            return format!("{name} ({player}) has not spawned yet.\n");
+            return Err(format!("{name} ({player}) has not spawned yet."));
         }
         if decoys.running.contains_key(&player) {
-            return format!("A decoy test of {name} ({player}) is already running.\n");
+            return Err(format!(
+                "A decoy test of {name} ({player}) is already running. Stop it with 0 minutes and wait for playerDecoyResult."
+            ));
         }
         if decoys.running.len() >= MAX_RUNNING {
-            return format!(
-                "Only {MAX_RUNNING} decoy tests can run at once. Stop one with \"rustdecoy stop PLAYER_ID\".\n"
-            );
+            return Err(format!("Only {MAX_RUNNING} decoy tests can run at once."));
         }
         decoys.running.insert(
             player,
@@ -164,49 +175,17 @@ impl ScriptWorld {
                 },
                 decoy: reserve_id(),
                 minutes,
-                ends: Instant::now() + Duration::from_secs(u64::from(minutes) * 60),
+                place,
                 stopped: false,
             },
         );
-        format!("Decoy test of {name} ({player}) started for {minutes} minutes.\n")
+        Ok(())
     }
 
-    pub(crate) fn stop_decoy(&self, player: u16) -> String {
-        match self.decoys().running.get_mut(&player) {
-            Some(test) => {
-                test.stopped = true;
-                format!(
-                    "Decoy test of {} ({player}) stopped. The result follows in the server console.\n",
-                    test.result.name
-                )
-            }
-            None => format!("No decoy test of player {player} is running.\n"),
-        }
-    }
-
-    pub(crate) fn list_decoys(&self) -> String {
-        let decoys = self.decoys();
-        let mut lines = String::new();
-        for test in decoys.running.values() {
-            let left = test.ends.saturating_duration_since(Instant::now());
-            let minutes = left.as_secs().div_ceil(60);
-            let text = test.result.describe();
-            let _ = writeln!(lines, "Running, {minutes} min left. {text}");
-        }
-        for result in &decoys.finished {
-            let state = if result.report.finished {
-                "Finished"
-            } else {
-                "Stopped early"
-            };
-            let _ = writeln!(lines, "{state}. {}", result.describe());
-        }
-        if lines.is_empty() {
-            lines.push_str(
-                "No decoy tests. Start one with \"rustdecoy start PLAYER_ID [MINUTES]\".\n",
-            );
-        }
-        lines
+    pub(crate) fn stop_decoy(&self, player: u16) -> bool {
+        let mut decoys = self.decoys();
+        let test = decoys.running.get_mut(&player);
+        test.is_some_and(|test| !std::mem::replace(&mut test.stopped, true))
     }
 
     pub(in crate::server::onesync) fn decoy_orders(
@@ -222,6 +201,7 @@ impl ScriptWorld {
                 player,
                 decoy: test.decoy,
                 minutes: test.minutes,
+                place: test.place,
                 stopped: test.stopped,
             })
             .collect()
@@ -242,10 +222,6 @@ impl ScriptWorld {
             return;
         };
         result.report.finished = finished;
-        if decoys.finished.len() == MAX_FINISHED {
-            decoys.finished.pop_front();
-        }
-        decoys.finished.push_back(result.clone());
         drop(decoys);
         self.read()
             .events
