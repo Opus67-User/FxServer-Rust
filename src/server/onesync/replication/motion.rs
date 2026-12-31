@@ -71,6 +71,10 @@ impl Motion {
         self.lead = (REACTION_MILLIS + latency).min(MAX_LEAD_MILLIS);
     }
 
+    pub(super) fn speed(&self) -> f32 {
+        length_squared(self.velocity).sqrt()
+    }
+
     pub(super) fn offset(&self, now: u64) -> Option<[f32; 3]> {
         let speed = length_squared(self.velocity).sqrt();
         let slowest = if now.saturating_sub(self.started) < START_MILLIS {

@@ -177,6 +177,12 @@ impl GameHost {
             }
             return;
         }
+        if name == b"rust_client:shot" {
+            if let Some(sync) = self.onesync.as_mut() {
+                sync.report_shot(source);
+            }
+            return;
+        }
         if name == b"rust_client:ready" {
             if let Some(sync) = &self.onesync {
                 let fog = super::replication::fog_status(sync.fog_enabled());

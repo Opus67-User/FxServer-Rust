@@ -20,6 +20,7 @@ use anyhow::Result;
 use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
+use super::sessions::Sessions;
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
 pub(super) use events::{GameEvent, Hit, MESSAGE as GAME_EVENT_MESSAGE};
@@ -229,6 +230,22 @@ impl OneSync {
         self.replication.report_camera(id, payload);
     }
 
+    pub(super) fn start_random_test(&mut self, now: u64, sessions: &Sessions) {
+        let Some(id) = self.replication.random_suspect(now) else {
+            return;
+        };
+        if let Some(world) = self.replication.script_world()
+            && let Some(name) = sessions.player_name(id.into())
+            && world.start_random_decoy(id, &name, || sessions.reserve_decoy_id())
+        {
+            self.replication.count_random_test(id);
+        }
+    }
+
+    pub(super) fn report_shot(&mut self, id: u16) {
+        self.replication.report_shot(id);
+    }
+
     pub(super) fn refresh_settings(&mut self) -> bool {
         let previous = self.arq();
         self.replication.refresh_settings(&self.state);
@@ -252,6 +269,10 @@ impl OneSync {
                 objects.transfer(object, previous, owner);
             }
         }
+        self.replication.learn(now, || {
+            let root = StartupState::read(&self.state).server_root.clone();
+            (root, self.game_build)
+        });
         self.replication.run_decoys(now, &self.objects);
         occupied
     }

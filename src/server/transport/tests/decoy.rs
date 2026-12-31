@@ -43,7 +43,7 @@ end)
 RegisterNetEvent('playerDecoyResult', function(player, result)
     TriggerClientEvent('probe:result', 1, player, source, result.rounds, result.looked,
         result.controlRounds, result.controlLooked, result.shots, result.suspicious,
-        result.finished, #GetPlayers())
+        result.finished, #GetPlayers(), result.prefired, result.controlPrefired)
 end)
 "#,
     )?;
@@ -133,10 +133,36 @@ end)
         assert_eq!(rmp_serde::from_slice::<Vec<bool>>(&payload)?, [true]);
         let (name, payload) = next_probe_event(&mut admin).await;
         assert_eq!(name, b"probe:result");
-        type Fields = (String, String, u32, u32, u32, u32, u32, bool, bool, u32);
+        type Fields = (
+            String,
+            String,
+            u32,
+            u32,
+            u32,
+            u32,
+            u32,
+            bool,
+            bool,
+            u32,
+            u32,
+            u32,
+        );
         assert_eq!(
             rmp_serde::from_slice::<Fields>(&payload)?,
-            ("2".into(), String::new(), 0, 0, 0, 0, 0, false, false, 2)
+            (
+                "2".into(),
+                String::new(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                false,
+                false,
+                2,
+                0,
+                0,
+            )
         );
         assert_eq!(sessions.connected_count(), 2);
         assert!(sessions.player_name(3).is_none());

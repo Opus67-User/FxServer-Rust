@@ -478,7 +478,7 @@ mod tests {
         lua.load(
             r#"
 source, now = 65535, 0
-events, sent, threads = {}, {}, {}
+events, sent, threads, weapon = {}, {}, {}, 0
 function RegisterNetEvent(name, fn) assert(not events[name]) events[name] = fn end
 function AddEventHandler(name, fn) events[name] = fn end
 function TriggerServerEvent(...) sent[#sent+1] = table.concat({...}, ',') end
@@ -486,6 +486,8 @@ function GetCurrentResourceName() return 'rust_client' end
 function CreateThread(fn) threads[#threads+1] = coroutine.create(fn) end
 Wait = coroutine.yield
 function GetGameTimer() return now end
+function GetCurrentPedWeapon(ped, visible) assert(ped == 7 and visible) return weapon ~= 0, weapon end
+function GetAmmoInClip(ped, held) assert(ped == 7 and held == weapon) return clip ~= nil, clip end
 function step(thread)
     local ok, delay = coroutine.resume(thread)
     assert(ok, delay)
@@ -746,6 +748,47 @@ fog(true)
 fog(true)
 assert(#threads==4 and step(threads[3])==nil)
 assert(#sent==7 and step(threads[4])==50 and #sent==8)
+"#,
+        )
+        .exec()
+    }
+
+    #[test]
+    fn shots_are_reported_when_the_clip_of_the_same_weapon_shrinks() -> mlua::Result<()> {
+        client_script(
+            r#"
+function PlayerId() return 1 end
+function GetNumberOfPlayers() return 1 end
+function GetActivePlayers() return {1} end
+function PlayerPedId() return 7 end
+function GetVehiclePedIsIn() return 20 end
+function NetworkGetEntityIsNetworked() return false end
+"#,
+        )?
+        .load(
+            r#"
+now = 1000
+fog(true)
+local function shots(time, held, left)
+    now, weapon, clip = time, held, left
+    assert(step(threads[2]) == 50)
+    local count = 0
+    for _, name in ipairs(sent) do
+        if name == 'rust_client:shot' then count = count + 1 end
+    end
+    return count
+end
+assert(shots(1000, 5, 30) == 0)
+assert(shots(1050, 5, 30) == 0)
+assert(shots(1100, 5, 29) == 1)
+assert(shots(1150, 5, 28) == 1)
+assert(shots(1299, 5, 27) == 1)
+assert(shots(1350, 5, 26) == 2)
+assert(shots(1600, 5, 30) == 2)
+assert(shots(1900, 6, 12) == 2)
+assert(shots(2200, 0, nil) == 2)
+assert(shots(2500, 6, 11) == 2)
+assert(shots(2800, 6, 10) == 3)
 "#,
         )
         .exec()

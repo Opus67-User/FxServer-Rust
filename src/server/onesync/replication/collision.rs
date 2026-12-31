@@ -314,6 +314,26 @@ impl MapView<'_> {
         })
     }
 
+    pub(super) fn world_clear(&self, from: Point, to: Point) -> bool {
+        match self
+            .geometry
+            .map_blocker(Ray::new(from, subtract(to, from)))
+        {
+            Ok(hit) => hit.is_none(),
+            Err(error) => self.geometry.read_failure(error),
+        }
+    }
+
+    pub(super) fn world_hides(&self, from: Point, points: impl IntoIterator<Item = Point>) -> bool {
+        points.into_iter().all(|point| {
+            let ray = Ray::new(from, subtract(point, from));
+            match self.geometry.map_blocker(ray) {
+                Ok(hit) => hit.is_some(),
+                Err(error) => self.geometry.read_failure(error),
+            }
+        })
+    }
+
     pub(super) fn solid_wall_between(&self, from: Point, to: Point) -> bool {
         self.crosses_solid_wall(from, to)
             .unwrap_or_else(|error| self.geometry.read_failure(error))

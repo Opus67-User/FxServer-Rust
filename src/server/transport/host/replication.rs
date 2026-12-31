@@ -247,6 +247,7 @@ impl GameHost {
                     }
                 }
             }
+            onesync.start_random_test(now, &self.sessions);
             let occupied = onesync.process_world(now);
             for (id, grid) in onesync.population_updates(now) {
                 if let Some(&peer) = self.player_peers.get(&id) {

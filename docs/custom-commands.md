@@ -19,6 +19,8 @@ ensure vMenu.Enhanced
 | `set sv_enableFogOfWar true` | Turns on [Fog of War](fog-of-war.md). Needs OneSync. The first start downloads the map files, then restart once. | `false` |
 | `set sv_fogOfWarPadding 1.2` | How far behind a corner, in meters, Fog of War already shows a player. A higher value shows players earlier when they step out, but also shows more to a cheater. `0` turns the margin off. Can be changed while the server runs. | `1.2`, from `0` to `5` |
 | `set sv_shotCheck true` | Reports hits through solid walls in the console and with the server event `playerShotThroughWall`. Needs OneSync and the map files of Fog of War. [Details](shot-check.md). | `false` |
+| `set sv_randomWhTest true` | Tests random players for seeing through walls with a [decoy player](decoy.md#test-random-players) and turns its learning on. Needs OneSync `on` and Fog of War. Can be changed while the server runs. | `false` |
+| `set sv_decoyLearning true` | The [decoy player](decoy.md#how-it-moves) learns from the movement of all players on foot all the time, not only during a test. Needs OneSync `on` and Fog of War. Can be changed while the server runs. | `false` |
 | `set sv_syncThreads 4` | The most processor cores that prepare player updates. A small server uses one, more join only when the work needs them. Can be changed while the server runs. | `4`, at most the number of cores |
 | `set sv_monitorEditWarning false` | Hides the warning that the [bundled txAdmin files](txadmin.md#edit-the-bundled-txadmin) were edited. | `true` |
 | `set sv_performancePage true` | Turns on the [performance page](performance.md) at start and prints its secret link. | `false` |
@@ -46,14 +48,14 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | Native | What it does |
 | --- | --- |
 | `SetCanSeePlayer(player, visible, bypassFOW)` | Hides a player from everyone, or lets that player see through cover. [Details](fog-of-war.md#control-who-is-visible). |
-| `SetPlayerDecoy(player, duration, x, y, z)` | Shows a made-up player only to `player`, at once at the given place, or without a place as a [test](decoy.md) whether the player sees through walls. `duration` is in milliseconds, `0` stops it. Needs OneSync `on` and Fog of War. |
+| `SetPlayerDecoy(player, duration, x, y, z)` | [Tests](decoy.md) whether `player` sees through walls, with a made-up player that only exists for them while a wall hides it. It starts at the given place, or the server picks places. `duration` is in milliseconds, `0` stops it. Needs OneSync `on` and Fog of War. |
 
 ## Server events
 
 | Event | What it does |
 | --- | --- |
 | `playerShotThroughWall` | Arguments `attacker`, `victim`, `{weapon, distance, count}`. Runs when the [shot check](shot-check.md) reports a hit. |
-| `playerDecoyResult` | Arguments `player`, `{rounds, looked, controlRounds, controlLooked, shots, suspicious, finished}`. Runs when a [decoy test](decoy.md#read-the-result) ends. |
+| `playerDecoyResult` | Arguments `player`, `{rounds, looked, prefired, controlRounds, controlLooked, controlPrefired, shots, suspicious, random, finished}`. Runs when a [decoy test](decoy.md#read-the-result) ends. |
 
 ## Starting FXServer.exe
 

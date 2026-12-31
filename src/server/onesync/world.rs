@@ -25,8 +25,8 @@ use crate::config::{EntityLockdown, SharedStartupState, StartupState};
 
 #[cfg(test)]
 pub(super) use decoys::DecoyReport;
-pub(super) use decoys::DecoySupport;
 pub(crate) use decoys::{DecoyResult, NEEDS_ONESYNC as DECOY_NEEDS_ONESYNC};
+pub(super) use decoys::{DecoySupport, in_world};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
@@ -865,6 +865,12 @@ impl World {
         self.players
             .get(&observer)
             .is_some_and(|player| player.bypass_fow || player.script_bypass_fow)
+    }
+
+    pub(super) fn script_bypasses_fog(&self, observer: u16) -> bool {
+        self.players
+            .get(&observer)
+            .is_some_and(|player| player.script_bypass_fow)
     }
 
     pub(super) fn player_hidden(&self, id: u16) -> bool {

@@ -3,7 +3,7 @@ use std::{
     cmp::{Ordering, Reverse},
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{Arc, atomic, mpsc},
 };
 
 use anyhow::Result;
@@ -56,6 +56,7 @@ mod spatial;
 pub(super) use spatial::SpatialIndex;
 mod server_spawns;
 mod shot_check;
+pub(super) use decoy::Outcome;
 pub(super) use server_spawns::spawn_rotation;
 pub(in crate::server) use shot_check::ShotThroughWall;
 mod sync_tree;
@@ -91,6 +92,8 @@ pub(super) struct ReplicationSettings {
     vehicle_culling: bool,
     pub(super) fog_of_war: bool,
     pub(super) shot_check: bool,
+    decoy_learning: bool,
+    random_tests: bool,
     radius_frequency: bool,
     force_migration: bool,
     protect_server_entities: bool,
@@ -106,6 +109,8 @@ impl Default for ReplicationSettings {
             vehicle_culling: false,
             fog_of_war: false,
             shot_check: false,
+            decoy_learning: false,
+            random_tests: false,
             radius_frequency: true,
             force_migration: true,
             protect_server_entities: false,
@@ -124,6 +129,8 @@ impl ReplicationSettings {
             vehicle_culling: enabled(b"onesync_distancecullvehicles"),
             fog_of_war: enabled(b"sv_enablefogofwar"),
             shot_check: enabled(b"sv_shotcheck"),
+            decoy_learning: enabled(b"sv_decoylearning"),
+            random_tests: enabled(b"sv_randomwhtest"),
             radius_frequency: enabled(b"onesync_radiusfrequency"),
             force_migration: enabled(b"onesync_forcemigration"),
             protect_server_entities: enabled(b"sv_protectserverentities"),
@@ -161,9 +168,14 @@ pub(super) struct Replication {
     pub(super) settings: ReplicationSettings,
     collision: Option<collision::CollisionMap>,
     map_collisions: Option<mpsc::Receiver<collision::MapLayers>>,
+    maps_loading: Arc<atomic::AtomicBool>,
+    maps_changed: bool,
     players: BTreeMap<u16, Player>,
     entities: BTreeMap<u16, Entity>,
     decoys: BTreeMap<u16, decoy::Decoy>,
+    learner: decoy::Learner,
+    random_tests: decoy::RandomTests,
+    decoys_pause: u64,
     trace_enabled: bool,
     script_world: Option<ScriptWorld>,
     retired_server_ids: BTreeSet<u16>,
@@ -515,17 +527,20 @@ impl Replication {
         self.collision.as_ref()?;
         let (resources, changes) = mpsc::channel::<Vec<PathBuf>>();
         let (loaded, updates) = mpsc::channel();
+        let loading = Arc::clone(&self.maps_loading);
         let worker = std::thread::Builder::new()
             .name("fog-maps".into())
             .spawn(move || {
                 let mut maps = collision::MapCollision::default();
                 while let Ok(change) = changes.recv() {
+                    loading.store(true, atomic::Ordering::Release);
                     let latest = changes.try_iter().last().unwrap_or(change);
                     if let Some(layers) = maps.update(&server_root, &latest)
                         && loaded.send(layers).is_err()
                     {
                         return;
                     }
+                    loading.store(false, atomic::Ordering::Release);
                 }
             });
         if let Err(error) = worker {
@@ -542,6 +557,7 @@ impl Replication {
             && let Some(map) = &mut self.collision
         {
             map.set_layers(layers);
+            self.maps_changed = true;
             for (&object_id, entity) in &self.entities {
                 if let Some(position) = entity.map_prop_position() {
                     map.displace_prop(object_id, position);
@@ -1049,7 +1065,7 @@ struct SyncTree {
     extended_ids: bool,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct NodeData {
     bits: Vec<u8>,
     len: usize,

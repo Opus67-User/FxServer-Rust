@@ -3,11 +3,14 @@ use std::{collections::BTreeMap, sync::MutexGuard};
 use serde::Serialize;
 
 use super::{ScriptWorld, WorldEvent};
+use crate::server::onesync::replication::Outcome;
 
 const MAX_RUNNING: usize = 8;
+const RANDOM_TEST_MILLIS: i32 = 600_000;
 const MAX_MILLIS: u32 = 3_600_000;
 const MIN_ROUNDS: u32 = 8;
-const MAX_CHANCE: f64 = 0.01;
+const MAX_CHANCE: f64 = 0.005;
+const MAX_RANDOM_CHANCE: f64 = 0.0005;
 pub(crate) const NEEDS_ONESYNC: &str = "The decoy test needs OneSync with more than 128 player slots. Put \"set onesync on\" in server.cfg and restart the server.";
 const NEEDS_FOG: &str = "The decoy test needs the Fog of War map. Put \"set sv_enableFogOfWar true\" in server.cfg and restart the server.";
 
@@ -24,11 +27,18 @@ pub(in crate::server::onesync) enum DecoySupport {
 pub(crate) struct DecoyReport {
     pub(in crate::server::onesync) rounds: u32,
     pub(in crate::server::onesync) looked: u32,
+    pub(in crate::server::onesync) prefired: u32,
     pub(in crate::server::onesync) control_rounds: u32,
     pub(in crate::server::onesync) control_looked: u32,
+    pub(in crate::server::onesync) control_prefired: u32,
     pub(in crate::server::onesync) shots: u32,
     pub(in crate::server::onesync) suspicious: bool,
+    pub(in crate::server::onesync) random: bool,
     pub(in crate::server::onesync) finished: bool,
+    #[serde(skip)]
+    pub(in crate::server::onesync) aimed_millis: u64,
+    #[serde(skip)]
+    pub(in crate::server::onesync) aimed_shots: u32,
 }
 
 #[derive(Clone)]
@@ -45,6 +55,7 @@ struct Running {
     millis: u32,
     place: Option<[f32; 3]>,
     stopped: bool,
+    next: Option<Box<Running>>,
 }
 
 #[derive(Default)]
@@ -59,38 +70,66 @@ pub(in crate::server::onesync) struct DecoyOrder {
     pub(in crate::server::onesync) millis: u32,
     pub(in crate::server::onesync) place: Option<[f32; 3]>,
     pub(in crate::server::onesync) stopped: bool,
+    pub(in crate::server::onesync) random: bool,
 }
 
-fn in_world([x, y, z]: [f32; 3]) -> bool {
+pub(in crate::server::onesync) fn in_world([x, y, z]: [f32; 3]) -> bool {
     [x, y].iter().all(|value| value.abs() < 27_000.0) && (-1_700.0..2_700.0).contains(&z)
 }
 
 impl DecoyReport {
-    pub(in crate::server::onesync) fn record(&mut self, real: bool, looked: bool) {
-        let (rounds, hits) = if real {
-            (&mut self.rounds, &mut self.looked)
+    pub(in crate::server::onesync) fn record(&mut self, outcome: Outcome) {
+        let (rounds, looked, prefired) = if outcome.real {
+            (&mut self.rounds, &mut self.looked, &mut self.prefired)
         } else {
-            (&mut self.control_rounds, &mut self.control_looked)
+            (
+                &mut self.control_rounds,
+                &mut self.control_looked,
+                &mut self.control_prefired,
+            )
         };
         *rounds += 1;
-        *hits += u32::from(looked);
-        self.suspicious = self.enough() && self.chance() < MAX_CHANCE;
+        *looked += u32::from(outcome.looked);
+        *prefired += u32::from(outcome.prefired);
+        self.suspicious = self.enough()
+            && self.look_chance().min(self.prefire_chance())
+                < if self.random {
+                    MAX_RANDOM_CHANCE
+                } else {
+                    MAX_CHANCE
+                };
+    }
+
+    pub(in crate::server::onesync) fn placed(&mut self, aimed: u64, shots: u32) {
+        self.rounds = 1;
+        self.aimed_millis = aimed;
+        self.looked = u32::from(aimed >= 400);
+        self.aimed_shots = shots;
+        self.prefired = u32::from(shots > 0);
     }
 
     fn enough(&self) -> bool {
         self.rounds >= MIN_ROUNDS && self.control_rounds >= MIN_ROUNDS
     }
 
-    pub(in crate::server::onesync) fn chance(&self) -> f64 {
+    pub(in crate::server::onesync) fn look_chance(&self) -> f64 {
+        self.chance(self.looked, self.control_looked)
+    }
+
+    pub(in crate::server::onesync) fn prefire_chance(&self) -> f64 {
+        self.chance(self.prefired, self.control_prefired)
+    }
+
+    fn chance(&self, real: u32, control: u32) -> f64 {
         let ln_factorial = |n: u32| (2..=n).map(|value| f64::from(value).ln()).sum::<f64>();
         let ln_choose = |n: u32, k: u32| ln_factorial(n) - ln_factorial(k) - ln_factorial(n - k);
-        let looked = self.looked + self.control_looked;
-        let missed = self.rounds + self.control_rounds - looked;
-        let all = ln_choose(looked + missed, self.rounds);
-        (self.looked..=looked.min(self.rounds))
-            .filter(|count| self.rounds - count <= missed)
+        let hits = real + control;
+        let misses = self.rounds + self.control_rounds - hits;
+        let all = ln_choose(hits + misses, self.rounds);
+        (real..=hits.min(self.rounds))
+            .filter(|count| self.rounds - count <= misses)
             .map(|count| {
-                (ln_choose(looked, count) + ln_choose(missed, self.rounds - count) - all).exp()
+                (ln_choose(hits, count) + ln_choose(misses, self.rounds - count) - all).exp()
             })
             .sum::<f64>()
             .min(1.0)
@@ -98,28 +137,36 @@ impl DecoyReport {
 }
 
 impl DecoyResult {
+    pub(crate) fn worth_telling(&self) -> bool {
+        !self.report.random || self.report.suspicious || self.report.shots > 0
+    }
+
     pub(crate) fn describe(&self) -> String {
         let DecoyReport {
             rounds,
             looked,
+            prefired,
             control_rounds,
             control_looked,
+            control_prefired,
             shots,
+            suspicious,
             ..
         } = self.report;
         let Self { name, player, .. } = self;
         if self.placed && rounds == 0 {
             return format!(
-                "Decoy for {name} ({player}) was never shown. {name} was more than 300 m away, in another routing bucket, or nobody stood on foot to copy the look from."
+                "Decoy for {name} ({player}) was never shown, because {name} must never see it. It needs a wall between the two, 5 to 150 m of distance, and {name} on foot."
             );
         }
         if self.placed {
-            let looked = if looked == 0 { "no" } else { "yes" };
+            let aimed = self.report.aimed_millis as f32 / 1000.0;
+            let fired = self.report.aimed_shots;
             return format!(
-                "Decoy for {name} ({player}) ended. Looked at it through a wall: {looked}. Hits on the decoy: {shots}."
+                "Decoy for {name} ({player}) ended. Through the wall, {name} aimed at it for {aimed:.1} s and shot at it {fired} times. Hits on the decoy: {shots}. This alone proves nothing."
             );
         }
-        let verdict = if self.report.suspicious {
+        let verdict = if suspicious {
             "SUSPICIOUS, probably sees through walls"
         } else if self.report.enough() {
             "no sign of seeing through walls"
@@ -127,7 +174,7 @@ impl DecoyResult {
             "not enough data"
         };
         format!(
-            "Decoy test of {name} ({player}): {verdict}. Looked at the decoy in {looked} of {rounds} rounds, at the same kind of empty place in {control_looked} of {control_rounds}. Hits on the decoy: {shots}."
+            "Decoy test of {name} ({player}): {verdict}. With the decoy: looked at it in {looked} and shot at it in {prefired} of {rounds} rounds. Without it, at the same kind of place: {control_looked} and {control_prefired} of {control_rounds}. Hits on the decoy: {shots}."
         )
     }
 }
@@ -169,7 +216,8 @@ impl ScriptWorld {
         if !spawned {
             return Err(format!("{name} ({player}) has not spawned yet."));
         }
-        if decoys.running.contains_key(&player) {
+        let busy = decoys.running.get(&player);
+        if busy.is_some_and(|test| !test.result.report.random || test.next.is_some()) {
             return Err(format!(
                 "A decoy test of {name} ({player}) is already running. Stop it with a duration of 0 and wait for playerDecoyResult."
             ));
@@ -177,22 +225,56 @@ impl ScriptWorld {
         if decoys.running.len() >= MAX_RUNNING {
             return Err(format!("Only {MAX_RUNNING} decoy tests can run at once."));
         }
-        decoys.running.insert(
-            player,
-            Running {
-                result: DecoyResult {
-                    player,
-                    name: name.to_owned(),
-                    placed: place.is_some(),
-                    report: DecoyReport::default(),
-                },
-                decoy: reserve_id(),
-                millis,
-                place,
-                stopped: false,
+        let test = Running {
+            result: DecoyResult {
+                player,
+                name: name.to_owned(),
+                placed: place.is_some(),
+                report: DecoyReport::default(),
             },
-        );
+            decoy: reserve_id(),
+            millis,
+            place,
+            stopped: false,
+            next: None,
+        };
+        if let Some(random) = decoys.running.get_mut(&player) {
+            random.stopped = true;
+            random.next = Some(Box::new(test));
+        } else {
+            decoys.running.insert(player, test);
+        }
         Ok(())
+    }
+
+    pub(in crate::server::onesync) fn start_random_decoy(
+        &self,
+        player: u16,
+        name: &str,
+        reserve_id: impl FnOnce() -> u16,
+    ) -> bool {
+        if self.has_decoy(player) {
+            return false;
+        }
+        let started = self
+            .start_decoy(player, name, RANDOM_TEST_MILLIS, None, reserve_id)
+            .is_ok();
+        if started {
+            self.update_decoy(player, |report| report.random = true);
+        }
+        started
+    }
+
+    fn has_decoy(&self, player: u16) -> bool {
+        self.decoys().running.contains_key(&player)
+    }
+
+    pub(in crate::server::onesync) fn random_decoys(&self) -> usize {
+        self.decoys()
+            .running
+            .values()
+            .filter(|test| test.result.report.random)
+            .count()
     }
 
     pub(crate) fn stop_decoy(&self, player: u16) -> bool {
@@ -216,6 +298,7 @@ impl ScriptWorld {
                 millis: test.millis,
                 place: test.place,
                 stopped: test.stopped,
+                random: test.result.report.random,
             })
             .collect()
     }
@@ -229,16 +312,24 @@ impl ScriptWorld {
         Some(update(&mut decoys.running.get_mut(&player)?.result.report))
     }
 
-    pub(in crate::server::onesync) fn finish_decoy(&self, player: u16, finished: bool) {
+    pub(in crate::server::onesync) fn finish_decoy(&self, player: u16, finished: bool) -> bool {
         let mut decoys = self.decoys();
-        let Some(Running { mut result, .. }) = decoys.running.remove(&player) else {
-            return;
+        let Some(Running {
+            mut result, next, ..
+        }) = decoys.running.remove(&player)
+        else {
+            return false;
         };
+        if let Some(next) = next {
+            decoys.running.insert(player, *next);
+        }
         result.report.finished = finished;
+        let suspicious = result.report.suspicious;
         drop(decoys);
         self.read()
             .events
             .push_back(WorldEvent::DecoyFinished(result));
         self.0.changed.notify_one();
+        suspicious
     }
 }

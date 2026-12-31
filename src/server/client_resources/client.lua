@@ -118,6 +118,18 @@ local function reportCamera(session, now)
     end
 end
 
+local function reportShots(session, now)
+    local ped = PlayerPedId()
+    local _, weapon = GetCurrentPedWeapon(ped, true)
+    local _, clip = GetAmmoInClip(ped, weapon)
+    if weapon == session.weapon and clip and session.clip and clip < session.clip
+        and now - session.shot >= 200 then
+        TriggerServerEvent('rust_client:shot')
+        session.shot = now
+    end
+    session.weapon, session.clip = weapon, clip
+end
+
 local function followFog(session)
     while fog == session do
         local now = GetGameTimer()
@@ -125,6 +137,7 @@ local function followFog(session)
         if elapsed < 0 or elapsed >= FOG_INTERVAL then
             session.checked = now
             reportCamera(session, now)
+            reportShots(session, now)
             findNewPeds(session, now)
         end
         showNewPeds(session, now)
@@ -139,7 +152,7 @@ RegisterNetEvent('rust_client:fog', function(enabled)
     elseif fog then
         fog.offset = nil
     else
-        local session = {seen = {}, pending = {}, scanned = 0, sent = 0, checked = -FOG_INTERVAL}
+        local session = {seen = {}, pending = {}, scanned = 0, sent = 0, shot = 0, checked = -FOG_INTERVAL}
         fog = session
         CreateThread(function() followFog(session) end)
     end

@@ -1,9 +1,18 @@
-use std::{collections::BTreeSet, f32::consts::PI, sync::Mutex};
+use std::{
+    collections::BTreeSet,
+    f32::consts::{PI, TAU},
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use super::*;
 use crate::server::onesync::{
     control::{ObjectIds, REQUEST_OBJECT_IDS},
-    replication::decoy::{Phase, Round, concealed, degrees_off},
+    replication::{
+        Outcome,
+        decoy::{Phase, Round, concealed, degrees_off},
+    },
     world::{DecoyReport, DecoySupport},
 };
 
@@ -11,13 +20,31 @@ const SUSPECT: u16 = 1;
 const DECOY: u16 = 900;
 const HIDDEN: [f32; 3] = [50.0, 0.0, 94.0];
 const START: u64 = 1_000_000;
+const AWAY: [f32; 3] = [140.0, 0.0, 94.0];
+const CORNER: [f32; 2] = [27.0, 60.0];
+const GAITS: [(f32, f32, f32); 10] = [
+    (0.15, 0.0, 0.0),
+    (0.45, 0.0, 0.0),
+    (0.45, 0.0, 0.12),
+    (0.0, 0.0, 0.0),
+    (0.0, 0.15, 0.0),
+    (0.15, 0.0, -0.12),
+    (0.0, 0.0, 0.2),
+    (0.0, -0.15, 0.0),
+    (-0.12, 0.0, 0.0),
+    (0.3, 0.1, -0.05),
+];
+
+type SavedMoment = ([f32; 2], f32, f32, f32, Option<NodeData>);
+type Saved = (u32, u16, Vec<Vec<SavedMoment>>, Vec<[f32; 3]>);
 
 struct Scene {
     sync: Replication,
     world: ScriptWorld,
     objects: Mutex<ObjectIds>,
     now: u64,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
+    camera: [f32; 3],
 }
 
 fn bits(fields: &[(usize, usize)]) -> NodeData {
@@ -32,7 +59,7 @@ fn bits(fields: &[(usize, usize)]) -> NodeData {
 }
 
 fn camera(yaw: f32) -> NodeData {
-    let angle = |radians: f32| (radians / std::f32::consts::TAU * 511.0).round() as i32;
+    let angle = |radians: f32| (radians / TAU * 511.0).round() as i32;
     let signed = |value: i32| (usize::from(value < 0) << 9) | value.unsigned_abs() as usize;
     bits(&[
         (3, 0),
@@ -61,13 +88,36 @@ fn map() -> tempfile::TempDir {
     profile(&records)
 }
 
+fn heading(radians: f32) -> NodeData {
+    let turn = (((radians + PI).rem_euclid(TAU) - PI) / TAU * 127.0).round() as i32;
+    let half = [
+        (1, usize::from(turn < 0)),
+        (7, turn.unsigned_abs() as usize),
+    ];
+    bits(&[half, half].concat())
+}
+
+fn yaw_to([x, y]: [f32; 2], [to_x, to_y]: [f32; 2]) -> f32 {
+    (x - to_x).atan2(to_y - y)
+}
+
+fn gap_to_view(from: [f32; 3], place: [f32; 3]) -> f32 {
+    let [dx, dy] = [CORNER[0] - from[0], CORNER[1] - from[1]];
+    let [px, py] = [place[0] - from[0], place[1] - from[1]];
+    (dy * px - dx * py) / dx.hypot(dy)
+}
+
 impl Scene {
     fn new() -> Self {
+        Self::with_players(3)
+    }
+
+    fn with_players(count: u16) -> Self {
         let root = map();
-        let (mut sync, world) = big_world(3);
+        let (mut sync, world) = big_world(count);
         sync.collision = Some(collision::CollisionMap::load(root.path()).unwrap());
         sync.settings.fog_of_war = true;
-        for id in 1..=3 {
+        for id in 1..=count {
             let tree = &mut sync.entities.get_mut(&id).unwrap().tree;
             tree.nodes[3] = Some(bits(&[(1, 1), (4, 0)]));
             tree.nodes[8] = Some(bits(&[(1, 0)]));
@@ -85,14 +135,22 @@ impl Scene {
             world,
             objects: Mutex::new(objects),
             now: START,
-            _root: root,
+            root,
+            camera: [0.0, 0.0, 0.65],
         };
         scene.tick(&[(1, [0.0, 0.0, 94.0]), (2, HIDDEN), (3, [0.0, 9.0, 94.0])]);
         scene
     }
 
     fn tick(&mut self, positions: &[(u16, [f32; 3])]) {
-        self.now += 20;
+        self.advance(20, positions);
+    }
+
+    fn advance(&mut self, millis: u64, positions: &[(u16, [f32; 3])]) {
+        self.now += millis;
+        let [x, y, z] = self.camera;
+        let payload = rmp_serde::to_vec(&(-1, x, y, z)).unwrap();
+        self.sync.report_camera(SUSPECT, &payload);
         for &(id, position) in positions {
             self.sync
                 .handle_clones(id, vec![position_at(id, position)], |_| true, self.now);
@@ -101,6 +159,8 @@ impl Scene {
             entity.last_received = self.now;
         }
         self.sync.follow_players(self.now);
+        let root = self.root.path().to_path_buf();
+        self.sync.learn(self.now, || (root, 3889));
         self.sync.run_decoys(self.now, &self.objects);
     }
 
@@ -111,14 +171,118 @@ impl Scene {
         }
     }
 
-    fn record(&mut self, path: impl Fn(f32) -> [f32; 3]) {
-        for step in 0..=200 {
-            self.now += 80;
-            self.tick(&[(2, path(step as f32 / 200.0))]);
-            self.sync.decoys.get_mut(&SUSPECT).unwrap().phase = Phase::Waiting(u64::MAX);
+    fn stand_at(&mut self, place: [f32; 3]) {
+        for _ in 0..100 {
+            self.advance(100, &[(2, place)]);
+            self.wait();
         }
-        self.tick(&[(2, [140.0, 0.0, 94.0])]);
+        self.advance(100, &[(2, AWAY)]);
+        self.wait();
         self.run(400);
+    }
+
+    fn teach(&mut self) {
+        self.sync.settings.decoy_learning = true;
+        for (area, [from_x, from_y]) in [
+            [45.0, 0.0],
+            [50.0, 85.0],
+            [42.0, 45.0],
+            [50.0, -45.0],
+            [60.0, 25.0],
+            [10.0, -30.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let [mut x, mut y, mut turned] = [from_x, from_y, area as f32];
+            for step in 0..200 {
+                let gait = (step / 10 + area) % GAITS.len();
+                let (front, side, turn) = GAITS[gait];
+                turned += turn;
+                let (sin, cos) = turned.sin_cos();
+                x += side * cos - front * sin;
+                y += side * sin + front * cos;
+                let tree = &mut self.sync.entities.get_mut(&2).unwrap().tree;
+                tree.nodes[17] = Some(heading(turned));
+                tree.nodes[18] = Some(bits(&[(9, gait)]));
+                tree.nodes[30] = Some(camera((turned + PI).rem_euclid(TAU) - PI));
+                self.advance(100, &[(2, [x, y, 94.0])]);
+            }
+        }
+        self.sync.settings.decoy_learning = false;
+        self.advance(100, &[(2, AWAY)]);
+    }
+
+    fn wait(&mut self) {
+        if let Some(test) = self.sync.decoys.get_mut(&SUSPECT) {
+            test.phase = Phase::Waiting(u64::MAX);
+        }
+    }
+
+    fn try_round(&mut self, real: bool) -> bool {
+        let before = self.report();
+        self.world
+            .update_decoy(SUSPECT, |report| {
+                report.rounds = if real { 0 } else { 2 };
+                report.control_rounds = if real { 2 } else { 0 };
+            })
+            .unwrap();
+        for _ in 0..50 {
+            self.sync.decoys.get_mut(&SUSPECT).unwrap().phase = Phase::Waiting(0);
+            self.tick(&[]);
+            if self.active().is_some() {
+                break;
+            }
+        }
+        self.world
+            .update_decoy(SUSPECT, |report| *report = before)
+            .unwrap();
+        self.active().is_some_and(|round| round.real == real)
+    }
+
+    fn decoy_place(&self) -> Option<[f32; 3]> {
+        let entity = self.sync.decoys.get(&SUSPECT)?.entity.as_ref()?;
+        entity.tree.decoded_position(PLAYER_TYPE)
+    }
+
+    fn saved(&self) -> PathBuf {
+        self.root.path().join("decoy-learning.bin")
+    }
+
+    fn aim(&mut self, from: [f32; 3], yaw: f32) {
+        let offset = [3.0 * yaw.sin(), -3.0 * yaw.cos(), 1.2];
+        self.camera = offset;
+        self.look((yaw + PI).rem_euclid(TAU) - PI);
+        self.advance(50, &[(SUSPECT, from)]);
+        self.frame(SUSPECT);
+        self.assert_hidden_from(from, offset);
+    }
+
+    fn assert_hidden_from(&self, from: [f32; 3], offset: [f32; 3]) {
+        let Some([x, y, z]) = self.decoy_place() else {
+            return;
+        };
+        let map = self.sync.collision.as_ref().unwrap();
+        let eye = [from[0], from[1], from[2] + 0.65];
+        let camera = std::array::from_fn(|axis| from[axis] + offset[axis]);
+        for observer in [eye, camera] {
+            for height in [-0.9, -0.45, 0.0, 0.4, 0.75] {
+                for side in [
+                    [0.0, 0.0],
+                    [0.35, 0.0],
+                    [-0.35, 0.0],
+                    [0.0, 0.35],
+                    [0.0, -0.35],
+                ] {
+                    let point = [x + side[0], y + side[1], z + height];
+                    assert!(
+                        !map.clear_segment(observer, point),
+                        "{observer:?} sees {point:?} at {}",
+                        self.now - START
+                    );
+                }
+            }
+        }
     }
 
     fn order(&self, place: Option<[f32; 3]>) {
@@ -129,36 +293,14 @@ impl Scene {
 
     fn start(&mut self) -> u16 {
         self.order(None);
-        self.record(|_| HIDDEN);
-        assert_eq!(self.sync.decoys[&SUSPECT].tracks.len(), 3);
+        self.stand_at(HIDDEN);
         self.sync.decoys[&SUSPECT].object
     }
 
     fn round(&mut self, real: bool) {
-        self.round_at(real, HIDDEN);
-    }
-
-    fn round_at(&mut self, real: bool, place: [f32; 3]) {
-        let before = self.report();
-        self.world
-            .update_decoy(SUSPECT, |report| {
-                report.rounds = if real { 0 } else { 2 };
-                report.control_rounds = if real { 2 } else { 0 };
-            })
-            .unwrap();
-        for _ in 0..200 {
-            self.sync.decoys.get_mut(&SUSPECT).unwrap().phase = Phase::Waiting(0);
-            self.tick(&[]);
-            if self.active().is_some() {
-                break;
-            }
-        }
-        self.world
-            .update_decoy(SUSPECT, |report| *report = before)
-            .unwrap();
-        let round = self.active().expect("round started");
-        assert_eq!(round.real, real);
-        for (axis, expected) in place.into_iter().enumerate() {
+        assert!(self.try_round(real), "round started");
+        let round = self.active().unwrap();
+        for (axis, expected) in HIDDEN.into_iter().enumerate() {
             assert!((round.place[axis] - expected).abs() < 0.05);
         }
     }
@@ -177,9 +319,13 @@ impl Scene {
     }
 
     fn end_round(&mut self) {
+        if self.decoy_place().is_some() {
+            self.frame(SUSPECT);
+        }
         let now = self.now;
         if let Phase::Round(round) = &mut self.sync.decoys.get_mut(&SUSPECT).unwrap().phase {
             round.ends = now;
+            round.started -= 3000;
         }
         self.tick(&[]);
     }
@@ -335,9 +481,9 @@ fn only_the_suspect_receives_the_decoy_and_nothing_else_knows_it() {
     assert_eq!(data.health.current, 200);
     assert!(data.flags.visible && !data.flags.ragdoll);
     assert!(data.player_sync.vehicle.is_none());
-    assert_eq!(tree.nodes[17].as_ref().unwrap().bits, [0x22, 0x22]);
+    let turn = &tree.nodes[17].as_ref().unwrap().bits;
+    assert_eq!(turn[0], turn[1]);
     assert_eq!(tree.nodes[19].as_ref().unwrap().len, 9);
-    assert_eq!(tree.nodes[18].as_ref().unwrap().len, 9);
     assert!(tree.nodes[20].is_none());
 
     for id in 2..=3 {
@@ -513,11 +659,11 @@ fn places_need_a_floor_a_wide_wall_and_distance_from_the_view() {
     let map = scene.sync.collision.as_ref().unwrap().view();
     let recipient = scene.sync.recipient(SUSPECT, None, scene.now);
     let hidden = |place, reach| concealed(map, &recipient, place, reach, 1.2, scene.now);
-    assert!(hidden(HIDDEN, 4.5));
-    assert!(!hidden([20.0, 0.0, 94.0], 3.0));
+    assert!(hidden(HIDDEN, Some(4.5)));
+    assert!(!hidden([20.0, 0.0, 94.0], Some(3.0)));
     let corner = [50.0, 108.0, 94.0];
     assert!(!map.player_visible([0.0, 0.0, 94.65], [0.0, 0.0, 94.65], corner, true));
-    assert!(!hidden(corner, 3.0));
+    assert!(!hidden(corner, Some(3.0)));
     let ahead = [std::f32::consts::FRAC_PI_2, 0.0, 0.0];
     assert!(degrees_off(ahead, [0.0; 3], [0.0, 30.0, 0.0]) < 1.0);
     assert!((degrees_off(ahead, [0.0; 3], [30.0, 0.0, 0.0]) - 90.0).abs() < 1.0);
@@ -529,9 +675,10 @@ fn places_need_a_floor_a_wide_wall_and_distance_from_the_view() {
         scene.tick(&[]);
         assert!(scene.active().is_none());
     }
-    scene.record(|_| [140.0, 0.0, 120.0]);
-    let tracks = &scene.sync.decoys[&SUSPECT].tracks;
-    assert!(tracks.values().all(|track| track[0].position[2] < 95.0));
+    let mut scene = Scene::new();
+    scene.order(None);
+    scene.stand_at([50.0, 0.0, 120.0]);
+    assert!(!scene.try_round(true));
 }
 
 #[test]
@@ -567,93 +714,438 @@ fn stopping_and_leaving_clean_up_and_free_the_object_id() {
 }
 
 #[test]
-fn the_decoy_repeats_the_recorded_walk_of_a_real_player() {
-    let mut scene = Scene::new();
-    scene.order(None);
-    let from = [50.0, -19.0, 94.0];
-    let y = |entity: &Entity| entity.tree.decoded_position(PLAYER_TYPE).unwrap()[1];
-    scene.record(|part| [from[0], from[1] + 30.0 * part, from[2]]);
-    scene.look(PI);
-    for real in [true, false] {
-        scene.round_at(real, from);
-        scene.run(5000);
-        let place = scene.active().expect("walk stays hidden").place;
-        assert!((place[1] + 11.5).abs() < 0.5, "{place:?}");
-        let entity = scene.sync.decoys[&SUSPECT].entity.as_ref();
-        assert_eq!(entity.is_some(), real);
-        if let Some(entity) = entity {
-            assert!((y(entity) - place[1]).abs() < 0.2);
-            assert_eq!(entity.tree.nodes[18].as_ref().unwrap().len, 9);
+fn a_moving_decoy_is_never_visible_and_moves_like_the_learned_players() {
+    type Path = fn(f32) -> ([f32; 2], f32);
+    let paths: [(&str, Path); 5] = [
+        ("along the wall", |time| {
+            let y = 45.0 * (time * 0.13).sin();
+            ([20.0, y], if (time * 0.13).cos() > 0.0 { 0.0 } else { PI })
+        }),
+        ("to the corner and back", |time| {
+            let part = 0.5 - 0.5 * (time * 0.18).cos();
+            let [x, y] = [2.0 + 20.0 * part, 70.0 * part];
+            ([x, y], yaw_to([x, y], CORNER))
+        }),
+        ("circles", |time| {
+            let (sin, cos) = (time * 0.5).sin_cos();
+            ([5.0 + 10.0 * cos, 10.0 * sin], time * 0.5)
+        }),
+        ("turns the camera", |time| ([15.0, 40.0], time * 2.0)),
+        ("zigzags beside the corner", |time| {
+            let y = 48.0 + 8.0 * (time * 0.8).sin();
+            ([12.0, y], yaw_to([12.0, y], CORNER) + (time * 1.7).sin())
+        }),
+    ];
+    let mut walked = 0.0;
+    for (name, path) in paths {
+        let mut scene = Scene::new();
+        scene.teach();
+        scene.order(None);
+        let mut rounds = 0;
+        let mut last: Option<[f32; 3]> = None;
+        for step in 0..1200 {
+            if let Some(test) = scene.sync.decoys.get_mut(&SUSPECT)
+                && let Phase::Waiting(until) = &mut test.phase
+            {
+                *until = (*until).min(scene.now + 500);
+            }
+            scene
+                .world
+                .update_decoy(SUSPECT, |report| report.control_rounds = report.rounds + 2)
+                .unwrap();
+            let ([x, y], yaw) = path(step as f32 * 0.05);
+            scene.aim([x, y, 94.0], yaw);
+            let place = scene.decoy_place();
+            rounds += usize::from(place.is_some() && last.is_none());
+            if let (Some([x, y, z]), Some([a, b, c])) = (place, last) {
+                let step = (x - a).hypot(y - b);
+                assert!(step < 1.0 && (z - c).abs() < 0.1, "{name}: jumped {step} m");
+                walked += step;
+            }
+            last = place;
         }
-        scene.end_round();
-        scene.frame(SUSPECT);
-        scene.run(600);
+        assert!(rounds > 0, "{name}");
     }
-
-    let mut scene = Scene::new();
-    scene.order(None);
-    scene.record(|part| [50.0, 120.0 * part, 94.0]);
-    for _ in 0..100 {
-        scene.sync.decoys.get_mut(&SUSPECT).unwrap().phase = Phase::Waiting(0);
-        scene.tick(&[]);
-        assert!(scene.active().is_none(), "walks out of cover");
-    }
+    assert!(walked > 60.0, "{walked}");
 }
 
 #[test]
-fn a_given_place_shows_the_decoy_at_once_and_until_the_end_of_the_test() {
+fn a_moving_decoy_comes_nearer_to_the_edge_of_cover_and_stays_near_its_place() {
+    let from = [0.0, 0.0, 94.0];
+    let home = [50.0, 91.0, 94.0];
+    let mut scene = Scene::new();
+    scene.teach();
+    scene.order(Some(home));
+    let mut nearest = f32::INFINITY;
+    let mut shown = 0;
+    for _ in 0..2400 {
+        scene.aim(from, 0.0);
+        if let Some(place) = scene.decoy_place() {
+            shown += 1;
+            nearest = nearest.min(gap_to_view(from, place));
+            let away = (place[0] - home[0]).hypot(place[1] - home[1]);
+            assert!(away < 12.5, "{away}");
+        }
+    }
+    assert!(shown > 2000, "{shown}");
+    let start = gap_to_view(from, home);
+    assert!(nearest < start - 1.0, "{start} -> {nearest}");
+}
+
+#[test]
+fn a_moving_decoy_never_sticks_through_a_wall() {
+    let from = [0.0, 40.0, 94.0];
+    let mut nearest = f32::INFINITY;
+    for y in [0.0, 30.0, 50.0] {
+        let mut scene = Scene::new();
+        scene.teach();
+        scene.order(Some([28.2, y, 94.0]));
+        for _ in 0..4000 {
+            scene.advance(50, &[(SUSPECT, from)]);
+            scene.frame(SUSPECT);
+            if let Some([x, ..]) = scene.decoy_place() {
+                nearest = nearest.min(x - CORNER[0]);
+            }
+        }
+    }
+    assert!(nearest.is_finite() && nearest > 0.35, "{nearest} m");
+}
+
+#[test]
+fn a_place_in_plain_sight_never_shows_the_decoy() {
     let own_position = [0.0, 0.0, 94.0];
-    for place in [own_position, [-40.0, 0.0, 94.0], [45.0, -20.0, 160.0]] {
+    for place in [
+        own_position,
+        [-40.0, 0.0, 94.0],
+        [45.0, -20.0, 160.0],
+        [170.0, 0.0, 94.0],
+    ] {
         let mut scene = Scene::new();
         scene.order(Some(place));
-        scene.tick(&[]);
-        let object = scene.sync.decoys[&SUSPECT].object;
-        assert!(
-            scene
-                .frame(SUSPECT)
-                .iter()
-                .any(|record| matches!(record, Sent::Create(id, DECOY, _) if *id == object))
-        );
-        let heading = |scene: &Scene| {
-            let tree = &scene.sync.decoys[&SUSPECT].entity.as_ref().unwrap().tree;
-            let position = tree.decoded_position(PLAYER_TYPE).unwrap();
-            for (actual, expected) in position.into_iter().zip(place) {
-                assert!((actual - expected).abs() < 0.05);
-            }
-            tree.nodes[17].as_ref().unwrap().bits.clone()
-        };
-        let mut headings = BTreeSet::from([heading(&scene)]);
-        for _ in 0..15 {
-            scene.run(2000);
-            headings.insert(heading(&scene));
-        }
-        assert!(headings.len() > 1);
-        assert_eq!((scene.report().rounds, scene.report().looked), (1, 0));
-
-        for (bucket, shown) in [(4, false), (0, true)] {
-            scene.world.set_player_bucket(SUSPECT, bucket);
-            scene.run(1000);
-            assert_eq!(scene.sync.decoys[&SUSPECT].entity.is_some(), shown);
+        for _ in 0..250 {
+            scene.tick(&[]);
+            assert!(scene.decoy_place().is_none());
+            assert!(
+                scene
+                    .frame(SUSPECT)
+                    .iter()
+                    .all(|record| !matches!(record, Sent::Create(_, DECOY, _)))
+            );
         }
         scene.now = scene.sync.decoys[&SUSPECT].ends;
         scene.tick(&[]);
-        assert!(scene.sync.decoys.is_empty());
-        assert!(scene.frame(SUSPECT).contains(&Sent::Remove(object)));
-        assert_eq!(scene.finished(), [true]);
+        let told = scene
+            .world
+            .events()
+            .into_iter()
+            .find_map(|event| match event {
+                WorldEvent::DecoyFinished(result) => {
+                    Some((result.report.rounds, result.describe()))
+                }
+                _ => None,
+            });
+        let (rounds, text) = told.unwrap();
+        assert_eq!(rounds, 0);
+        assert!(text.contains("was never shown"), "{text}");
     }
 }
 
 #[test]
-fn a_look_at_a_given_place_counts_only_through_a_wall() {
-    for (place, yaw, expected) in [(HIDDEN, -PI / 2.0, 1), ([-40.0, 0.0, 94.0], PI / 2.0, 0)] {
-        let mut scene = Scene::new();
-        scene.order(Some(place));
-        scene.run(1000);
-        assert_eq!(scene.report().looked, 0);
-        scene.look(yaw);
-        scene.run(1000);
-        assert_eq!(scene.report().looked, expected);
+fn a_place_behind_a_wall_shows_the_decoy_at_once_and_only_while_it_is_hidden() {
+    let mut scene = Scene::new();
+    scene.teach();
+    scene.order(Some(HIDDEN));
+    scene.tick(&[]);
+    let object = scene.sync.decoys[&SUSPECT].object;
+    let created = |records: &[Sent]| {
+        records
+            .iter()
+            .any(|record| matches!(record, Sent::Create(id, DECOY, _) if *id == object))
+    };
+    assert!(created(&scene.frame(SUSPECT)));
+    let start = scene.decoy_place().unwrap();
+    for (actual, expected) in start.into_iter().zip(HIDDEN) {
+        assert!((actual - expected).abs() < 0.05);
     }
+    for _ in 0..3000 {
+        scene.tick(&[]);
+        scene.frame(SUSPECT);
+        let [x, y, _] = scene.decoy_place().expect("stays shown");
+        let away = (x - HIDDEN[0]).hypot(y - HIDDEN[1]);
+        assert!(away < 12.5, "{away}");
+    }
+    assert_eq!((scene.report().rounds, scene.report().looked), (1, 0));
+
+    let mut removed = false;
+    let walk = |step: i32| [step as f32 * 0.02, step as f32 * 0.14, 94.0];
+    for step in 0..=900 {
+        let from = walk(step);
+        scene.tick(&[(SUSPECT, from)]);
+        scene.assert_hidden_from(from, [0.0, 0.0, 0.65]);
+        removed |= scene.frame(SUSPECT).contains(&Sent::Remove(object));
+    }
+    assert!(removed && scene.decoy_place().is_none());
+    let mut returned = false;
+    for step in (0..=900).rev() {
+        scene.tick(&[(SUSPECT, walk(step))]);
+        returned |= created(&scene.frame(SUSPECT));
+    }
+    scene.run(1500);
+    assert!(returned && scene.decoy_place().is_some());
+
+    for (bucket, shown) in [(4, false), (0, true)] {
+        scene.world.set_player_bucket(SUSPECT, bucket);
+        scene.run(1500);
+        assert_eq!(scene.decoy_place().is_some(), shown);
+    }
+    scene.now = scene.sync.decoys[&SUSPECT].ends;
+    scene.tick(&[]);
+    assert!(scene.sync.decoys.is_empty());
+    assert!(scene.frame(SUSPECT).contains(&Sent::Remove(object)));
+    assert_eq!(scene.finished(), [true]);
+}
+
+#[test]
+fn a_look_at_a_given_place_behind_a_wall_is_reported() {
+    let mut scene = Scene::new();
+    scene.order(Some(HIDDEN));
+    scene.run(1000);
+    assert_eq!(scene.report().looked, 0);
+    scene.look(-PI / 2.0);
+    scene.run(1000);
+    assert_eq!((scene.report().looked, scene.report().prefired), (1, 0));
+    scene.sync.report_shot(SUSPECT);
+    scene.run(100);
+    assert_eq!(scene.report().prefired, 1);
+}
+
+#[test]
+fn only_shots_aimed_at_the_hidden_decoy_count_as_prefire() {
+    let mut scene = Scene::new();
+    scene.start();
+    for real in [true, false] {
+        for (yaw, shoots) in [
+            (-PI / 2.0, false),
+            (PI, true),
+            (-PI / 2.0 + 0.2, true),
+            (-PI / 2.0, true),
+        ] {
+            scene.look(PI);
+            scene.sync.report_shot(SUSPECT);
+            scene.run(40);
+            scene.round(real);
+            scene.look(yaw);
+            scene.tick(&[]);
+            if shoots {
+                scene.sync.report_shot(SUSPECT);
+            }
+            scene.tick(&[]);
+            scene.end_round();
+            scene.frame(SUSPECT);
+            scene.run(600);
+            scene.wait();
+        }
+    }
+    assert_eq!(
+        scene.report(),
+        DecoyReport {
+            rounds: 4,
+            prefired: 1,
+            control_rounds: 4,
+            control_prefired: 1,
+            ..DecoyReport::default()
+        }
+    );
+}
+
+#[test]
+fn a_shot_at_the_edge_counts_while_the_decoy_comes_towards_it() {
+    let from = [0.0, 40.0, 94.0];
+    let eye = [0.0, 40.0, 94.65];
+    let corner = yaw_to([from[0], from[1]], CORNER);
+    for (beyond, expected) in [(0.0, 1), (0.5, 0)] {
+        let mut scene = Scene::new();
+        scene.teach();
+        scene.order(Some([35.0, 57.5, 94.0]));
+        for _ in 0..40 {
+            scene.tick(&[(SUSPECT, from)]);
+            scene.frame(SUSPECT);
+        }
+        for step in 0..1200 {
+            let yaw = corner + beyond + (step % 8) as f32 * 0.02;
+            let place = scene.decoy_place().unwrap_or(HIDDEN);
+            if degrees_off([PI / 2.0, 0.0, yaw], eye, place) > 7.0 {
+                scene.sync.report_shot(SUSPECT);
+            }
+            scene.look(yaw);
+            scene.advance(50, &[]);
+            scene.frame(SUSPECT);
+        }
+        assert_eq!(scene.report().prefired, expected, "{beyond}");
+    }
+}
+
+#[test]
+fn players_are_only_learned_from_while_learning_is_on_or_a_test_runs() {
+    for (enabled, during_test, learned) in [
+        (false, false, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
+        let mut scene = Scene::new();
+        scene.sync.settings.decoy_learning = enabled;
+        if during_test {
+            scene.order(None);
+        }
+        scene.stand_at(HIDDEN);
+        scene.advance(300_000, &[]);
+        std::thread::sleep(Duration::from_millis(50));
+        if !enabled {
+            assert!(!scene.saved().exists());
+        }
+        if !during_test {
+            scene.order(None);
+            scene.tick(&[]);
+        }
+        assert_eq!(scene.try_round(true), learned);
+    }
+}
+
+#[test]
+fn learned_movement_is_saved_loaded_and_checked() {
+    let mut scene = Scene::new();
+    scene.teach();
+    for step in 0..40 {
+        scene.sync.settings.decoy_learning = true;
+        scene.advance(100, &[(2, [40.0 + step as f32 * 1.2, 20.0, 94.0])]);
+        assert!(!scene.saved().exists());
+    }
+    scene.advance(300_000, &[(2, AWAY)]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !scene.saved().exists() {
+        assert!(Instant::now() < deadline, "never saved");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let data = fs::read(scene.saved()).unwrap();
+    let saved: Saved = rmp_serde::from_slice(&data).unwrap();
+    let (version, build, clips, spots) = &saved;
+    assert_eq!(*build, 3889);
+    assert!(clips.len() > 60 && spots.len() > 30);
+    for ([side, front], ..) in clips.iter().flatten() {
+        assert!(side.hypot(*front) <= 0.9);
+    }
+    assert!(clips.iter().all(|clip| clip.len() == 10));
+    assert!(
+        spots
+            .iter()
+            .all(|[x, y, _]| !((55.0..90.0).contains(x) && (19.9..20.1).contains(y)))
+    );
+
+    let starts = |data: &[u8]| {
+        let mut scene = Scene::new();
+        scene.tick(&[(2, AWAY)]);
+        fs::write(scene.saved(), data).unwrap();
+        scene.order(None);
+        scene.tick(&[]);
+        let started = scene.try_round(true);
+        if started {
+            let moved = (0..30).any(|_| {
+                scene.try_round(true);
+                let start = scene.decoy_place();
+                (0..150).any(|_| {
+                    scene.advance(50, &[]);
+                    scene.frame(SUSPECT);
+                    match (start, scene.decoy_place()) {
+                        (Some([x, y, _]), Some([a, b, _])) => (x - a).hypot(y - b) > 0.3,
+                        _ => false,
+                    }
+                })
+            });
+            assert!(moved, "uses the loaded movement");
+        } else {
+            scene.stand_at(HIDDEN);
+            assert!(scene.try_round(true), "learns again");
+        }
+        started
+    };
+    assert!(starts(&data));
+    let changed = |change: fn(&mut Saved)| {
+        let mut saved = (*version, *build, clips.clone(), spots.clone());
+        change(&mut saved);
+        rmp_serde::to_vec(&saved).unwrap()
+    };
+    for damaged in [
+        Vec::new(),
+        b"not a learning file".to_vec(),
+        vec![0x94, 1, 0xdd, 0xff, 0xff, 0xff, 0xff],
+        data[..data.len() / 2].to_vec(),
+        changed(|saved| saved.0 += 1),
+        changed(|saved| saved.2[0].truncate(9)),
+        changed(|saved| saved.2[0][3].0 = [0.8, 0.8]),
+        changed(|saved| saved.2[0][3].0[0] = f32::NAN),
+        changed(|saved| saved.2[0][3].1 = f32::INFINITY),
+        changed(|saved| saved.2[0][3].4.as_mut().unwrap().len = 4000),
+        changed(|saved| saved.3[0][2] = f32::NAN),
+        changed(|saved| saved.3[0][0] = 30_000.0),
+        changed(|saved| saved.1 = 3095),
+        changed(|saved| saved.2 = vec![saved.2[0].clone(); 12_001]),
+    ] {
+        assert!(!starts(&damaged));
+    }
+}
+
+#[test]
+fn random_tests_pick_everyone_in_turn_and_never_more_than_three_at_once() {
+    let mut scene = Scene::with_players(8);
+    let places: Vec<_> = (4..=8).map(|id| (id, [f32::from(id), 0.0, 94.0])).collect();
+    scene.tick(&places);
+    let pick = |scene: &mut Scene| {
+        scene.now += 10_000;
+        let id = scene.sync.random_suspect(scene.now)?;
+        scene.sync.count_random_test(id);
+        Some(id)
+    };
+    assert_eq!(pick(&mut scene), None);
+    scene.sync.settings.random_tests = true;
+    assert_eq!(pick(&mut scene), None);
+    scene.teach();
+    scene.sync.learner.repeat_for_test(1199);
+    assert_eq!(pick(&mut scene), None);
+    scene.sync.learner.repeat_for_test(1200);
+    scene.now += 30_000;
+    scene.world.refresh_fog_bypass(None, |id| id == 7);
+    let tree = &mut scene.sync.entities.get_mut(&8).unwrap().tree;
+    tree.player_sync.vehicle = Some(70);
+    for _ in 0..3 {
+        let picked: BTreeSet<_> = (0..6).filter_map(|_| pick(&mut scene)).collect();
+        assert_eq!(picked, (1..=6).collect());
+        scene.now += 9_999;
+        assert_eq!(scene.sync.random_suspect(scene.now), None);
+    }
+    let mut tested = Vec::new();
+    for running in 0..3 {
+        assert_eq!(scene.world.random_decoys(), running);
+        let id = pick(&mut scene).unwrap();
+        assert!(!tested.contains(&id));
+        tested.push(id);
+        scene.world.start_random_decoy(id, "Player", || DECOY + id);
+        scene.tick(&[]);
+    }
+    assert_eq!(pick(&mut scene), None);
+    assert!(scene.world.stop_decoy(tested[0]));
+    scene.tick(&[]);
+    assert!(pick(&mut scene).is_some_and(|id| !tested[1..].contains(&id)));
+    let reports = scene
+        .world
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::DecoyFinished(result) => {
+                Some((result.report.random, result.worth_telling()))
+            }
+            _ => None,
+        });
+    assert_eq!(reports.collect::<Vec<_>>(), [(true, false)]);
 }
 
 #[test]
@@ -856,35 +1348,131 @@ fn missing_requirements_and_wrong_values_are_explained() {
 
 #[test]
 fn fisher_test_matches_known_values_and_needs_enough_rounds() {
-    let report = |looked, rounds, control_looked, control_rounds| DecoyReport {
-        rounds,
-        looked,
-        control_rounds,
-        control_looked,
-        ..DecoyReport::default()
-    };
-    for (table, expected) in [
-        (report(8, 10, 1, 6), 0.024_475_524),
-        (report(3, 4, 1, 4), 0.242_857_143),
-        (report(0, 8, 0, 8), 1.0),
-        (report(8, 8, 0, 8), 1.0 / 12_870.0),
-        (report(1, 8, 8, 8), 1.0),
-        (report(0, 0, 0, 0), 1.0),
+    for ([looked, rounds, control_looked, control_rounds], expected) in [
+        ([8, 10, 1, 6], 0.024_475_524),
+        ([3, 4, 1, 4], 0.242_857_143),
+        ([0, 8, 0, 8], 1.0),
+        ([8, 8, 0, 8], 1.0 / 12_870.0),
+        ([1, 8, 8, 8], 1.0),
+        ([0, 0, 0, 0], 1.0),
     ] {
-        assert!(
-            (table.chance() - expected).abs() < 1e-6,
-            "{}",
-            table.chance()
-        );
+        let table = DecoyReport {
+            rounds,
+            control_rounds,
+            looked,
+            control_looked,
+            prefired: looked,
+            control_prefired: control_looked,
+            ..DecoyReport::default()
+        };
+        for chance in [table.look_chance(), table.prefire_chance()] {
+            assert!((chance - expected).abs() < 1e-6, "{chance}");
+        }
+    }
+    for (looked, prefired) in [(true, false), (false, true), (true, true)] {
+        let mut table = DecoyReport::default();
+        let round = |real: bool| Outcome {
+            real,
+            looked: real && looked,
+            prefired: real && prefired,
+        };
+        for _ in 0..7 {
+            table.record(round(true));
+            table.record(round(false));
+        }
+        assert!(!table.suspicious);
+        assert!(table.look_chance().min(table.prefire_chance()) < 0.005);
+        table.record(round(true));
+        assert!(!table.suspicious);
+        table.record(round(false));
+        assert!(table.suspicious);
     }
     let mut table = DecoyReport::default();
-    for _ in 0..7 {
-        table.record(true, true);
-        table.record(false, false);
+    for index in 0..20 {
+        for real in [true, false] {
+            table.record(Outcome {
+                real,
+                looked: index % 2 == 0,
+                prefired: index % 3 == 0,
+            });
+        }
     }
-    assert!(!table.suspicious && table.chance() < 0.01);
-    table.record(true, true);
     assert!(!table.suspicious);
-    table.record(false, false);
-    assert!(table.suspicious);
+}
+
+#[test]
+fn a_full_memory_keeps_a_fair_share_of_every_player() {
+    let mut scene = Scene::new();
+    scene.teach();
+    scene.sync.learner.repeat_for_test(12_000);
+    assert_eq!(scene.sync.learner.shares_for_test(), [(2, 12_000)]);
+    scene.sync.settings.decoy_learning = true;
+    for step in 0..400 {
+        let y = 9.0 + (step as f32 * 0.03).sin() * 8.0;
+        scene.advance(100, &[(3, [0.0, y, 94.0])]);
+    }
+    let shares = scene.sync.learner.shares_for_test();
+    assert_eq!(shares.iter().map(|(_, count)| count).sum::<usize>(), 12_000);
+    let learned = shares.iter().find(|(id, _)| *id == 3).unwrap().1;
+    assert!(learned >= 35, "{shares:?}");
+}
+
+#[test]
+fn a_manual_test_replaces_a_random_one() {
+    let mut scene = Scene::new();
+    assert!(
+        scene
+            .world
+            .start_random_decoy(SUSPECT, "Player 1", || DECOY)
+    );
+    scene.tick(&[]);
+    assert!(
+        !scene
+            .world
+            .start_random_decoy(SUSPECT, "Player 1", || DECOY)
+    );
+    let manual = |scene: &Scene| {
+        scene
+            .world
+            .start_decoy(SUSPECT, "Player 1", 600_000, None, || DECOY + 1)
+    };
+    assert!(manual(&scene).is_ok());
+    assert!(manual(&scene).is_err());
+    scene.tick(&[]);
+    scene.tick(&[]);
+    assert_eq!(scene.finished(), [false]);
+    assert_eq!(scene.sync.decoys[&SUSPECT].id, DECOY + 1);
+    assert!(!scene.report().random);
+}
+
+#[test]
+fn uncertain_data_takes_the_decoy_away() {
+    type Change = fn(&mut Scene);
+    let changes: [(&str, Change); 5] = [
+        ("camera far away", |scene| scene.camera = [0.0, -9.0, 1.2]),
+        ("slow connection", |scene| {
+            scene.sync.report_latency(SUSPECT, 900);
+        }),
+        ("script lets the player see through walls", |scene| {
+            scene.world.set_player_visibility(SUSPECT, true, true);
+        }),
+        ("maps changed", |scene| scene.sync.maps_changed = true),
+        ("falls fast", |scene| {
+            for step in 0..10 {
+                let z = 134.0 - step as f32 * 4.0;
+                scene.advance(100, &[(SUSPECT, [0.0, 0.0, z])]);
+            }
+        }),
+    ];
+    for (name, change) in changes {
+        let mut scene = Scene::new();
+        scene.start();
+        scene.round(true);
+        scene.frame(SUSPECT);
+        change(&mut scene);
+        for _ in 0..20 {
+            scene.tick(&[]);
+        }
+        assert!(scene.decoy_place().is_none(), "{name}");
+    }
 }

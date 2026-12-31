@@ -409,7 +409,9 @@ impl ScriptRuntime {
                     }
                 }
                 WorldEvent::DecoyFinished(result) => {
-                    crate::console::info!("{}", result.describe());
+                    if result.worth_telling() {
+                        crate::console::info!("{}", result.describe());
+                    }
                     if let Err(error) = self.registry.events.trigger_decoy_result(&result) {
                         crate::console::error!("could not dispatch playerDecoyResult: {error:#}");
                     }

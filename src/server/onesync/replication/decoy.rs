@@ -1,8 +1,10 @@
 use std::{
     collections::{BTreeMap, VecDeque},
-    f32::consts::{FRAC_PI_2, FRAC_PI_4},
-    sync::{Arc, Mutex},
+    f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
+
+use serde::{Deserialize, Serialize};
 
 use super::{
     Entity, NodeData, PLAYER_TREE, PLAYER_TYPE, Recipient, Replication, SyncTree, World,
@@ -13,32 +15,42 @@ use super::{
     scope::eye_position,
     server_spawns::{node, offset, sector_axis},
 };
-use crate::server::onesync::world::DecoySupport;
+use crate::server::onesync::world::{DecoySupport, in_world};
+
+mod brain;
+mod learning;
+mod random_tests;
+
+use brain::Brain;
+pub(super) use learning::Learner;
+pub(super) use random_tests::RandomTests;
 
 const STEP_MILLIS: u64 = 100;
 const AHEAD_MILLIS: u64 = 1000;
-const TRACK_MILLIS: u64 = 20_000;
-const TRACK_STEPS: usize = (TRACK_MILLIS / STEP_MILLIS) as usize;
-const CHECKED_STEPS: usize = 20;
+const PLANNED_MILLIS: u64 = 1500;
 const SEARCH_MILLIS: u64 = 1000;
 const DELIVERY_MILLIS: u64 = 1000;
 const FRESH_MILLIS: u64 = 300;
 const LONGEST_STEP_MILLIS: u64 = 100;
 const LOOK_MILLIS: u64 = 400;
-const MAX_TRACKS: usize = 64;
-const TRACKS_PER_SEARCH: usize = 8;
-const CELL_SIZE: f32 = 4.0;
-const RECORDING_RANGE: f32 = 150.0;
-const LONGEST_STEP: f32 = 2.0;
-const HIGHEST_STEP: f32 = 0.3;
+const COUNTED_MILLIS: u64 = 3000;
+const CHECK_MILLIS: u64 = 100;
+const MAP_CHANGE_MILLIS: u64 = 30_000;
+const IDLE_TEST_MILLIS: u64 = 120_000;
+const MAX_LATENCY: u64 = 300;
+const FASTEST_SUSPECT: f32 = 9.0;
+const CAMERA_SPARE: f32 = 1.0;
+const SPOTS_PER_SEARCH: usize = 8;
 const HALF_TURN: i32 = 63;
-const LARGEST_TURN: u64 = 30;
 const NEAREST: f32 = 15.0;
 const FARTHEST: f32 = 60.0;
 const TOO_NEAR: f32 = 10.0;
 const TOO_FAR: f32 = 90.0;
 const PLAYER_GAP: f32 = 5.0;
-const PLACED_RANGE: f32 = 300.0;
+const PLACED_NEAREST: f32 = 5.0;
+const PLACED_FARTHEST: f32 = 150.0;
+const PREFIRE_ANGLE: f32 = 6.0;
+const PREFIRE_EDGE_ANGLE: f32 = 4.0;
 const CAMERA_REACH: f32 = 8.0;
 const FLOOR_DEPTH: f32 = 1.6;
 const EXTRA_MARGIN: f32 = 1.5;
@@ -47,6 +59,8 @@ const HOLD_REACH: f32 = 3.0;
 const MIN_OFF_VIEW: f32 = 20.0;
 const MIN_LOOK_ANGLE: f32 = 2.0;
 const BODY_RADIUS: f32 = 0.4;
+const CLEARANCE: f32 = 0.5;
+const BODY_HEIGHTS: [f32; 4] = [-0.95, -0.35, 0.25, 0.85];
 const KEPT_NODES: [usize; 12] = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const DYNAMIC_STATE: usize = 2;
 const ORIENTATION: usize = 17;
@@ -54,6 +68,8 @@ const MOVEMENT: usize = 18;
 const TASKS: usize = 19;
 const SECTOR: usize = 28;
 const SECTOR_OFFSET: usize = 29;
+const CAMERA: usize = 30;
+const VIEW_BITS: usize = 23;
 const NAMES: [&str; 8] = [
     "Alex", "Sam", "Max", "Robin", "Charlie", "Toni", "Kim", "Jamie",
 ];
@@ -63,20 +79,24 @@ pub(super) struct Decoy {
     pub(super) object: u16,
     pub(super) entity: Option<Entity>,
     pub(super) phase: Phase,
-    pub(super) tracks: BTreeMap<[i32; 3], Track>,
-    trails: BTreeMap<u16, VecDeque<Arc<Step>>>,
-    fixed: bool,
+    pub(super) ends: u64,
+    home: Option<[f32; 3]>,
+    room: Option<NodeData>,
+    fired: bool,
+    aimed: u64,
+    shots: u32,
+    random: bool,
+    counted: u64,
+    checked: u64,
     name: Arc<str>,
     uniqifier: u16,
-    pub(super) ends: u64,
     bucket: i32,
-    sampled: u64,
     stepped: u64,
 }
 
 pub(super) enum Phase {
     Waiting(u64),
-    Round(Round),
+    Round(Box<Round>),
 }
 
 pub(super) struct Round {
@@ -85,16 +105,36 @@ pub(super) struct Round {
     pub(super) started: u64,
     pub(super) ends: u64,
     pub(super) gaze: u64,
+    prefired: bool,
     refreshed: u64,
-    track: Track,
+    steps: VecDeque<Step>,
+    brain: Brain,
 }
 
-type Track = Arc<[Arc<Step>]>;
+#[derive(Clone, Copy)]
+pub(in crate::server::onesync) struct Outcome {
+    pub(in crate::server::onesync) real: bool,
+    pub(in crate::server::onesync) looked: bool,
+    pub(in crate::server::onesync) prefired: bool,
+}
 
-pub(super) struct Step {
+struct Step {
     at: u64,
-    pub(super) position: [f32; 3],
-    nodes: [(usize, Option<NodeData>); 5],
+    position: [f32; 3],
+    nodes: Vec<(usize, Option<NodeData>)>,
+    edge: Option<[f32; 3]>,
+}
+
+fn wrap_angle(angle: f32) -> f32 {
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+fn heading_of(entity: &Entity) -> Option<f32> {
+    let turn = entity.tree.nodes[ORIENTATION]
+        .as_ref()?
+        .reader()
+        .read_signed(8)?;
+    Some(wrap_angle(turn as f32 / 127.0 * TAU))
 }
 
 fn random(limit: u64) -> u64 {
@@ -149,11 +189,24 @@ fn looks_at(rotation: [f32; 3], origin: [f32; 3], body: [f32; 3]) -> bool {
     degrees_off(rotation, origin, body) <= size.max(MIN_LOOK_ANGLE)
 }
 
+fn has_room(map: MapView, [x, y, z]: [f32; 3]) -> bool {
+    [-0.4, 0.4].into_iter().all(|height| {
+        let center = [x, y, z + height];
+        (0..8).all(|step| {
+            let (sin, cos) = (step as f32 * FRAC_PI_4).sin_cos();
+            map.world_clear(
+                center,
+                [x + cos * CLEARANCE, y + sin * CLEARANCE, z + height],
+            )
+        })
+    })
+}
+
 pub(super) fn concealed(
     map: MapView,
     recipient: &Recipient,
     target: [f32; 3],
-    reach: f32,
+    reach: Option<f32>,
     padding: f32,
     now: u64,
 ) -> bool {
@@ -164,117 +217,110 @@ pub(super) fn concealed(
     if map.player_visible(camera, eye, target, true) {
         return false;
     }
-    let around = (0..8).filter_map(|step| {
-        let (sin, cos) = (step as f32 * FRAC_PI_4).sin_cos();
-        [reach, reach / 2.0]
-            .map(|length| [x + cos * length, y + sin * length, z])
-            .into_iter()
-            .find(|&point| map.clear_segment(eye, point))
-    });
-    let raised = [x, y, z + 1.0];
-    let observers: Vec<_> = [camera, eye]
+    let mut observers: Vec<_> = [camera, eye]
         .into_iter()
         .chain(recipient.fog_cameras.into_iter().flatten())
         .chain(recipient.fog_turned)
         .chain(recipient.fog_ahead(map, now))
-        .chain(around)
-        .chain(map.clear_segment(eye, raised).then_some(raised))
         .collect();
+    if let Some(reach) = reach {
+        let camera_reach = recipient
+            .fog_cameras
+            .into_iter()
+            .flatten()
+            .fold(reach, |longest: f32, camera| {
+                longest.max(distance(camera, eye) + CAMERA_SPARE)
+            });
+        let orbit = [
+            (0.0_f32, 8, reach.max(camera_reach)),
+            (35.0, 8, camera_reach),
+            (65.0, 4, camera_reach),
+            (90.0, 1, camera_reach),
+        ];
+        observers.extend(orbit.into_iter().flat_map(|(pitch, count, length)| {
+            let (rise, flat) = pitch.to_radians().sin_cos();
+            (0..count).filter_map(move |step| {
+                let (sin, cos) = (step as f32 / count as f32 * TAU).sin_cos();
+                [length, length / 2.0]
+                    .map(|length| {
+                        let flat = flat * length;
+                        [x + cos * flat, y + sin * flat, z + rise * length]
+                    })
+                    .into_iter()
+                    .find(|&point| map.world_clear(eye, point))
+            })
+        }));
+    }
     let [dx, dy] = [target[0] - x, target[1] - y];
-    let scale = (padding + EXTRA_MARGIN) / dx.hypot(dy).max(0.01);
-    let bodies: Vec<_> = [0.0, -scale, scale]
-        .map(|side| [target[0] + dy * side, target[1] - dx * side, target[2]])
+    let length = dx.hypot(dy).max(0.01);
+    let beside = |side: f32, height: f32| {
+        [
+            target[0] + dy / length * side,
+            target[1] - dx / length * side,
+            target[2] + height,
+        ]
+    };
+    let mut points: Vec<_> = BODY_HEIGHTS
         .into_iter()
-        .filter(|&body| body == target || map.clear_segment(target, body))
+        .flat_map(|height| [beside(-BODY_RADIUS, height), beside(BODY_RADIUS, height)])
         .collect();
-    !observers.iter().any(|&from| {
-        bodies
-            .iter()
-            .any(|&body| map.target_visible(from, body, None))
-    })
+    points.extend(BODY_HEIGHTS.map(|height| {
+        [
+            target[0] - dx / length * BODY_RADIUS,
+            target[1] - dy / length * BODY_RADIUS,
+            target[2] + height,
+        ]
+    }));
+    if reach.is_some() {
+        let margin = padding + EXTRA_MARGIN;
+        points.extend(
+            [-margin, margin]
+                .into_iter()
+                .filter(|&side| map.world_clear(target, beside(side, 0.0)))
+                .flat_map(|side| BODY_HEIGHTS.map(|height| beside(side, height))),
+        );
+    }
+    observers
+        .into_iter()
+        .all(|from| map.world_hides(from, points.iter().copied()))
+        && map.is_complete()
 }
 
 impl Step {
-    fn at(position @ [x, y, z]: [f32; 3], turn: i32, at: u64) -> Self {
+    fn at(position @ [x, y, z]: [f32; 3], heading: f32, at: u64) -> Self {
         let (east, x) = sector_axis(x, 512.0, 54.0);
         let (north, y) = sector_axis(y, 512.0, 54.0);
         let (level, z) = sector_axis(z + 1700.0, 0.0, 69.0);
         let [x, y, z] = [x, y, z].map(|ratio| (12, offset(ratio, 12)));
+        let turn = (wrap_angle(heading) / TAU * 127.0).round() as i32;
         let heading = [
             (1, usize::from(turn < 0)),
-            (7, turn.unsigned_abs() as usize),
+            (7, turn.abs().min(HALF_TURN) as usize),
         ];
         Self {
             at,
             position,
-            nodes: [
-                (DYNAMIC_STATE, None),
+            nodes: vec![
                 (ORIENTATION, Some(node(&[heading, heading].concat()))),
-                (MOVEMENT, None),
                 (SECTOR, Some(node(&[(10, east), (10, north), (6, level)]))),
                 (SECTOR_OFFSET, Some(node(&[(1, 0), x, y, z]))),
             ],
+            edge: None,
         }
     }
 
-    fn of(entity: &Entity, at: u64) -> Option<Self> {
-        let tree = &entity.tree;
-        let position = tree.decoded_position(PLAYER_TYPE)?;
-        let mut offsets = tree.sector_offset(SECTOR_OFFSET, true)?;
-        let mut output = BitOutput::default();
-        output.write(1, 0);
-        output.copy_from(&mut offsets, 3 * 12)?;
-        let offset = NodeData {
-            bits: output.bytes,
-            len: output.offset,
-        };
-        let copy = |index: usize| (index, tree.nodes[index].clone());
-        Some(Self {
-            at,
-            position,
-            nodes: [
-                copy(DYNAMIC_STATE),
-                copy(ORIENTATION),
-                copy(MOVEMENT),
-                copy(SECTOR),
-                (SECTOR_OFFSET, Some(offset)),
-            ],
-        })
+    fn waiting_at(mut self, edge: Option<[f32; 3]>) -> Self {
+        self.edge = edge;
+        self
     }
 
-    fn follows(&self, before: &Self) -> bool {
-        self.at.saturating_sub(before.at) < 5 * STEP_MILLIS
-            && (self.position[2] - before.position[2]).abs() < HIGHEST_STEP
-            && distance(self.position, before.position) < LONGEST_STEP
+    fn with(mut self, index: usize, node: Option<NodeData>) -> Self {
+        self.nodes.push((index, node));
+        self
     }
-}
-
-fn standing_track(place: [f32; 3], millis: u64) -> Track {
-    let mut turn = random(2 * HALF_TURN as u64 + 1) as i32 - HALF_TURN;
-    let mut at = 0;
-    let mut steps = Vec::new();
-    while at < millis {
-        steps.push(Arc::new(Step::at(place, turn, at)));
-        at += 2000 + random(4000);
-        turn += random(2 * LARGEST_TURN + 1) as i32 - LARGEST_TURN as i32;
-        turn = (turn + HALF_TURN).rem_euclid(2 * HALF_TURN + 1) - HALF_TURN;
-    }
-    steps.into()
 }
 
 impl Round {
-    fn standing(place: [f32; 3], millis: u64, now: u64) -> Self {
-        Self {
-            place,
-            real: true,
-            started: now,
-            ends: now + millis,
-            gaze: 0,
-            refreshed: now,
-            track: standing_track(place, millis),
-        }
-    }
-
     fn refresh(&mut self, entity: &mut Entity, now: u64) {
         if now.saturating_sub(self.refreshed) < STEP_MILLIS {
             return;
@@ -294,36 +340,27 @@ impl Round {
         }
     }
 
-    fn step(&self, now: u64) -> &Arc<Step> {
-        let elapsed = now.saturating_sub(self.started);
-        let next = self
-            .track
-            .partition_point(|step| step.at - self.track[0].at <= elapsed);
-        &self.track[next.max(1) - 1]
+    fn step(&self, now: u64) -> &Step {
+        let next = self.steps.partition_point(|step| step.at <= now);
+        &self.steps[next.max(1) - 1]
+    }
+
+    fn forget_past(&mut self, now: u64) {
+        while self.steps.get(1).is_some_and(|step| step.at <= now) {
+            self.steps.pop_front();
+        }
+    }
+
+    fn outcome(&self) -> Outcome {
+        Outcome {
+            real: self.real,
+            looked: self.gaze >= LOOK_MILLIS,
+            prefired: self.prefired,
+        }
     }
 }
 
 impl Decoy {
-    fn keep_track(&mut self, trail: &VecDeque<Arc<Step>>, focus: [f32; 3]) {
-        let cell = trail[0]
-            .position
-            .map(|value| (value / CELL_SIZE).floor() as i32);
-        if self.tracks.contains_key(&cell) {
-            return;
-        }
-        if self.tracks.len() >= MAX_TRACKS {
-            let farthest = self
-                .tracks
-                .iter()
-                .max_by(|(_, a), (_, b)| {
-                    distance(a[0].position, focus).total_cmp(&distance(b[0].position, focus))
-                })
-                .map(|(&cell, _)| cell);
-            farthest.and_then(|cell| self.tracks.remove(&cell));
-        }
-        self.tracks.insert(cell, trail.iter().cloned().collect());
-    }
-
     fn dress(&self, template: &Entity, first: &Step, now: u64) -> Entity {
         let mut tree = SyncTree {
             extended_ids: template.tree.extended_ids,
@@ -332,6 +369,9 @@ impl Decoy {
         for index in KEPT_NODES {
             tree.nodes[index] = template.tree.nodes[index].clone();
         }
+        tree.nodes[CAMERA] = template.tree.nodes[CAMERA]
+            .clone()
+            .filter(|node| node.reader().read(3) == Some(0) && node.len >= VIEW_BITS);
         for (index, node) in first.nodes.clone() {
             tree.nodes[index] = node;
         }
@@ -363,6 +403,12 @@ impl Replication {
         self.decoys.get(&suspect).map(|test| test.id)
     }
 
+    pub(in crate::server::onesync) fn report_shot(&mut self, suspect: u16) {
+        if let Some(test) = self.decoys.get_mut(&suspect) {
+            test.fired = true;
+        }
+    }
+
     pub(in crate::server::onesync) fn run_decoys(&mut self, now: u64, objects: &Mutex<ObjectIds>) {
         let Some(world) = self.script_world.clone() else {
             return;
@@ -374,6 +420,9 @@ impl Replication {
         } else {
             DecoySupport::Ready
         };
+        if std::mem::take(&mut self.maps_changed) || self.maps_loading.load(Ordering::Acquire) {
+            self.decoys_pause = now + MAP_CHANGE_MILLIS;
+        }
         for order in world.decoy_orders(support) {
             let suspect = order.player;
             let present = self.players.contains_key(&suspect);
@@ -394,53 +443,53 @@ impl Replication {
                         id: order.decoy,
                         object,
                         entity: None,
-                        phase: order.place.map_or_else(
-                            || pause(now),
-                            |place| {
-                                Phase::Round(Round::standing(place, u64::from(order.millis), now))
-                            },
-                        ),
-                        tracks: BTreeMap::new(),
-                        trails: BTreeMap::new(),
-                        fixed: order.place.is_some(),
+                        phase: match order.place {
+                            Some(_) => Phase::Waiting(now),
+                            None => pause(now),
+                        },
+                        home: order.place,
+                        room: order.place.and_then(|place| self.room_at(place)),
+                        fired: false,
+                        aimed: 0,
+                        shots: 0,
+                        random: order.random,
+                        counted: now,
+                        checked: 0,
                         name: self.unused_name(),
                         uniqifier: random(u64::from(u16::MAX)) as u16,
                         ends: now + u64::from(order.millis),
                         bucket: self.player_bucket(suspect).unwrap_or_default(),
-                        sampled: 0,
                         stepped: now,
                     }
                 }
             };
-            if order.stopped || !present || now >= test.ends {
+            let idle = test.random && now.saturating_sub(test.counted) > IDLE_TEST_MILLIS;
+            if order.stopped || !present || idle || now >= test.ends {
                 self.hide_decoy(suspect, &mut test);
                 self.retired_server_ids.insert(test.object);
-                world.finish_decoy(suspect, !order.stopped && present);
-                continue;
-            }
-            if test.fixed {
-                if let Some(looked) = self.step_placed(suspect, &mut test, &world.shared(), now) {
-                    world.update_decoy(suspect, |report| {
-                        report.rounds = 1;
-                        report.looked = u32::from(looked);
-                    });
+                if world.finish_decoy(suspect, !order.stopped && present) {
+                    self.learner.exclude(suspect);
                 }
-                test.stepped = now;
-                self.decoys.insert(suspect, test);
                 continue;
             }
-            let round = self.step_decoy(suspect, &mut test, &world.shared(), now);
-            if let Some((real, looked)) = round {
-                world.update_decoy(suspect, |report| report.record(real, looked));
+            let finished = self.step_decoy(suspect, &mut test, &world.shared(), now);
+            if test.home.is_some() {
+                if matches!(test.phase, Phase::Round(_)) {
+                    world.update_decoy(suspect, |report| report.placed(test.aimed, test.shots));
+                }
+            } else if let Some(outcome) = finished {
+                test.counted = now;
+                world.update_decoy(suspect, |report| report.record(outcome));
             }
             if let Phase::Waiting(until) = test.phase
                 && now >= until
-                && round.is_none()
+                && finished.is_none()
             {
                 let lead = world.update_decoy(suspect, |report| {
                     i64::from(report.rounds) - i64::from(report.control_rounds)
                 });
                 let real = match lead {
+                    _ if test.home.is_some() => true,
                     Some(..=-2) => true,
                     Some(2..) => false,
                     _ => random(2) == 0,
@@ -480,7 +529,13 @@ impl Replication {
         self.names.remove(&test.id);
     }
 
-    fn testable(&self, test: &Decoy, recipient: &Recipient) -> Option<MapView<'_>> {
+    fn testable(
+        &self,
+        test: &Decoy,
+        recipient: &Recipient,
+        world: &World,
+        now: u64,
+    ) -> Option<MapView<'_>> {
         let map = self
             .collision
             .as_ref()
@@ -496,56 +551,28 @@ impl Replication {
             && recipient.vehicle.is_none()
             && recipient.settled
             && on_foot(ped)
-            && near)
-            .then_some(map)
+            && near
+            && now >= self.decoys_pause
+            && self
+                .own_camera_distance(recipient.id)
+                .is_some_and(|length| length <= CAMERA_REACH)
+            && self.players[&recipient.id].latency <= MAX_LATENCY
+            && recipient
+                .motion
+                .is_none_or(|motion| motion.speed() <= FASTEST_SUSPECT)
+            && !world.script_bypasses_fog(recipient.id))
+        .then_some(map)
     }
 
-    fn step_placed(
-        &mut self,
-        suspect: u16,
-        test: &mut Decoy,
-        world: &World,
-        now: u64,
-    ) -> Option<bool> {
-        let recipient = self.recipient(suspect, Some(world), now);
-        let Phase::Round(round) = &test.phase else {
-            return None;
-        };
-        let place = round.place;
-        let in_range = recipient.bucket == test.bucket
-            && recipient
-                .focus
-                .is_some_and(|focus| distance(focus, place) <= PLACED_RANGE);
-        if !in_range {
-            self.hide_decoy(suspect, test);
-        } else if test.entity.is_none() {
-            let step = Arc::clone(round.step(now));
-            let mut entity = self.disguise(suspect, test, &step, world, now)?;
-            entity.tree.nodes[DYNAMIC_STATE] = self
-                .standing_players(test.bucket, world)
-                .find(|(_, player)| {
-                    let position = player.tree.decoded_position(PLAYER_TYPE);
-                    position.is_some_and(|position| distance(position, place) < PLAYER_GAP)
-                })
-                .and_then(|(_, player)| player.tree.nodes[DYNAMIC_STATE].clone());
-            self.show_decoy(test, entity);
-        }
-        let through_wall = test.entity.is_some()
-            && self
-                .gaze(&recipient, now)
-                .is_some_and(|(rotation, origin)| looks_at(rotation, origin, place))
-            && self.testable(test, &recipient).is_some_and(|map| {
-                let padding = self.settings.fog_padding;
-                concealed(map, &recipient, place, HOLD_REACH, padding, now)
-            });
-        let Phase::Round(round) = &mut test.phase else {
-            return None;
-        };
-        if through_wall {
-            round.gaze += now.saturating_sub(test.stepped).min(LONGEST_STEP_MILLIS);
-        }
-        round.refresh(test.entity.as_mut()?, now);
-        Some(round.gaze >= LOOK_MILLIS)
+    fn room_at(&self, place: [f32; 3]) -> Option<NodeData> {
+        self.entities
+            .values()
+            .filter(|entity| entity.entity_type == PLAYER_TYPE)
+            .find(|entity| {
+                let position = entity.tree.decoded_position(PLAYER_TYPE);
+                position.is_some_and(|position| distance(position, place) < PLAYER_GAP)
+            })
+            .and_then(|entity| entity.tree.nodes[DYNAMIC_STATE].clone())
     }
 
     fn step_decoy(
@@ -554,43 +581,71 @@ impl Replication {
         test: &mut Decoy,
         world: &World,
         now: u64,
-    ) -> Option<(bool, bool)> {
+    ) -> Option<Outcome> {
         let recipient = self.recipient(suspect, Some(world), now);
-        let map = self.testable(test, &recipient);
-        if let Some(map) = map
-            && now.saturating_sub(test.sampled) >= STEP_MILLIS
-        {
-            self.record_tracks(test, &recipient, world, map, now);
-            test.sampled = now;
-        }
-        if recipient.bucket != test.bucket {
+        let map = self.testable(test, &recipient, world, now);
+        let placed = test.home.is_some();
+        let fired = std::mem::take(&mut test.fired);
+        if !placed {
             test.bucket = recipient.bucket;
-            test.tracks.clear();
-            test.trails.clear();
         }
         let Phase::Round(round) = &mut test.phase else {
             return None;
         };
+        if let Some(map) = map
+            && round.brain.planned < now + PLANNED_MILLIS
+        {
+            let steps = self.think(&mut round.brain, map, &recipient, now);
+            round.steps.extend(steps);
+        }
+        round.forget_past(now);
         round.place = round.step(now).position;
-        let ahead = round.step(now + AHEAD_MILLIS).position;
+        let mut places = vec![round.place];
+        for ahead in [AHEAD_MILLIS / 2, AHEAD_MILLIS] {
+            let place = round.step(now + ahead).position;
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        let reach = (now.saturating_sub(test.checked) >= CHECK_MILLIS).then_some(HOLD_REACH);
+        if reach.is_some() {
+            test.checked = now;
+        }
         let holds = map.is_some_and(|map| {
-            self.stays_hidden(map, &recipient, round.place, now)
-                && (ahead == round.place || self.stays_hidden(map, &recipient, ahead, now))
+            places
+                .iter()
+                .all(|&place| self.stays_hidden(map, &recipient, place, reach, placed, now))
         });
         let missing = round.real
             && now.saturating_sub(round.started) > DELIVERY_MILLIS
             && !self.players[&suspect].visible.contains_key(&test.object);
-        let over = now >= round.ends;
-        if !holds || missing || over {
-            let outcome = (round.real, round.gaze >= LOOK_MILLIS);
-            test.phase = pause(now);
+        if !holds || missing || now >= round.ends {
+            let outcome = round.outcome();
+            let counts = !missing && now.saturating_sub(round.started) >= COUNTED_MILLIS;
+            test.phase = if placed {
+                Phase::Waiting(now + SEARCH_MILLIS)
+            } else {
+                pause(now)
+            };
             self.hide_decoy(suspect, test);
-            return (holds && !missing).then_some(outcome);
+            return counts.then_some(outcome);
         }
-        if let Some((rotation, origin)) = self.gaze(&recipient, now)
-            && looks_at(rotation, origin, round.place)
-        {
-            round.gaze += now.saturating_sub(test.stepped).min(LONGEST_STEP_MILLIS);
+        if let Some((rotation, origin)) = self.gaze(&recipient, now) {
+            if looks_at(rotation, origin, round.place) {
+                let looked = now.saturating_sub(test.stepped).min(LONGEST_STEP_MILLIS);
+                round.gaze += looked;
+                test.aimed += looked;
+            }
+            let waits_for_peek = round
+                .step(now)
+                .edge
+                .is_some_and(|edge| degrees_off(rotation, origin, edge) <= PREFIRE_EDGE_ANGLE);
+            if fired
+                && (waits_for_peek || degrees_off(rotation, origin, round.place) <= PREFIRE_ANGLE)
+            {
+                round.prefired = true;
+                test.shots += 1;
+            }
         }
         if let Some(entity) = &mut test.entity {
             round.refresh(entity, now);
@@ -598,18 +653,24 @@ impl Replication {
         None
     }
 
-    fn stays_hidden(&self, map: MapView, recipient: &Recipient, place: [f32; 3], now: u64) -> bool {
+    fn stays_hidden(
+        &self,
+        map: MapView,
+        recipient: &Recipient,
+        place: [f32; 3],
+        reach: Option<f32>,
+        placed: bool,
+        now: u64,
+    ) -> bool {
+        let range = if placed {
+            PLACED_NEAREST..=PLACED_FARTHEST
+        } else {
+            TOO_NEAR..=TOO_FAR
+        };
         recipient
             .focus
-            .is_some_and(|focus| (TOO_NEAR..=TOO_FAR).contains(&distance(focus, place)))
-            && concealed(
-                map,
-                recipient,
-                place,
-                HOLD_REACH,
-                self.settings.fog_padding,
-                now,
-            )
+            .is_some_and(|focus| range.contains(&distance(focus, place)))
+            && concealed(map, recipient, place, reach, self.settings.fog_padding, now)
     }
 
     fn gaze(&self, recipient: &Recipient, now: u64) -> Option<([f32; 3], [f32; 3])> {
@@ -634,44 +695,6 @@ impl Replication {
             (world.player_bucket(id) == Some(bucket) && !world.player_hidden(id) && stands(entity))
                 .then_some((id, entity))
         })
-    }
-
-    fn record_tracks(
-        &self,
-        test: &mut Decoy,
-        recipient: &Recipient,
-        world: &World,
-        map: MapView,
-        now: u64,
-    ) {
-        let Some(focus) = recipient.focus else {
-            return;
-        };
-        let mut trails = BTreeMap::new();
-        for (id, entity) in self.standing_players(test.bucket, world) {
-            let Some(step) = Step::of(entity, now) else {
-                continue;
-            };
-            let [x, y, z] = step.position;
-            if distance(step.position, focus) > RECORDING_RANGE
-                || map.clear_segment(step.position, [x, y, z - FLOOR_DEPTH])
-            {
-                continue;
-            }
-            let mut trail = test.trails.remove(&id).unwrap_or_default();
-            if trail.back().is_some_and(|before| !step.follows(before)) {
-                trail.clear();
-            }
-            trail.push_back(Arc::new(step));
-            if trail.len() > TRACK_STEPS {
-                trail.pop_front();
-            }
-            if trail.len() == TRACK_STEPS {
-                test.keep_track(&trail, focus);
-            }
-            trails.insert(id, trail);
-        }
-        test.trails = trails;
     }
 
     fn disguise(
@@ -714,64 +737,78 @@ impl Replication {
         now: u64,
     ) -> bool {
         let recipient = self.recipient(suspect, Some(world), now);
-        let Some(track) = self.choose_track(test, &recipient, now) else {
+        let Some((place, room)) = self.choose_spot(test, &recipient, world, now) else {
             return false;
         };
-        let Some(entity) = self.disguise(suspect, test, &track[0], world, now) else {
+        let mut brain = Brain::new(place, test.home, room.clone(), now);
+        let first = Step::at(place, brain.heading(), now).with(DYNAMIC_STATE, room);
+        let Some(entity) = self.disguise(suspect, test, &first, world, now) else {
             return false;
         };
+        brain.view = entity.tree.nodes[CAMERA].clone();
         if real {
             self.show_decoy(test, entity);
         }
-        test.phase = Phase::Round(Round {
-            place: track[0].position,
+        test.phase = Phase::Round(Box::new(Round {
+            place,
             real,
             started: now,
-            ends: now + 12_000 + random(8000),
+            ends: if test.home.is_some() {
+                test.ends
+            } else {
+                now + 12_000 + random(8000)
+            },
             gaze: 0,
+            prefired: false,
             refreshed: now,
-            track,
-        });
+            steps: VecDeque::from([first]),
+            brain,
+        }));
         true
     }
 
-    fn choose_track(&self, test: &Decoy, recipient: &Recipient, now: u64) -> Option<Track> {
-        let map = self.testable(test, recipient)?;
+    fn choose_spot(
+        &self,
+        test: &Decoy,
+        recipient: &Recipient,
+        world: &World,
+        now: u64,
+    ) -> Option<([f32; 3], Option<NodeData>)> {
+        let map = self.testable(test, recipient, world, now)?;
+        if let Some(home) = test.home {
+            return self
+                .stays_hidden(map, recipient, home, Some(HOLD_REACH), true, now)
+                .then(|| (home, test.room.clone()));
+        }
         let focus = recipient.focus?;
         let (rotation, origin) = self.gaze(recipient, now)?;
-        let mut tracks: Vec<_> = test
-            .tracks
+        let mut spots: Vec<_> = self
+            .learner
+            .spots
             .values()
-            .filter(|track| {
-                let start = track[0].position;
-                (NEAREST..=FARTHEST).contains(&distance(focus, start))
-                    && degrees_off(rotation, origin, start) >= MIN_OFF_VIEW
+            .filter(|spot| {
+                (NEAREST..=FARTHEST).contains(&distance(focus, spot.position))
+                    && degrees_off(rotation, origin, spot.position) >= MIN_OFF_VIEW
             })
-            .cloned()
             .collect();
-        for _ in 0..TRACKS_PER_SEARCH.min(tracks.len()) {
-            let track = tracks.swap_remove(random(tracks.len() as u64) as usize);
-            let start = track[0].position;
+        for _ in 0..SPOTS_PER_SEARCH.min(spots.len()) {
+            let spot = spots.swap_remove(random(spots.len() as u64) as usize);
             let crowded = self.players.keys().any(|&id| {
                 self.focus(id, self.trusted_vehicle(id))
-                    .is_some_and(|other| distance(other, start) < PLAYER_GAP)
+                    .is_some_and(|other| distance(other, spot.position) < PLAYER_GAP)
             });
             if !crowded
+                && has_room(map, spot.position)
                 && concealed(
                     map,
                     recipient,
-                    start,
-                    CHOOSE_REACH,
+                    spot.position,
+                    Some(CHOOSE_REACH),
                     self.settings.fog_padding,
                     now,
                 )
-                && track
-                    .iter()
-                    .step_by(CHECKED_STEPS)
-                    .chain(track.last())
-                    .all(|step| self.stays_hidden(map, recipient, step.position, now))
             {
-                return Some(track);
+                return Some((spot.position, spot.room.clone()));
             }
         }
         None

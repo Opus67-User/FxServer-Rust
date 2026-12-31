@@ -464,6 +464,12 @@ impl Replication {
             .map(|camera| camera.map(|point| reach.limit(focus, point)))
     }
 
+    pub(super) fn own_camera_distance(&self, id: u16) -> Option<f32> {
+        let camera = self.players[&id].fog_camera.as_ref()?;
+        let [x, y, z] = camera.offset;
+        (camera.received.elapsed() < Duration::from_millis(600)).then(|| x.hypot(y).hypot(z))
+    }
+
     pub(super) fn trusted_vehicle(&self, id: u16) -> Option<u16> {
         self.player_vehicle(id).filter(|&vehicle| {
             !self.settings.fog_of_war
