@@ -69,6 +69,7 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `Citizen` in JavaScript with a worker permission alone, or with a Node.js version without `process.permission.drop` | The functions are ordinary JavaScript and not native. |
 | `Citizen.LoadNative` | Returns the wrapper on the same lines with the same calls, but with empty lines in place of the documentation and `p0`, `p1` as argument names. |
 | State bag limits | 4,096 keys per bag and 256 MiB in total for keys, local values and replicated values. A full bag is reported once in the console. No limit was found in the source of stock. |
+| Large state bag values | A value of 200 KB from the server reaches a client, one of 256 KB does not. Stock sends from a buffer of 128 KB. |
 | Script HTTP bodies | Up to 8 MiB for a request and for a response. |
 | Voice channels | Scripts can create any number. Clients can create up to 256 temporary ones. |
 | Empty `SetStateBagValue` payload | Ignored. Stock does the same while a resource has a state bag change handler. Without one it stores a key that reads as `nil`. |
