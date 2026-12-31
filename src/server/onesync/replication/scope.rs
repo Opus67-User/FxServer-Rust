@@ -10,7 +10,7 @@ use crate::hash::rage_hash;
 use super::{
     BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, Footing, Motion, OBJECT_TYPE, Ordering,
     PLAYER_TYPE, Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope,
-    World,
+    View, World,
     collision::{CollisionMap, MapView},
     is_ped, is_vehicle,
     redm::{self, Place},
@@ -159,9 +159,10 @@ impl Recipient {
 
     fn sees(&self, position: [f32; 3], radius: f32) -> bool {
         let [x, y, z] = self.camera_position.unwrap_or_default();
-        let [pitch, _, yaw] = self.camera_rotation.unwrap_or_default();
-        let (sin_yaw, cos_yaw) = yaw.sin_cos();
-        let (sin_pitch, cos_pitch) = pitch.sin_cos();
+        let View {
+            yaw: (sin_yaw, cos_yaw),
+            pitch: (sin_pitch, cos_pitch),
+        } = self.view;
         let [dx, dy, dz] = [position[0] - x, position[1] - y, position[2] - z];
         let horizontal = cos_yaw * dx + sin_yaw * dy;
         let vertical = -sin_yaw * dx + cos_yaw * dy;
@@ -182,11 +183,15 @@ impl StreamScope<'_> {
             .is_none_or(|world| world.entity_in_scope(object, recipient.bucket))
     }
 
+    pub(super) fn radius(&self, recipient: &Recipient, object: u16) -> Option<f32> {
+        self.world?.culling_radius_squared(recipient.id, object)
+    }
+
     pub(super) fn position_allows(
         &self,
         recipient: &Recipient,
-        object: u16,
         position: Option<[f32; 3]>,
+        radius: Option<f32>,
         known: bool,
     ) -> bool {
         let Some([x, y, z]) = position else {
@@ -197,9 +202,6 @@ impl StreamScope<'_> {
         } else {
             STREAM_IN_DISTANCE
         };
-        let radius = self
-            .world
-            .and_then(|world| world.culling_radius_squared(recipient.id, object));
         recipient
             .distance_squared([x, y, z], 2)
             .is_none_or(|distance| match radius {
@@ -280,7 +282,9 @@ impl StreamScope<'_> {
         if !self.bucket_allows(recipient, object) {
             return None;
         }
-        self.in_range(recipient, object, entity, position, known)
+        let radius = self.radius(recipient, object);
+        let source = (entity.owner, entity.entity_type);
+        self.in_range(recipient, object, source, position, radius, known)
             .filter(|_| self.in_sight(recipient, object, entity, position, known))
     }
 
@@ -288,22 +292,23 @@ impl StreamScope<'_> {
         &self,
         recipient: &Recipient,
         object: u16,
-        entity: &Entity,
+        (owner, kind): (u16, u8),
         position: Option<[f32; 3]>,
+        radius: Option<f32>,
         known: bool,
     ) -> Option<bool> {
-        if recipient.id != entity.owner && recipient.hidden.contains(&object) {
+        if recipient.id != owner && recipient.hidden.contains(&object) {
             return None;
         }
-        let player = entity.entity_type == PLAYER_TYPE;
+        let player = kind == PLAYER_TYPE;
         if !self.settings.distance_culling
-            || self.position_allows(recipient, object, position, known)
-            || recipient.id == entity.owner && player
+            || self.position_allows(recipient, position, radius, known)
+            || recipient.id == owner && player
         {
             return Some(false);
         }
-        let occupied = self.occupied.contains(&object);
-        (!self.big && (player || occupied && !self.settings.vehicle_culling)).then_some(true)
+        (!self.big && (player || !self.settings.vehicle_culling && self.occupied.contains(&object)))
+            .then_some(true)
     }
 
     pub(super) fn in_sight(
@@ -365,7 +370,7 @@ impl StreamScope<'_> {
     pub(super) fn sync_delay(
         &self,
         recipient: &Recipient,
-        entity: &Entity,
+        kind: u8,
         position: Option<[f32; 3]>,
         player_or_vehicle: bool,
     ) -> u64 {
@@ -375,7 +380,7 @@ impl StreamScope<'_> {
         };
         let distance = recipient.distance_squared(position, 3);
         if !player_or_vehicle && self.settings.radius_frequency {
-            let radius = match entity.entity_type {
+            let radius = match kind {
                 ped if is_ped(ped) => 2.5,
                 BOAT_TYPE | 4 | 9 => 15.0,
                 _ => 5.0,
@@ -523,8 +528,15 @@ impl Replication {
                 .unwrap_or_default(),
             focus,
             camera_position,
-            camera_rotation: camera.map(|camera| camera.rotation),
+            view: {
+                let [pitch, _, yaw] = camera.map(|camera| camera.rotation).unwrap_or_default();
+                View {
+                    yaw: yaw.sin_cos(),
+                    pitch: pitch.sin_cos(),
+                }
+            },
             custom_radius: world.is_some_and(|world| world.custom_player_radius(id)),
+            radius: world.and_then(|world| world.player_radius_squared(id)),
             bypasses_fog: world.is_some_and(|world| world.bypasses_fog(id)),
             hidden: self.hidden_objects(id, world),
             fog_cameras,

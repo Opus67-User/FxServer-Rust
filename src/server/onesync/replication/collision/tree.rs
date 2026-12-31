@@ -205,6 +205,13 @@ impl Tree {
     pub(super) fn group(&mut self, items: impl Iterator<Item = Bounds>) {
         self.nodes.clear();
         let mut level: Vec<Bounds> = items.collect();
+        let mut nodes = 0;
+        let mut width = level.len();
+        while width > 1 || nodes == 0 && width != 0 {
+            width = width.div_ceil(LANES);
+            nodes += width;
+        }
+        self.nodes.reserve_exact(nodes);
         let mut first = 0;
         let mut inner = false;
         while !level.is_empty() {

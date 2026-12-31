@@ -44,18 +44,49 @@ impl SyncTree {
         if self.redm.is_some() {
             reader.skip(1)?;
         }
-        let mut next = self.nodes.clone();
-        let changed = self.schema.parse(
+        let mut fields = Vec::new();
+        self.schema.parse(
             &mut reader,
             mode,
             additional,
             codec::id_width(self.extended_ids),
-            &mut next,
+            &mut fields,
         )?;
-        if next.iter().flatten().map(|node| node.len).sum::<usize>() > MAX_TREE_BITS {
+        let changed = fields
+            .iter()
+            .fold(0, |changed, field| changed | 1_u64 << field.index);
+        let kept = self.nodes.iter().enumerate().filter_map(|(index, node)| {
+            node.as_ref()
+                .filter(|_| changed & (1 << index) == 0)
+                .map(|node| node.len)
+        });
+        if kept.sum::<usize>() + fields.iter().map(|field| field.len).sum::<usize>() > MAX_TREE_BITS
+        {
             return None;
         }
-        self.nodes = next;
+        for Field {
+            index,
+            position,
+            len,
+        } in fields
+        {
+            let node = &mut self.nodes[index];
+            if len == 0 {
+                *node = None;
+                continue;
+            }
+            let mut bytes = node.take().map(|node| node.bits).unwrap_or_default();
+            bytes.clear();
+            bytes.reserve_exact(len.div_ceil(8));
+            let mut output = BitOutput { bytes, offset: 0 };
+            let mut source = Bits::new(payload);
+            source.skip(position)?;
+            output.copy_from(&mut source, len)?;
+            *node = Some(NodeData {
+                bits: output.bytes,
+                len,
+            });
+        }
         Some(changed)
     }
 
@@ -78,6 +109,12 @@ impl SyncTree {
     }
 }
 
+struct Field {
+    index: usize,
+    position: usize,
+    len: usize,
+}
+
 impl Node {
     fn parse(
         &self,
@@ -85,33 +122,31 @@ impl Node {
         mode: u8,
         additional: bool,
         node_length_bits: usize,
-        nodes: &mut [Option<NodeData>],
-    ) -> Option<u64> {
+        fields: &mut Vec<Field>,
+    ) -> Option<()> {
         if self.modes & mode == 0 || (self.additional && !additional) {
-            return Some(0);
+            return Some(());
         }
         if self.gate & mode != 0 && reader.read(1)? == 0 {
-            return Some(0);
+            return Some(());
         }
-        let mut changed = 0;
         match self.kind {
             NodeKind::Group(children) => {
                 for child in children {
-                    changed |= child.parse(reader, mode, additional, node_length_bits, nodes)?;
+                    child.parse(reader, mode, additional, node_length_bits, fields)?;
                 }
             }
             NodeKind::Data(index) => {
-                changed |= 1_u64 << index;
                 let len = reader.read(node_length_bits)?;
-                let mut output = BitOutput::default();
-                output.copy_from(reader, len)?;
-                nodes[index] = (len != 0).then_some(NodeData {
-                    bits: output.bytes,
+                fields.push(Field {
+                    index,
+                    position: reader.position(),
                     len,
                 });
+                reader.skip(len)?;
             }
         }
-        Some(changed)
+        Some(())
     }
 
     fn emit(

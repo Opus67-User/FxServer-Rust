@@ -158,6 +158,7 @@ fn state_bag_scope_matches_a_check_of_every_bag() {
                 sync.remove_peer(4);
             }
             sync.settings.fog_of_war = fog;
+            let holders = sync.bag_holders();
             let world = world.read();
             for (&id, client) in &sync.players {
                 let in_scope = |object| {
@@ -185,7 +186,7 @@ fn state_bag_scope_matches_a_check_of_every_bag() {
                 }));
                 expected.extend((1..=28).filter(|&id| in_scope(id)).map(BagId::Entity));
                 expected.retain(|&bag| world.state_bags().contains(bag));
-                let scope = sync.state_bag_scope(id, client, &world);
+                let scope = sync.state_bag_scope(&holders, id, client, &world);
                 assert!(scope == expected, "player {id} step {step}");
                 sizes.insert(scope.len());
             }

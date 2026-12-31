@@ -281,6 +281,7 @@ impl GameHost {
             if let Some(&peer) = order.get(frames.len()) {
                 self.next_replica = peer;
             }
+            let holders = onesync.bag_holders();
             for peer in order {
                 let state = self.peers.get_mut(&peer).unwrap();
                 let player = state.player.as_ref().unwrap();
@@ -312,7 +313,9 @@ impl GameHost {
                     let packet = message(ARRAY_UPDATE_MESSAGE, &[payload]);
                     connection.send(GAME_CHANNEL, &packet).is_ok()
                 });
-                for update in onesync.state_bag_updates(player.id, &mut state.sent_bags) {
+                for update in
+                    onesync.state_bag_updates_from(&holders, player.id, &mut state.sent_bags)
+                {
                     let packet = message(state_bag_ingress::LEGACY, &[&update.payload]);
                     if connection.send(DATA_CHANNEL, &packet).is_ok() {
                         update.mark_sent(&mut state.sent_bags);

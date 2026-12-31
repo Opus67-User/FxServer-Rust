@@ -222,13 +222,19 @@ struct Entity {
     tree: SyncTree,
 }
 
+struct View {
+    yaw: (f32, f32),
+    pitch: (f32, f32),
+}
+
 struct Recipient {
     id: u16,
     bucket: i32,
     focus: Option<[f32; 3]>,
     camera_position: Option<[f32; 3]>,
-    camera_rotation: Option<[f32; 3]>,
+    view: View,
     custom_radius: bool,
+    radius: Option<f32>,
     bypasses_fog: bool,
     hidden: Vec<u16>,
     fog_cameras: [Option<[f32; 3]>; 2],
@@ -655,7 +661,12 @@ impl Replication {
         let recipient = self.recipient(target, world.as_deref(), 0);
         !self.big
             || !self.settings.distance_culling
-            || scope.position_allows(&recipient, object, scope.position(object, entity), true)
+            || scope.position_allows(
+                &recipient,
+                scope.position(object, entity),
+                scope.radius(&recipient, object),
+                true,
+            )
     }
 
     pub(in crate::server::onesync) fn can_request_control(
@@ -842,8 +853,18 @@ impl Replication {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::server::onesync) fn state_bag_updates(
         &self,
+        player: u16,
+        sent: &mut SentBags,
+    ) -> Vec<BagUpdate> {
+        self.state_bag_updates_from(&self.bag_holders(), player, sent)
+    }
+
+    pub(in crate::server::onesync) fn state_bag_updates_from(
+        &self,
+        holders: &BagHolders,
         player: u16,
         sent: &mut SentBags,
     ) -> Vec<BagUpdate> {
@@ -851,23 +872,55 @@ impl Replication {
             return Vec::new();
         };
         let world = world.read();
-        let scope = self.state_bag_scope(player, client, &world);
+        let scope = self.state_bag_scope(holders, player, client, &world);
         world.state_bag_updates(sent, (!self.big).then_some(player), &scope)
     }
 
-    fn state_bag_scope(&self, player: u16, client: &Player, world: &World) -> Vec<BagId> {
-        let bags = world.state_bags();
-        let bucket = world.player_bucket(player).unwrap_or_default();
-        let in_scope = |object| {
-            world.entity_in_scope(object, bucket)
-                && self.entities.get(&object).is_some_and(|entity| {
-                    (entity.owner == player && !entity.server_slot)
-                        || client
-                            .visible
-                            .get(&object)
-                            .is_some_and(|record| record.create_frame.is_some())
-                })
+    pub(in crate::server::onesync) fn bag_holders(&self) -> BagHolders {
+        let mut holders = BagHolders::default();
+        let Some(world) = &self.script_world else {
+            return holders;
         };
+        let world = world.shared();
+        let bags = world.state_bags();
+        if bags.only_global() {
+            return holders;
+        }
+        for (&object, entity) in &self.entities {
+            let entity_bag = bags.contains(BagId::Entity(object));
+            let player_bag = entity.entity_type == PLAYER_TYPE
+                && self
+                    .players
+                    .get(&entity.owner)
+                    .is_some_and(|owner| owner.entity_id == Some(object))
+                && bags.contains(BagId::Player(entity.owner));
+            if (entity_bag || player_bag)
+                && let (Some(bucket), _) = world.entity_scope(object)
+            {
+                holders
+                    .slots
+                    .resize(usize::from(object) + 1, BagHolders::NONE);
+                holders.slots[usize::from(object)] = holders.entries.len() as u16;
+                holders.entries.push(BagHolder {
+                    bucket,
+                    owner: entity.owner,
+                    server_slot: entity.server_slot,
+                    entity_bag,
+                    player_bag,
+                });
+            }
+        }
+        holders
+    }
+
+    fn state_bag_scope(
+        &self,
+        holders: &BagHolders,
+        player: u16,
+        client: &Player,
+        world: &World,
+    ) -> Vec<BagId> {
+        let bags = world.state_bags();
         let mut scope: Vec<_> = [BagId::Global, BagId::Player(player)]
             .into_iter()
             .filter(|&id| bags.contains(id))
@@ -878,28 +931,48 @@ impl Replication {
         if !self.big && !self.settings.fog_of_war {
             scope.extend(bags.players());
         }
-        for &object in client.visible.keys().chain(&client.owned) {
-            let entity_bag = Some(BagId::Entity(object)).filter(|&id| bags.contains(id));
-            let player_bag = self
-                .entities
-                .get(&object)
-                .filter(|entity| {
-                    entity.entity_type == PLAYER_TYPE
-                        && self
-                            .players
-                            .get(&entity.owner)
-                            .is_some_and(|owner| owner.entity_id == Some(object))
-                })
-                .map(|entity| BagId::Player(entity.owner))
-                .filter(|&id| bags.contains(id));
-            if (entity_bag.is_some() || player_bag.is_some()) && in_scope(object) {
-                scope.extend(entity_bag);
-                scope.extend(player_bag);
+        let bucket = world.player_bucket(player).unwrap_or_default();
+        let created = client
+            .visible
+            .iter()
+            .map(|(&object, record)| (object, record.create_frame.is_some()));
+        let owned = client.owned.iter().map(|&object| (object, false));
+        for (object, created) in created.chain(owned) {
+            let Some(holder) = holders.get(object) else {
+                continue;
+            };
+            if holder.bucket == bucket && (created || holder.owner == player && !holder.server_slot)
+            {
+                scope.extend(holder.player_bag.then_some(BagId::Player(holder.owner)));
+                scope.extend(holder.entity_bag.then_some(BagId::Entity(object)));
             }
         }
-        scope.sort_unstable();
+        scope.sort();
         scope.dedup();
         scope
+    }
+}
+
+#[derive(Default)]
+pub(in crate::server) struct BagHolders {
+    slots: Vec<u16>,
+    entries: Vec<BagHolder>,
+}
+
+struct BagHolder {
+    bucket: i32,
+    owner: u16,
+    server_slot: bool,
+    entity_bag: bool,
+    player_bag: bool,
+}
+
+impl BagHolders {
+    const NONE: u16 = u16::MAX;
+
+    fn get(&self, object: u16) -> Option<&BagHolder> {
+        let &slot = self.slots.get(usize::from(object))?;
+        self.entries.get(usize::from(slot))
     }
 }
 
