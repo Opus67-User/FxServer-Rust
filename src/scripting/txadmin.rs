@@ -277,12 +277,10 @@ impl Intercom {
         handle.proxy("")?;
         handle.follow_location(false)?;
         let live = path.starts_with("/socket.io/");
-        handle.timeout(Duration::from_secs(if path == "/player/checkJoin" {
-            30
-        } else if live {
-            45
-        } else {
-            2
+        handle.timeout(Duration::from_secs(match path {
+            "/player/checkJoin" | "/cfgEditor/save" | "/fxserver/controls" => 30,
+            _ if live => 45,
+            _ => 2,
         }))?;
         headers.append("Content-Type: application/json")?;
         headers.append("Expect:")?;

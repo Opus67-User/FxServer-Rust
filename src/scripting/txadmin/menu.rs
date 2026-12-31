@@ -9,6 +9,8 @@ use tokio::sync::oneshot::{self, error::TryRecvError};
 use super::Intercom;
 use crate::scripting::natives::players::Players;
 
+const MAX_BODY: usize = 128 * 1024;
+
 fn panel_page(path: &str) -> bool {
     matches!(
         path.split('?').next().unwrap_or_default(),
@@ -21,6 +23,8 @@ fn panel_page(path: &str) -> bool {
             | "/history"
             | "/server/resources"
             | "/legacy/resources"
+            | "/server/cfg-editor"
+            | "/legacy/cfgEditor"
             | "/system/diagnostics"
             | "/system/action-log"
             | "/system/console-log"
@@ -95,7 +99,8 @@ fn menu_route(method: &str, path: &str) -> bool {
     }
     if matches!(
         path,
-        "/fxserver/controls"
+        "/cfgEditor/save"
+            | "/fxserver/controls"
             | "/fxserver/commands"
             | "/fxserver/schedule"
             | "/history/revokeAction"
@@ -158,7 +163,7 @@ impl Intercom {
                 };
                 let path = panel_path(&path);
                 let auth = method == "GET" && path == "/auth/self";
-                if (!auth && !menu_route(&method, &path)) || body.len() > 16384 {
+                if (!auth && !menu_route(&method, &path)) || body.len() > MAX_BODY {
                     return Ok(None);
                 }
                 let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -277,6 +282,7 @@ mod tests {
         assert!(menu_route("GET", "/player?mutex=current&netid=12"));
         assert!(menu_route("POST", "/player/warn?mutex=current&netid=1"));
         for path in [
+            "/cfgEditor/save",
             "/fxserver/controls",
             "/fxserver/commands",
             "/fxserver/schedule",
@@ -299,6 +305,8 @@ mod tests {
             "/systemLog/action",
             "/systemLog/console",
             "/perfChartData/svMain/",
+            "/server/cfg-editor",
+            "/legacy/cfgEditor?refresh12345678",
             "/server/server-log?refresh12345678",
             "/legacy/serverLog",
             "/serverLog/partial?dir=older&ref=1234567890123",
@@ -408,6 +416,41 @@ mod tests {
             r#"<base href="https://monitor/WebPipe/"><script src="nui://monitor/web/public/js/txadmin/base.js?txVer=8.1.3"></script>"#,
         )?;
         assert!(html.contains("https://monitor/WebPipe/js/txadmin/base.js?txVer=8.1.3"));
+        Ok(())
+    }
+
+    #[test]
+    fn saving_a_large_cfg_reaches_txadmin_whole_and_waits_for_a_slow_answer() -> Result<()> {
+        use std::{io::Read, time::Duration};
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let client = test_client(&listener)?;
+        let body = json!({"cfgData": "ensure example\n".repeat(5000)}).to_string();
+        assert!(body.len() > 64 * 1024 && body.len() < MAX_BODY);
+        let sent = body.clone();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                reader.read_line(&mut head).unwrap();
+            }
+            assert!(head.starts_with("POST /cfgEditor/save HTTP/1.1\r\n"));
+            let mut received = vec![0; sent.len()];
+            reader.read_exact(&mut received).unwrap();
+            assert_eq!(received, sent.as_bytes());
+            std::thread::sleep(Duration::from_millis(2500));
+            let reply = r#"{"type":"success"}"#;
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        });
+        let reply = client.menu_request("fivem:42", "/cfgEditor/save", Some(body.as_bytes()))?;
+        assert_eq!(reply, (200, json!({"type":"success"})));
+        server.join().unwrap();
         Ok(())
     }
 
