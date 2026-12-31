@@ -269,7 +269,12 @@ impl Replication {
             })
     }
 
-    pub(super) fn transfer_entity(&mut self, owner: u16, target: u16, id: u16) -> Vec<(u16, u16)> {
+    pub(in crate::server::onesync) fn transfer_entity(
+        &mut self,
+        owner: u16,
+        target: u16,
+        id: u16,
+    ) -> Vec<(u16, u16)> {
         let Some(group) = self.transfer_group(owner, id) else {
             return Vec::new();
         };

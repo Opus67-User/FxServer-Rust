@@ -99,6 +99,7 @@ pub(crate) struct GameEventRelay {
     pub(crate) source: PlayerSnapshot,
     pub(super) targets: Vec<PlayerSnapshot>,
     pub(super) hits: Vec<(PlayerSnapshot, Hit)>,
+    pub(super) takeovers: Vec<(PlayerSnapshot, u16)>,
     pub(super) name: &'static str,
     pub(super) event: Vec<u8>,
 }

@@ -693,6 +693,20 @@ impl Replication {
         })
     }
 
+    pub(in crate::server::onesync) fn can_take_over(
+        &self,
+        sender: u16,
+        owner: u16,
+        id: u16,
+    ) -> bool {
+        self.can_request_control(sender, owner, id)
+            && is_vehicle(self.entities[&id].entity_type)
+            && !self
+                .players
+                .keys()
+                .any(|&player| player != sender && self.player_vehicle(player) == Some(id))
+    }
+
     fn has_seen_entity(&self, player: u16, id: u16) -> bool {
         self.players.get(&player).is_some_and(|player| {
             !player.has_pending_removal(id)
