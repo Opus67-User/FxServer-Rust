@@ -1,10 +1,10 @@
 use std::cell::OnceCell;
 
 use super::{
-    BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, NodeData, OwnerFrame, PLAYER_TYPE, Population,
-    PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS,
-    STREAM_OUT_DISTANCE, ScriptWorld, StreamScope, SyncTree, TRAIN_TYPE, Visibility, codec,
-    control, is_vehicle, ped_state,
+    BTreeMap, BTreeSet, CREATE_REPEATS, Entity, MAX_OWNED_ENTITIES, NodeData, OwnerFrame,
+    PLAYER_TYPE, Population, PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT,
+    STALE_OWNER_MILLIS, STREAM_OUT_DISTANCE, ScriptWorld, StreamScope, SyncTree, TRAIN_TYPE,
+    Visibility, codec, control, is_vehicle, ped_state,
 };
 
 use crate::server::onesync::event_log::event_log;
@@ -310,6 +310,7 @@ impl Replication {
                 previous.visible.entry(id).or_insert_with(|| Visibility {
                     uniqifier: entity.uniqifier,
                     create_frame: Some(previous.server_frame),
+                    create_repeats: CREATE_REPEATS,
                     ..Visibility::default()
                 });
             }

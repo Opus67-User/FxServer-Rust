@@ -77,6 +77,7 @@ impl Replication {
             }
         }
         if let Some((first, last)) = nak.missing {
+            player.last_loss = Some(player.server_frame);
             for pending in player.pending_removals.values_mut() {
                 if pending
                     .recent_sends

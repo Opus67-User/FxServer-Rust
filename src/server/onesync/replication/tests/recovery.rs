@@ -192,6 +192,23 @@ fn a_player_is_never_removed_in_the_frame_that_creates_them_again() {
 }
 
 #[test]
+fn creations_are_repeated_only_for_a_recipient_who_loses_packets() {
+    for lossy in [false, true] {
+        let mut sync = parked_vehicle();
+        let mut created = Vec::new();
+        for frame in 2..=260 {
+            if lossy && frame == 10 {
+                sync.nack(2, &missing_frames(8, 8, 8));
+            }
+            if received(&mut sync, frame).contains(&WireRecord::Create(2, 14)) {
+                created.push(frame);
+            }
+        }
+        assert_eq!(created.len(), if lossy { 2 } else { 0 }, "{created:?}");
+    }
+}
+
+#[test]
 fn recreate_nak_only_resets_the_target_recipient_clone() {
     let mut sync = Replication::default();
     sync.add_peer(10);
