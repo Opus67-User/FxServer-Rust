@@ -4,11 +4,13 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path').win32;
 const buffer = Buffer.alloc(65536);
+const freeRunning = ['win32', 'linux'].includes(process.platform);
+const blockingInput = process.platform === 'linux' ? fs.openSync('/proc/self/fd/0') : 0;
 function read() {
     const chunks = [];
     let length;
     do {
-        length = fs.readSync(0, buffer);
+        length = fs.readSync(blockingInput, buffer);
         if (!length) return null;
         chunks.push(Buffer.from(buffer.subarray(0, length)));
     } while (buffer[length - 1] !== 10);
@@ -18,8 +20,21 @@ function write(line) {
     const data = Buffer.from('\x01' + line + '\n');
     for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
 }
-const freeRunning = process.platform === 'win32';
-let nested, input, resume;
+let nested, input, resume, channel;
+function send(line) {
+    if (channel) channel.send(line);
+    else write(line);
+}
+function openChannel(functions, handles) {
+    if (!functions?.open) return false;
+    try {
+        functions.open(...handles);
+        channel = functions;
+        return true;
+    } catch {
+        return false;
+    }
+}
 let answers = {};
 let serverWaits = true, asked = false, listening = false;
 function wake() {
@@ -64,11 +79,12 @@ function bridge(request, logs) {
             grant(read());
             if (input === null) return null;
         }
-        write(logs ? JSON.stringify(['logged', request, JSON.parse(logs)]) : request);
-        let reply = read();
+        const receiveReply = channel ? channel.receive : read;
+        send(logs ? JSON.stringify(['logged', request, JSON.parse(logs)]) : request);
+        let reply = receiveReply();
         while (reply?.startsWith('@')) {
-            write(nested(reply.slice(1)));
-            reply = read();
+            send(nested(reply.slice(1)));
+            reply = receiveReply();
         }
         return reply;
     } catch {
@@ -85,7 +101,14 @@ function loadNativeFunctions(keepPermission) {
     } finally {
         if (!keepPermission) process.permission.drop('addon');
     }
-    return typeof module.exports === 'function' ? module.exports : undefined;
+    return module.exports;
+}
+function findGarbageCollector() {
+    const { setFlagsFromString } = require('node:v8');
+    setFlagsFromString('--expose-gc');
+    const collect = vm.runInNewContext('gc');
+    setFlagsFromString('--no-expose-gc');
+    return collect;
 }
 async function main() {
     const ahead = process.argv.splice(1, 1)[0] === 'ahead';
@@ -93,11 +116,13 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, sources, discover, resourceRoot, permissions, known, names] = JSON.parse(read());
+    const [name, scripts, sources, discover, resourceRoot, permissions, folders, known, names] = JSON.parse(read());
     answers = known;
     if (names) answers['["names"]'] = names;
-    const makeNative = loadNativeFunctions(permissions.child_process);
-    const context = vm.createContext({ resourceName: name });
+    const nativeFunctions = loadNativeFunctions(permissions.child_process);
+    const context = vm.createContext(vm.constants?.DONT_CONTEXTIFY ?? {});
+    context.resourceName = name;
+    const collectGarbage = findGarbageCollector();
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename });
     }
@@ -105,8 +130,9 @@ async function main() {
     context.bridge = bridge;
     context.poll = handler => !freeRunning && (handler || process.getActiveResourcesInfo().length > 0);
     context.wake = wake;
-    context.collect = () => globalThis.gc();
-    context.makeNative = makeNative;
+    context.collect = () => collectGarbage();
+    context.makeNative = nativeFunctions?.makeFunction;
+    context.hostBuffer = Buffer;
     context.takeSnapshot = () => {
         require('node:v8').writeHeapSnapshot(path.join(resourceRoot, 'snap.heapsnapshot'));
     };
@@ -123,6 +149,8 @@ async function main() {
             delete globalThis.makeNative;
             const takeSnapshot = globalThis.takeSnapshot;
             delete globalThis.takeSnapshot;
+            const hostBuffer = globalThis.hostBuffer;
+            delete globalThis.hostBuffer;
             const commands = [];
             const registeredExports = new Map();
             let response = {};
@@ -316,12 +344,13 @@ async function main() {
             let received = 0;
             let nextCallback = 0;
             const isRaw = JSON.isRawJSON ?? (() => false);
+            const codec = (${createCodec})(hostBuffer, isRaw, maxBytes);
             const isDate = value => Object.prototype.toString.call(value) === '[object Date]';
             const wellFormed = text => text.toWellFormed?.() ?? text;
             function scalar(value) {
                 if (typeof value === 'string') return wellFormed(value);
                 if (value === undefined) return null;
-                if (Number.isInteger(value) && (value > 0xffffffff || value < -0x80000000)) {
+                if (Number.isInteger(value) && (value > 0x7fffffff || value < -0x80000000)) {
                     return Math.abs(value) < 1e21 && JSON.rawJSON ? JSON.rawJSON(value + 'e0') : value;
                 }
                 return typeof value === 'object' && isDate(value) ? {} : value;
@@ -355,11 +384,18 @@ async function main() {
                     else parent = parent[key];
                 }
             }
-            function outgoing(values) {
+            const nonFinite = value => typeof value === 'number' && !Number.isFinite(value);
+            function outgoing(values, functions = true) {
+                const packed = codec.packHex(values);
+                if (packed !== undefined) return { packed, count: values.length };
                 const packet = { callbacks: [], count: values.length };
                 packet.values = project(values, (value, path) => {
                     if (value instanceof ArrayBuffer) packet.binary = true;
-                    if (typeof value !== 'function') return value;
+                    if (nonFinite(value)) {
+                        packet.callbacks.push([[...path], String(value)]);
+                        return null;
+                    }
+                    if (typeof value !== 'function' || !functions) return value;
                     if (packet.callbacks.length >= 512) throw Error('Node callback limit exceeded');
                     callbacks.set(++nextCallback, value);
                     if (callbacks.size > maxCallbacks) callbacks.delete(callbacks.keys().next().value);
@@ -385,7 +421,7 @@ async function main() {
             }
             function returned(value) {
                 const packet = outgoing([value]);
-                return packet.callbacks.length ? { packet } : { value: packet.values[0] };
+                return packet.packed || packet.callbacks.length ? { packet } : { value: packet.values[0] };
             }
             function resultValue(reply) {
                 if (reply.error) throw Error(reply.error);
@@ -400,8 +436,13 @@ async function main() {
             }
             function emit(event, ...args) {
                 const packet = outgoing(args);
-                if (!packet.callbacks.length && (packet.binary || rawEmitter.listenerCount(event))) {
-                    call('emitPacked', event, packHex(packet.values));
+                if (packet.packed) {
+                    call('emitPacked', event, packet.packed);
+                    return;
+                }
+                const functions = packet.callbacks.some(([, id]) => typeof id === 'number');
+                if (!functions && (packet.binary || rawEmitter.listenerCount(event))) {
+                    call('emitPacked', event, packHex(args));
                 } else {
                     call('emit', event, packet);
                 }
@@ -514,13 +555,9 @@ async function main() {
             let nextStateHandler = 0;
             function toHex(bytes) {
                 if (!(bytes instanceof Uint8Array) || bytes.length > maxBytes) throw Error('Invalid byte array');
-                return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+                return codec.toHex(bytes);
             }
-            function fromHex(hex) {
-                const bytes = new Uint8Array(hex.length / 2);
-                for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-                return bytes;
-            }
+            const { fromHex } = codec;
             function unpack(bytes) {
                 if (bytes instanceof Uint8Array && bytes.length <= maxBytes) {
                     const size = bytes[0] === 0xc4 ? 1 : bytes[0] === 0xc5 ? 2 : bytes[0] === 0xc6 ? 4 : 0;
@@ -530,6 +567,8 @@ async function main() {
                         if (length === bytes.length - size - 1) return Uint8Array.from(bytes.subarray(size + 1)).buffer;
                     }
                 }
+                const known = bytes instanceof Uint8Array ? codec.unpack(bytes) : undefined;
+                if (known) return known.value;
                 const [value, paths] = call('unpack', toHex(bytes));
                 for (const path of paths) {
                     restore(value, path, hex => fromHex(hex).buffer);
@@ -546,15 +585,18 @@ async function main() {
                     bytes.set(new Uint8Array(value), header.length);
                     return bytes;
                 }
-                return fromHex(packHex(value));
+                return codec.pack(value) ?? fromHex(packHex(value));
             }
             function packHex(value) {
+                const packed = codec.packHex(value);
+                if (packed !== undefined) return packed;
                 const paths = [];
                 const data = project(value, (child, path) => {
-                    if (!(child instanceof ArrayBuffer)) return child;
-                    if (paths.length >= 512) throw Error('Node binary value limit exceeded');
+                    const number = nonFinite(child);
+                    if (!number && !(child instanceof ArrayBuffer)) return child;
+                    if (paths.length >= 16384) throw Error('Node binary value limit exceeded');
                     paths.push([...path]);
-                    return toHex(new Uint8Array(child));
+                    return number ? String(child) : toHex(new Uint8Array(child));
                 });
                 return call('pack', data, paths);
             }
@@ -615,8 +657,7 @@ async function main() {
                 if (handle) handle.close();
                 else removeTimer(Number(key));
             }
-            const plain = args => project(args, value => value);
-            function emitNet(...args) { call('client', ...plain(args)); }
+            function emitNet(event, target, ...args) { call('client', event, target, outgoing(args, false)); }
             function onNet(event, fn) { subscribe(event, fn, true); }
             let frames = [];
             Object.assign(globalThis, {
@@ -701,7 +742,7 @@ async function main() {
                 RemoveEventHandler: removeEventListener, RegisterNetEvent: registerNetwork,
                 RegisterServerEvent: registerNetwork, addNetEventListener: onNet, onNet,
                 emitNet, TriggerClientEvent: emitNet,
-                TriggerLatentClientEvent(...args) { call('latent', ...plain(args)); },
+                TriggerLatentClientEvent(event, target, bps, ...args) { call('latent', event, target, bps, outgoing(args, false)); },
                 IsPlayerAceAllowed: (...args) => call('ace', ...args),
                 setImmediate: (fn, ...args) => schedule(fn, 0, false, args),
                 clearImmediate: cancel,
@@ -829,7 +870,7 @@ async function main() {
         return host[method](argument);
     }
     nested = input => enter('nested', input);
-    const builtins = installBuiltins(context, resourceRoot, permissions);
+    const builtins = installBuiltins(context, resourceRoot, permissions, folders);
     const lazy = run(`((name, load) => Object.defineProperty(globalThis, name, {
         configurable: true,
         get() { delete globalThis[name]; load(); return globalThis[name]; },
@@ -891,8 +932,8 @@ async function main() {
             loadError = text.slice(0, 65536);
         }
         if (scripts.some(Boolean)) return;
-        if (freeRunning) setTimeout(globalThis.gc, 100).unref();
-        else globalThis.gc();
+        if (freeRunning) setTimeout(collectGarbage, 100).unref();
+        else collectGarbage();
     }
     try {
         await new Promise(resolve => setImmediate(resolve));
@@ -901,8 +942,15 @@ async function main() {
             const ready = loadError === undefined ? enter('ready') : enter('failed', loadError);
             loadError = undefined;
             if (typeof ready !== 'string') throw Error('Invalid response');
-            write(ready);
-            const message = await receive();
+            let message;
+            if (channel) message = channel.finish(ready);
+            else write(ready);
+            message ??= await receive();
+            if (message?.startsWith('{"channel"')) {
+                const opened = openChannel(nativeFunctions, JSON.parse(message).channel);
+                write(JSON.stringify(['channel', opened]));
+                message = await receive();
+            }
             if (message === null) break;
             if (message.startsWith('{')) {
                 await loadScript(JSON.parse(message).load);

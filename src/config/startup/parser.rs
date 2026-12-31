@@ -4,6 +4,7 @@ use super::{
     Command, ConsoleInput, ConvarMode, PlayersToken, ResourceCommand, StartupCommand,
     private_convar,
 };
+use crate::config::VOICE_ADMIN_PASSWORD;
 
 pub(super) fn license_arguments(name: &str, args: &[&str]) -> Option<usize> {
     let (key, count) = if ["set", "seta", "sets", "setr"]
@@ -34,6 +35,13 @@ pub(super) fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Opt
         && name.eq_ignore_ascii_case("rcon_password")
     {
         return Some(Command::Action(StartupCommand::RconPassword(
+            PlayersToken::new(value),
+        )));
+    }
+    if let ("set", &[name, value]) | (name, &[value]) = (lower.as_str(), args)
+        && name.eq_ignore_ascii_case(VOICE_ADMIN_PASSWORD)
+    {
+        return Some(Command::Action(StartupCommand::VoiceAdminPassword(
             PlayersToken::new(value),
         )));
     }

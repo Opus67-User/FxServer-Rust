@@ -94,6 +94,13 @@ pub(crate) fn launch(args: &[OsString]) -> Result<Launch> {
 
 #[cfg(not(fxserver_bundle))]
 fn legacy(exe: &Path, args: &[OsString], child: bool) -> Result<Launch> {
+    if cfg!(target_os = "linux")
+        && let Some(directory) = exe.parent()
+        && directory.join("start.sh").is_file()
+        && directory.join("node").is_file()
+    {
+        return Ok(Launch::Game(Some(directory.to_owned())));
+    }
     let Some(package) = package_root(exe, child) else {
         return Ok(Launch::Game(None));
     };

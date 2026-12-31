@@ -1248,7 +1248,6 @@ globalThis.fromModule = true;
     Ok(())
 }
 
-#[cfg(windows)]
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_network_work_continues_between_server_ticks_and_wakes_the_server() -> Result<()> {
@@ -1535,5 +1534,244 @@ exports('number', () => 1766700000000);
         .load("assert(half == '\u{fffd}') assert(exports.probe:add(1, 1) == 2)")
         .exec()?;
     assert!(BROKEN_SCRIPTS.take().is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_scripts_read_every_resource_and_write_where_the_server_allows_it() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resources = directory.path().canonicalize()?;
+    std::fs::write(resources.join("private.cfg"), "secret")?;
+    for name in ["probe", "[group]/open", "other", "other2"] {
+        let root = resources.join(name);
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script '*.js'",
+        )?;
+        std::fs::write(root.join("data.json"), "{\"a\":1}")?;
+    }
+    std::fs::write(
+        resources.join("probe/test.js"),
+        r"
+const fs = require('fs');
+const own = GetResourcePath('probe'), open = GetResourcePath('open'), other = GetResourcePath('other');
+const attempt = action => { try { const value = action(); return value === undefined ? 'done' : value; } catch (error) { return error.code; } };
+SetConvar('file_results', JSON.stringify([
+    attempt(() => fs.writeFileSync(own + '/own.txt', 'x')),
+    attempt(() => fs.readFileSync(other + '/data.json', 'utf8')),
+    attempt(() => fs.readdirSync(GetResourcePath('other2'))),
+    attempt(() => fs.statSync(open + '/data.json').isFile()),
+    attempt(() => fs.writeFileSync(open + '/new.txt', 'x')),
+    attempt(() => fs.renameSync(open + '/new.txt', open + '/newer.txt')),
+    attempt(() => fs.writeFileSync(other + '/new.txt', 'x')),
+    attempt(() => fs.unlinkSync(other + '/data.json')),
+    attempt(() => fs.closeSync(fs.openSync(other + '/data.json', 'r+'))),
+    attempt(() => fs.readFileSync(own + '/../private.cfg', 'utf8')),
+    attempt(() => fs.readdirSync(own + '/..')),
+]));
+",
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["probe".into()];
+    config
+        .resource_write_permissions
+        .insert("probe".into(), vec!["open".into()]);
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(&resources)?, &config)?;
+    let denied = "ERR_ACCESS_DENIED";
+    let expected = serde_json::json!([
+        "done",
+        "{\"a\":1}",
+        ["data.json", "fxmanifest.lua"],
+        true,
+        "done",
+        "done",
+        denied,
+        denied,
+        denied,
+        denied,
+        denied,
+    ]);
+    let results = crate::config::StartupState::read(&runtime.state).text_convar("file_results");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&results)?,
+        expected
+    );
+    assert!(resources.join("[group]/open/newer.txt").is_file());
+    assert!(!resources.join("other/new.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn a_node_process_that_fails_to_start_reports_its_error_once() -> Result<()> {
+    const CHILD: &str = "FXSERVER_RUST_NODE_CRASH_CHILD";
+    const TEST: &str = "scripting::lifecycle::node_tests::a_node_process_that_fails_to_start_reports_its_error_once";
+    if let Ok(mode) = std::env::var(CHILD) {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("probe");
+        std::fs::create_dir(&root)?;
+        std::fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nnode_version '99'\nserver_script 'test.js'",
+        )?;
+        std::fs::write(root.join("test.js"), "")?;
+        let node = std::path::PathBuf::from(std::env::var("NODE_EXECUTABLE")?);
+        let mut config = ServerConfig::default();
+        config.node_executable = Some(node.clone());
+        config.node_versions = [("99".into(), node)].into();
+        let resources = directory.path().canonicalize()?;
+        let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(&resources)?, &config)?;
+        runtime.resource_command(ResourceCommand::Start("probe".into()), Vec::new());
+        let metrics = crate::metrics::Metrics::default();
+        if mode == "changed" {
+            runtime.tick(&metrics);
+            std::fs::write(root.join("test.js"), "1")?;
+        }
+        while !runtime.waiting.is_empty() {
+            runtime.tick(&metrics);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        return Ok(());
+    }
+    for mode in ["same", "changed"] {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--ignored", "--nocapture"])
+            .env(CHILD, mode)
+            .output()?;
+        let text =
+            String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{text}");
+        let error = "Configured Node executable does not match node_version 99";
+        assert_eq!(text.matches(error).count(), 1, "{mode}: {text}");
+        assert!(text.contains("at main"), "{mode}: {text}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn numbers_that_are_not_finite_reach_lua() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("probe");
+    std::fs::create_dir(&root)?;
+    std::fs::write(
+        root.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'test.lua', 'test.js'}",
+    )?;
+    std::fs::write(
+        root.join("test.lua"),
+        r#"
+seen = {}
+local function text(value)
+    if value ~= value then return 'nan' end
+    if type(value) == 'table' then return text(value.x) .. '/' .. text(value[1]) end
+    return math.type(value) == 'float' and ('%.1f'):format(value) or tostring(value)
+end
+local function record(...)
+    local values = table.pack(...)
+    for i = 1, values.n do values[i] = text(values[i]) end
+    seen[#seen + 1] = table.concat(values, ' ')
+end
+AddEventHandler('probe:numbers', record)
+exports('numbers', record)
+"#,
+    )?;
+    std::fs::write(
+        root.join("test.js"),
+        r#"
+const values = [NaN, Infinity, -Infinity, { x: NaN }, [-Infinity], 2147483647, 2147483648, 4294967295, 4294967296, -2147483648];
+emit('probe:numbers', ...values);
+exports.probe.numbers(...values);
+emit('probe:numbers', new Uint8Array([1]).buffer, NaN);
+GlobalState.number = Infinity;
+GlobalState.large = 4294967295;
+GlobalState.whole = 2147483647;
+"#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["probe".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    let lua = runtime.lifecycle.resources.borrow()[0].test_lua().clone();
+    let line = "nan inf -inf nan/nil nil/-inf 2147483647 2147483648.0 4294967295.0 4294967296.0 -2147483648";
+    assert_eq!(
+        lua.globals().get::<Vec<String>>("seen")?,
+        [line, line, "\u{1} nan"]
+    );
+    assert!(lua.load("return GlobalState.number == math.huge").eval()?);
+    assert!(
+        lua.load("return math.type(GlobalState.large) == 'float' and math.type(GlobalState.whole) == 'integer'")
+            .eval()?
+    );
+    assert!(BROKEN_SCRIPTS.take().is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_packs_values_like_the_server_does() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("probe");
+    std::fs::create_dir(&root)?;
+    std::fs::write(
+        root.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'test.lua', 'test.js'}",
+    )?;
+    std::fs::write(
+        root.join("test.lua"),
+        "exports('echo', function(...) return ... end) exports('kind', function(value) return math.type(value) or type(value) end)",
+    )?;
+    std::fs::write(
+        root.join("test.js"),
+        r#"
+const assert = require('assert');
+const deep = count => Array.from({ length: count }).reduce(value => ({ value }), 1);
+const texts = [0, 1, 15, 16, 31, 32, 255, 256, 65535, 65536].flatMap(size => ['x'.repeat(size), 'é'.repeat(size)]);
+const numbers = [0, -0, 1.5, 1e300, 2 ** 53].concat([5, 7, 8, 15, 16, 31, 32].flatMap(bits =>
+    [-1, 0, 1].flatMap(step => [2 ** bits + step, -(2 ** bits) + step])));
+const lists = [0, 15, 16, 65535, 65536].map(length => Array.from({ length }, (_, i) => i % 200));
+const maps = [15, 16, 300].map(size => Object.fromEntries(lists[2].concat(lists[3]).slice(0, size).map((_, i) => ['key' + String(i).padStart(4, '0'), i])));
+const plain = [null, true, false, '😀', [], {}, [null, [1, {}]], { a: null, b: [{ c: 'd' }], ř: 1 }, deep(10), ...[29, 30, 31, 32, 33, 50].map(deep),
+    ...texts, ...numbers, ...lists, ...maps];
+const hex = value => Buffer.from(msgpack_pack(value)).toString('hex');
+for (const value of plain) {
+    const direct = hex([value]), throughServer = hex([value, new Date(0)]);
+    assert.ok(direct.startsWith('91') && throughServer === '92' + direct.slice(2) + '80', JSON.stringify(value).slice(0, 80));
+    assert.deepEqual(msgpack_unpack(msgpack_pack(value)), value);
+    assert.deepEqual(msgpack_unpack(msgpack_pack([value, new ArrayBuffer(1)]))[0], value);
+}
+assert.strictEqual(hex([undefined, { a: undefined }, 'a\ud800']), '93c081a161c0a461efbfbd');
+assert.deepEqual(Object.keys(msgpack_unpack(msgpack_pack({ b: 1, a: 2 }))), ['b', 'a']);
+assert.strictEqual(hex({ get inner() { return msgpack_pack({ x: 1 }).length; }, y: 2 }), '82a5696e6e657204a17902');
+const kept = value => !/null|{}/.test(JSON.stringify(value)) && JSON.stringify(value).split('{').length < 16;
+for (const value of plain.filter(kept)) assert.deepEqual(exports.probe.echo(value), value);
+assert.strictEqual(exports.probe.kind(5), 'integer');
+assert.strictEqual(exports.probe.kind(2 ** 31), 'float');
+let heard;
+on('probe:heard', (...values) => { heard = values; });
+emit('probe:heard', NaN, -Infinity, { b: 1 }, 'x'.repeat(200000));
+assert.ok(Number.isNaN(heard[0]) && heard[1] === -Infinity && heard[2].b === 1 && heard[3].length === 200000);
+const snapshot = { count: 1 };
+exports('snapshot', () => { Promise.resolve().then(() => { snapshot.count = 2; }); return snapshot; });
+for (const broken of ['', '93', 'a3ff', 'dc', 'dd7fffffff', 'df7fffffff', 'db7fffffff', '81', 'c1'])
+    assert.throws(() => msgpack_unpack(new Uint8Array(Buffer.from(broken, 'hex'))), undefined, broken);
+"#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["probe".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    assert!(BROKEN_SCRIPTS.take().is_empty());
+    let resource = runtime.lifecycle.resources.borrow()[0].clone();
+    let node = resource.node.borrow();
+    assert_eq!(node.as_ref().unwrap().shares_memory(), cfg!(windows));
+    drop(node);
+    resource
+        .test_lua()
+        .load("assert(exports.probe:snapshot().count == 1)")
+        .exec()?;
     Ok(())
 }

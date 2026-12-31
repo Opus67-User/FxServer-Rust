@@ -36,6 +36,12 @@ class LuaWorkload:
     finish: str = ""
 
 
+PLAYER = (
+    "local player = {name = 'Player', job = 'police', cash = 5000, coords = vector3(1.0, 2.0, 3.0), items = {}}\n"
+    "for i = 1, 20 do player.items[i] = {name = 'item_' .. i, count = i, weight = i * 10} end\n"
+)
+
+
 PROBES = {
     "arithmetic": LuaWorkload("i * 31"),
     "hash": LuaWorkload("GetHashKey(models[(i % 2) + 1])"),
@@ -133,6 +139,28 @@ PROBES = {
             "assert(invoke(0x76A9EE1F, resource, 'payload.bin', string_result) == payload)\n"
         ),
     ),
+    "event": LuaWorkload(
+        "(TriggerEvent(event, player) and received)",
+        iterations=1_000,
+        setup=PLAYER + (
+            "local received, event = 0, 'bench:' .. resource\n"
+            "AddEventHandler(event, function(data) received = #data.items end)\n"
+        ),
+    ),
+    "clientevent": LuaWorkload("send()", iterations=1_000, setup=PLAYER + (
+        "local function send() TriggerClientEvent('bench:event', -1, player) return 1 end\n"
+    )),
+    "statebag": LuaWorkload(
+        "#GlobalState[resource].items", iterations=1_000, setup=PLAYER + "GlobalState[resource] = player\n",
+    ),
+    "jsonencode": LuaWorkload("#json.encode(player)", iterations=1_000, setup=PLAYER),
+    "jsondecode": LuaWorkload(
+        "#json.decode(text).items", iterations=1_000, setup=PLAYER + "local text = json.encode(player)\n",
+    ),
+    "msgpackpack": LuaWorkload("#msgpack.pack(player)", iterations=1_000, setup=PLAYER),
+    "msgpackunpack": LuaWorkload(
+        "#msgpack.unpack(packed).items", iterations=1_000, setup=PLAYER + "local packed = msgpack.pack(player)\n",
+    ),
     "password": LuaWorkload(
         "(VerifyPasswordHash('synthetic-password', digest) or 0)",
         iterations=3,
@@ -206,7 +234,7 @@ class Server:
                 if marker:
                     name, event, checksum = marker.groups()
                     self.events[name, event] = stamp, checksum
-                self.lines.append(line.replace(self.key, "[redacted]"))
+                self.lines.append(line.replace(self.key, "[redacted]") if self.key else line)
                 if len(self.lines) > 40:
                     del self.lines[0]
                 self.changed.notify_all()
@@ -285,7 +313,7 @@ def launch(stack, binary, root, names, key, stock):
         config.write_text(
             f'bind = "127.0.0.1:{port}"\nhostname = "Parity benchmark"\n'
             'gametype = "Freeroam"\nmapname = "San Andreas"\n'
-            'max_clients = 8\n'
+            'max_clients = 8\nlocal_game = true\nlocal_voice = true\n'
             f"start_resources = {json.dumps(names)}\n"
             f'[convars]\n{VARIABLE} = "24units"\nbench_decimal = "1.25"\n',
             encoding="utf-8",

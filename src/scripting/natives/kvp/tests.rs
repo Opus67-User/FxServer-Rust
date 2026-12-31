@@ -139,7 +139,7 @@ assert(GetResourceKvpInt("redirected") == 0)
 }
 
 #[test]
-fn synchronous_writes_checkpoint_and_flush_keeps_the_journal_replayable() -> Result<()> {
+fn writes_reach_the_journal_at_once_and_the_database_later() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store = test_store(root.path());
     let stored = || -> Result<Vec<u8>> {
@@ -153,16 +153,22 @@ fn synchronous_writes_checkpoint_and_flush_keeps_the_journal_replayable() -> Res
     store.put("probe", b"key", &[1], false)?;
     assert!(!store.connection()?.journal.borrow().pending.is_empty());
     store.put("probe", b"other", &[2], true)?;
-    assert!(store.connection()?.journal.borrow().pending.is_empty());
     assert_eq!(store.get("probe", b"key", decode_native_int)?, Some(1));
-    store.delete("probe", b"other", false)?;
-    store.flush()?;
-    assert_eq!(stored()?, vec![1]);
-    let journal = Journal::open(&root.path().join("db/default/kvp.redo-v1"))?;
+    let on_disk = || Journal::open(&root.path().join("db/default/kvp.redo-v1"));
     assert_eq!(
-        journal.pending.get(b"res:probe:other".as_slice()),
+        on_disk()?.pending.get(b"res:probe:other".as_slice()),
+        Some(&Some(vec![2]))
+    );
+    store.delete("probe", b"other", true)?;
+    assert_eq!(
+        on_disk()?.pending.get(b"res:probe:other".as_slice()),
         Some(&None)
     );
+    store.flush()?;
+    assert!(stored().is_err());
+    store.property(b"rocksdb.estimate-num-keys")?;
+    assert_eq!(stored()?, vec![1]);
+    assert!(on_disk()?.pending.is_empty());
     Ok(())
 }
 

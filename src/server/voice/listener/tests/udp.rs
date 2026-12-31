@@ -218,7 +218,13 @@ async fn game_packets_skip_voice_players_at_other_addresses() -> Result<()> {
         let name = format!("Player {index}");
         let id = admit(&sessions, peer, u64::from(index) + 1, &name)?;
         let identity = sessions.voice_snapshot(id, ip, &name).context("snapshot")?;
-        connections.push(voice.connect(identity, name, ip).ok().context("voice")?);
+        let identity = Identity::Player(identity);
+        connections.push(
+            voice
+                .connect(identity, name, ip, false)
+                .ok()
+                .context("voice")?,
+        );
         peers.push(peer);
     }
     let packet = [0x5a; 200];

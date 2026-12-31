@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use super::event_limits::{Bucket, Limit};
 use crate::config::{SharedStartupState, StartupState};
 
-use super::{PlayerSnapshot, ScriptEntity, Sessions};
+use super::{PlayerSnapshot, ScriptEntity, Sessions, onesync::Hit};
 
 pub(crate) const MAX_EVENT_NAME: usize = 1024;
 pub(crate) const MAX_EVENT_PAYLOAD: usize = 384 * 1024;
@@ -98,6 +98,7 @@ pub(crate) enum ConnectionNotice {
 pub(crate) struct GameEventRelay {
     pub(crate) source: PlayerSnapshot,
     pub(super) targets: Vec<PlayerSnapshot>,
+    pub(super) hits: Vec<(PlayerSnapshot, Hit)>,
     pub(super) name: &'static str,
     pub(super) event: Vec<u8>,
 }
@@ -128,6 +129,7 @@ pub(crate) enum ServerEvent {
     },
     Blip(BlipRpc),
     CreateEntity(EntityCreationRpc),
+    Disconnect(u16),
 }
 
 pub(crate) enum PlayerRpcOperation {

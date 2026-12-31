@@ -30,10 +30,14 @@ pub(super) fn register(
     let admin = Rc::clone(&resources.admin);
     let tostring: Function = globals.raw_get("tostring")?;
     let channel = format!("script:{resource}");
+    let owner = resource.to_owned();
     let output = Rc::new(move |parts: Vec<Vec<u8>>| {
+        for part in &parts {
+            crate::structured_trace::script_log(&owner, c_string(part));
+        }
         if admin.capturing_print() {
             for part in parts {
-                admin.capture_print(&String::from_utf8_lossy(&part));
+                admin.capture_print(&channel, &String::from_utf8_lossy(&part));
             }
         } else {
             crate::console::write(&channel, &parts.concat(), false)

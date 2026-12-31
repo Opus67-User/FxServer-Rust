@@ -16,16 +16,21 @@ RESOURCES = ("lua_peer", "csharp_b", "csharp_a")
 class CSharpResources(unittest.TestCase):
     def test_matches_the_recorded_stock_output(self):
         binary = Path(BINARY).resolve()
-        libraries = binary.parent / "citizen/clr2/lib/mono/4.5/ref"
-        compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        if os.name == "nt":
+            libraries = binary.parent / "citizen/clr2/lib/mono/4.5/ref"
+            compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        else:
+            libraries = binary.parent / "cfx/citizen/clr2/lib/mono/4.5"
+            compiler = Path(shutil.which("mcs"))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in RESOURCES:
                 shutil.copytree(FIXTURE / name, root / "resources" / name)
             assembly = root / "resources/csharp_a/Probe.net.dll"
             subprocess.run(
-                [compiler, "/nologo", "/target:library", "/r:Microsoft.CSharp.dll",
-                 f"/r:{libraries / 'CitizenFX.Core.Server.dll'}", f"/out:{assembly}", FIXTURE / "Probe.cs"],
+                [compiler, "-nologo", "-target:library", "-r:Microsoft.CSharp.dll",
+                 *(f"-r:{file}" for file in sorted(libraries.glob("CitizenFX.Core*.dll"))),
+                 f"-out:{assembly}", FIXTURE / "Probe.cs"],
                 check=True, timeout=30,
             )
             shutil.copy(assembly, root / "resources/csharp_b")

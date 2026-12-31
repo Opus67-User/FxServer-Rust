@@ -24,7 +24,8 @@ const HEADER: usize = 48;
 const MAX_INDEX: usize = 128 * 1024 * 1024;
 const TRIANGLE_BYTES: usize = 36;
 const MOVABLE: u16 = 1;
-const SAME_PLACE: f32 = 0.5;
+const SHELL: u16 = 2;
+pub(super) const SAME_PLACE: f32 = 0.5;
 
 pub(super) struct Model {
     mesh: Mesh,
@@ -40,11 +41,18 @@ struct Placement {
 struct Group {
     map: u32,
     interior: u32,
+    scripted: bool,
     placements: Vec<Placement>,
+}
+
+struct Interior {
+    shell: Vec<u32>,
+    places: Vec<(u32, Transform)>,
 }
 
 struct Entry {
     movable: bool,
+    shell: bool,
     triangles: u16,
     offset: u32,
     packed: u32,
@@ -57,6 +65,7 @@ pub(super) struct Library {
     models: HashMap<u32, Entry>,
     hashes: Vec<u32>,
     groups: Vec<Group>,
+    interiors: HashMap<u32, Interior>,
 }
 
 struct Instance {
@@ -74,6 +83,12 @@ pub(super) struct Props {
 }
 
 struct Reader<'a>(&'a [u8]);
+
+impl Placement {
+    fn key(&self) -> (u32, [u32; 3]) {
+        (self.model, self.transform.origin().map(f32::to_bits))
+    }
+}
 
 impl Model {
     pub(super) fn new(mut triangles: Vec<Triangle>, movable: bool) -> Option<Self> {
@@ -147,6 +162,7 @@ impl Library {
             models: HashMap::new(),
             hashes: Vec::new(),
             groups: Vec::new(),
+            interiors: HashMap::new(),
         };
         let index = library.read(HEADER as u64, packed, size)?;
         library.parse(&index)?;
@@ -169,11 +185,13 @@ impl Library {
         let mut reader = Reader(index);
         for _ in 0..reader.word()? {
             let hash = reader.word()?;
+            let kind = reader.half()?;
             self.hashes.push(hash);
             self.models.insert(
                 hash,
                 Entry {
-                    movable: reader.half()? & MOVABLE != 0,
+                    movable: kind & MOVABLE != 0,
+                    shell: kind & SHELL != 0,
                     triangles: reader.half()?,
                     offset: reader.word()?,
                     packed: reader.word()?,
@@ -183,29 +201,76 @@ impl Library {
         }
         for _ in 0..reader.word()? {
             let (map, interior) = (reader.word()?, reader.word()?);
+            let mut scripted = false;
             let placements = (0..reader.word()?)
                 .map(|_| {
                     let index = reader.word()? as usize;
                     let model = *self.hashes.get(index).context("invalid prop model index")?;
-                    let entity = Entity {
+                    let mut entity = Entity {
                         position: reader.vector()?,
                         rotation: reader.vector()?,
                         scale: reader.vector()?,
                     };
+                    if entity.scale[0] == 0. {
+                        scripted = true;
+                        entity.scale[0] = 1.;
+                    }
                     Ok(Placement {
                         model,
                         transform: entity.transform(true),
                     })
                 })
-                .collect::<Result<_>>()?;
+                .collect::<Result<Vec<_>>>()?;
+            if let Some(first) = placements.first()
+                && self.is_shell(first.model)
+            {
+                self.interiors
+                    .entry(interior)
+                    .or_insert_with(|| Interior {
+                        shell: placements.iter().map(|part| part.model).collect(),
+                        places: Vec::new(),
+                    })
+                    .places
+                    .push((map, first.transform));
+            }
             self.groups.push(Group {
                 map,
                 interior,
+                scripted,
                 placements,
             });
         }
         ensure!(reader.0.is_empty(), "unexpected prop data");
         Ok(())
+    }
+
+    fn is_shell(&self, model: u32) -> bool {
+        self.models.get(&model).is_some_and(|entry| entry.shell)
+    }
+
+    pub(super) fn interior_places(&self) -> impl Iterator<Item = (u32, u32, Transform)> + '_ {
+        self.interiors.iter().flat_map(|(&interior, found)| {
+            found
+                .places
+                .iter()
+                .map(move |&(map, place)| (interior, map, place))
+        })
+    }
+
+    pub(super) fn has_interior(&self, hash: u32) -> bool {
+        self.interiors.contains_key(&hash)
+    }
+
+    pub(super) fn shell(&mut self, interior: u32) -> Result<Vec<Arc<Model>>> {
+        let parts = self
+            .interiors
+            .get(&interior)
+            .map(|found| found.shell.clone())
+            .unwrap_or_default();
+        parts
+            .into_iter()
+            .filter_map(|part| self.model(part).transpose())
+            .collect()
     }
 
     pub(super) fn is_movable(&self, hash: u32) -> Option<bool> {
@@ -244,16 +309,43 @@ impl Library {
         Ok(Some(model))
     }
 
+    fn extent(&mut self, group: &Group) -> Result<Bounds> {
+        let mut extent = Bounds::EMPTY;
+        for placement in &group.placements {
+            if let Some(model) = self.model(placement.model)? {
+                extent = extent.join(model.bounds.transformed(placement.transform));
+            }
+        }
+        Ok(extent)
+    }
+
     pub(super) fn placed(
         &mut self,
-        replaced: impl Fn(u32, u32) -> bool,
+        replaced: impl Fn(u32, u32, bool) -> bool,
+        occupied: impl Fn(u32, Bounds) -> bool,
     ) -> Result<Vec<(Arc<Model>, Transform)>> {
         let mut placed = Vec::new();
-        for group in std::mem::take(&mut self.groups) {
-            if replaced(group.map, group.interior) {
+        let mut shells = HashSet::new();
+        let mut groups = std::mem::take(&mut self.groups);
+        groups.retain(|group| {
+            let shell = group
+                .placements
+                .first()
+                .is_some_and(|part| self.is_shell(part.model));
+            let replaced = replaced(group.map, group.interior, shell);
+            if replaced && shell {
+                shells.extend(group.placements.iter().map(Placement::key));
+            }
+            !replaced
+        });
+        for group in groups {
+            if group.scripted && occupied(group.interior, self.extent(&group)?) {
                 continue;
             }
             for placement in group.placements {
+                if self.is_shell(placement.model) && !shells.insert(placement.key()) {
+                    continue;
+                }
                 if let Some(model) = self.model(placement.model)? {
                     placed.push((model, placement.transform));
                 }

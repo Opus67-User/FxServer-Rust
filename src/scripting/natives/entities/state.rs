@@ -160,7 +160,7 @@ pub(super) fn register(
         lua.create_function(move |_, handle: Value| {
             let handle = slot.word(handle)?;
             Ok(entity(read.as_ref(), handle, &slot)?
-                .map_or(-1, |entity| i32::from(entity.net_type)))
+                .map_or(-1, |entity| i32::from(entity.wire_type)))
         })?,
     )?;
 
@@ -179,7 +179,7 @@ pub(super) fn register(
                     Some(9) => Some("plane"),
                     Some(10) => Some("submarine"),
                     Some(12) => Some("trailer"),
-                    Some(13) => Some("train"),
+                    Some(13 | 30) => Some("train"),
                     _ => None,
                 },
             )

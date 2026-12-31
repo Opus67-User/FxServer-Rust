@@ -11,8 +11,9 @@ use std::{
 
 use serde_json::Value;
 
-const QUEUE_CAPACITY: usize = 32;
+const QUEUE_CAPACITY: usize = 1024;
 const MAX_RECORD_BYTES: usize = 1024 * 1024;
+const MAX_LOG_BYTES: usize = 64 * 1024;
 static OUTPUT: OnceLock<Mutex<Option<Output>>> = OnceLock::new();
 
 #[derive(Debug)]
@@ -138,6 +139,23 @@ pub(crate) fn large_event_warning(name: &[u8], size: usize) {
     }));
 }
 
+pub(crate) fn script_log(resource: &str, text: &[u8]) {
+    if let Some(output) = OUTPUT.get()
+        && text.len() <= MAX_LOG_BYTES
+        && let Ok(text) = std::str::from_utf8(text)
+    {
+        emit(
+            output,
+            "ScriptTrace",
+            ScriptLog {
+                resource,
+                text,
+                r#type: "script_log",
+            },
+        );
+    }
+}
+
 pub(crate) fn record(data: Value) {
     if let Some(output) = OUTPUT.get() {
         emit(output, "record", data);
@@ -148,6 +166,13 @@ pub(crate) fn record(data: Value) {
 struct ScriptEvent<'a> {
     payload: &'a Value,
     resource: &'a str,
+    r#type: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct ScriptLog<'a> {
+    resource: &'a str,
+    text: &'a str,
     r#type: &'static str,
 }
 

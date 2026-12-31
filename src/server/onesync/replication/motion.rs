@@ -2,10 +2,13 @@ const SAMPLE_MILLIS: u64 = 100;
 const STALE_MILLIS: u64 = 400;
 const REACTION_MILLIS: u64 = 250;
 const MAX_LEAD_MILLIS: u64 = 500;
+const START_MILLIS: u64 = 300;
+const MIN_SPAN_MILLIS: u64 = 40;
 const RECHECK_MILLIS: u64 = 150;
 const HOLD_MILLIS: u64 = 600;
 const MIN_SPEED: f32 = 0.5;
 const MAX_SPEED: f32 = 150.0;
+const SPRINT_SPEED: f32 = 7.0;
 const RUN_SPEED: f32 = 12.0;
 const DRIVE_SPEED: f32 = 75.0;
 const SETTLE_MILLIS: u64 = 350;
@@ -16,30 +19,43 @@ pub(super) struct Motion {
     position: [f32; 3],
     velocity: [f32; 3],
     sampled: u64,
+    started: u64,
     lead: u64,
+    start_speed: f32,
     top_speed: f32,
 }
 
 impl Motion {
     pub(super) fn new(position: [f32; 3], now: u64, driving: bool) -> Self {
+        let (start_speed, top_speed) = if driving {
+            (0.0, DRIVE_SPEED)
+        } else {
+            (SPRINT_SPEED, RUN_SPEED)
+        };
         Self {
             position,
             velocity: [0.0; 3],
             sampled: now,
+            started: 0,
             lead: REACTION_MILLIS,
-            top_speed: if driving { DRIVE_SPEED } else { RUN_SPEED },
+            start_speed,
+            top_speed,
         }
     }
 
     pub(super) fn track(&mut self, position: [f32; 3], now: u64, latency: u64) {
-        let elapsed = now.saturating_sub(self.sampled);
-        if elapsed < SAMPLE_MILLIS {
+        let mut elapsed = now.saturating_sub(self.sampled);
+        let resting = self.velocity == [0.0; 3] || elapsed > STALE_MILLIS;
+        if resting && position != self.position {
+            elapsed = elapsed.clamp(MIN_SPAN_MILLIS, SAMPLE_MILLIS);
+            self.started = now;
+        } else if !resting && elapsed < SAMPLE_MILLIS {
             return;
         }
-        let reachable = elapsed <= STALE_MILLIS && within_reach(self.position, position, elapsed);
+        let reachable = within_reach(self.position, position, elapsed);
         self.velocity = std::array::from_fn(|axis| {
             if reachable {
-                (position[axis] - self.position[axis]) * 1000.0 / elapsed as f32
+                (position[axis] - self.position[axis]) * 1000.0 / elapsed.max(1) as f32
             } else {
                 0.0
             }
@@ -51,7 +67,13 @@ impl Motion {
 
     pub(super) fn offset(&self, now: u64) -> Option<[f32; 3]> {
         let speed = length_squared(self.velocity).sqrt();
-        let seconds = self.lead as f32 / 1000.0 * (self.top_speed / speed).min(1.0);
+        let slowest = if now.saturating_sub(self.started) < START_MILLIS {
+            self.start_speed
+        } else {
+            0.0
+        };
+        let expected = speed.max(slowest).min(self.top_speed);
+        let seconds = self.lead as f32 / 1000.0 * expected / speed;
         (speed >= MIN_SPEED && now.saturating_sub(self.sampled) <= STALE_MILLIS)
             .then(|| self.velocity.map(|speed| speed * seconds))
     }
@@ -156,6 +178,25 @@ fn length_squared(vector: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peek_from_standstill_is_predicted_from_its_first_step() {
+        let mut walker = Motion::new([0.0; 3], 1000, false);
+        walker.track([0.0; 3], 5000, 50);
+        walker.track([0.05, 0.0, 0.0], 5060, 50);
+        let [x, ..] = walker.offset(5060).unwrap();
+        assert!((x - 2.1).abs() < 0.001);
+        walker.track([0.1, 0.0, 0.0], 5160, 50);
+        walker.track([0.2, 0.0, 0.0], 5260, 50);
+        walker.track([0.3, 0.0, 0.0], 5360, 50);
+        let [x, ..] = walker.offset(5360).unwrap();
+        assert!((x - 0.3).abs() < 0.001);
+
+        let mut car = Motion::new([0.0; 3], 1000, true);
+        car.track([0.1, 0.0, 0.0], 5060, 50);
+        let [x, ..] = car.offset(5060).unwrap();
+        assert!((x - 0.3).abs() < 0.001);
+    }
 
     #[test]
     fn only_steady_movement_is_predicted() {

@@ -4,6 +4,9 @@
 #include <string.h>
 
 int fxserver_marker(const void *value);
+uint32_t fxserver_hash_string(const char *source);
+
+#define GET_HASH_KEY 0x98eff6f1LL
 
 enum result_mode {
     INTEGER_RESULT = 0,
@@ -113,7 +116,7 @@ static int push_argument(lua_State *state, int index, int type, char expected) {
 static int push_result(lua_State *state, const char *declared, int requested) {
     const int type = lua_type(state, -1);
     uint64_t word = 0;
-    if (strcmp(declared, "string") == 0 || strcmp(declared, "object") == 0) {
+    if (strcmp(declared, "string") == 0 || strcmp(declared, "object") == 0 || type == LUA_TSTRING) {
         word = type == LUA_TNIL ? 0 : 0xdeadbeef7fedcafeu;
     } else if (type == LUA_TNUMBER) {
         if (strcmp(declared, "float") == 0)
@@ -129,7 +132,8 @@ static int push_result(lua_State *state, const char *declared, int requested) {
     }
     const uint32_t low = (uint32_t)word;
     if (requested == LONG_RESULT) {
-        const int narrow = strcmp(declared, "int32") == 0 || strcmp(declared, "float_bits") == 0;
+        const int narrow = strcmp(declared, "int32") == 0 || strcmp(declared, "float_bits") == 0 ||
+            strcmp(declared, "any") == 0;
         lua_pushinteger(state, narrow ? (lua_Integer)low : (lua_Integer)word);
         return 1;
     }
@@ -209,6 +213,10 @@ static int dispatch(lua_State *state) {
             result = type < 0 ? -1 : modes[type];
         }
         const int parameters = count - 1 - marker;
+        if (hash == GET_HASH_KEY && result == INTEGER_RESULT && parameters == 1 && lua_type(state, 2) == LUA_TSTRING) {
+            lua_pushinteger(state, (int32_t)fxserver_hash_string(lua_tostring(state, 2)));
+            return 1;
+        }
         const int last_type = parameters == 2 ? lua_type(state, 3) : LUA_TNONE;
         const int scalar = last_type == LUA_TBOOLEAN || (last_type == LUA_TNUMBER && lua_isinteger(state, 3));
 

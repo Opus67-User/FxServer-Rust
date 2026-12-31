@@ -223,10 +223,12 @@ fn a_resource_layer_combines_with_the_base_map_and_can_be_replaced() {
 #[test]
 fn interiors_use_their_map_placement_and_rotation() {
     let position = [2000., 500., 40.];
-    for (file, scripted, expected) in [
-        ("club_room.ybn", 0, true),
-        ("club_shell_col.ybn", 0, true),
-        ("club_room.ybn", 1, false),
+    for (file, scripted) in [
+        ("club_room.ybn", 0),
+        ("club_shell_col.ybn", 0),
+        ("club_room.ybn", 1),
+        ("hi@club_room.ybn", 1),
+        ("!club_room.ybn", 0),
     ] {
         let mut server = Server::new();
         server.write(
@@ -247,14 +249,226 @@ fn interiors_use_their_map_placement_and_rotation() {
                 ),
             ]),
         );
-        let map = server.update(&["club"]).unwrap();
-        assert_eq!(map.is_some(), expected, "{file}");
-        if let Some(map) = map {
-            assert!(blocked_along_y(&map, [2000., 510., 40.]));
-            assert!(!blocked_along_x(&map, [2010., 500., 40.]));
-            assert!(!blocked_along_x(&map, [10., 0., 0.]));
-        }
+        let map = server.update(&["club"]).unwrap().expect(file);
+        assert!(blocked_along_y(&map, [2000., 510., 40.]));
+        assert!(!blocked_along_x(&map, [2010., 500., 40.]));
+        assert!(!blocked_along_x(&map, [10., 0., 0.]));
     }
+}
+
+#[test]
+fn a_scripted_interior_blocks_everywhere_it_can_appear_unless_another_one_shares_the_place() {
+    let mut server = Server::new();
+    server.write(
+        "resources/club/stream/club_room.ybn",
+        &ybn([10., 0., 0.], 1),
+    );
+    let mut places = placed("club_room", 160, [2000., 500., 40.], QUARTER_TURN);
+    places.extend(placed("club_room", 160, [3000., 500., 40.], QUARTER_TURN));
+    places.extend(placed("other_room", 160, [3000., 500., 40.], QUARTER_TURN));
+    server.write(
+        "resources/club/stream/club.ymap",
+        &Builder::meta(&[map_data(1), ("CMloInstanceDef", places)]),
+    );
+    let map = server.update(&["club"]).unwrap().unwrap();
+    assert!(blocked_along_y(&map, [2000., 510., 40.]));
+    assert!(!blocked_along_y(&map, [3000., 510., 40.]));
+}
+
+#[test]
+fn a_resource_collision_file_replaces_the_game_walls_where_the_game_places_the_interior() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("interior_shell", false)],
+            &[
+                ("shops", "shop", "interior_shell", [300., 0., 30.]),
+                ("event", "shop", "interior_shell", [400., 0., 30.]),
+            ],
+        ),
+    );
+    let mut map = open_world();
+    map.set_layers(server.layers(&[]).unwrap());
+    for x in [300., 400.] {
+        assert!(blocked_along_x(&map, [x, 0., 30.]));
+    }
+    server.write(
+        "resources/custom/stream/hi@shop.ybn",
+        &ybn([10., 0., 0.], 1),
+    );
+    map.set_layers(server.layers(&["custom"]).unwrap());
+    for x in [300., 400.] {
+        assert!(!blocked_along_x(&map, [x, 0., 30.]));
+        assert!(blocked_along_x(&map, [x + 10., 0., 30.]));
+    }
+    assert!(!blocked_along_x(&map, [10., 0., 0.]));
+}
+
+#[test]
+fn a_custom_map_can_place_a_game_interior_somewhere_else() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("interior_shell", false)],
+            &[("shops", "shop", "interior_shell", [300., 0., 30.])],
+        ),
+    );
+    server.write(
+        "resources/custom/stream/second_shop.ymap",
+        &Builder::meta(&[
+            map_data(0),
+            (
+                "CMloInstanceDef",
+                placed("shop", 160, [700., 0., 30.], [0., 0., 0., 1.]),
+            ),
+        ]),
+    );
+    let mut map = open_world();
+    map.set_layers(server.layers(&["custom"]).unwrap());
+    for x in [300., 700.] {
+        assert!(blocked_along_x(&map, [x, 0., 30.]), "{x}");
+    }
+}
+
+#[test]
+fn replacing_one_style_of_a_game_apartment_opens_the_walls_all_styles_share() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("interior_shell", false)],
+            &[
+                ("flat_a", "style_a", "interior_shell", [300., 0., 30.]),
+                ("flat_b", "style_b", "interior_shell", [300., 0., 30.]),
+            ],
+        ),
+    );
+    let mut map = open_world();
+    map.set_layers(server.layers(&[]).unwrap());
+    assert!(blocked_along_x(&map, [300., 0., 30.]));
+    server.write(
+        "resources/custom/stream/style_a.ybn",
+        &ybn([10., 0., 0.], 1),
+    );
+    map.set_layers(server.layers(&["custom"]).unwrap());
+    for x in [300., 310.] {
+        assert!(!blocked_along_x(&map, [x, 0., 30.]), "{x}");
+    }
+}
+
+#[test]
+fn a_script_loaded_game_interior_gives_way_to_a_custom_one_at_the_same_place() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("interior_shell", false)],
+            &[
+                ("scripted_a", "clinic", "interior_shell", [300., 0., 30.]),
+                ("scripted_b", "office", "interior_shell", [400., 0., 30.]),
+                ("shops", "shop", "interior_shell", [500., 0., 30.]),
+            ],
+        ),
+    );
+    let mut map = open_world();
+    map.set_layers(server.layers(&[]).unwrap());
+    for x in [300., 400., 500.] {
+        assert!(blocked_along_x(&map, [x, 0., 30.]), "{x}");
+    }
+    server.write(
+        "resources/custom/stream/my_clinic.ybn",
+        &ybn([10., 0., 0.], 113),
+    );
+    let mut rooms = placed("my_clinic", 160, [290., 0., 30.], [0., 0., 0., 1.]);
+    rooms.extend(placed("my_shop", 160, [500., 0., 30.], [0., 0., 0., 1.]));
+    server.write(
+        "resources/custom/stream/custom.ymap",
+        &Builder::meta(&[map_data(0), ("CMloInstanceDef", rooms)]),
+    );
+    map.set_layers(server.layers(&["custom"]).unwrap());
+    assert!(!blocked_along_x(&map, [300., 0., 30.]));
+    for x in [400., 500.] {
+        assert!(blocked_along_x(&map, [x, 0., 30.]), "{x}");
+    }
+}
+
+#[test]
+fn only_walls_of_an_interior_that_can_appear_are_reported_as_unplaced() {
+    let server = Server::new();
+    let place = |x| [x, 500., 40.];
+    let mut rooms = placed("placed_room", 160, place(2000.), [0., 0., 0., 1.]);
+    rooms.extend(placed("second_room", 160, place(3000.), [0., 0., 0., 1.]));
+    let mut shared = placed("style_a", 160, place(4000.), [0., 0., 0., 1.]);
+    shared.extend(placed("style_b", 160, place(4000.), [0., 0., 0., 1.]));
+    for file in ["placed_room", "unused_room", "leftover_col", "style_a"] {
+        server.write(
+            &format!("resources/assets/stream/{file}.ybn"),
+            &ybn([10., 0., 0.], 1),
+        );
+    }
+    let types = ["placed_room", "second_room", "unused_room"].map(|name| archetype(name, 240, 0));
+    server.write(
+        "resources/assets/stream/assets.ytyp",
+        &Builder::meta(&[("CMloArchetypeDef", types.concat())]),
+    );
+    server.write(
+        "resources/assets/stream/styles.ymap",
+        &Builder::meta(&[map_data(1), ("CMloInstanceDef", shared)]),
+    );
+    let unclear = || {
+        let roots = [server.root.path().join("resources/assets")];
+        let assets = find_assets(server.root.path(), &roots);
+        let mut issues = Issues::default();
+        let models = index(&assets, 1, &mut issues);
+        models
+            .bounds
+            .iter()
+            .filter(|(_, file)| {
+                let data = load(&file.path, &mut Issues::default()).unwrap();
+                models.bound_transforms(file, &data, None).is_none()
+            })
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(unclear(), ["style_a"]);
+    server.write(
+        "resources/assets/stream/rooms.ymap",
+        &Builder::meta(&[map_data(0), ("CMloInstanceDef", rooms)]),
+    );
+    assert_eq!(unclear(), ["style_a"]);
+    let mut manifest = b"PSIN".to_vec();
+    manifest.extend(rage_hash(*b"leftover_col").to_be_bytes());
+    server.write("resources/assets/stream/_manifest.ymf", &manifest);
+    assert_eq!(unclear(), ["leftover_col", "style_a"]);
+}
+
+#[test]
+#[ignore = "requires FX_FOG_ROOT with both exported game collision files"]
+fn the_walls_of_the_scrapyard_hall_hide_players() {
+    let root = PathBuf::from(std::env::var_os("FX_FOG_ROOT").unwrap());
+    let mut map = CollisionMap::load(&root).unwrap();
+    let row = |y: f32| (0..12).map(move |step| [-618. + step as f32 * 4., y, 28.]);
+    let inside: Vec<Point> = row(-1628.).chain(row(-1616.)).collect();
+    let outside: Vec<Point> = row(-1642.).chain(row(-1650.)).collect();
+    let visible = |map: &CollisionMap, from: &[Point], to: &[Point]| {
+        from.iter()
+            .flat_map(|&from| to.iter().map(move |&to| (from, to)))
+            .filter(|&(from, to)| from != to && map.visible(from, to))
+            .count()
+    };
+    let through_walls = visible(&map, &outside, &inside);
+    let indoors = visible(&map, &inside, &inside);
+    map.set_layers(MapCollision::default().update(&root, &[]).unwrap());
+    let still_through_walls = visible(&map, &outside, &inside);
+    let still_indoors = visible(&map, &inside, &inside);
+    println!(
+        "FOG_HALL pairs={} through_walls={through_walls}->{still_through_walls} indoors={indoors}->{still_indoors}",
+        outside.len() * inside.len()
+    );
+    assert!(still_through_walls * 4 < through_walls);
+    assert!(still_indoors > 0);
 }
 
 #[test]
@@ -364,7 +578,8 @@ fn prop_library(models: &[(&str, bool)], groups: &[(&str, &str, &str, Point)]) -
     let mut shapes = Vec::new();
     for (name, movable) in models {
         data.extend(rage_hash(name.bytes()).to_le_bytes());
-        data.extend(u16::from(*movable).to_le_bytes());
+        let shell = name.starts_with("interior_shell");
+        data.extend((u16::from(*movable) | u16::from(shell) << 1).to_le_bytes());
         let triangles = panel(0.);
         data.extend((triangles.len() as u16).to_le_bytes());
         let shape: Vec<u8> = triangles
@@ -392,7 +607,8 @@ fn prop_library(models: &[(&str, bool)], groups: &[(&str, &str, &str, Point)]) -
         data.extend(1_u32.to_le_bytes());
         let index = models.iter().position(|(name, _)| name == model).unwrap();
         data.extend((index as u32).to_le_bytes());
-        for value in position.iter().chain(&[0., 0., 0., 1., 1., 1.]) {
+        let width = f32::from(!map.starts_with("scripted_"));
+        for value in position.iter().chain(&[0., 0., 0., 1., width, 1.]) {
             data.extend(value.to_le_bytes());
         }
     }
@@ -484,17 +700,41 @@ fn a_moved_prop_stops_hiding_players_until_the_game_puts_it_back() {
     let mut map = open_world();
     map.set_layers(server.layers(&[]).unwrap());
     assert!(blocked_along_x(&map, [200., 0., 30.]));
+    let path = ([197., 0., 30.], [203., 0., 30.]);
+    assert!(!map.clear_segment(path.0, path.1));
     map.displace_prop(7, [200., 0., 31.]);
     assert!(blocked_along_x(&map, [200., 0., 30.]));
     map.displace_prop(7, [200.1, -0.1, 30.1]);
     map.displace_prop(8, [200., 0., 30.]);
     map.displace_prop(9, [100., 0., 30.]);
     assert!(!blocked_along_x(&map, [200., 0., 30.]));
+    assert!(map.clear_segment(path.0, path.1));
     assert!(blocked_along_x(&map, [100., 0., 30.]));
     map.restore_prop(7);
     assert!(!blocked_along_x(&map, [200., 0., 30.]));
     map.restore_prop(8);
     assert!(blocked_along_x(&map, [200., 0., 30.]));
+    assert!(!map.clear_segment(path.0, path.1));
+}
+
+#[test]
+fn restarting_a_script_resource_does_not_load_the_maps_again() {
+    let server = Server::new();
+    server.write("resources/map/stream/hall.ybn", &ybn([900., 0., 0.], 1));
+    server.write("fog-of-war-maps/tower.ybn", &ybn([700., 0., 0.], 1));
+    let root = server.root.path();
+    let resources = ["first", "map", "last"].map(|name| root.join("resources").join(name));
+    let [first, map, last] = &resources;
+    let mut maps = MapCollision::default();
+    assert!(maps.update(root, &resources).is_some());
+    for started in [
+        vec![map.clone(), last.clone()],
+        vec![map.clone(), last.clone(), first.clone()],
+        vec![map.clone()],
+    ] {
+        assert!(maps.update(root, &started).is_none(), "{started:?}");
+    }
+    assert!(maps.update(root, &[]).is_some());
 }
 
 fn map_object(object_id: u16, owned_by: usize, [x, y, z]: Point) -> ClientClone {
@@ -648,7 +888,10 @@ fn game_props_close_the_sight_lines_the_exterior_map_leaves_open() {
     let root = PathBuf::from(std::env::var_os("FX_FOG_ROOT").unwrap());
     let started = std::time::Instant::now();
     let mut map = CollisionMap::load(&root).unwrap();
-    let placed = Library::load(&root).unwrap().placed(|_, _| false).unwrap();
+    let placed = Library::load(&root)
+        .unwrap()
+        .placed(|_, _, _| false, |_, _| false)
+        .unwrap();
     let mut sites = Vec::new();
     for (model, transform) in &placed {
         let ([x0, y0, z0], [x1, y1, z1]) = model.extent();

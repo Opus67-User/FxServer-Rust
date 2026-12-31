@@ -17,12 +17,12 @@ use super::{
     control::{self, SERVER_OBJECT_SLOT},
     population::Population,
     state_bags::{BagId, BagUpdate, SentBags, ingress::StateBagPacket},
-    world::{CameraFocus, ServerSpawn, SpawnKind, World, is_vehicle},
+    world::{CameraFocus, PlayerCamera, ServerSpawn, SpawnKind, World, is_ped, is_vehicle},
 };
 
 use super::world::{
-    BOAT_TYPE, Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, OBJECT_TYPE,
-    PlayerSync, TRAIN_TYPE, TrainState, VehicleAppearance, VehicleSeat,
+    BOAT_TYPE, Coordinates, EntityAdmissionError, EntityData, EntityFlags, EntityOrigin, Health,
+    OBJECT_TYPE, PLAYER_TYPE, PlayerSync, TRAIN_TYPE, TrainState, VehicleAppearance, VehicleSeat,
 };
 
 use bits::{BitOutput, Bits};
@@ -47,6 +47,7 @@ mod ped_state;
 mod ped_tasks;
 mod player_sync;
 mod player_wanted;
+mod redm;
 mod reports;
 mod schemas;
 mod scope;
@@ -58,10 +59,8 @@ mod sync_tree;
 mod train_state;
 mod vehicle_state;
 
-const PLAYER_TYPE: u8 = 11;
 const CREATE: u8 = 1;
 const UPDATE: u8 = 2;
-const NODE_COUNT: usize = 32;
 const MAX_TREE_BITS: usize = 4000 * 8;
 const ARQ_HISTORY_FRAMES: u64 = 64;
 const RETRY_FRAMES: u64 = 10;
@@ -89,6 +88,7 @@ pub(super) struct ReplicationSettings {
     force_migration: bool,
     protect_server_entities: bool,
     pub(super) threads: usize,
+    fog_padding: f32,
 }
 
 impl Default for ReplicationSettings {
@@ -102,6 +102,7 @@ impl Default for ReplicationSettings {
             force_migration: true,
             protect_server_entities: false,
             threads: 1,
+            fog_padding: collision::DEFAULT_PADDING,
         }
     }
 }
@@ -118,8 +119,19 @@ impl ReplicationSettings {
             force_migration: enabled(b"onesync_forcemigration"),
             protect_server_entities: enabled(b"sv_protectserverentities"),
             threads: sync_threads(state),
+            fog_padding: fog_padding(state),
         }
     }
+}
+
+fn fog_padding(state: &StartupState) -> f32 {
+    state
+        .convar(b"sv_fogofwarpadding")
+        .and_then(|value| std::str::from_utf8(value).ok()?.trim().parse::<f32>().ok())
+        .filter(|padding| padding.is_finite())
+        .map_or(collision::DEFAULT_PADDING, |padding| {
+            padding.clamp(0.0, collision::MAX_PADDING)
+        })
 }
 
 fn sync_threads(state: &StartupState) -> usize {
@@ -146,6 +158,7 @@ pub(super) struct Replication {
     script_world: Option<ScriptWorld>,
     retired_server_ids: BTreeSet<u16>,
     extended_ids: bool,
+    pub(super) redm: bool,
     frame_work: std::time::Duration,
 }
 
@@ -201,7 +214,7 @@ struct Entity {
     token: u32,
     timestamp: u32,
     revision: u64,
-    node_revisions: Option<Box<[u64; NODE_COUNT]>>,
+    node_revisions: Option<Box<[u64]>>,
     awaiting_owner: bool,
     last_received: u64,
     server_slot: bool,
@@ -230,7 +243,7 @@ struct StreamScope<'a> {
     entities: &'a BTreeMap<u16, Entity>,
     big: bool,
     settings: ReplicationSettings,
-    collision: Option<&'a collision::CollisionMap>,
+    collision: Option<collision::MapView<'a>>,
     world: Option<&'a World>,
     population: Option<&'a Population>,
     occupied: &'a BTreeSet<u16>,
@@ -263,6 +276,9 @@ impl Entity {
     }
 
     fn position(&self) -> Option<[f32; 2]> {
+        if let Some(tree) = self.tree.redm {
+            return self.tree.redm_position(tree).map(|[x, y, _]| [x, y]);
+        }
         match self.entity_type {
             3 => self.tree.door_position(),
             5 => self.tree.object_position(),
@@ -438,7 +454,14 @@ pub(super) struct CloneAckBatch {
 
 impl Replication {
     pub(super) fn initialize_settings(&mut self, state: &mut StartupState) -> Result<()> {
+        super::event_log::configure(state);
+        self.redm = state.game_name() == "rdr3";
         let mut settings = ReplicationSettings::from_state(state);
+        if self.redm && settings.fog_of_war {
+            settings.fog_of_war = false;
+            state.set_convar(b"sv_enableFogOfWar", b"false");
+            crate::console::error!("Fog of War needs the GTA V map and stays off for RedM.");
+        }
         if settings.fog_of_war {
             match collision::CollisionMap::load(&state.server_root) {
                 Ok(map) => self.collision = Some(map),
@@ -497,6 +520,7 @@ impl Replication {
     }
 
     pub(super) fn refresh_settings(&mut self, state: &SharedStartupState) {
+        super::event_log::configure(&StartupState::read(state));
         let mut settings = ReplicationSettings::from_state(&StartupState::read(state));
         if settings.fog_of_war && self.collision.is_none() {
             settings.fog_of_war = false;
@@ -580,6 +604,12 @@ impl Replication {
 
     pub(in crate::server::onesync) fn player_entity_id(&self, id: u16) -> Option<u16> {
         self.players.get(&id)?.entity_id
+    }
+
+    pub(in crate::server::onesync) fn owns(&self, player: u16, id: u16) -> bool {
+        self.entities
+            .get(&id)
+            .is_some_and(|entity| entity.owner == player)
     }
 
     pub(in crate::server::onesync) fn player_relevant_to(&self, sender: u16, target: u16) -> bool {
@@ -745,6 +775,9 @@ impl Replication {
                 }
             }
         }
+        if let Some(map) = &mut self.collision {
+            map.set_padding(settings.fog_padding);
+        }
         self.settings = settings;
     }
 
@@ -876,7 +909,8 @@ fn is_newer(value: u32, previous: u32) -> bool {
 
 struct SyncTree {
     schema: &'static Node,
-    nodes: [Option<NodeData>; NODE_COUNT],
+    redm: Option<&'static redm::Tree>,
+    nodes: Box<[Option<NodeData>]>,
     health: Health,
     flags: EntityFlags,
     appearance: VehicleAppearance,
@@ -930,8 +964,28 @@ const fn field(modes: u8, gate: u8, additional: bool, index: usize) -> Node {
 
 const BOTH: u8 = CREATE | UPDATE;
 
-fn entity_schema(entity_type: u8) -> Option<&'static Node> {
-    match entity_type {
+const GTA_NODES: usize = 32;
+
+#[derive(Clone, Copy)]
+struct Schema {
+    root: &'static Node,
+    redm: Option<&'static redm::Tree>,
+}
+
+impl From<&'static Node> for Schema {
+    fn from(root: &'static Node) -> Self {
+        Self { root, redm: None }
+    }
+}
+
+fn entity_schema(entity_type: u8, redm: bool) -> Option<Schema> {
+    if redm {
+        return redm::tree(entity_type).map(|tree| Schema {
+            root: tree.root(),
+            redm: Some(tree),
+        });
+    }
+    let root = match entity_type {
         0 | 12 => Some(&AUTOMOBILE_TREE),
         1 => Some(&BIKE_TREE),
         BOAT_TYPE => Some(&BOAT_TREE),
@@ -946,7 +1000,8 @@ fn entity_schema(entity_type: u8) -> Option<&'static Node> {
         PLAYER_TYPE => Some(&PLAYER_TREE),
         TRAIN_TYPE => Some(&TRAIN_TREE),
         _ => None,
-    }
+    };
+    root.map(Schema::from)
 }
 
 const PLAYER_TREE: Node = group(

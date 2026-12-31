@@ -13,6 +13,7 @@ pub const CHANNEL_REMOVE: u16 = 6;
 pub const CHANNEL_STATE: u16 = 7;
 pub const USER_REMOVE: u16 = 8;
 pub const USER_STATE: u16 = 9;
+pub const BAN_LIST: u16 = 10;
 pub const CRYPT_SETUP: u16 = 15;
 pub const VOICE_TARGET: u16 = 19;
 pub const PERMISSION_QUERY: u16 = 20;
@@ -170,6 +171,8 @@ pub struct Version {
 pub struct Authenticate {
     #[prost(string, tag = "1")]
     pub username: String,
+    #[prost(string, repeated, tag = "3")]
+    pub tokens: Vec<String>,
     #[prost(bool, tag = "5")]
     pub opus: bool,
 }
@@ -222,6 +225,8 @@ pub struct UserState {
     pub channel_id: Option<u32>,
     #[prost(bool, optional, tag = "6")]
     pub mute: Option<bool>,
+    #[prost(bool, optional, tag = "7")]
+    pub deaf: Option<bool>,
     #[prost(bool, optional, tag = "9")]
     pub self_mute: Option<bool>,
     #[prost(bool, optional, tag = "10")]
@@ -256,6 +261,32 @@ pub struct Target {
 pub struct UserRemove {
     #[prost(uint32, required, tag = "1")]
     pub session: u32,
+    #[prost(uint32, optional, tag = "2")]
+    pub actor: Option<u32>,
+    #[prost(string, optional, tag = "3")]
+    pub reason: Option<String>,
+    #[prost(bool, optional, tag = "4")]
+    pub ban: Option<bool>,
+}
+
+#[derive(Message)]
+pub struct BanList {
+    #[prost(message, repeated, tag = "1")]
+    pub bans: Vec<Ban>,
+    #[prost(bool, optional, tag = "2")]
+    pub query: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct Ban {
+    #[prost(bytes, required, tag = "1")]
+    pub address: Vec<u8>,
+    #[prost(uint32, required, tag = "2")]
+    pub mask: u32,
+    #[prost(string, optional, tag = "3")]
+    pub name: Option<String>,
+    #[prost(string, optional, tag = "5")]
+    pub reason: Option<String>,
 }
 
 #[derive(Message)]

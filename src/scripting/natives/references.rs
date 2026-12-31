@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 
 use mlua::{Error, Function, Lua, LuaString, MultiValue, ObjectLike, Table, Value};
@@ -11,7 +11,8 @@ use super::{
     build_tasks::BuildTasks,
 };
 use crate::scripting::{
-    csharp, library, messagepack,
+    library, messagepack,
+    remote::{Host as RemoteHost, Hosts},
     script_host::{self, Host},
 };
 
@@ -22,7 +23,7 @@ const REFERENCE: &str = "__cfx_functionReference";
 pub(in crate::scripting) struct References {
     hosts: RefCell<HashMap<Rc<str>, Rc<Host>>>,
     next_generation: Cell<u64>,
-    pub(in crate::scripting) host: RefCell<Weak<csharp::Host>>,
+    pub(in crate::scripting) remote: Hosts,
     build_tasks: BuildTasks,
 }
 
@@ -34,7 +35,7 @@ pub(in crate::scripting) struct ForeignReference {
 
 enum Target {
     Script(Rc<Host>, i32),
-    Foreign(Rc<csharp::Host>, ForeignReference),
+    Foreign(Rc<RemoteHost>, ForeignReference),
 }
 
 pub(in crate::scripting) struct RetainedReference(Option<Target>);
@@ -166,8 +167,7 @@ impl References {
         if host.instance == instance {
             return Some(Target::Script(host, id));
         }
-        let foreign = self.host.borrow().upgrade()?;
-        foreign.lua(name)?;
+        let foreign = self.remote.find(name)?;
         let reference = ForeignReference {
             resource: Rc::clone(&host.name),
             instance,

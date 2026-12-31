@@ -60,10 +60,15 @@ fn a_claimed_seat_in_a_hidden_car_reveals_neither_the_car_nor_its_driver() {
 fn a_reported_camera_stays_where_the_game_can_place_it() {
     let root = profile(&panel(27., HOUSE, 97., 1, 0));
     let (mut sync, _) = begin(&root);
-    let eye = Some([0., 0., 94.65]);
-    for offset in [[0., 0., 7.5], [7.5, 0., 0.], [0., 0., 5.5]] {
+    for (offset, limited) in [
+        ([0., 0., 7.5], [0., 0., 100.]),
+        ([7.5, 0., 0.], [6.5, 0., 94.]),
+        ([0., 0., 6.5], [0., 0., 100.]),
+        ([1000., 0., 0.], [6.5, 0., 94.]),
+        ([0., 0., f32::MAX], [0., 0., 100.]),
+    ] {
         sync.report_camera(2, &camera_payload(-1, offset));
-        assert_eq!(fog_origin(&sync, 2), eye, "{offset:?}");
+        assert_eq!(fog_origin(&sync, 2), Some(limited), "{offset:?}");
     }
     sync.report_camera(2, &camera_payload(-1, [-4., 0., 2.5]));
     assert_eq!(fog_origin(&sync, 2), Some([-4., 0., 96.5]));
@@ -74,12 +79,114 @@ fn a_reported_camera_stays_where_the_game_can_place_it() {
     )
     .unwrap();
     sit(&mut sync.replication, 65, 70, 0);
-    for offset in [[0., 0., 19.], [19., 0., 0.]] {
+    for (offset, limited) in [
+        ([0., 0., 19.], [0., 0., 107.]),
+        ([19., 0., 0.], [14., 0., 94.]),
+    ] {
         sync.report_camera(2, &camera_payload(70, offset));
-        assert_eq!(fog_origin(&sync, 2), eye, "{offset:?}");
+        assert_eq!(fog_origin(&sync, 2), Some(limited), "{offset:?}");
     }
     sync.report_camera(2, &camera_payload(70, [-9., 0., 4.]));
     assert_eq!(fog_origin(&sync, 2), Some([-9., 0., 98.]));
+}
+
+fn board(sync: &mut OneSync, entity_type: u8) {
+    let (tree, sector) = match entity_type {
+        4 => (&HELICOPTER_TREE, 16),
+        9 => (&PLANE_TREE, 16),
+        _ => (&AUTOMOBILE_TREE, 16),
+    };
+    let mut vehicle = SyncTree::empty(tree);
+    place(&mut vehicle, sector, sector + 1, false, [0., 0., 94.]);
+    let fields = if entity_type == 0 { 2 } else { 1 };
+    sync.route(
+        2,
+        &clone_wire(&[
+            land_entity(70, entity_type, fields),
+            sync_update(70, &vehicle),
+        ]),
+    )
+    .unwrap();
+    sit(&mut sync.replication, 65, 70, 0);
+    assert_eq!(sync.replication.trusted_vehicle(2), Some(70));
+}
+
+const TRUCK: u8 = 0;
+const HELICOPTER: u8 = 4;
+const PLANE: u8 = 9;
+
+#[test]
+fn a_far_camera_in_a_large_vehicle_still_sees_over_a_wall() {
+    let root = profile(&panel(27., HOUSE, 96.5, 1, 0));
+    for (vehicle, offset) in [
+        (TRUCK, [-18., 0., 9.]),
+        (HELICOPTER, [-26., 0., 12.]),
+        (PLANE, [-45., 0., 16.]),
+    ] {
+        let (mut sync, now) = begin(&root);
+        board(&mut sync, vehicle);
+        assert!(!shows_target(&tick(&mut sync, now)), "{vehicle}");
+        sync.report_camera(2, &camera_payload(70, offset));
+        let records = [20, 40, 60, 80]
+            .map(|step| tick(&mut sync, now + step))
+            .concat();
+        assert!(shows_target(&records), "{vehicle}");
+    }
+}
+
+#[test]
+fn a_camera_a_kilometer_away_gains_nothing_beyond_the_limit() {
+    let root = profile(&panel(27., HOUSE, 180., 1, 0));
+    for (vehicle, distance, height) in
+        [(TRUCK, 14., 13.), (HELICOPTER, 36., 32.), (PLANE, 75., 66.)]
+    {
+        let (mut sync, now) = begin(&root);
+        board(&mut sync, vehicle);
+        for offset in [
+            [0., 0., 1000.],
+            [-1000., 0., 0.],
+            [0., 1000., 1000.],
+            [1000., 0., 1000.],
+        ] {
+            sync.report_camera(2, &camera_payload(70, offset));
+            let [x, y, z] = fog_origin(&sync, 2).unwrap();
+            assert!(x.hypot(y).hypot(z - 94.) <= distance + 0.01, "{offset:?}");
+            assert!(z - 94. <= height + 0.01, "{offset:?}");
+            for step in 0..5 {
+                assert!(!shows_target(&tick(&mut sync, now + step * 20)));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_far_camera_behind_a_wall_leaves_only_the_eyes_of_the_player() {
+    let root = profile(&panel(5., HOUSE, 125., 1, 0));
+    for vehicle in [TRUCK, HELICOPTER, PLANE] {
+        let (mut sync, _) = begin(&root);
+        board(&mut sync, vehicle);
+        for offset in [[18., 0., 3.], [1000., 0., 0.]] {
+            sync.report_camera(2, &camera_payload(70, offset));
+            assert_eq!(fog_origin(&sync, 2), Some([0., 0., 94.65]), "{offset:?}");
+        }
+    }
+}
+
+#[test]
+fn a_synced_camera_has_the_same_limit() {
+    let root = profile(&panel(27., HOUSE, 97., 1, 0));
+    let (mut sync, _) = begin(&root);
+    let mut camera = BitOutput::default();
+    camera.write(3, 2);
+    camera.write(19, 0);
+    camera.write(19, 0);
+    camera.write(19, 492);
+    camera.write(20, 0);
+    sync.replication.entities.get_mut(&65).unwrap().tree.nodes[30] = Some(NodeData {
+        bits: camera.bytes,
+        len: camera.offset,
+    });
+    assert_eq!(fog_origin(&sync, 2), Some([0., 0., 100.]));
 }
 
 #[test]

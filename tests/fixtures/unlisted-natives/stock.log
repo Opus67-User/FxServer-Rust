@@ -1,0 +1,41 @@
+UNLISTED|kvp.missing|boolean=true|boolean=false
+UNLISTED|kvp.missing.string|boolean=true|nil=nil
+UNLISTED|kvp.text|boolean=true|"hello"
+UNLISTED|kvp.int|boolean=true|integer=77
+UNLISTED|kvp.int.integer|boolean=true|integer=77
+UNLISTED|kvp.negative|boolean=true|integer=-5
+UNLISTED|kvp.negative.long|boolean=true|integer=4294967291
+UNLISTED|kvp.float|boolean=true|boolean=false
+UNLISTED|kvp.float.float|boolean=true|float=0.0
+UNLISTED|kvp.whole|boolean=true|integer=3
+UNLISTED|kvp.whole.float|boolean=true|float=4.2038953929745e-45
+UNLISTED|kvp.object|boolean=false|"native 00000000867e9676: undocumented natives cannot return an object"
+UNLISTED|kvp.vector|boolean=true|vector3=vec3(0.000000, 0.000000, 0.000000)
+UNLISTED|kvp.nil|boolean=false|"native 00000000867e9676: Argument at index 0 was null."
+UNLISTED|property.keys|boolean=true|"5"
+UNLISTED|property.unknown|boolean=true|""
+UNLISTED|property.nil|boolean=false|"native 00000000b4ce2238: Argument at index 0 was null."
+UNLISTED|raw.missing|boolean=true|nil=nil|integer=9
+UNLISTED|raw.text|boolean=true|"\xa5hello"|integer=6
+UNLISTED|raw.text.always|boolean=true|"\xa5hello"|integer=6
+UNLISTED|raw.int|boolean=true|"M"|integer=1
+UNLISTED|raw.nil|boolean=false|"native 00000000ff364207: Argument at index 0 was null."
+UNLISTED|car|boolean=true|integer=2|"automobile"|vector3=vec3(10.000000, 20.000000, 30.000000)|float=90.000038146973|vector3=vec3(-0.055986, 0.000000, 90.000038)|integer=7|"probe"|integer=-1
+UNLISTED|car.heading|boolean=true|float=359.96038818359
+UNLISTED|cone|boolean=true|vector3=vec3(-0.039574, -0.039601, -0.039601)|float=359.96038818359|vector3=vec3(0.000000, 0.000000, 0.000000)|vector3=vec3(0.000000, 0.000000, 0.000000)|float=0.0|integer=0|integer=0|"probe"
+UNLISTED|release.zero|boolean=true|integer=0
+UNLISTED|release.zero.always|boolean=true|boolean=false|integer=0
+UNLISTED|release.invalid|boolean=false|"native 00000000adf2267c: Tried to access invalid entity: 12345678"
+UNLISTED|release.nil|boolean=false|"native 00000000adf2267c: Argument at index 0 was null."
+UNLISTED|release.car|boolean=true|integer=0
+UNLISTED|release.car.after|boolean=true|integer=1|nil=nil|boolean=false
+UNLISTED|release.cone|boolean=true|boolean=false|integer=0
+UNLISTED|release.cone.after|boolean=true|integer=1|nil=nil
+UNLISTED|lockdown.before|boolean=true|"inactive"
+UNLISTED|lockdown.strict|boolean=true|boolean=false
+UNLISTED|lockdown.after|boolean=true|"strict"
+UNLISTED|lockdown.unknown|boolean=true|boolean=false
+UNLISTED|lockdown.unknown.after|boolean=true|"strict"
+UNLISTED|lockdown.nil|boolean=false|"native 000000000071321b: Argument at index 0 was null."
+UNLISTED|lockdown.reset|boolean=true|integer=0
+UNLISTED|lockdown.reset.after|boolean=true|"inactive"

@@ -1,11 +1,13 @@
 use super::{
-    BOAT_TYPE, Bits, Coordinates, EntityData, NodeData, PLAYER_TYPE, SyncTree, TRAIN_TYPE,
-    VehicleSeat, aircraft, appearance, codec, health, is_vehicle, ped_state, ped_tasks,
-    player_sync, player_wanted, train_state, vehicle_state,
+    BOAT_TYPE, Bits, Coordinates, EntityData, EntityOrigin, NodeData, OBJECT_TYPE, PLAYER_TYPE,
+    PlayerCamera, SyncTree, TRAIN_TYPE, VehicleSeat, aircraft, appearance, codec, health,
+    is_vehicle, ped_state, ped_tasks, player_sync, player_wanted, train_state, vehicle_state,
 };
 
 const OWNED_BY_MAP: usize = 0;
 const OWNED_BY_FRAGMENT: usize = 2;
+const PICKUP_TYPE: u8 = 7;
+const PARACHUTE_ATTACHMENT: usize = 0b1000_0010;
 
 struct SectorPosition {
     sector: [Option<f32>; 3],
@@ -39,6 +41,9 @@ impl SectorPosition {
 
 impl SyncTree {
     pub(super) fn entity_data(&mut self, net_type: u8) -> EntityData {
+        if let Some(tree) = self.redm {
+            return self.redm_data(tree, net_type);
+        }
         self.update_flags(net_type);
         let vehicle = is_vehicle(net_type);
         if vehicle
@@ -90,12 +95,16 @@ impl SyncTree {
         }
         let (model, population) = self.model_and_population(net_type);
         let (rotation, desired_heading) = match net_type {
-            vehicle if is_vehicle(vehicle) => (self.vehicle_rotation().unwrap_or_default(), 0.0),
+            OBJECT_TYPE => (self.object_rotation().unwrap_or_default(), 0.0),
+            kind if is_vehicle(kind) || kind == PICKUP_TYPE => {
+                (self.entity_rotation().unwrap_or_default(), 0.0)
+            }
             6 => self.ped_rotation(16).unwrap_or_default(),
             PLAYER_TYPE => self.ped_rotation(17).unwrap_or_default(),
             _ => Default::default(),
         };
-        let (velocity, angular_velocity) = if vehicle {
+        let moves = vehicle || matches!(net_type, OBJECT_TYPE | PICKUP_TYPE);
+        let (velocity, angular_velocity) = if moves {
             let velocity = self.nodes[19]
                 .as_ref()
                 .and_then(|node| node.reader().velocity(12, 0.0625))
@@ -104,7 +113,7 @@ impl SyncTree {
                 .as_ref()
                 .and_then(|node| {
                     let mut bits = node.reader();
-                    if bits.read(1)? != 0 {
+                    if vehicle && bits.read(1)? != 0 {
                         return Some([0.0; 3]);
                     }
                     bits.velocity(10, 0.03125)
@@ -143,10 +152,7 @@ impl SyncTree {
         };
         if net_type == PLAYER_TYPE {
             self.player_sync.vehicle = ped_vehicle.map(|(vehicle, _)| vehicle);
-            if let Some(camera) = self.nodes[30]
-                .as_ref()
-                .and_then(|node| player_sync::camera(node.reader()))
-            {
+            if let Some(camera) = self.camera() {
                 self.player_sync.camera = camera;
             }
             if let Some(state) = self.nodes[7].as_ref().and_then(|node| {
@@ -168,6 +174,7 @@ impl SyncTree {
                 seat,
             },
             exiting_vehicle,
+            mount: None,
             model,
             population,
             velocity,
@@ -179,7 +186,51 @@ impl SyncTree {
             appearance: self.appearance,
             player_sync: self.player_sync,
             train: (net_type == TRAIN_TYPE).then_some(self.train),
+            origin: EntityOrigin::default(),
         }
+    }
+
+    pub(super) fn origin(&self, net_type: u8) -> EntityOrigin {
+        if net_type != OBJECT_TYPE || self.redm.is_some() {
+            return EntityOrigin::default();
+        }
+        EntityOrigin {
+            map_object_destroyed: self.map_object_destroyed(),
+            parachute_owner: self.parachute_owner(),
+        }
+    }
+
+    fn map_object_destroyed(&self) -> Option<bool> {
+        let mut creation = self.nodes[0].as_ref()?.reader();
+        if !matches!(creation.read(5)?, OWNED_BY_MAP | OWNED_BY_FRAGMENT) {
+            return None;
+        }
+        let mut destroyed = || {
+            creation.skip(3 * 31 + 1)?;
+            let fragments = creation.read(1)? != 0;
+            creation.skip(2)?;
+            let exploded = creation.read(1)? != 0;
+            let exploding = creation.read(1)? != 0;
+            creation.skip(if fragments { 1 + 5 } else { 1 })?;
+            let known_to_map = creation.read(1)? != 0;
+            Some(known_to_map && (exploding || fragments && exploded))
+        };
+        Some(destroyed().unwrap_or_default())
+    }
+
+    fn parachute_owner(&self) -> Option<u16> {
+        let has_task = self.nodes[5].as_ref()?.reader().read(1)? != 0;
+        let mut attachment = self.nodes[10].as_ref()?.reader();
+        if !has_task || attachment.read(1)? == 0 {
+            return None;
+        }
+        let owner = attachment.read(codec::id_width(self.extended_ids))? as u16;
+        for width in [3 * 15, 4 * 16, 3 * 15, 2 * 8] {
+            if attachment.read(1)? != 0 {
+                attachment.skip(width)?;
+            }
+        }
+        (attachment.read(19)? & PARACHUTE_ATTACHMENT == PARACHUTE_ATTACHMENT).then_some(owner)
     }
 
     fn update_flags(&mut self, net_type: u8) {
@@ -194,6 +245,7 @@ impl SyncTree {
         let attachment_node = match net_type {
             PLAYER_TYPE => 8,
             6 => 11,
+            PICKUP_TYPE => 15,
             _ => 10,
         };
         let attachment = reader(attachment_node).and_then(|mut bits| {
@@ -325,8 +377,21 @@ impl SyncTree {
         Some(([0.0, 0.0, current], desired))
     }
 
-    pub(super) fn vehicle_rotation(&self) -> Option<[f32; 3]> {
+    pub(super) fn entity_rotation(&self) -> Option<[f32; 3]> {
         decode_rotation(self.nodes[18].as_ref()?.reader())
+    }
+
+    fn object_rotation(&self) -> Option<[f32; 3]> {
+        let mut reader = self.nodes[18].as_ref()?.reader();
+        if reader.read(1)? == 0 {
+            return decode_rotation(reader);
+        }
+        let mut axis = || {
+            let ratio = reader.read_signed(20)? as f32 / ((1 << 19) - 1) as f32;
+            let radians = ratio * (std::f32::consts::PI * 4.0);
+            Some((f64::from(radians) * 180.0 / f64::from(std::f32::consts::PI)) as f32)
+        };
+        Some([axis()?, axis()?, axis()?])
     }
 
     pub(super) fn model_and_population(&self, net_type: u8) -> (u32, u8) {
@@ -415,6 +480,9 @@ impl SyncTree {
     }
 
     pub(super) fn decoded_position(&self, net_type: u8) -> Option<[f32; 3]> {
+        if let Some(tree) = self.redm {
+            return self.redm_position(tree);
+        }
         if net_type == 3 {
             let (mut raw, [x, y]) = self.door_position_bits()?;
             let z = raw.read(19)? as f32 * (4416.0 / 524287.0) - 1700.0;
@@ -538,8 +606,18 @@ impl SyncTree {
     }
 
     pub(super) fn player_vehicle(&self) -> Option<u16> {
+        if let Some(tree) = self.redm {
+            return self.redm_vehicle(tree);
+        }
         let (vehicle, seat) = self.ped_vehicle(4)?;
         seat.map(|_| vehicle)
+    }
+
+    pub(super) fn camera(&self) -> Option<PlayerCamera> {
+        match self.redm {
+            Some(tree) => self.redm_camera(tree),
+            None => player_sync::camera(self.nodes[30].as_ref()?.reader()),
+        }
     }
 
     fn ped_vehicle(&self, node: usize) -> Option<(u16, Option<u8>)> {

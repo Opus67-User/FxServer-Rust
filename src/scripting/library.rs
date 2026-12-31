@@ -6,7 +6,6 @@ use std::{
 use mlua::{Error, Function, IntoLuaMulti, Lua, LuaString, MultiValue, Result, Table, Value, ffi};
 
 use super::natives::vectors::{location, type_name};
-use crate::SERVER_START;
 
 mod c {
     use super::{c_double, c_int};
@@ -334,19 +333,35 @@ fn register_debug(lua: &Lua, globals: &Table) -> Result<()> {
     })
 }
 
+#[cfg(windows)]
+fn monotonic_nanos() -> u128 {
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
+    let (mut ticks, mut frequency) = (0, 0);
+    unsafe {
+        QueryPerformanceCounter(&mut ticks);
+        QueryPerformanceFrequency(&mut frequency);
+    }
+    ticks as u128 * 1_000_000_000 / frequency.max(1) as u128
+}
+
+#[cfg(not(windows))]
+fn monotonic_nanos() -> u128 {
+    crate::SERVER_START.elapsed().as_nanos()
+}
+
 fn register_os(lua: &Lua, os: &Table) -> Result<()> {
     add(lua, os, "microtime", |_, _, _| {
-        Ok(SERVER_START.elapsed().as_micros() as i64)
+        Ok((monotonic_nanos() / 1000) as i64)
     })?;
-    add(lua, os, "nanotime", |_, _, _| {
-        Ok(SERVER_START.elapsed().as_nanos() as i64)
-    })?;
+    add(lua, os, "nanotime", |_, _, _| Ok(monotonic_nanos() as i64))?;
     for name in ["rdtsc", "rdtscp"] {
         add(lua, os, name, |_, _, _| {
             #[cfg(target_arch = "x86_64")]
             return Ok(unsafe { std::arch::x86_64::_rdtsc() } as i64);
             #[cfg(not(target_arch = "x86_64"))]
-            Ok(SERVER_START.elapsed().as_nanos() as i64)
+            Ok(crate::SERVER_START.elapsed().as_nanos() as i64)
         })?;
     }
     add(lua, os, "deltatime", |lua, name, args| {

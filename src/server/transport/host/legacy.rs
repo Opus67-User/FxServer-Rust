@@ -35,6 +35,34 @@ impl GameHost {
         let Ok(net_base) = body.try_into().map(u32::from_le_bytes) else {
             return;
         };
+        self.set_host(peer, net_base);
+    }
+
+    pub(super) fn vote_for_host(&mut self, body: &[u8]) {
+        let Some((candidate, net_base)) = body
+            .split_first_chunk()
+            .and_then(|(id, base)| Some((u32::from_le_bytes(*id), base.try_into().ok()?)))
+        else {
+            return;
+        };
+        let current = self.host_player.as_ref().map(|host| host.net_id);
+        let Some((id, &peer)) = u16::try_from(candidate)
+            .ok()
+            .filter(|&id| current != Some(id))
+            .and_then(|id| Some((id, self.player_peers.get(&id)?)))
+        else {
+            return;
+        };
+        let voters = self.peers.values().filter(|state| state.routed).count();
+        let votes = self.host_votes.entry(id).or_insert(1);
+        *votes += 1;
+        if *votes >= (voters * 3).div_ceil(5).max(1) {
+            self.host_votes.clear();
+            self.set_host(peer, u32::from_le_bytes(net_base));
+        }
+    }
+
+    fn set_host(&mut self, peer: PeerID, net_base: u32) {
         let Some(player) = self
             .peers
             .get(&peer)

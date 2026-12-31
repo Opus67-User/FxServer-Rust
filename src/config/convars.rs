@@ -4,6 +4,19 @@ use super::ServerConfig;
 pub(crate) use state::{SharedStartupState, StartupState};
 use std::collections::HashMap;
 
+pub(crate) const VOICE_ADMIN_PASSWORD: &str = "mumble_adminPass";
+const SWITCHES: [(&str, bool); 4] = [
+    ("mumble_allowexternalconnections", false),
+    ("mumble_disableserver", false),
+    ("onesync_workaround763185", false),
+    ("sv_debuglatenteventacks", false),
+];
+const NUMBERS: [(&str, i32); 4] = [
+    ("mumble_loglevel", 0),
+    ("mumble_maxclientsperip", 32),
+    (NET_PORT, 0),
+    (PURE_VERIFY_TIMEOUT, 300),
+];
 pub(crate) const POOL_SIZES: &str = "sv_poolSizesIncrease";
 const PROXY_IP_RANGES: &str = "sv_proxyipranges";
 const DEFAULT_PROXY_IP_RANGES: &str = "10.0.0.0/8 127.0.0.0/8 192.168.0.0/16 172.16.0.0/12";
@@ -53,11 +66,18 @@ const VALUE_ONLY_CONVARS: [(&str, bool); 5] = [
     ("sv_threadedclienthttp", true),
     ("sv_useaccuratesends", true),
 ];
-const STOCK_DEFAULTS: [(&str, &str); 14] = [
+const STOCK_DEFAULTS: [(&str, &str); 21] = [
+    ("mumble_allowExternalConnections", "false"),
     ("mumble_disableServer", "false"),
+    ("mumble_logLevel", "0"),
+    ("mumble_maxClientsPerIP", "32"),
     ("net_tcpConnLimit", "16"),
+    ("onesync_logFile", ""),
+    ("onesync_workaround763185", "false"),
+    ("sv_debugLatentEventAcks", "false"),
     ("sv_filterRequestControl", "0"),
     ("sv_filterRequestControlSettleTimer", "30000"),
+    ("sv_fogOfWarPadding", "1.2"),
     ("sv_forceIndirectListing", "false"),
     ("sv_httpHandlerConnectionTimeoutSeconds", "300"),
     ("sv_listingHostOverride", ""),
@@ -77,7 +97,8 @@ const READ_ONLY_CONVARS: [&str; 4] = [
     "sv_pure_verify_client_settings",
     PURE_VERIFY_TIMEOUT,
 ];
-const SECRET_CONVARS: [&str; 8] = [
+const SECRET_CONVARS: [&str; 9] = [
+    VOICE_ADMIN_PASSWORD,
     "rcon_password",
     "sv_licenseKey",
     "sv_licenseKeyToken",
@@ -309,6 +330,7 @@ impl ServerConfig {
             (CONSOLE_INPUT_DISABLED, false),
         ]
         .into_iter()
+        .chain(SWITCHES)
         .chain(VALUE_ONLY_CONVARS)
         .chain(GAME_EVENT_CONVARS)
         .chain(ONESYNC_REPLICATION_CONVARS)
@@ -323,7 +345,7 @@ impl ServerConfig {
                 .entry(name.to_ascii_lowercase())
                 .or_insert_with(|| default.into());
         }
-        for (name, default) in [(PURE_VERIFY_TIMEOUT, 300), (NET_PORT, 0)] {
+        for (name, default) in NUMBERS {
             let value = variables
                 .get(name)
                 .and_then(|value| console_decimal(value.as_bytes()))

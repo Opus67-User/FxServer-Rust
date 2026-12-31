@@ -2,7 +2,9 @@
 #define _GNU_SOURCE
 #endif
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -30,6 +32,9 @@ static struct {
     int(CALL *delete_reference)(napi_env, napi_ref);
     int(CALL *add_finalizer)(napi_env, napi_value, void *, void(CALL *)(napi_env, void *, void *), void *, napi_ref *);
     int(CALL *throw_error)(napi_env, const char *, const char *);
+    int(CALL *set_property)(napi_env, napi_value, const char *, napi_value);
+    int(CALL *create_string)(napi_env, const char *, size_t, napi_value *);
+    int(CALL *get_integer)(napi_env, napi_value, int64_t *);
 } node;
 
 static void *find(const char *name) {
@@ -49,7 +54,10 @@ static int connect_node(void) {
         (node.get_string = find("napi_get_value_string_utf8")) &&
         (node.delete_reference = find("napi_delete_reference")) &&
         (node.add_finalizer = find("napi_add_finalizer")) &&
-        (node.throw_error = find("napi_throw_error"));
+        (node.throw_error = find("napi_throw_error")) &&
+        (node.set_property = find("napi_set_named_property")) &&
+        (node.create_string = find("napi_create_string_utf8")) &&
+        (node.get_integer = find("napi_get_value_int64"));
 }
 
 enum { INLINE_ARGUMENTS = 16 };
@@ -95,11 +103,227 @@ static napi_value CALL make_function(napi_env env, napi_callback_info info) {
     return result;
 }
 
-EXPORT napi_value CALL napi_register_module_v1(napi_env env, napi_value exports) {
+#ifdef _WIN32
+enum { CAPACITY = 64 * 1024, CHECKS = 32, SPIN_MICROSECONDS = 50, LISTENING = 2, KEPT_BUFFER = 1024 * 1024 };
+static const uint32_t MAX_MESSAGE = 512u * 1024 * 1024;
+
+typedef struct {
+    __declspec(align(64)) volatile LONG64 written;
+    __declspec(align(64)) volatile LONG64 read;
+    __declspec(align(64)) volatile LONG waiting;
+    __declspec(align(64)) char data[CAPACITY];
+} Ring;
+
+C_ASSERT(sizeof(Ring) == 192 + CAPACITY);
+
+static struct {
+    Ring *incoming;
+    Ring *outgoing;
+    HANDLE wake;
+    HANDLE wake_server;
+    LONG64 received;
+    LONG64 sent;
+    LONG64 spin;
+    char *buffer;
+    size_t size;
+} channel;
+
+static size_t checked(LONG64 size) {
+    if (size < 0 || size > CAPACITY)
+        ExitProcess(1);
+    return (size_t)size;
+}
+
+static size_t available(void) {
+    return checked(ReadAcquire64(&channel.incoming->written) - channel.received);
+}
+
+static LONG64 ticks(void) {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
+
+static size_t spin_for_data(void) {
+    size_t size = available();
+    if (!size && channel.spin) {
+        const LONG64 limit = ticks() + channel.spin;
+        while (!size && ticks() < limit) {
+            for (int check = 0; check < CHECKS && !(size = available()); check++)
+                YieldProcessor();
+        }
+    }
+    return size;
+}
+
+static size_t wait_for_data(void) {
+    size_t size = spin_for_data();
+    while (!size) {
+        InterlockedExchange(&channel.incoming->waiting, 1);
+        size = available();
+        if (!size) {
+            if (WaitForSingleObject(channel.wake, INFINITE) != WAIT_OBJECT_0)
+                ExitProcess(1);
+            size = available();
+        }
+    }
+    WriteNoFence(&channel.incoming->waiting, 0);
+    return size;
+}
+
+static size_t wait_for_space(void) {
+    for (int round = 0;; round++) {
+        const size_t used = checked(channel.sent - ReadAcquire64(&channel.outgoing->read));
+        if (used < CAPACITY)
+            return CAPACITY - used;
+        Sleep(round < 1000 ? 0 : 1);
+    }
+}
+
+static size_t part(size_t left, size_t ready, LONG64 position) {
+    const size_t straight = CAPACITY - (size_t)(position % CAPACITY);
+    const size_t size = left < ready ? left : ready;
+    return size < straight ? size : straight;
+}
+
+static void read_bytes(char *target, size_t size) {
+    while (size) {
+        const size_t count = part(size, wait_for_data(), channel.received);
+        memcpy(target, channel.incoming->data + channel.received % CAPACITY, count);
+        channel.received += count;
+        WriteRelease64(&channel.incoming->read, channel.received);
+        target += count;
+        size -= count;
+    }
+}
+
+static void write_bytes(const char *source, size_t size) {
+    while (size) {
+        const size_t count = part(size, wait_for_space(), channel.sent);
+        memcpy(channel.outgoing->data + channel.sent % CAPACITY, source, count);
+        channel.sent += count;
+        InterlockedExchange64(&channel.outgoing->written, channel.sent);
+        if (ReadNoFence(&channel.outgoing->waiting) && InterlockedExchange(&channel.outgoing->waiting, 0))
+            SetEvent(channel.wake_server);
+        source += count;
+        size -= count;
+    }
+}
+
+static char *reserve(size_t size) {
+    if (size > channel.size) {
+        char *grown = realloc(channel.buffer, size);
+        if (!grown)
+            return NULL;
+        channel.buffer = grown;
+        channel.size = size;
+    }
+    return channel.buffer;
+}
+
+static void release_large_buffer(void) {
+    if (channel.size > KEPT_BUFFER) {
+        free(channel.buffer);
+        channel.buffer = NULL;
+        channel.size = 0;
+    }
+}
+
+static napi_value CALL open_channel(napi_env env, napi_callback_info info) {
+    napi_value arguments[3];
+    int64_t handles[3];
+    size_t count = 3;
+    LARGE_INTEGER frequency;
+    SYSTEM_INFO system;
+    if (channel.incoming || node.get_callback(env, info, &count, arguments, NULL, NULL) || count < 3 ||
+        node.get_integer(env, arguments[0], &handles[0]) || node.get_integer(env, arguments[1], &handles[1]) ||
+        node.get_integer(env, arguments[2], &handles[2])) {
+        node.throw_error(env, NULL, "expected three handles");
+        return NULL;
+    }
+    Ring *rings = MapViewOfFile((HANDLE)(intptr_t)handles[0], FILE_MAP_WRITE, 0, 0, 2 * sizeof(Ring));
+    if (!rings) {
+        node.throw_error(env, NULL, "cannot open the shared memory");
+        return NULL;
+    }
+    CloseHandle((HANDLE)(intptr_t)handles[0]);
+    channel.wake = (HANDLE)(intptr_t)handles[1];
+    channel.wake_server = (HANDLE)(intptr_t)handles[2];
+    channel.outgoing = rings + 1;
+    channel.incoming = rings;
+    GetSystemInfo(&system);
+    QueryPerformanceFrequency(&frequency);
+    if (system.dwNumberOfProcessors > 1)
+        channel.spin = frequency.QuadPart * SPIN_MICROSECONDS / 1000000;
+    return NULL;
+}
+
+static napi_value CALL send_text(napi_env env, napi_callback_info info) {
+    napi_value text;
+    size_t count = 1, length = 0;
+    char *buffer = NULL;
+    if (!channel.incoming || node.get_callback(env, info, &count, &text, NULL, NULL) || count < 1 ||
+        node.get_string(env, text, NULL, 0, &length) || length > MAX_MESSAGE ||
+        !(buffer = reserve(sizeof(uint32_t) + length + 1)) ||
+        node.get_string(env, text, buffer + sizeof(uint32_t), length + 1, &length)) {
+        node.throw_error(env, NULL, "cannot send this message to the server");
+        return NULL;
+    }
+    const uint32_t size = (uint32_t)length;
+    memcpy(buffer, &size, sizeof(size));
+    write_bytes(buffer, sizeof(size) + length);
+    release_large_buffer();
+    return NULL;
+}
+
+static napi_value CALL receive_text(napi_env env, napi_callback_info info);
+
+static napi_value CALL finish(napi_env env, napi_callback_info info) {
+    volatile LONG *waiting = channel.incoming ? &channel.incoming->waiting : NULL;
+    if (waiting && channel.spin)
+        InterlockedExchange(waiting, LISTENING);
+    send_text(env, info);
+    if (!waiting || !channel.spin ||
+        (!spin_for_data() && InterlockedCompareExchange(waiting, 0, LISTENING) == LISTENING))
+        return NULL;
+    return receive_text(env, info);
+}
+
+static napi_value CALL receive_text(napi_env env, napi_callback_info info) {
     napi_value result = NULL;
-    if (!connect_node() || node.create_function(env, "", 0, make_function, NULL, &result))
-        return exports;
+    uint32_t size;
+    (void)info;
+    if (!channel.incoming) {
+        node.throw_error(env, NULL, "the server is not connected");
+        return NULL;
+    }
+    read_bytes((char *)&size, sizeof(size));
+    char *buffer = size > MAX_MESSAGE ? NULL : reserve((size_t)size + 1);
+    if (!buffer)
+        ExitProcess(1);
+    read_bytes(buffer, size);
+    if (node.create_string(env, buffer, size, &result))
+        node.throw_error(env, NULL, "cannot read the message of the server");
+    release_large_buffer();
     return result;
+}
+#endif
+
+static int add_function(napi_env env, napi_value exports, const char *name, napi_callback run) {
+    napi_value function;
+    return node.create_function(env, name, strlen(name), run, NULL, &function) ||
+        node.set_property(env, exports, name, function);
+}
+
+EXPORT napi_value CALL napi_register_module_v1(napi_env env, napi_value exports) {
+    if (!connect_node() || add_function(env, exports, "makeFunction", make_function))
+        return exports;
+#ifdef _WIN32
+    if (!add_function(env, exports, "send", send_text) && !add_function(env, exports, "receive", receive_text) &&
+        !add_function(env, exports, "finish", finish))
+        add_function(env, exports, "open", open_channel);
+#endif
+    return exports;
 }
 
 EXPORT int CALL node_api_module_get_api_version_v1(void) {

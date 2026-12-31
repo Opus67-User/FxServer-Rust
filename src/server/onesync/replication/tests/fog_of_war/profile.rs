@@ -1,7 +1,7 @@
 use super::{
-    big_world,
+    ClientPacket, automobile, big_world, car_at,
     collision::{CollisionMap, MapCollision},
-    position_at,
+    position_at, set_position, sit,
 };
 use std::{path::Path, time::Instant};
 
@@ -281,6 +281,251 @@ fn walking_players_profile() {
             late(200),
             extra as f64 * 100. / hidden.max(1) as f64,
             followed[followed.len() / 2],
+        );
+    }
+}
+
+const PAIRS: u16 = 32;
+const ROUNDS: usize = 10;
+const WIRE: u64 = 40;
+const PAUSE: u64 = 500;
+const WARMUP: u64 = 3000;
+
+struct Peek {
+    stander: [f32; 3],
+    from: [f32; 3],
+    to: [f32; 3],
+    start: u64,
+}
+
+impl Peek {
+    fn find(map: &CollisionMap, lengths: [f32; 2], observer_peeks: bool, random: &mut u32) -> Self {
+        loop {
+            let [x, y, z] = SITES[(next_random(random) * SITES.len() as f32) as usize];
+            let mut spot = || {
+                let dx = (next_random(random) - 0.5) * 60.;
+                [x + dx, y + (next_random(random) - 0.5) * 60., z]
+            };
+            let (stander, from) = (spot(), spot());
+            let angle = next_random(random) * std::f32::consts::TAU;
+            let length = lengths[0] + next_random(random) * (lengths[1] - lengths[0]);
+            let (sin, cos) = angle.sin_cos();
+            let along = |distance: f32| [from[0] + cos * distance, from[1] + sin * distance, z];
+            let to = along(length);
+            let visible = |mover: [f32; 3]| {
+                let (observer, target) = if observer_peeks {
+                    (mover, stander)
+                } else {
+                    (stander, mover)
+                };
+                map.target_visible(eye(observer), target, None)
+            };
+            let near = (from[0] - stander[0]).hypot(from[1] - stander[1]);
+            if (5. ..=60.).contains(&near)
+                && [stander, from, to]
+                    .iter()
+                    .all(|&[x, y, z]| !map.clear_segment([x, y, z], [x, y, z - 4.]))
+                && !visible(from)
+                && visible(to)
+                && map.clear_segment(from, along(length + 0.5))
+            {
+                let start = WARMUP + (next_random(random) * 200.) as u64;
+                return Self {
+                    stander,
+                    from,
+                    to,
+                    start,
+                };
+            }
+        }
+    }
+
+    fn length(&self) -> f32 {
+        (self.to[0] - self.from[0]).hypot(self.to[1] - self.from[1])
+    }
+
+    fn travel(&self, speed: f32, ramp: f32) -> u64 {
+        let length = self.length();
+        let seconds = if length < speed * ramp * 0.5 {
+            (2. * length * ramp / speed).sqrt()
+        } else {
+            length / speed + ramp * 0.5
+        };
+        (seconds * 1000.) as u64
+    }
+
+    fn mover(&self, time: u64, speed: f32, ramp: f32) -> [f32; 3] {
+        let travel = self.travel(speed, ramp);
+        let back = self.start + travel + PAUSE;
+        let moving = if time < back {
+            time.saturating_sub(self.start)
+        } else {
+            (time - back).min(travel)
+        };
+        let seconds = moving as f32 / 1000.;
+        let distance = if seconds < ramp {
+            speed * seconds * seconds / (2. * ramp)
+        } else {
+            speed * (seconds - ramp * 0.5)
+        };
+        let share = (distance / self.length()).min(1.);
+        let share = if time < back { share } else { 1. - share };
+        std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * share)
+    }
+}
+
+fn eye([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x, y, z + 0.65]
+}
+
+#[test]
+#[ignore = "requires FX_FOG_ROOT with the exported game collision file"]
+fn peeking_players_profile() {
+    let root = std::env::var_os("FX_FOG_ROOT").unwrap();
+    let truth = CollisionMap::load(Path::new(&root)).unwrap();
+    let mut map = Some(CollisionMap::load(Path::new(&root)).unwrap());
+    for (name, observer_peeks, driving, speed, ramp, lengths) in [
+        ("target_sprint", false, false, 7., 0.2, [1., 8.]),
+        ("observer_sprint", true, false, 7., 0.2, [1., 8.]),
+        ("target_car", false, true, 20., 1., [5., 25.]),
+    ] {
+        let mut random = 0x1234_5678;
+        let (mut leads, mut elapsed) = (Vec::new(), Vec::new());
+        let (mut leaked, mut hidden) = (0_u64, 0_u64);
+        let (mut presented, mut never) = (0, 0);
+        for _ in 0..ROUNDS {
+            let peeks: Vec<_> = (0..PAIRS)
+                .map(|_| Peek::find(&truth, lengths, observer_peeks, &mut random))
+                .collect();
+            let (mut sync, world) = big_world(PAIRS * 2);
+            sync.settings.fog_of_war = true;
+            let mut loaded = map.take().unwrap();
+            loaded.clear_cache();
+            sync.collision = Some(loaded);
+            for pair in 0..PAIRS {
+                sync.report_latency(pair * 2 + 1, 80);
+                sync.report_latency(pair * 2 + 2, 80);
+                if driving {
+                    let (driver, car) = (pair * 2 + 2, 1000 + pair);
+                    sync.handle(
+                        driver,
+                        ClientPacket::Clones(vec![automobile(car, 0x1234, 5, 0)]),
+                        |_| true,
+                    )
+                    .unwrap();
+                    let handle = world.entity_for_object(car).unwrap().handle;
+                    assert!(world.resolve_creation(handle, true));
+                    set_position(
+                        &mut sync.entities.get_mut(&car).unwrap().tree,
+                        16,
+                        17,
+                        512,
+                        false,
+                    );
+                    sit(&mut sync, driver, usize::from(car), 0);
+                }
+            }
+            let order: Vec<_> = (1..=PAIRS * 2).collect();
+            let end = peeks
+                .iter()
+                .map(|peek| peek.start + peek.travel(speed, ramp) * 2 + PAUSE)
+                .max()
+                .unwrap();
+            let mut since = vec![None; peeks.len()];
+            let mut shown: Vec<Option<u64>> = vec![None; peeks.len()];
+            let mut lead: Vec<Option<i64>> = vec![None; peeks.len()];
+            for tick in 1..=end / TICK {
+                let time = tick * TICK;
+                let now = 1_000_000 + time;
+                for (pair, peek) in (0..).zip(&peeks) {
+                    for (id, moves) in [
+                        (pair * 2 + 1, observer_peeks),
+                        (pair * 2 + 2, !observer_peeks),
+                    ] {
+                        if !(tick + u64::from(id)).is_multiple_of(SEND_TICKS) {
+                            continue;
+                        }
+                        let position = if moves {
+                            peek.mover(time.saturating_sub(WIRE), speed, ramp)
+                        } else {
+                            peek.stander
+                        };
+                        let clone = if driving && moves {
+                            car_at(1000 + pair, position)
+                        } else {
+                            position_at(id, position)
+                        };
+                        sync.handle_clones(id, vec![clone], |_| true, now);
+                    }
+                }
+                let start = Instant::now();
+                sync.follow_players(now);
+                let index = sync.spatial_index();
+                let occupied = sync.occupied_vehicles();
+                sync.frames_for_tick(&order, now, None, &occupied, index.as_ref(), 1, None);
+                elapsed.push(start.elapsed().as_micros());
+                for (i, (pair, peek)) in (0..).zip(&peeks).enumerate() {
+                    let (stander, mover) = (pair * 2 + 1, pair * 2 + 2);
+                    let (stander, mover) = if observer_peeks {
+                        (mover, stander)
+                    } else {
+                        (stander, mover)
+                    };
+                    let (observer, target) = if observer_peeks {
+                        (mover, stander)
+                    } else {
+                        (stander, mover)
+                    };
+                    let known = sync.players[&observer].visible.contains_key(&target);
+                    since[i] = known.then(|| since[i].unwrap_or(time));
+                    let position = peek.mover(time, speed, ramp);
+                    let (from, to) = if observer_peeks {
+                        (position, peek.stander)
+                    } else {
+                        (peek.stander, position)
+                    };
+                    let clear = truth.target_visible(eye(from), to, None);
+                    if (peek.start - 1000..peek.start).contains(&time) && !clear {
+                        hidden += 1;
+                        leaked += u64::from(known);
+                    }
+                    if lead[i].is_some() || time < peek.start {
+                        continue;
+                    }
+                    if let Some(shown) = shown[i] {
+                        if known {
+                            lead[i] = Some(shown as i64 - time as i64);
+                        }
+                    } else if clear {
+                        shown[i] = Some(time);
+                        if let Some(since) = since[i] {
+                            presented += usize::from(since < peek.start);
+                            lead[i] = Some((time - since.max(peek.start)) as i64);
+                        }
+                    }
+                }
+            }
+            for (lead, shown) in lead.into_iter().zip(shown) {
+                let shown = shown.expect("the peek never became visible");
+                never += usize::from(lead.is_none());
+                leads.push(lead.unwrap_or(shown as i64 - end as i64));
+            }
+            map = sync.collision.take();
+        }
+        leads.sort_unstable();
+        elapsed.sort_unstable();
+        let under = |limit| leads.iter().filter(|&&lead| lead < limit).count();
+        println!(
+            "FOG_PEEK {name} peeks={} late={} under_100ms={} under_200ms={} median_lead_ms={} p10_lead_ms={} sent_before_move={presented} never_sent={never} leak={:.1}% median_us={} p95_us={}",
+            leads.len(),
+            under(0),
+            under(100),
+            under(200),
+            leads[leads.len() / 2],
+            leads[leads.len() / 10],
+            leaked as f64 * 100. / hidden.max(1) as f64,
+            elapsed[elapsed.len() / 2],
+            elapsed[elapsed.len() * 95 / 100],
         );
     }
 }

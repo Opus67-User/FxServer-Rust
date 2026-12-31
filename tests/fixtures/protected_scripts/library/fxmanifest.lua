@@ -1,0 +1,5 @@
+fx_version "cerulean"
+game "gta5"
+file "init.lua"
+provide "common"
+server_script "server.lua"

@@ -630,22 +630,31 @@ pub(in crate::scripting) fn bindings()
     let commerce = super::deprecated_commerce::BINDINGS
         .iter()
         .map(|&(hash, name, args, _)| (hash, name, args, "int32"));
-    BINDINGS.iter().copied().chain(colours).chain(commerce)
+    let unlisted = super::unlisted::BINDINGS
+        .into_iter()
+        .map(|(hash, name, args)| (hash, name, args, super::unlisted::RESULT));
+    BINDINGS
+        .iter()
+        .copied()
+        .chain(colours)
+        .chain(commerce)
+        .chain(unlisted)
 }
 
 pub(in crate::scripting) fn node_bindings()
 -> impl Iterator<Item = (i64, &'static str, &'static str)> {
     bindings().filter_map(|(hash, name, _, result)| {
-        (!matches!(
-            name,
-            "AddStateBagChangeHandler"
-                | "GetConvar"
-                | "GetConvarBool"
-                | "GetConvarFloat"
-                | "GetConvarInt"
-                | "RegisterCommand"
-                | "SetHttpHandler"
-        ))
+        (result != super::unlisted::RESULT
+            && !matches!(
+                name,
+                "AddStateBagChangeHandler"
+                    | "GetConvar"
+                    | "GetConvarBool"
+                    | "GetConvarFloat"
+                    | "GetConvarInt"
+                    | "RegisterCommand"
+                    | "SetHttpHandler"
+            ))
         .then_some((hash, name, result))
     })
 }
@@ -927,7 +936,10 @@ mod tests {
             };
             assert_eq!(call(&entries, slot & 0xffff_ffff)?, expected, "{name}");
         }
-        assert_eq!(bindings().count(), 386);
+        assert_eq!(
+            bindings().count(),
+            386 + super::super::unlisted::BINDINGS.len()
+        );
         assert_eq!(layouts.len(), super::LAYOUT.signatures.len());
         assert_eq!(entries.raw_len(), bindings().count() + 2 * layouts.len());
         let hash_key = server_hash!(GetHashKey) * 32 + 1;
@@ -946,12 +958,12 @@ mod tests {
     fn invokes_startup_natives_by_hash_with_stock_lua_results() -> Result<()> {
         let inventory = include_str!("../../../docs/server-native-inventory.csv");
         let mut hashes = std::collections::BTreeSet::new();
-        for (hash, name, _, _) in bindings() {
+        for (hash, name, _, result) in bindings() {
             ensure!(
                 hashes.insert(hash),
                 "duplicate hash 0x{hash:08X} for {name}"
             );
-            if name == "SetCanSeePlayer" {
+            if name == "SetCanSeePlayer" || result == super::super::unlisted::RESULT {
                 continue;
             }
             let row = format!("{name},0x{hash:08X},");

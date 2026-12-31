@@ -12,6 +12,7 @@ fn event(source: &PlayerSnapshot, index: usize) -> IncomingEvent {
         relay: GameEventRelay {
             source: source.clone(),
             targets: Vec::new(),
+            hits: Vec::new(),
             name: "WEAPON_DAMAGE_EVENT",
             event: Vec::new(),
         },

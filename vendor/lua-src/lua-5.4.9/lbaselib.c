@@ -17,6 +17,10 @@
 
 #include "lua.h"
 
+#include "lstate.h"
+#include "lstring.h"
+#include "ltable.h"
+
 #include "lauxlib.h"
 #include "lualib.h"
 
@@ -496,8 +500,19 @@ static int luaB_xpcall (lua_State *L) {
 }
 
 
+static int isplainstring (lua_State *L, int idx) {
+  Table *mt = G(L)->mt[LUA_TSTRING];
+  return lua_type(L, idx) == LUA_TSTRING &&
+         (mt == NULL || isempty(luaH_getshortstr(mt, luaS_new(L, "__tostring"))));
+}
+
+
 static int luaB_tostring (lua_State *L) {
   luaL_checkany(L, 1);
+  if (isplainstring(L, 1)) {
+    lua_settop(L, 1);
+    return 1;
+  }
   luaL_tolstring(L, 1, NULL);
   return 1;
 }

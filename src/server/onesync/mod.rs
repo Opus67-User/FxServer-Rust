@@ -1,6 +1,7 @@
 mod arrays;
 mod codec;
 pub(super) mod control;
+mod event_log;
 mod events;
 mod population;
 mod replication;
@@ -21,7 +22,7 @@ use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
-pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
+pub(super) use events::{GameEvent, Hit, MESSAGE as GAME_EVENT_MESSAGE};
 pub(crate) use replication::pack_fog_of_war;
 pub(crate) use world::{
     ClientStateBagWrite, Entity as ScriptEntity, ObjectIdCounts, OrphanMode, PlayerModifiers,
@@ -29,6 +30,12 @@ pub(crate) use world::{
 };
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
+
+#[cfg(test)]
+pub(super) const HEADSHOT: [u8; 23] = [
+    0xef, 0xf8, 0x95, 0xb5, 0x20, 0x00, 0x04, 0x02, 0x00, 0xe4, 0xb0, 0x00, 0xe0, 0x03, 0xa0, 0x1c,
+    0xe5, 0x2b, 0xcc, 0x8b, 0x10, 0x05, 0xa4,
+];
 
 #[cfg(test)]
 pub(super) use codec::encode_test_clone_bits;
@@ -56,6 +63,7 @@ pub(super) struct OneSync {
     state: SharedStartupState,
     extended_ids: bool,
     game_build: u16,
+    redm: bool,
     last_scene_denial: Option<std::time::Instant>,
 }
 
@@ -71,7 +79,9 @@ impl OneSync {
         replication.big = settings.big;
         let dictionary = Dictionary::load(dictionary_path)?;
         let root = StartupState::read(&state).server_root.clone();
-        let requested = StartupState::read(&state).convar(b"sv_enablefogofwar") == Some(b"true");
+        let redm = StartupState::read(&state).game_name() == "rdr3";
+        let requested =
+            !redm && StartupState::read(&state).convar(b"sv_enablefogofwar") == Some(b"true");
         if requested {
             crate::portable::fog::activate_updates(&root);
         }
@@ -85,7 +95,7 @@ impl OneSync {
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
         );
         Ok(Self {
-            arrays: arrays::Arrays::default(),
+            arrays: arrays::Arrays::new(redm),
             dictionary,
             objects: Arc::new(Mutex::new(ObjectIds::new(settings.extended_ids))),
             replication,
@@ -95,6 +105,7 @@ impl OneSync {
             state,
             extended_ids: settings.extended_ids,
             game_build,
+            redm,
             last_scene_denial: None,
         })
     }
@@ -141,17 +152,21 @@ impl OneSync {
         state: SharedStartupState,
     ) -> Self {
         let game_build = event_layout_build(&StartupState::read(&state));
+        let redm = StartupState::read(&state).game_name() == "rdr3";
+        let mut replication = Replication::new(extended_ids);
+        replication.redm = redm;
         Self {
-            arrays: arrays::Arrays::default(),
+            arrays: arrays::Arrays::new(redm),
             dictionary: Dictionary::for_test(),
             objects: Arc::new(Mutex::new(ObjectIds::new(extended_ids))),
-            replication: Replication::new(extended_ids),
+            replication,
             population: None,
             player_capacity,
             state_bag_ingress: StateBagIngress::new(state.clone()),
             state,
             extended_ids,
             game_build,
+            redm,
             last_scene_denial: None,
         }
     }
@@ -323,7 +338,7 @@ impl OneSync {
     }
 
     pub(super) fn route(&mut self, player: u16, payload: &[u8]) -> Option<Vec<u8>> {
-        let packet = codec::decode_client(payload, self.extended_ids, &self.dictionary)?;
+        let packet = codec::decode_client(payload, self.extended_ids, self.redm, &self.dictionary)?;
         let batch = self.replication.handle(player, packet, |id| {
             self.objects
                 .lock()
@@ -338,7 +353,11 @@ impl OneSync {
     }
 
     pub(super) fn read_game_event<'a>(&self, sender: u16, body: &'a [u8]) -> Option<GameEvent<'a>> {
-        let mut event = GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)?;
+        let mut event = if self.redm {
+            GameEvent::read_redm(body)?
+        } else {
+            GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)?
+        };
         let unseen = event.reaches_unseen();
         event.resolve_targets(|id| {
             if !self.game_event_reaches(sender, id, unseen) {
@@ -400,6 +419,20 @@ impl OneSync {
                         .unwrap_or_default(),
                 )
             })
+    }
+
+    pub(super) fn unseen_hit(
+        &self,
+        sender: u16,
+        target: u16,
+        event: &GameEvent<'_>,
+    ) -> Option<Hit> {
+        if self.game_event_in_scope(sender, target) {
+            return None;
+        }
+        event.hit(self.replication.player_entity_id(target)?, |id| {
+            self.replication.owns(target, id)
+        })
     }
 
     fn game_event_reaches(&self, sender: u16, target: u16, unseen: bool) -> bool {

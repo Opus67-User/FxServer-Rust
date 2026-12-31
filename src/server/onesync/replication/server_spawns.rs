@@ -1,10 +1,10 @@
-use super::{BitOutput, NODE_COUNT, NodeData, ServerSpawn, SpawnKind, SyncTree, entity_schema};
+use super::{BitOutput, GTA_NODES, NodeData, ServerSpawn, SpawnKind, SyncTree, entity_schema};
 
 const MISSION_POPULATION_TYPE: usize = 7;
 
 impl SyncTree {
     pub(super) fn server_spawn(spawn: &ServerSpawn, timestamp: u32, extended_ids: bool) -> Self {
-        let mut nodes = [const { None }; NODE_COUNT];
+        let mut nodes = [const { None }; GTA_NODES];
         let [x, y, z, heading] = spawn.transform;
         let (sector_x, offset_x) = sector_axis(x, 512.0, 54.0);
         let (sector_y, offset_y) = sector_axis(y, 512.0, 54.0);
@@ -100,9 +100,11 @@ impl SyncTree {
         }
 
         Self {
-            nodes,
+            nodes: nodes.into(),
             extended_ids,
-            ..Self::empty(entity_schema(spawn.kind.wire_type()).expect("server spawn schema"))
+            ..Self::empty(
+                entity_schema(spawn.kind.wire_type(), false).expect("server spawn schema"),
+            )
         }
     }
 }

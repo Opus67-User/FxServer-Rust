@@ -10,7 +10,10 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use super::super::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ};
-use crate::{escrow::MAX_FILE, scripting::manifest};
+use crate::{
+    escrow::{Imports, MAX_FILE},
+    scripting::manifest,
+};
 
 const MAX_PACKAGE: usize = 512 * 1024 * 1024;
 
@@ -111,6 +114,12 @@ impl Package {
     }
 }
 
+fn javascript(script: &str) -> bool {
+    [".js", ".cjs", ".mjs"]
+        .iter()
+        .any(|extension| script.ends_with(extension))
+}
+
 fn provider<'a>(active: &'a BTreeMap<String, Package>, name: &str) -> Result<Option<&'a str>> {
     if let Some((exact, _)) = active.get_key_value(name) {
         return Ok(Some(exact));
@@ -130,6 +139,7 @@ pub(super) fn stage(
     marked: bool,
     lua: bool,
     active: &BTreeMap<String, Package>,
+    imports: &Imports,
 ) -> Result<(Package, Value)> {
     ensure!(
         !name.is_empty()
@@ -172,28 +182,29 @@ pub(super) fn stage(
                 || !matches!(
                     key,
                     "server_script" | "shared_script" | "server_only" | "server_export"
-                ))
-                && (!marked || key != "provide"),
+                )),
             "unsupported server-side protected resource"
         );
         let mut strings = values
             .iter()
             .map(|v| std::str::from_utf8(v).map(str::to_owned))
             .collect::<Result<Vec<_>, _>>()?;
-        if key == "server_script" && !marked {
-            strings.retain(|entry| !entry.ends_with(".js"));
+        if matches!(key, "server_script" | "shared_script") {
+            strings.retain(|entry| !javascript(entry));
         }
         if key == "provide" {
             package.provides.clone_from(&strings);
         }
         if matches!(key, "dependency" | "dependencie") {
-            for entry in &mut strings {
-                if !entry.starts_with('/')
-                    && let Some(name) = provider(active, entry)?
-                {
-                    *entry = name.to_owned();
+            let mut kept = Vec::new();
+            for entry in strings {
+                if entry.starts_with('/') {
+                    kept.push(entry);
+                } else if let Some(name) = provider(active, &entry)? {
+                    kept.push(name.to_owned());
                 }
             }
+            strings = kept;
         }
         if !strings.is_empty() {
             serialized.insert(key, strings);
@@ -211,12 +222,17 @@ pub(super) fn stage(
                     "unsupported import"
                 );
                 let (dependency, path) = import.split_once('/').context("missing import path")?;
-                let resolved = provider(active, dependency)?.context("inactive dependency")?;
-                let dep = &active[resolved];
-                let file = manifest::file_paths(dep.root.path(), path)?
+                let (resolved, library) = match provider(active, dependency)? {
+                    Some(name) => (name, active[name].root.path()),
+                    None => imports
+                        .get(dependency)
+                        .map(|(name, root)| (name.as_str(), root.as_path()))
+                        .with_context(|| format!("resource {dependency:?} is not available"))?,
+                };
+                let file = manifest::file_paths(library, path)?
                     .pop()
-                    .context("missing file")?;
-                let source = regular(&dep.root.path().join(file))?;
+                    .with_context(|| format!("missing import {import:?}"))?;
+                let source = regular(&library.join(file))?;
                 ensure!(source.is_file(), "missing import");
                 ensure!(
                     source.len() <= crate::scripting::MAX_SOURCE_BYTES,
@@ -295,7 +311,17 @@ mod tests {
     use super::*;
 
     fn stage(source: &Path, name: &str, staging: &Path) -> Result<(Package, Value)> {
-        super::stage(source, name, staging, true, false, &BTreeMap::new())
+        stage_as(source, name, staging, [true, false], &BTreeMap::new())
+    }
+
+    fn stage_as(
+        source: &Path,
+        name: &str,
+        staging: &Path,
+        [marked, lua]: [bool; 2],
+        active: &BTreeMap<String, Package>,
+    ) -> Result<(Package, Value)> {
+        super::stage(source, name, staging, marked, lua, active, &Imports::new())
     }
 
     fn fixture(root: &Path, entries: &str) -> Result<()> {
@@ -321,7 +347,7 @@ mod tests {
         fs::write(root.join("server/main.lua"), b"\xffbinary fixture")?;
         assert!(stage(root, "unit", scratch.path()).is_err());
         let (package, metadata) =
-            super::stage(root, "unit", scratch.path(), true, true, &BTreeMap::new())?;
+            stage_as(root, "unit", scratch.path(), [true, true], &BTreeMap::new())?;
         assert_eq!(metadata["server_script"][0], "server/*.lua");
         assert_eq!(metadata["shared_script"][0], "shared.lua");
         assert_eq!(metadata["server_export"][0], "Check");
@@ -354,23 +380,42 @@ mod tests {
         )?;
         let mut active = BTreeMap::new();
         let stage_library = |name| {
-            super::stage(
+            stage_as(
                 library.path(),
                 name,
                 scratch.path(),
-                false,
-                true,
+                [false, true],
                 &BTreeMap::new(),
             )
         };
         let consumer = |packages: &BTreeMap<String, Package>| {
-            super::stage(source.path(), "unit", scratch.path(), true, true, packages)
+            stage_as(
+                source.path(),
+                "unit",
+                scratch.path(),
+                [true, true],
+                packages,
+            )
         };
         active.insert("library".into(), stage_library("library")?.0);
         let (package, metadata) = consumer(&active)?;
         assert_eq!(metadata["dependency"][1], "library");
         assert_eq!(metadata["shared_script"][0], "@library/init.lua");
         assert!(!package.root.path().join("init.lua").exists());
+        let elsewhere = ("library".to_owned(), library.path().to_owned());
+        let imports = Imports::from([("common".to_owned(), elsewhere)]);
+        let none = BTreeMap::new();
+        let (_, metadata) = super::stage(
+            source.path(),
+            "unit",
+            scratch.path(),
+            true,
+            true,
+            &none,
+            &imports,
+        )?;
+        assert_eq!(metadata["shared_script"][0], "@library/init.lua");
+        assert_eq!(metadata["dependency"], serde_json::json!(["/assetpacks"]));
         active.insert("second".into(), stage_library("second")?.0);
         assert!(consumer(&active).is_err());
         active.insert("common".into(), stage_library("common")?.0);
@@ -390,12 +435,11 @@ mod tests {
             "file 'shared.lua'\nserver_script 'shared.lua'",
         )?;
         fs::write(source.path().join("shared.lua"), "return true")?;
-        let (_, metadata) = super::stage(
+        let (_, metadata) = stage_as(
             source.path(),
             "library",
             scratch.path(),
-            false,
-            true,
+            [false, true],
             &BTreeMap::new(),
         )?;
         assert_eq!(metadata["server_script"], metadata["file"]);
@@ -419,11 +463,18 @@ mod tests {
         ] {
             fixture(root, entries)?;
             assert!(
-                super::stage(root, "unit", scratch.path(), true, true, &BTreeMap::new()).is_err(),
+                stage_as(root, "unit", scratch.path(), [true, true], &BTreeMap::new()).is_err(),
                 "{entries}"
             );
             assert!(
-                super::stage(root, "unit", scratch.path(), false, true, &BTreeMap::new()).is_err()
+                stage_as(
+                    root,
+                    "unit",
+                    scratch.path(),
+                    [false, true],
+                    &BTreeMap::new()
+                )
+                .is_err()
             );
         }
         assert_eq!(fs::read_dir(scratch.path())?.count(), 0);
@@ -472,7 +523,6 @@ mod tests {
             "server_script 'test.lua'",
             "shared_script 'test.lua'",
             "server_only 'yes'",
-            "provide 'another'",
             "file 'missing.meta'",
         ] {
             fixture(root, entries)?;

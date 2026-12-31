@@ -36,7 +36,11 @@ use crate::server::{
     endpoints::{FilteredStream, FilteredTcp},
 };
 
-use super::{Connection, Voice, invalid_player, protocol::*};
+use super::{
+    Connection, Voice,
+    access::{DEBUG, INFO},
+    protocol::*,
+};
 
 const CONNECTION_WORKERS: usize = 3;
 const MAX_CONNECTIONS: usize = 96;
@@ -328,6 +332,9 @@ async fn serve(
     sessions: Sessions,
     voice: Voice,
 ) -> Result<()> {
+    let Some(_slot) = voice.open_connection(address.ip()) else {
+        return Ok(());
+    };
     let mut frames = Frames::default();
     let exchange = timeout(IO_TIMEOUT, async {
         send(
@@ -355,25 +362,18 @@ async fn serve(
     })
     .await??;
     let (version, auth) = exchange;
-    let registered = if version.release != "CitizenFX Client"
-        || version.os_version != "Cfx/Embedded"
-        || !auth.opus
-    {
-        Err(Reject {
-            kind: 1,
-            reason: "Voice requires the embedded CitizenFX Opus client".into(),
-        })
-    } else {
-        let identity = split_player(&auth.username)
-            .and_then(|(player, name)| sessions.voice_snapshot(player, address.ip(), name));
-        match identity {
-            Some(identity) => voice.connect(identity, auth.username, address.ip()),
-            None => Err(invalid_player()),
-        }
-    };
-    let connection = match registered {
+    voice.log(DEBUG, || {
+        format!(
+            "Client version 0x{:x}, release {}, OS version {}",
+            version.version, version.release, version.os_version
+        )
+    });
+    let connection = match voice.log_in(&sessions, address, &version, auth) {
         Ok(connection) => connection,
         Err(reject) => {
+            voice.log(INFO, || {
+                format!("Server reject reason: {} - {address}", reject.reason)
+            });
             timeout(IO_TIMEOUT, async {
                 send(&mut stream, &encode(REJECT, reject)).await?;
                 stream.shutdown().await
@@ -382,10 +382,17 @@ async fn serve(
             return Ok(());
         }
     };
-    connected(stream, frames, connection).await
+    let client = connection.lease.describe(address);
+    voice.log(INFO, || format!("User authenticated - {client}"));
+    let ended = connected(stream, frames, connection).await;
+    voice.log(INFO, || match &ended {
+        Ok(()) => format!("Connection closed - {client}"),
+        Err(error) => format!("Error: {error} - Closing connection - {client}"),
+    });
+    ended
 }
 
-fn split_player(username: &str) -> Option<(u16, &str)> {
+pub(super) fn split_player(username: &str) -> Option<(u16, &str)> {
     if username.len() > 208 {
         return None;
     }
@@ -419,7 +426,13 @@ async fn connected(
     let mut count = 0;
     loop {
         tokio::select! {
-            _ = closing.changed() => break,
+            _ = closing.changed() => {
+                let notices = std::iter::from_fn(|| outgoing.try_recv().ok());
+                for (packet, _) in notices.filter(|(packet, _)| packet.starts_with(&USER_REMOVE.to_be_bytes())).collect::<Vec<_>>() {
+                    timeout(IO_TIMEOUT, send(&mut writer, &packet)).await??;
+                }
+                break;
+            }
             _ = tick.tick() => {
                 if last_packet.elapsed() >= READ_TIMEOUT || !lease.active() {
                     break;
@@ -453,12 +466,18 @@ async fn connected(
                     }
                     PERMISSION_QUERY => {
                         let query = PermissionQuery::decode(body.as_slice())?;
-                        let response = query.reply(false);
+                        let response = query.reply(lease.admin());
                         timeout(IO_TIMEOUT, send(&mut writer, &response)).await??;
                     }
                     VOICE_TARGET => lease.voice_target(VoiceTarget::decode(body.as_slice())?),
                     USER_STATE => lease.update(UserState::decode(body.as_slice())?),
                     CHANNEL_STATE => lease.temporary_channel(ChannelState::decode(body.as_slice())?),
+                    USER_REMOVE => lease.kick(UserRemove::decode(body.as_slice())?),
+                    BAN_LIST => {
+                        if let Some(bans) = lease.bans(BanList::decode(body.as_slice())?) {
+                            timeout(IO_TIMEOUT, send(&mut writer, &bans)).await??;
+                        }
+                    }
                     AUDIO => lease.audio(&body),
                     CRYPT_SETUP => {
                         let setup = CryptSetup::decode(body.as_slice())?;

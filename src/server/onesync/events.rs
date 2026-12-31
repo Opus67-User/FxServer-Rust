@@ -1,5 +1,6 @@
 mod gameplay;
 mod particles;
+mod redm;
 mod scene;
 
 use serde::{Serialize, Serializer};
@@ -7,6 +8,7 @@ use serde::{Serialize, Serializer};
 use crate::{config::StartupState, hash::rage_hash};
 
 use super::codec::BitReader;
+pub(in crate::server) use gameplay::Hit;
 use scene::SceneEvent;
 
 pub(in crate::server) const MESSAGE: &str = "msgNetGameEventV2";
@@ -26,6 +28,33 @@ pub(in crate::server) struct GameEvent<'a> {
     clear_ped_tasks: Option<ClearPedTasks>,
     extra: Option<ExtraEvent>,
     scene: Option<SceneEvent>,
+}
+
+struct Packet<'a> {
+    targets: &'a [[u8; 2]],
+    event: &'a [u8],
+    hash: u32,
+    is_reply: u8,
+    data: &'a [u8],
+}
+
+impl<'a> Packet<'a> {
+    fn read(body: &'a [u8]) -> Option<Self> {
+        let (&count, body) = body.split_first()?;
+        let (targets, event) = body.split_at_checked(usize::from(count) * 2)?;
+        let (header, data) = event.split_first_chunk::<7>()?;
+        let is_reply = header[6];
+        if is_reply > 1 || data.len() > 1025 {
+            return None;
+        }
+        Some(Self {
+            targets: targets.as_chunks::<2>().0,
+            event,
+            hash: u32::from_le_bytes(header[..4].try_into().ok()?),
+            is_reply,
+            data,
+        })
+    }
 }
 
 impl<'a> GameEvent<'a> {
@@ -100,14 +129,13 @@ impl<'a> GameEvent<'a> {
     ];
 
     pub(super) fn read(body: &'a [u8], object_id_bits: usize, game_build: u16) -> Option<Self> {
-        let (&count, body) = body.split_first()?;
-        let (targets, event) = body.split_at_checked(usize::from(count) * 2)?;
-        let (header, data) = event.split_first_chunk::<7>()?;
-        let hash = u32::from_le_bytes(header[..4].try_into().ok()?);
-        let is_reply = header[6];
-        if is_reply > 1 || data.len() > 1025 {
-            return None;
-        }
+        let Packet {
+            targets,
+            event,
+            hash,
+            is_reply,
+            data,
+        } = Packet::read(body)?;
         static NAMES: std::sync::LazyLock<std::collections::HashMap<u32, &'static str>> =
             std::sync::LazyLock::new(|| {
                 [
@@ -172,7 +200,7 @@ impl<'a> GameEvent<'a> {
             None
         };
         Some(Self {
-            targets: targets.as_chunks::<2>().0,
+            targets,
             event,
             name,
             vehicle,
@@ -217,13 +245,31 @@ impl<'a> GameEvent<'a> {
         })
     }
 
+    pub(super) fn read_redm(body: &'a [u8]) -> Option<Self> {
+        let packet = Packet::read(body)?;
+        let name = redm::event_name(packet.hash)?;
+        Some(Self {
+            targets: packet.targets,
+            event: packet.event,
+            name,
+            vehicle: None,
+            vehicle_control: None,
+            clear_ped_tasks: None,
+            extra: redm::Event::read(name, packet.is_reply != 0, packet.data)?
+                .map(ExtraEvent::Redm),
+            scene: None,
+        })
+    }
+
     pub(super) fn resolve_targets(&mut self, ped: impl Fn(u16) -> Option<u16>) {
-        if let Some(ExtraEvent::Gameplay(event)) = &mut self.extra {
-            event.resolve(
-                self.targets
-                    .iter()
-                    .filter_map(|id| ped(u16::from_le_bytes(*id))),
-            );
+        let peds = self
+            .targets
+            .iter()
+            .filter_map(|id| ped(u16::from_le_bytes(*id)));
+        match &mut self.extra {
+            Some(ExtraEvent::Gameplay(event)) => event.resolve(peds),
+            Some(ExtraEvent::Redm(event)) => event.resolve(peds),
+            _ => {}
         }
     }
 
@@ -251,6 +297,13 @@ impl<'a> GameEvent<'a> {
         )
     }
 
+    pub(super) fn hit(&self, ped: u16, owned: impl Fn(u16) -> bool) -> Option<Hit> {
+        match &self.extra {
+            Some(ExtraEvent::Gameplay(event)) => event.hit(ped, owned),
+            _ => None,
+        }
+    }
+
     pub(super) fn targets(&self, player: u16) -> bool {
         self.targets.contains(&player.to_le_bytes())
     }
@@ -264,7 +317,9 @@ impl<'a> GameEvent<'a> {
             return false;
         }
         let (convar, default) = match self.name {
-            "NETWORK_PLAY_SOUND_EVENT" => (b"sv_enablenetworkedsounds".as_slice(), true),
+            "NETWORK_PLAY_SOUND_EVENT" | "NETWORK_PLAY_SCRIPT_SOUND_EVENT" => {
+                (b"sv_enablenetworkedsounds".as_slice(), true)
+            }
             "REQUEST_PHONE_EXPLOSION_EVENT" => {
                 (b"sv_enablenetworkedphoneexplosions".as_slice(), false)
             }
@@ -289,6 +344,7 @@ impl<'a> GameEvent<'a> {
                 ExtraEvent::PedTask { .. } => b"givePedScriptedTaskEvent",
                 ExtraEvent::Gameplay(event) => event.callback(),
                 ExtraEvent::Particles(_) => b"ptFxEvent",
+                ExtraEvent::Redm(event) => event.callback(),
             };
             return Some((
                 name,
@@ -324,7 +380,7 @@ impl<'a> GameEvent<'a> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Scalar(f32);
 
 impl Serialize for Scalar {
@@ -371,6 +427,7 @@ enum ExtraEvent {
         task_id: u16,
     },
     Particles(particles::Effect),
+    Redm(redm::Event),
 }
 
 #[derive(Serialize)]
@@ -583,14 +640,7 @@ mod tests {
         StartupState::write(&state).set_convar(b"sv_enforceGameBuild", b"3095");
         let onesync = super::super::OneSync::for_test_with_state(2, false, state);
         for (payload, weapon, damage) in [
-            (
-                [
-                    0xef, 0xf8, 0x95, 0xb5, 0x20, 0x00, 0x04, 0x02, 0x00, 0xe4, 0xb0, 0x00, 0xe0,
-                    0x03, 0xa0, 0x1c, 0xe5, 0x2b, 0xcc, 0x8b, 0x10, 0x05, 0xa4,
-                ],
-                0xbfe2_56d4_u32,
-                457,
-            ),
+            (super::super::HEADSHOT, 0xbfe2_56d4_u32, 457),
             (
                 [
                     0xc6, 0xc1, 0xb5, 0x5c, 0x60, 0x00, 0x04, 0x02, 0x00, 0xb3, 0x20, 0x04, 0x40,

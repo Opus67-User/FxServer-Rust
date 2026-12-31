@@ -1,0 +1,75 @@
+TRUSTED|library|true|3:integer|trusted|trusted
+TRUSTED|names|true|trusted|nil|started|starting
+TRUSTED|metadata|true|1:integer|server.lua|nil
+TRUSTED|file|true|{"number": 5}
+TRUSTED|file.unlisted|true|plain text
+TRUSTED|file.other|true|true
+TRUSTED|file.missing|true|nil
+TRUSTED|file.save|true|1:integer|saved
+TRUSTED|path|true|nil
+TRUSTED|convar|true|12|12:integer|default
+TRUSTED|kvp|true|value|5:integer|nil
+TRUSTED|hash|true|-1216765807:integer
+TRUSTED|entity|true|1:integer|2:integer|vec3(10.000000, 20.000000, 30.000000)|90:integer|true|1:integer|trusted|55:integer
+TRUSTED|players|true|0:integer|0:integer|nil|0:integer
+TRUSTED|state|true|{"a":1,"b":[true,"x"]}
+TRUSTED|peer.sum|true|9:integer|sum
+TRUSTED|peer.table|true|{"changed":true,"one":1}
+TRUSTED|peer.fail|false|
+TRUSTED|library.export|false|@trusted/server.lua:35: No such export double in resource common
+TRUSTED|event|true|[42,{"nested":[1,2,3]}]
+TRUSTED|cancel|true|1:integer
+TRUSTED|started|trusted
+TRUSTED|waited|true|true
+TRUSTED|peer.wait|true|trusted waited
+TRUSTED|peer.later|true|trusted later
+TRUSTED|bag|global|peerkey|9:integer
+TRUSTED|http|200|true
+PEER|state|true|started
+PEER|add|true|5|0
+PEER|add.nil|true|5|0
+PEER|object|true|object|40|[1,2,{"x":3}]
+PEER|fail|false|
+PEER|wait|true|peer waited
+PEER|callback|true|["called",3]
+PEER|missing|false|@peer/server.lua:23: No such export missing in resource trusted
+PEER|event|true|[14,"peer"]
+PEER|global|true|{"a":1,"b":[true,"x"]}|nil
+TRUSTED|command|0|["one","two three"]|trustedcommand one "two three"
+PEER|command|true|true
+PEER|source|true|
+TRUSTED|callback.answer|answer
+PEER|done
+TRUSTED|stopping|trusted
+TRUSTED|library|true|3:integer|trusted|trusted
+TRUSTED|names|true|trusted|peer|started|starting
+TRUSTED|metadata|true|1:integer|server.lua|nil
+TRUSTED|file|true|{"number": 5}
+TRUSTED|file.unlisted|true|plain text
+TRUSTED|file.other|true|true
+TRUSTED|file.missing|true|nil
+TRUSTED|file.save|true|1:integer|saved
+TRUSTED|path|true|nil
+TRUSTED|convar|true|12|12:integer|default
+TRUSTED|kvp|true|value|5:integer|nil
+TRUSTED|hash|true|-1216765807:integer
+TRUSTED|entity|true|1:integer|2:integer|vec3(10.000000, 20.000000, 30.000000)|90:integer|true|1:integer|trusted|55:integer
+TRUSTED|players|true|0:integer|0:integer|nil|0:integer
+TRUSTED|state|true|{"a":1,"b":[true,"x"]}
+TRUSTED|peer.sum|true|9:integer|sum
+TRUSTED|peer.table|true|{"changed":true,"one":1}
+TRUSTED|peer.fail|false|
+TRUSTED|library.export|false|@trusted/server.lua:35: No such export double in resource common
+TRUSTED|event|true|[42,{"nested":[1,2,3]}]
+TRUSTED|cancel|true|1:integer
+TRUSTED|started|trusted
+TRUSTED|waited|true|true
+TRUSTED|peer.wait|true|trusted waited
+TRUSTED|peer.later|true|trusted later
+TRUSTED|bag|global|peerkey|9:integer
+TRUSTED|http|200|true
+PEER|restarted|true|50|started
+TRUSTED|stopping|trusted
+PEER|stopped|false|@peer/server.lua:35: No such export add in resource trusted
+PEER|stopped.state|true|stopped
+PEER|quit

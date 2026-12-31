@@ -285,9 +285,11 @@ impl KvpStore {
         destination.extend_from_slice(key);
     }
 
-    fn put(&self, resource: &str, key: &[u8], value: &[u8], sync: bool) -> Result<()> {
-        self.mutate(resource, key, Some(value), sync)
-            .context("could not write resource KVP")
+    pub(super) fn put(&self, resource: &str, key: &[u8], value: &[u8], sync: bool) -> Result<()> {
+        crate::watchdog::work("SetResourceKvp", || {
+            self.mutate(resource, key, Some(value), sync)
+        })
+        .context("could not write resource KVP")
     }
 
     fn put_int(&self, resource: &str, key: &[u8], value: i32, sync: bool) -> Result<()> {
@@ -316,11 +318,10 @@ impl KvpStore {
         Self::write_key(full_key, resource, c_string(key));
         let db = self.connection()?;
         let mut journal = db.journal.borrow_mut();
-        let write = if sync {
-            JournalWrite::Direct
-        } else {
-            journal.record(&db.sql, full_key, value)?
-        };
+        let write = journal.record(&db.sql, full_key, value)?;
+        if sync && !matches!(write, JournalWrite::Direct) {
+            journal.flush_soon()?;
+        }
         if matches!(write, JournalWrite::Direct) {
             journal.checkpoint(&db.sql)?;
             if let Some(value) = value {
@@ -337,7 +338,7 @@ impl KvpStore {
         Ok(())
     }
 
-    fn get<T>(
+    pub(super) fn get<T>(
         &self,
         resource: &str,
         key: &[u8],
@@ -401,8 +402,10 @@ impl KvpStore {
     }
 
     fn delete(&self, resource: &str, key: &[u8], sync: bool) -> Result<()> {
-        self.mutate(resource, key, None, sync)
-            .context("could not delete resource KVP")
+        crate::watchdog::work("DeleteResourceKvp", || {
+            self.mutate(resource, key, None, sync)
+        })
+        .context("could not delete resource KVP")
     }
 
     fn invalidate_snapshot(&self, key: &[u8], write: JournalWrite, present: bool) {
@@ -505,8 +508,21 @@ impl KvpStore {
         }
     }
 
+    pub(super) fn property(&self, name: &[u8]) -> Result<String> {
+        if name != b"rocksdb.estimate-num-keys" {
+            return Ok(String::new());
+        }
+        let database = self.connection()?;
+        database.journal.borrow_mut().checkpoint(&database.sql)?;
+        let count: i64 = database
+            .sql
+            .query_row("SELECT count(*) FROM kvp", [], |row| row.get(0))?;
+        Ok(count.to_string())
+    }
+
     fn flush(&self) -> Result<()> {
-        self.connection()?.journal.borrow().flush()
+        let connection = self.connection()?;
+        crate::watchdog::work("FlushResourceKvp", || connection.journal.borrow().flush())
     }
 }
 
@@ -572,6 +588,19 @@ fn unpack_string(value: &[u8]) -> mlua::Result<&[u8]> {
     payload
         .get(..length)
         .ok_or_else(|| mlua::Error::runtime("invalid MessagePack string"))
+}
+
+pub(super) fn decode_any(lua: &Lua, value: &[u8]) -> mlua::Result<Value> {
+    Ok(match value.first() {
+        Some(0x00..=0x7f | 0xcc..=0xd3 | 0xe0..=0xff) => {
+            Value::Integer(decode_native_int(value)?.into())
+        }
+        Some(0xcb) => Value::Integer(decode_native_float(value)?.to_bits().into()),
+        Some(0xa0..=0xbf | 0xd9..=0xdb) => {
+            Value::String(lua.create_string(c_string(unpack_string(value)?))?)
+        }
+        _ => Value::Nil,
+    })
 }
 
 fn decode_native_float(value: &[u8]) -> mlua::Result<f32> {

@@ -1,6 +1,7 @@
 use std::{
     io::Cursor,
     net::{IpAddr, SocketAddr},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -12,10 +13,14 @@ use tokio::{
     time::{Instant, timeout},
 };
 
-use super::status::StatusResponses;
+use super::{
+    registration::{Refused, retry_after, wait_header},
+    status::StatusResponses,
+};
 use crate::config::{SharedStartupState, StartupState};
 
 const INTERVAL: Duration = Duration::from_secs(180);
+const SOON: Duration = Duration::from_secs(15);
 const MAX_REPLY: usize = 64 * 1024;
 pub(crate) const PUBLIC_LIST: &str = "https://servers-frontend.fivem.net/api/serverlist/ingress";
 
@@ -29,6 +34,7 @@ pub(super) struct Listing {
     token: String,
     destinations: Vec<(String, bool)>,
     udp_destinations: Vec<String>,
+    allowed: Mutex<Instant>,
 }
 
 impl Listing {
@@ -66,6 +72,7 @@ impl Listing {
             token,
             destinations,
             udp_destinations,
+            allowed: Mutex::new(Instant::now()),
         })
     }
 
@@ -74,23 +81,40 @@ impl Listing {
     }
 
     pub(super) async fn run(
-        self,
+        &self,
         port: Option<u16>,
-        udp: Option<UdpSocket>,
-        status: watch::Receiver<StatusResponses>,
-        state: SharedStartupState,
+        udp: Option<&UdpSocket>,
+        status: &watch::Receiver<StatusResponses>,
+        state: &SharedStartupState,
     ) {
         let mut problem = String::new();
-        let mut first = true;
-        let mut refresh = StartupState::read(&state).listing_refresh.subscribe();
-        let mut next = Instant::now();
+        let mut residual_until = None;
+        let mut refresh = StartupState::read(state).listing_refresh.subscribe();
+        let mut next = *self.allowed.lock().unwrap();
+        let mut players = 0;
         loop {
-            tokio::select! {
-                () = tokio::time::sleep_until(next) => {}
-                result = refresh.changed() => if result.is_err() { return },
+            let current = tokio::select! {
+                () = tokio::time::sleep_until(next) => status.borrow().players_online(),
+                result = refresh.changed() => {
+                    if result.is_err() {
+                        return;
+                    }
+                    status.borrow().players_online()
+                }
+                () = tokio::time::sleep(SOON) => {
+                    let current = status.borrow().players_online();
+                    if current == players {
+                        continue;
+                    }
+                    current
+                }
+            };
+            if Instant::now() < *self.allowed.lock().unwrap() {
+                continue;
             }
+            players = current;
             next = Instant::now() + INTERVAL;
-            if let Some(udp) = &udp {
+            if let Some(udp) = udp {
                 for destination in &self.udp_destinations {
                     if !matches!(
                         timeout(Duration::from_secs(5), send_legacy(udp, destination)).await,
@@ -105,7 +129,7 @@ impl Listing {
             };
             let fallback = status.borrow().fallback_data();
             let (ip, host, indirect, forced_private) = {
-                let state = StartupState::read(&state);
+                let state = StartupState::read(state);
                 (
                     state.text_convar("sv_listingIpOverride"),
                     state.text_convar("sv_listingHostOverride"),
@@ -128,14 +152,21 @@ impl Listing {
                 }
                 let endpoint = endpoint.clone();
                 let sent = tokio::task::spawn_blocking(move || post(&endpoint, &payload)).await;
+                if let Ok(Err(error)) = &sent
+                    && let Some(wait) = retry_after(error)
+                {
+                    let allowed = Instant::now() + wait;
+                    *self.allowed.lock().unwrap() = allowed;
+                    next = next.max(allowed);
+                }
                 let current = match sent {
-                    Ok(Ok(reply)) if first => {
-                        drop(reply);
-                        String::new()
+                    Ok(Ok(reply)) => {
+                        let until = *residual_until.get_or_insert(next);
+                        query_error(&reply)
+                            .filter(|_| Instant::now() >= until)
+                            .map(|error| format!("Cfx could not check this server: {error}"))
+                            .unwrap_or_default()
                     }
-                    Ok(Ok(reply)) => query_error(&reply)
-                        .map(|error| format!("Cfx could not check this server: {error}"))
-                        .unwrap_or_default(),
                     Ok(Err(error)) => format!("Could not reach the server list: {error}"),
                     Err(error) => format!("Could not reach the server list: {error}"),
                 };
@@ -144,7 +175,6 @@ impl Listing {
                 }
                 problem = current;
             }
-            first = false;
         }
     }
 }
@@ -180,6 +210,7 @@ fn post(endpoint: &str, payload: &Value) -> anyhow::Result<Vec<u8>> {
     let mut request = Easy::new();
     request.url(endpoint)?;
     request.ip_resolve(IpResolve::V4)?;
+    request.useragent(super::USER_AGENT)?;
     request.timeout(Duration::from_secs(5))?;
     request.follow_location(false)?;
     let mut headers = List::new();
@@ -190,8 +221,13 @@ fn post(endpoint: &str, payload: &Value) -> anyhow::Result<Vec<u8>> {
     request.post_field_size(bytes.len() as u64)?;
     let mut bytes = Cursor::new(bytes.as_bytes());
     let mut reply = Vec::new();
+    let mut wait = None;
     {
         let mut transfer = request.transfer();
+        transfer.header_function(|line| {
+            wait = wait_header(line).or(wait);
+            true
+        })?;
         transfer.read_function(|buffer| {
             std::io::Read::read(&mut bytes, buffer).map_err(|_| curl::easy::ReadError::Abort)
         })?;
@@ -203,7 +239,7 @@ fn post(endpoint: &str, payload: &Value) -> anyhow::Result<Vec<u8>> {
         transfer.perform()?;
     }
     let code = request.response_code()?;
-    anyhow::ensure!((200..300).contains(&code), "HTTP {code}");
+    anyhow::ensure!((200..300).contains(&code), Refused { code, wait });
     Ok(reply)
 }
 
@@ -222,6 +258,59 @@ mod tests {
         for quiet in [reply(""), "{}".into(), "not JSON".into()] {
             assert_eq!(query_error(quiet.as_bytes()), None);
         }
+    }
+
+    #[tokio::test]
+    async fn heartbeats_name_this_server_and_respect_the_pause_of_the_list() {
+        use axum::{Router, extract::State, http::HeaderMap, routing::post};
+        use std::sync::Arc;
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", provider.local_addr().unwrap());
+        let answer = async |State(seen): State<Arc<Mutex<Vec<String>>>>, headers: HeaderMap| {
+            let agent = headers["user-agent"].to_str().unwrap().to_owned();
+            seen.lock().unwrap().push(agent);
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "3")],
+            )
+        };
+        let app = Router::new()
+            .route("/", post(answer))
+            .with_state(seen.clone());
+        tokio::spawn(async move { axum::serve(provider, app).await });
+
+        let state = StartupState::new(&ServerConfig::default());
+        let (_, _, status) = super::super::status::router(
+            state.clone(),
+            &[],
+            None,
+            super::super::endpoints::PeerBlocks::default(),
+        );
+        let listing = Listing {
+            token: "fixture".into(),
+            destinations: vec![(endpoint, true)],
+            udp_destinations: Vec::new(),
+            allowed: Mutex::new(Instant::now()),
+        };
+        let snapshot = status.listing_snapshot();
+        let run = listing.run(Some(1), None, &snapshot, &state);
+        let ask = async {
+            let started = std::time::Instant::now();
+            while seen.lock().unwrap().len() < 2 {
+                assert!(started.elapsed() < Duration::from_secs(20));
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                StartupState::read(&state).listing_refresh.send_replace(());
+            }
+            started.elapsed()
+        };
+        let waited = tokio::select! {
+            () = run => unreachable!(),
+            waited = ask => waited,
+        };
+        assert!(waited >= Duration::from_secs(3), "{waited:?}");
+        assert_eq!(seen.lock().unwrap()[0], super::super::USER_AGENT);
     }
 
     #[test]

@@ -2,7 +2,10 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Point, Triangle, dot};
+use super::{
+    super::{props::SAME_PLACE, subtract, tree::Bounds},
+    Point, Triangle, dot,
+};
 use crate::hash::rage_hash;
 
 const HEADER: usize = 16;
@@ -79,6 +82,11 @@ impl Transform {
             parent.rotate(c),
             parent.apply(origin),
         ])
+    }
+
+    pub(in super::super) fn shares_origin(self, other: Self) -> bool {
+        let step = subtract(self.origin(), other.origin());
+        dot(step, step) <= SAME_PLACE.powi(2)
     }
 
     pub(super) fn distance(self) -> f32 {
@@ -183,16 +191,28 @@ fn pointer(data: &[u8], offset: usize) -> Option<Option<usize>> {
     (address >> 28 == 5).then_some(Some((address & 0x0fff_ffff) as usize))
 }
 
+pub(super) fn manifest_words(data: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    data.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_be_bytes(*word))
+}
+
 pub(super) fn drawable_bound(data: &[u8]) -> Option<usize> {
     pointer(data, DRAWABLE_BOUND)?
 }
 
+pub(super) fn extent(data: &[u8]) -> Option<Bounds> {
+    Some(Bounds::around(&[vector(data, 48)?, vector(data, 32)?]))
+}
+
 pub(super) fn is_near_origin(data: &[u8], limit: f32) -> bool {
-    [32, 48]
-        .into_iter()
-        .filter_map(|offset| vector::<3>(data, offset))
-        .flatten()
-        .all(|value| value.abs() < limit)
+    extent(data).is_some_and(|extent| {
+        [extent.min, extent.max]
+            .iter()
+            .flatten()
+            .all(|value| value.abs() < limit)
+    })
 }
 
 pub(super) fn triangles(

@@ -10,21 +10,22 @@
 ![Windows x64](https://img.shields.io/badge/Windows%2010%20%2F%2011-x64-black)
 [![License](https://img.shields.io/badge/license-Apache--2.0-black)](LICENSE)
 
-[**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.33/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Custom commands](docs/custom-commands.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
+[**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.45/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Custom commands](docs/custom-commands.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
 
 </div>
 
 > [!NOTE]
-> This is an experimental beta for local servers. Not every FXServer feature works yet, and Cfx has not accepted it in the public server list so far.
+> This is an experimental beta. Not every FXServer feature works yet.
 
 ## Quick start
 
-1. Put [FXServer.exe](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.33/FXServer.exe) in an empty, writable folder and start it. The first start needs internet.
+1. Put [FXServer.exe](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.45/FXServer.exe) in an empty, writable folder and start it. The first start needs internet.
 2. Enter `n` for a local server, then finish the txAdmin setup at `http://127.0.0.1:40120`.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
 **Upgrade:** stop the server, back up your data and replace only `FXServer.exe`.<br>
-**Without txAdmin:** `.\FXServer.exe +exec server.cfg`
+**Without txAdmin:** `.\FXServer.exe +exec server.cfg`<br>
+**Linux:** for development only, see [Linux](docs/linux.md).
 
 ## Features
 
@@ -51,8 +52,6 @@ add_unsafe_worker_permission my_resource
 add_unsafe_child_process_permission my_resource
 
 add_unsafe_csharp_permission my_resource
-
-sv_master1 ""
 ```
 
 | Setting | What it does |
@@ -60,23 +59,25 @@ sv_master1 ""
 | `sv_enableFogOfWar` | Hides players behind walls. Restart once after the first download. |
 | `add_unsafe_worker_permission`, `add_unsafe_child_process_permission` | Let a JavaScript resource use workers or child processes. |
 | `add_unsafe_csharp_permission` | Lets a C# resource run. |
-| `sv_master1` | Empty keeps an Online server off the [public list](docs/guide.md#public-server-list). Without this line it asks Cfx to be listed. |
+| `sv_master1` | Leave it out to ask Cfx for a public entry. `sv_master1 ""` keeps an Online server off the [public list](docs/guide.md#public-server-list). |
 
 Started from txAdmin or with `--escrow`, a server with a license key takes its name, logo, description, tags, language and banner [from the Cfx Portal](docs/guide.md#server-name-and-logo).
 
 ## Benchmarks
 
-Measured on Windows 11 with an i7-13700H.
+Beta 42 against the original FXServer 38790 on Windows 11 with an i7-13700H.
 
-| Compared with FXServer 38781 | FXServer | Rust |
+| | FXServer | Rust |
 | --- | ---: | ---: |
-| Startup with 128 Lua resources | 1.150 s | **0.518 s** |
-| HTTP requests, 8 open connections | 8,784/s | **12,761/s** |
-| HTTP requests, 8 workers opening new connections | 26,992/s | **40,421/s** |
+| Startup with 128 Lua resources | 1.25 s | **0.49 s** |
+| First start with 1 GB of stream files | 22.3 s | **3.4 s** |
+| Memory with 128 Lua resources | 134 MB | **80 MB** |
+| HTTP requests, 8 open connections | 8,004/s | **16,624/s** |
+| HTTP requests, 8 workers opening new connections | 22,150/s | **32,496/s** |
 
-![Lua batch times against FXServer 38781](docs/images/benchmarks.svg)
+![Lua batch times against FXServer 38790](docs/images/benchmarks.svg)
 
-The FXServer comparison used Preview 15. FXServer also checked its license during startup and Rust did not. Results depend on your PC and resources. [All results and how to repeat them](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust)
+`GetHashKey`, `json.encode` and password checks are slower than on FXServer, and JavaScript resources need more memory. FXServer also checked its license during startup and Rust did not. [All results and how to repeat them](docs/benchmarks.md)
 
 ## Build from source
 

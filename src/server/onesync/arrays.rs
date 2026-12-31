@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::{config::StartupState, server::event_limits::Limit};
 
-const ELEMENTS: u16 = 50;
 const MAX_DATA: usize = 128;
 const UPDATES: Limit = Limit {
     rate: 75.0,
@@ -16,6 +15,7 @@ pub(super) struct Arrays {
     slots: HashMap<u16, Slot>,
     revision: u64,
     limit: Option<Limit>,
+    redm: bool,
 }
 
 struct Element {
@@ -36,6 +36,21 @@ struct Budget {
 }
 
 impl Arrays {
+    pub(super) fn new(redm: bool) -> Self {
+        Self {
+            redm,
+            ..Self::default()
+        }
+    }
+
+    fn capacity(&self, handler: u8) -> u16 {
+        match (self.redm, handler) {
+            (false, 4 | 7) => 50,
+            (true, 16) => 400,
+            _ => 0,
+        }
+    }
+
     pub(super) fn read_limit(&mut self, state: &crate::config::SharedStartupState) {
         self.limit.get_or_insert_with(|| {
             UPDATES.with_convars(
@@ -67,7 +82,7 @@ impl Arrays {
         };
         let index = u16::from_le_bytes([low_index, high_index]);
         let size = usize::from(u16::from_le_bytes([low_size, high_size]));
-        if !matches!(handler, 4 | 7) || index >= ELEMENTS || size != data.len() || size > MAX_DATA {
+        if index >= self.capacity(handler) || size != data.len() || size > MAX_DATA {
             return;
         }
 

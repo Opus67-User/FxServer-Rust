@@ -12,6 +12,7 @@ use crate::scripting::natives::vectors::{Vector, type_name};
 
 const SPARSE_ARRAY_INDEX_CUTOFF: i64 = 11;
 const MAX_PLAIN_DEPTH: usize = 32;
+const OUTPUT_BYTES: usize = 1024;
 
 pub(super) fn register(
     lua: &Lua,
@@ -40,7 +41,7 @@ pub(super) fn register(
             };
             let mut encoder = Encoder {
                 lua,
-                output: Vec::new(),
+                output: Vec::with_capacity(OUTPUT_BYTES),
                 object_budget: MAX_BYTES,
                 null: &return_null,
                 sort_keys: option("sort_keys")?.unwrap_or(settings.raw_get("sort_keys")?),
@@ -208,12 +209,13 @@ impl Encoder<'_> {
             let mut array = true;
             ffi::lua_pushnil(state);
             while ffi::lua_next(state, index) != 0 {
-                if ffi::lua_isinteger(state, -2) != 0 && ffi::lua_tointeger(state, -2) > 0 {
-                    last = last.max(ffi::lua_tointeger(state, -2));
-                    present += 1;
-                } else {
+                if ffi::lua_isinteger(state, -2) == 0 || ffi::lua_tointeger(state, -2) <= 0 {
                     array = false;
+                    ffi::lua_pop(state, 2);
+                    break;
                 }
+                last = last.max(ffi::lua_tointeger(state, -2));
+                present += 1;
                 ffi::lua_pop(state, 1);
             }
             if array && self.is_array(last, present, object) {
@@ -296,6 +298,16 @@ impl Encoder<'_> {
         self.push_bytes(text.as_bytes())
     }
 
+    fn number(&mut self, value: impl serde::Serialize) -> Result<()> {
+        let start = self.output.len();
+        serde_json::to_writer(&mut self.output, &value).map_err(Error::external)?;
+        if self.output.len() > MAX_BYTES {
+            self.output.truncate(start);
+            return Err(Error::runtime("JSON output exceeds the byte limit"));
+        }
+        Ok(())
+    }
+
     fn push_bytes(&mut self, bytes: &[u8]) -> Result<()> {
         if self.output.len() + bytes.len() > MAX_BYTES {
             return Err(Error::runtime("JSON output exceeds the byte limit"));
@@ -307,6 +319,17 @@ impl Encoder<'_> {
     fn string(&mut self, value: &[u8]) -> Result<()> {
         if value.len() > MAX_BYTES {
             return Err(Error::runtime("JSON string exceeds the byte limit"));
+        }
+
+        let is_clean = !value.iter().fold(false, |escaped, &byte| {
+            escaped | (byte < b' ') | (byte == b'"') | (byte == b'\\')
+        });
+        if is_clean && self.output.len() + value.len() + 2 <= MAX_BYTES {
+            self.output.reserve(value.len() + 2);
+            self.output.push(b'"');
+            self.output.extend_from_slice(value);
+            self.output.push(b'"');
+            return Ok(());
         }
 
         self.push("\"")?;
@@ -349,13 +372,11 @@ impl Encoder<'_> {
         match value {
             Value::Nil => self.push("null"),
             Value::Boolean(value) => self.push(if value { "true" } else { "false" }),
-            Value::Integer(value) => self.push(&value.to_string()),
+            Value::Integer(value) => self.number(value),
             Value::Number(value) if value.is_nan() => self.push("NaN"),
             Value::Number(f64::INFINITY) => self.push("Infinity"),
             Value::Number(f64::NEG_INFINITY) => self.push("-Infinity"),
-            Value::Number(value) => {
-                self.push(&serde_json::to_string(&value).map_err(Error::external)?)
-            }
+            Value::Number(value) => self.number(value),
             Value::String(value) => self.string(&value.as_bytes()),
             Value::Function(value) if &value == self.null => self.push("null"),
             Value::Table(table) => self.table(table, depth),

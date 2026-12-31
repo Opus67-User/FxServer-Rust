@@ -1,9 +1,11 @@
 use super::{
-    Ack, ClientClone, ClientPacket, CloneAckBatch, Entity, EntityAdmissionError,
-    MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, Motion, NODE_COUNT, OwnerFrame, PLAYER_TYPE,
+    Ack, ClientClone, ClientPacket, CloneAckBatch, Entity, EntityAdmissionError, EntityData,
+    MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, Motion, OwnerFrame, PLAYER_TYPE,
     PREVIOUS_OWNER_MILLIS, Replication, SyncTree, UPDATE, control, entity_schema, is_newer,
     is_vehicle,
 };
+
+use crate::server::onesync::event_log::event_log;
 
 impl Replication {
     pub(in crate::server::onesync) fn handle(
@@ -111,6 +113,7 @@ impl Replication {
                     creation_token,
                     payload,
                 } => {
+                    event_log!("ProcessCloneCreate: cl {net_id}, id {object_id}");
                     let player = self.players.get_mut(&net_id)?;
                     let result = if !((1..=control::max_object_id(self.extended_ids))
                         .contains(&object_id)
@@ -132,21 +135,19 @@ impl Replication {
                         Err("duplicate")
                     } else if player.owned.len() == MAX_OWNED_ENTITIES {
                         Err("entity limit")
-                    } else if let Some(schema) = entity_schema(entity_type) {
+                    } else if let Some(schema) = entity_schema(entity_type, self.redm) {
                         SyncTree::new(schema, &payload, self.extended_ids).ok_or("invalid tree")
                     } else {
                         Err("unsupported type")
                     };
                     let result = result.and_then(|mut tree| {
                         if let Some(world) = &self.script_world {
+                            let data = EntityData {
+                                origin: tree.origin(entity_type),
+                                ..tree.entity_data(entity_type)
+                            };
                             displaced = world
-                                .add_entity(
-                                    object_id,
-                                    net_id,
-                                    entity_type,
-                                    creation_token,
-                                    tree.entity_data(entity_type),
-                                )
+                                .add_entity(object_id, net_id, entity_type, creation_token, data)
                                 .map_err(|error| match error {
                                     EntityAdmissionError::Lockdown => {
                                         player.queue_removal(object_id, uniqifier, None);
@@ -172,7 +173,7 @@ impl Replication {
                                 revision: 1,
                                 node_revisions: (is_vehicle(entity_type)
                                     || entity_type == PLAYER_TYPE)
-                                    .then(|| Box::new([1; NODE_COUNT])),
+                                    .then(|| vec![1; tree.nodes.len()].into()),
                                 awaiting_owner: false,
                                 last_received: now,
                                 server_slot: false,
@@ -211,6 +212,10 @@ impl Replication {
                     uniqifier,
                     payload,
                 } => {
+                    event_log!(
+                        "process sync packet for entity {object_id} of length {}",
+                        payload.len()
+                    );
                     let late = !is_stale
                         && self.entities.get(&object_id).is_some_and(|entity| {
                             entity.uniqifier == uniqifier

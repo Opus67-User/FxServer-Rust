@@ -1,9 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
-    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
+    time::SystemTime,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -15,7 +16,7 @@ use axum::{
 
 use sha1::{Digest, Sha1};
 
-use super::{MAX_FILE_BYTES, StreamFile, StreamMetadata, checked_open, index};
+use super::{MAX_FILE_BYTES, StreamFile, StreamHash, StreamMetadata, checked_open, index};
 
 pub(super) const PACK_THRESHOLD: u64 = 32 * 1024 * 1024;
 const PACK_FILE_THRESHOLD: usize = 512;
@@ -216,21 +217,65 @@ impl PackFile {
 pub(crate) struct SourceDirectory {
     root: Arc<Path>,
     path: PathBuf,
+    links: Arc<Path>,
     open: Mutex<HashMap<Box<str>, Weak<PackFile>>>,
 }
 
-impl SourceDirectory {
-    fn open(&self, name: &str, size: usize) -> Result<Arc<PackFile>> {
+#[derive(Clone)]
+pub(crate) struct Source {
+    directory: Arc<SourceDirectory>,
+    size: usize,
+    modified: Option<SystemTime>,
+    hash: StreamHash,
+}
+
+impl Source {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
+        self.directory.path.join(name)
+    }
+
+    pub(super) fn links(&self) -> &Path {
+        &self.directory.links
+    }
+
+    pub(super) fn hash(&self) -> &str {
+        self.hash.as_str()
+    }
+
+    pub(super) fn original(&self, name: &str) -> Result<File> {
+        self.unchanged(checked_open(&self.directory.root, &self.path(name))?)
+    }
+
+    fn linked(&self) -> Result<File> {
+        self.unchanged(checked_open(self.links(), &self.links().join(self.hash()))?)
+    }
+
+    fn unchanged(&self, mut file: File) -> Result<File> {
+        let metadata = file.metadata()?;
+        let same_size = metadata.len() == self.size as u64;
+        if !same_size || metadata.modified().ok() != self.modified {
+            let mut bytes = Vec::new();
+            if same_size {
+                file.read_to_end(&mut bytes)?;
+            }
+            ensure!(
+                same_size && StreamHash::of(&bytes) == self.hash,
+                "the file changed after its resource started"
+            );
+        }
+        Ok(file)
+    }
+
+    fn open(&self, name: &str) -> Result<Arc<PackFile>> {
+        let directory = &self.directory;
         let reader = |open: &HashMap<_, Weak<PackFile>>| open.get(name).and_then(Weak::upgrade);
-        if let Some(file) = reader(&self.lock()) {
+        if let Some(file) = reader(&directory.lock()) {
             return Ok(file);
         }
-        let file = checked_open(&self.root, &self.path.join(name))?;
-        ensure!(
-            file.metadata()?.len() == size as u64,
-            "the file changed after its resource started"
-        );
-        let mut open = self.lock();
+        let file = self
+            .original(name)
+            .or_else(|error| self.linked().map_err(|_| error))?;
+        let mut open = directory.lock();
         if let Some(file) = reader(&open) {
             return Ok(file);
         }
@@ -239,7 +284,9 @@ impl SourceDirectory {
         open.insert(name.into(), Arc::downgrade(&file));
         Ok(file)
     }
+}
 
+impl SourceDirectory {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Box<str>, Weak<PackFile>>> {
         self.open.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -248,10 +295,7 @@ impl SourceDirectory {
 #[derive(Clone)]
 pub(crate) enum Asset {
     Memory(Bytes),
-    Source {
-        directory: Arc<SourceDirectory>,
-        size: usize,
-    },
+    Source(Source),
 }
 
 impl Asset {
@@ -266,10 +310,10 @@ impl Asset {
     pub(in crate::server::client_resources) fn open_blocking(self, name: &str) -> Result<Content> {
         Ok(match self {
             Self::Memory(bytes) => Content::Memory(bytes),
-            Self::Source { directory, size } => Content::Packed {
-                file: directory.open(name, size)?,
+            Self::Source(source) => Content::Packed {
+                file: source.open(name)?,
                 offset: 0,
-                size,
+                size: source.size,
             },
         })
     }
@@ -277,7 +321,7 @@ impl Asset {
     pub(super) fn resident_bytes(&self) -> usize {
         match self {
             Self::Memory(bytes) => bytes.len(),
-            Self::Source { .. } => 0,
+            Self::Source(_) => 0,
         }
     }
 }
@@ -486,17 +530,71 @@ impl Content {
 
 pub(super) type Packed = BTreeMap<PathBuf, StreamFile>;
 
+pub(super) struct Sources<'a> {
+    root: Arc<Path>,
+    links: Arc<Path>,
+    snapshot: &'a index::Snapshot,
+    directories: HashMap<PathBuf, Arc<SourceDirectory>>,
+}
+
+impl<'a> Sources<'a> {
+    pub(super) fn new(
+        root: &Path,
+        location: &index::Location,
+        snapshot: &'a index::Snapshot,
+    ) -> Self {
+        Self {
+            root: root.into(),
+            links: location.links().into(),
+            snapshot,
+            directories: HashMap::new(),
+        }
+    }
+
+    pub(super) fn lists(&self, path: &Path) -> bool {
+        self.snapshot.modified(path).is_some()
+    }
+
+    pub(super) fn file(&mut self, path: &Path, metadata: StreamMetadata) -> Result<StreamFile> {
+        self.entry(path, metadata, self.snapshot.modified(path))
+    }
+
+    fn entry(
+        &mut self,
+        path: &Path,
+        metadata: StreamMetadata,
+        modified: Option<SystemTime>,
+    ) -> Result<StreamFile> {
+        let parent = path.parent().context("invalid stream path")?;
+        if !self.directories.contains_key(parent) {
+            let directory = SourceDirectory {
+                root: Arc::clone(&self.root),
+                path: self.root.join(parent),
+                links: Arc::clone(&self.links),
+                open: Mutex::default(),
+            };
+            self.directories
+                .insert(parent.to_owned(), Arc::new(directory));
+        }
+        let bytes = Asset::Source(Source {
+            directory: Arc::clone(&self.directories[parent]),
+            size: metadata.size,
+            modified,
+            hash: metadata.hash,
+        });
+        Ok(StreamFile { bytes, metadata })
+    }
+}
+
 pub(super) fn prepare(
     root: &Path,
     candidates: &[PathBuf],
     location: &index::Location,
     snapshot: &index::Snapshot,
-    remaining: usize,
     workers: usize,
 ) -> Result<Packed> {
     let size = snapshot.stream_size()?;
-    let resident = size < PACK_THRESHOLD.min(remaining as u64);
-    if candidates.is_empty() || (resident && candidates.len() < PACK_FILE_THRESHOLD) {
+    if candidates.is_empty() || (size < PACK_THRESHOLD && candidates.len() < PACK_FILE_THRESHOLD) {
         return Ok(Packed::new());
     }
     ensure!(
@@ -505,23 +603,16 @@ pub(super) fn prepare(
     );
     let path = location.pack_path()?;
     if size < 256 * 1024 * 1024 || candidates.len() < BUCKETS {
-        return prepare_file(
-            root,
-            candidates,
-            snapshot,
-            &path,
-            size,
-            resident,
-            workers.min(4),
-        );
+        return prepare_file(root, candidates, snapshot, location, &path, workers.min(4));
     }
-    prepare_buckets(root, candidates, snapshot, &path, workers)
+    prepare_buckets(root, candidates, snapshot, location, &path, workers)
 }
 
 fn prepare_buckets(
     root: &Path,
     candidates: &[PathBuf],
     snapshot: &index::Snapshot,
+    location: &index::Location,
     path: &Path,
     parallelism: usize,
 ) -> Result<Packed> {
@@ -545,13 +636,7 @@ fn prepare_buckets(
                 path.with_extension(format!("pack-{number}"))
             };
             packed.append(&mut prepare_file(
-                root,
-                paths,
-                snapshot,
-                &file,
-                snapshot.stream_size()?,
-                false,
-                1,
+                root, paths, snapshot, location, &file, 1,
             )?);
         }
         Ok(packed)
@@ -620,13 +705,7 @@ fn worker_ranges(offsets: &[u64], workers: usize) -> Vec<std::ops::Range<usize>>
     ranges
 }
 
-fn write_asset(
-    root: &Path,
-    path: &Path,
-    size: u64,
-    buffer: &mut [u8],
-    output: &mut impl Write,
-) -> Result<StreamMetadata> {
+fn hash_asset(root: &Path, path: &Path, size: u64, buffer: &mut [u8]) -> Result<StreamMetadata> {
     crate::watchdog::check_in();
     let mut input = checked_open(root, path)?;
     let metadata = input.metadata()?;
@@ -645,7 +724,6 @@ fn write_asset(
             input.read_exact(&mut buffer[..len])?;
         }
         hash.update(&buffer[..len]);
-        output.write_all(&buffer[..len])?;
         remaining -= len;
     }
     ensure!(
@@ -663,16 +741,17 @@ fn prepare_file(
     root: &Path,
     candidates: &[PathBuf],
     snapshot: &index::Snapshot,
+    location: &index::Location,
     path: &Path,
-    size: u64,
-    resident: bool,
     workers: usize,
 ) -> Result<Packed> {
+    let size = snapshot.stream_size()?;
     let key = super::sha1_hex(&serde_json::to_vec(snapshot)?);
-    if let Ok(packed) = load(root, candidates, path, &key, size, resident) {
+    let restore = |table| entries(Sources::new(root, location, snapshot), table, size);
+    if let Ok(packed) = load(path, &key, size).and_then(restore) {
         return Ok(packed);
     }
-    let mut temporary =
+    let temporary =
         tempfile::NamedTempFile::new_in(path.parent().context("missing stream cache directory")?)?;
     let lengths = snapshot.stream_lengths();
     let mut offsets = Vec::with_capacity(candidates.len() + 1);
@@ -684,32 +763,19 @@ fn prepare_file(
     let tables = run_workers(worker_ranges(&offsets, workers), |range| {
         let spans = &offsets[range.start..=range.end];
         let paths = &candidates[range];
-        let mut output: Box<dyn Write> = if resident {
-            let mut output = temporary.reopen()?;
-            output.seek(SeekFrom::Start(spans[0]))?;
-            Box::new(BufWriter::with_capacity(PACK_BUFFER_BYTES, output))
-        } else {
-            Box::new(std::io::sink())
-        };
         let mut table = Vec::with_capacity(paths.len());
         let mut buffer = vec![0u8; PACK_BUFFER_BYTES];
         for (path, pair) in paths.iter().zip(spans.windows(2)) {
             table.push(
-                write_asset(root, path, pair[1] - pair[0], &mut buffer, &mut output)
-                    .with_context(|| format!("could not pack {}", path.display()))?,
+                hash_asset(root, path, pair[1] - pair[0], &mut buffer)
+                    .with_context(|| format!("could not read {}", path.display()))?,
             );
         }
-        output.flush()?;
         Ok(table)
     })?;
     let table = tables.into_iter().flatten().collect::<Vec<_>>();
-    temporary.seek(SeekFrom::Start(if resident { size } else { 0 }))?;
-    let file = match save(temporary, path, &key, &table) {
-        Ok(file) => resident.then_some(file),
-        Err(error) if resident => return Err(error),
-        Err(_) => None,
-    };
-    entries(root, candidates, file, table, size)
+    let _ = save(temporary, path, &key, &table);
+    restore(table)
 }
 
 fn save(
@@ -717,7 +783,7 @@ fn save(
     path: &Path,
     key: &str,
     table: &[StreamMetadata],
-) -> Result<File> {
+) -> Result<()> {
     let encoded = serde_json::to_vec(table)?;
     ensure!(
         encoded.len() as u64 <= MAX_TABLE_BYTES,
@@ -726,17 +792,11 @@ fn save(
     temporary.write_all(&encoded)?;
     temporary.write_all(&(encoded.len() as u64).to_le_bytes())?;
     temporary.write_all(key.as_bytes())?;
-    Ok(temporary.persist(path)?)
+    temporary.persist(path)?;
+    Ok(())
 }
 
-fn load(
-    root: &Path,
-    candidates: &[PathBuf],
-    path: &Path,
-    key: &str,
-    size: u64,
-    resident: bool,
-) -> Result<Packed> {
+fn load(path: &Path, key: &str, size: u64) -> Result<Vec<StreamMetadata>> {
     ensure!(fs::symlink_metadata(path)?.is_file(), "invalid stream pack");
     ensure!(path.canonicalize()? == path, "redirected stream pack");
     let mut file = File::open(path)?;
@@ -748,78 +808,40 @@ fn load(
     let table_size = u64::from_le_bytes(tail[..8].try_into()?);
     let copied = len == size + table_size + 48;
     ensure!(
-        table_size <= MAX_TABLE_BYTES && (copied || (!resident && len == table_size + 48)),
+        table_size <= MAX_TABLE_BYTES && (copied || len == table_size + 48),
         "invalid stream pack length"
     );
     file.seek(SeekFrom::Start(len - table_size - 48))?;
     let mut encoded = vec![0; table_size as usize];
     file.read_exact(&mut encoded)?;
+    drop(file);
     let table: Vec<StreamMetadata> = serde_json::from_slice(&encoded)?;
-    let file = resident.then_some(file);
     if copied
-        && !resident
         && size > 0
         && let Some(directory) = path.parent()
         && let Ok(temporary) = tempfile::NamedTempFile::new_in(directory)
     {
         let _ = save(temporary, path, key, &table);
     }
-    entries(root, candidates, file, table, size)
+    Ok(table)
 }
 
-fn entries(
-    root: &Path,
-    paths: &[PathBuf],
-    resident: Option<File>,
-    table: Vec<StreamMetadata>,
-    size: u64,
-) -> Result<Packed> {
+fn entries(mut sources: Sources<'_>, table: Vec<StreamMetadata>, size: u64) -> Result<Packed> {
+    let snapshot = sources.snapshot;
     ensure!(
-        paths.len() == table.len(),
+        snapshot.streams().count() == table.len(),
         "invalid stream pack entry count"
     );
-    let mut reader = resident
-        .map(|mut file| {
-            file.rewind()?;
-            anyhow::Ok(BufReader::with_capacity(PACK_BUFFER_BYTES, file))
-        })
-        .transpose()?;
-    let root: Arc<Path> = root.into();
-    let mut directories = HashMap::new();
     let mut offset = 0;
     let mut entries = Packed::new();
-    for (path, metadata) in paths.iter().zip(table) {
+    for ((path, modified), metadata) in snapshot.streams().zip(table) {
         ensure!(
             metadata.size <= MAX_FILE_BYTES && offset + metadata.size as u64 <= size,
             "invalid stream pack entry size"
         );
-        let bytes = if let Some(reader) = &mut reader {
-            let mut data = vec![0; metadata.size];
-            reader.read_exact(&mut data)?;
-            ensure!(
-                super::StreamHash::of(&data) == metadata.hash,
-                "invalid stream pack hash"
-            );
-            Asset::Memory(data.into())
-        } else {
-            let parent = path.parent().context("invalid stream path")?;
-            let directory = directories.entry(parent).or_insert_with(|| {
-                Arc::new(SourceDirectory {
-                    root: Arc::clone(&root),
-                    path: parent.to_owned(),
-                    open: Mutex::default(),
-                })
-            });
-            Asset::Source {
-                directory: Arc::clone(directory),
-                size: metadata.size,
-            }
-        };
         offset += metadata.size as u64;
-        entries.insert(
-            path.strip_prefix(&root)?.to_owned(),
-            StreamFile { metadata, bytes },
-        );
+        let file = sources.entry(path, metadata, modified)?;
+        entries.insert(path.to_owned(), file);
     }
     ensure!(offset == size, "invalid stream pack extents");
     Ok(entries)
@@ -1050,7 +1072,8 @@ mod tests {
             candidates.push(file);
         }
         let snapshot = index::Snapshot::from_entries(snapshot);
-        let prepare = |workers| prepare_buckets(root, &candidates, &snapshot, &path, workers);
+        let prepare =
+            |workers| prepare_buckets(root, &candidates, &snapshot, &location, &path, workers);
         let first = prepare(3)?;
         fs::rename(root.join("stream"), root.join("offline"))?;
         let warm = prepare(32)?;
@@ -1143,17 +1166,18 @@ mod tests {
         let warm = start()?;
         for resources in [&before, &cold, &warm] {
             let streams = &resources.streams["assets"];
-            assert_eq!(streams.file_bytes, PACK_FILE_THRESHOLD - 2 + 5);
+            assert_eq!(streams.file_bytes, 0);
             let model = &streams.entries["model.ytd"];
             assert_eq!(model.metadata.header.unwrap().version, 16);
             assert_eq!(model.metadata.hash.as_str(), sha1_hex(b"first"));
             assert_eq!(download(resources, "model.ytd").await?.as_ref(), b"first");
         }
-        let mut damaged = fs::read(&pack)?;
+        let table = fs::read(&pack)?;
+        let mut damaged = table.clone();
         damaged[0] ^= 1;
         fs::write(&pack, damaged)?;
         let repaired = start()?;
-        assert_eq!(fs::read(&pack)?[0], b'x');
+        assert_eq!(fs::read(&pack)?, table);
         assert_eq!(download(&repaired, "0.ytd").await?.as_ref(), b"x");
         let edit = |path: &Path, data: &[u8]| -> Result<()> {
             fs::write(path, data)?;
@@ -1172,7 +1196,6 @@ mod tests {
         let changed = start()?;
         let model = &changed.streams["assets"].entries["model.ytd"];
         assert_eq!(model.metadata.header.unwrap().version, 18);
-        assert_eq!(download(&warm, "model.ytd").await?.as_ref(), b"first");
         fs::remove_file(&pack)?;
         fs::create_dir(&pack)?;
         let fallback = start()?;
@@ -1181,7 +1204,7 @@ mod tests {
     }
 
     #[test]
-    fn resident_pack_charges_only_new_streams_before_the_archive() -> Result<()> {
+    fn files_in_the_stream_folder_need_no_memory_and_registered_ones_win() -> Result<()> {
         let (directory, catalog) = stream_fixture(PACK_FILE_THRESHOLD)?;
         let definition = catalog.resource("assets").unwrap();
         let registered = definition.root.join("0.ytd");
@@ -1199,22 +1222,17 @@ mod tests {
                 None,
             )
         };
-        let budget = PACK_FILE_THRESHOLD - 1 + MANIFEST.len();
         for _ in 0..2 {
-            assert!(build(budget - 1).is_err());
-            let (archive, streams, _) = build(budget)?;
+            assert!(build(MANIFEST.len() - 1).is_err());
+            let (archive, streams, _) = build(MANIFEST.len())?;
             assert_eq!(archive.file_bytes, MANIFEST.len());
-            assert_eq!(
-                streams.file_bytes,
-                PACK_FILE_THRESHOLD - 1 + b"startup".len()
-            );
+            assert_eq!(streams.entries.len(), PACK_FILE_THRESHOLD);
+            assert_eq!(streams.file_bytes, b"startup".len());
             assert_eq!(
                 streams.entries["0.ytd"].metadata.hash.as_str(),
                 sha1_hex(b"startup")
             );
         }
-        let (_, disk, _) = build(MANIFEST.len())?;
-        assert_eq!(disk.file_bytes, b"startup".len());
         Ok(())
     }
 
@@ -1230,27 +1248,22 @@ mod tests {
     }
 
     #[test]
-    fn pack_streaming_checks_lengths_and_preserves_the_header_and_hash() -> Result<()> {
+    fn hashing_checks_the_length_and_keeps_the_header() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("sample.yft");
         let mut bytes = vec![7; 1031];
         bytes[..4].copy_from_slice(b"RSC7");
         fs::write(&path, &bytes)?;
         let root = root.path().canonicalize()?;
-        let mut output = tempfile::tempfile()?;
         let mut buffer = [0; 128];
-        let meta = write_asset(&root, &path, bytes.len() as u64, &mut buffer, &mut output)?;
+        let meta = hash_asset(&root, &path, bytes.len() as u64, &mut buffer)?;
         assert_eq!(
             serde_json::to_vec(&super::super::StreamDescription(&meta))?,
             serde_json::to_vec(&super::super::StreamDescription(&StreamMetadata::read(
                 &root, &path, &bytes
             )?))?
         );
-        output.rewind()?;
-        let mut copied = Vec::new();
-        output.read_to_end(&mut copied)?;
-        assert_eq!(bytes, copied);
-        assert!(write_asset(&root, &path, 1030, &mut buffer, &mut output).is_err());
+        assert!(hash_asset(&root, &path, 1030, &mut buffer).is_err());
         Ok(())
     }
 

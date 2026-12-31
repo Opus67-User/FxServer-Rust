@@ -3,7 +3,11 @@ use std::{
     ffi::c_void,
     fs::{self, File},
     io::{self, Read, Write},
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsHandle},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::OpenOptionsExt,
+        io::{AsHandle, AsRawHandle, RawHandle},
+    },
     path::Path,
     ptr,
 };
@@ -53,6 +57,7 @@ type Activate = unsafe extern "C" fn(*mut c_void) -> bool;
 type Bootstrap =
     unsafe extern "C" fn(Activate, *mut c_void, *const u8, usize, *const u8, usize) -> bool;
 type Reply = unsafe extern "C" fn(*mut c_void, *const u8, usize);
+type Run = unsafe extern "C" fn(RawHandle, RawHandle) -> bool;
 type Invoke = unsafe extern "C" fn(*const u8, usize, *mut u8, usize, Reply, *mut c_void) -> bool;
 
 unsafe extern "C" {
@@ -117,7 +122,10 @@ struct Bridge {
     _artifact: Artifact,
     _dll: File,
     call: Invoke,
+    run: Run,
 }
+
+unsafe impl Send for Bridge {}
 
 impl Bridge {
     fn load(input: &mut impl Read, output: &mut File) -> Result<Self> {
@@ -149,6 +157,8 @@ impl Bridge {
             .context("missing Cfx initialization bridge")?;
         let call = unsafe { GetProcAddress(module, c"cfx_escrow_invoke".as_ptr().cast()) }
             .context("missing Cfx request bridge")?;
+        let run = unsafe { GetProcAddress(module, c"cfx_escrow_run".as_ptr().cast()) }
+            .context("missing Cfx script bridge")?;
         let services = initialize_graph(&artifact, &components, Some(COMPONENTS))?
             .context("missing resource services")?;
         write_packet(output, artifact.build.to_string().as_bytes())?;
@@ -170,10 +180,12 @@ impl Bridge {
         };
         ensure!(ok, "Cfx initialization failed");
         let call: Invoke = unsafe { std::mem::transmute(call) };
+        let run: Run = unsafe { std::mem::transmute(run) };
         let bridge = Self {
             _artifact: artifact,
             _dll: dll,
             call,
+            run,
         };
         let data = bridge.invoke(&json!({"op": "info"}), &mut [])?;
         let info = serde_json::to_vec(&data)?;
@@ -207,76 +219,53 @@ struct Runtime {
     bridge: Bridge,
     packages: BTreeMap<String, assets::Package>,
     grants: BTreeMap<String, BTreeSet<(String, String)>>,
-    exports: bool,
 }
 
 impl Runtime {
-    fn start_exports(&mut self) -> Result<()> {
-        if self.exports {
-            return Ok(());
+    fn serve(&mut self, requests: &mut File) -> Result<()> {
+        loop {
+            let data = read_packet(requests, 8 * 1024 * 1024)?;
+            let (header, bytes) = self
+                .dispatch(serde_json::from_slice(&data)?)
+                .unwrap_or_default();
+            write_packet(requests, &serde_json::to_vec(&header)?)?;
+            write_packet(requests, &bytes)?;
         }
-        let dir = Path::new("assets/rust_escrow_exports");
-        fs::create_dir(dir)?;
-        fs::write(
-            dir.join("fxmanifest.lua"),
-            "fx_version 'cerulean'\ngame 'gta5'\nserver_only 'yes'\nserver_script 'exports.lua'\n",
-        )?;
-        fs::write(dir.join("exports.lua"), include_bytes!("../exports.lua"))?;
-        let request = json!({"op":"start","name":"rust_escrow_exports","folder":"rust_escrow_exports",
-            "metadata":{"fx_version":["cerulean"],"game":["gta5"],"is_cfxv2":["true"],"server_only":["yes"],"server_script":["exports.lua"]}});
-        ensure!(
-            self.bridge.invoke(&request, &mut [])? == true,
-            "cannot start Cfx export adapter"
-        );
-        self.exports = true;
-        Ok(())
     }
 
     fn dispatch(&mut self, input: Value) -> Result<(Value, Vec<u8>)> {
         let name = input["name"].as_str().unwrap_or_default();
         let token = input["token"].as_str().unwrap_or_default();
         match input["op"].as_str() {
-            Some("start") => {
-                ensure!(name != "rust_escrow_exports", "reserved Cfx resource name");
-                if input["lua"] == true {
-                    self.start_exports()?;
-                }
+            Some("stage") => {
                 let source = input["source"].as_str().context("missing directory")?;
                 ensure!(!self.packages.contains_key(name), "resource already active");
-                let Ok((package, metadata)) = assets::stage(
+                let imports = serde_json::from_value(input["imports"].clone())?;
+                let staged = assets::stage(
                     Path::new(source),
                     name,
                     Path::new("assets"),
                     input["protected"] == true,
                     input["lua"] == true,
                     &self.packages,
-                ) else {
-                    return Ok((json!({"error": "staging"}), Vec::new()));
-                };
-                let start = json!({"op": "start", "name": name, "metadata": metadata, "folder": package.folder()?});
-                let ok = self.bridge.invoke(&start, &mut [])?;
-                if ok == true {
-                    self.packages.insert(name.into(), package);
-                }
-                Ok((ok, Vec::new()))
-            }
-            Some("tick") => Ok((self.bridge.invoke(&input, &mut [])?, Vec::new())),
-            Some("export") => {
-                ensure!(
-                    self.exports && self.packages.contains_key(name),
-                    "inactive Cfx export"
+                    &imports,
                 );
-                Ok((self.bridge.invoke(&input, &mut [])?, Vec::new()))
+                let (package, metadata) = match staged {
+                    Ok(staged) => staged,
+                    Err(error) => return Ok((json!({"error": format!("{error:#}")}), Vec::new())),
+                };
+                let folder = std::env::current_dir()?
+                    .join("assets")
+                    .join(package.folder()?);
+                self.packages.insert(name.into(), package);
+                Ok((json!({"folder": folder, "metadata": metadata}), Vec::new()))
             }
-            Some("stop") => {
-                let ok = self.bridge.invoke(&input, &mut [])?;
-                if ok == true {
-                    self.packages.remove(name);
-                    for files in self.grants.values_mut() {
-                        files.retain(|(n, _)| n != name);
-                    }
+            Some("unstage") => {
+                self.packages.remove(name);
+                for files in self.grants.values_mut() {
+                    files.retain(|(n, _)| n != name);
                 }
-                Ok((ok, Vec::new()))
+                Ok((Value::Bool(true), Vec::new()))
             }
             Some("client") => {
                 let result = self.bridge.invoke(&input, &mut [])?;
@@ -352,9 +341,10 @@ impl Runtime {
     }
 }
 
-pub(crate) fn worker() -> Result<()> {
+pub(crate) fn worker(requests: &Path) -> Result<()> {
+    let mut requests = File::options().read(true).write(true).open(requests)?;
     let mut output = output_pipe()?;
-    let mut input = io::stdin().lock();
+    let mut input = File::from(io::stdin().as_handle().try_clone_to_owned()?);
     let scratch = tempfile::Builder::new()
         .prefix("native-")
         .tempdir_in(std::env::current_dir()?)?;
@@ -368,18 +358,21 @@ pub(crate) fn worker() -> Result<()> {
             return Err(error);
         }
     };
+    let run = bridge.run;
     let mut runtime = Runtime {
         bridge,
         packages: BTreeMap::new(),
         grants: BTreeMap::new(),
-        exports: false,
     };
-    loop {
-        let data = read_packet(&mut input, 8 * 1024 * 1024)?;
-        let (header, bytes) = runtime
-            .dispatch(serde_json::from_slice(&data)?)
-            .unwrap_or_default();
-        write_packet(&mut output, &serde_json::to_vec(&header)?)?;
-        write_packet(&mut output, &bytes)?;
-    }
+    std::thread::Builder::new()
+        .name("cfx-requests".into())
+        .spawn(move || {
+            let result = runtime.serve(&mut requests);
+            std::process::exit(i32::from(result.is_err()));
+        })?;
+    ensure!(
+        unsafe { run(input.as_raw_handle(), output.as_raw_handle()) },
+        "the protected script host stopped"
+    );
+    Ok(())
 }

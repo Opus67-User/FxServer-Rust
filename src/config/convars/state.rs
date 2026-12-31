@@ -27,6 +27,7 @@ pub(crate) struct StartupState {
     convar_readers: HashMap<Vec<u8>, HashSet<String>>,
     players_token: PlayersToken,
     pub(crate) rcon_password: PlayersToken,
+    pub(crate) voice_admin_password: PlayersToken,
     pub(crate) perf_credentials: crate::metrics::Credentials,
     pub(crate) metrics: crate::metrics::Metrics,
     profile_token: PlayersToken,
@@ -88,6 +89,7 @@ impl StartupState {
             convar_readers: HashMap::new(),
             players_token: config.players_token,
             rcon_password: config.rcon_password,
+            voice_admin_password: config.voice_admin_password,
             perf_credentials: crate::metrics::Credentials::from_convars(&config.convars),
             metrics: crate::metrics::Metrics::default(),
             profile_token: config.profile_token,
@@ -144,6 +146,10 @@ impl StartupState {
         self.convar(LATENT_PENDING.as_bytes())
             .and_then(latent_pending_count)
             .unwrap_or(DEFAULT_LATENT_PENDING)
+    }
+
+    pub(crate) fn logs_latent_acknowledgements(&self) -> bool {
+        self.convar(b"sv_debuglatenteventacks") == Some(b"true")
     }
 
     pub(crate) fn latent_events_enabled(&self) -> bool {
@@ -233,6 +239,10 @@ impl StartupState {
             | b"onesync_automaticresend"
             | b"onesync_forcemigration"
             | b"con_disablenonttyreads"
+            | b"mumble_allowexternalconnections"
+            | b"mumble_disableserver"
+            | b"onesync_workaround763185"
+            | b"sv_debuglatenteventacks"
             | b"sv_endpointprivacy"
             | b"sv_exposeplayeridentifiersinhttpendpoint"
             | b"sv_pure_verify_client_settings"
@@ -244,6 +254,8 @@ impl StartupState {
             b"sv_purelevel"
             | b"sv_maxclientendpointrequestsize"
             | b"netport"
+            | b"mumble_loglevel"
+            | b"mumble_maxclientsperip"
             | b"sv_pure_verify_client_settings_timeout_sec" => {
                 console_decimal(value)?.to_string().into_bytes()
             }
@@ -383,6 +395,14 @@ impl StartupState {
 
     pub(crate) fn reads_redirected_console(&self) -> bool {
         self.convar(CONSOLE_INPUT_DISABLED.as_bytes()) != Some(b"true")
+    }
+
+    pub(crate) fn display_name(&self, name: &str) -> String {
+        let known = self.convar_names.get(name.to_ascii_lowercase().as_bytes());
+        known.map_or_else(
+            || name.to_owned(),
+            |name| String::from_utf8_lossy(name).into_owned(),
+        )
     }
 
     pub(crate) fn named_convars(&self) -> impl Iterator<Item = (String, String)> {

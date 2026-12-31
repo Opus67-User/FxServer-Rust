@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{MAX_STREAM_FILES, StreamMetadata, sha1_hex};
 
-const DIRECTORY: &str = ".fxserver-stream-index-v1";
+pub(super) const DIRECTORY: &str = ".fxserver-stream-index-v1";
+pub(super) const LINKS: &str = "links";
 const ABANDONED_AFTER: Duration = Duration::from_secs(60 * 60);
 const MAX_INDEX_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const MAX_SNAPSHOT_FILES: usize = 2 * MAX_STREAM_FILES;
@@ -30,6 +31,15 @@ pub(super) type Entry = (PathBuf, u64, Stamp);
 pub(super) enum Stamp {
     Modified(SystemTime),
     Header(Vec<u8>),
+}
+
+impl Stamp {
+    fn modified(&self) -> Option<SystemTime> {
+        match self {
+            Self::Modified(time) => Some(*time),
+            Self::Header(_) => None,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -90,6 +100,10 @@ impl Location {
     pub(super) fn pack_path(&self) -> Result<PathBuf> {
         self.ensure_directory()?;
         Ok(self.file.with_extension("pack"))
+    }
+
+    pub(super) fn links(&self) -> PathBuf {
+        self.file.with_extension(LINKS)
     }
 
     pub(super) fn exists(&self) -> bool {
@@ -162,6 +176,20 @@ impl Snapshot {
             .iter()
             .map(|(path, len, _)| (path.as_path(), *len))
             .collect()
+    }
+
+    pub(super) fn streams(&self) -> impl Iterator<Item = (&Path, Option<SystemTime>)> {
+        self.0
+            .iter()
+            .filter(|(path, ..)| super::stream_extension(path))
+            .map(|(path, _, stamp)| (path.as_path(), stamp.modified()))
+    }
+
+    pub(super) fn modified(&self, path: &Path) -> Option<SystemTime> {
+        let found = self
+            .0
+            .binary_search_by(|(listed, ..)| listed.as_path().cmp(path));
+        self.0[found.ok()?].2.modified()
     }
 
     pub(super) fn stream_size(&self) -> Result<u64> {

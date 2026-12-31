@@ -7,6 +7,7 @@ use mlua::{Function, Lua, LuaString, Table, Value};
 use super::arguments::{
     ScalarArgument, c_string, convert_string, scalar_argument, sized_buffer, string_argument,
 };
+use super::events::trigger_result;
 use crate::scripting::messagepack;
 
 pub(in crate::scripting) use changes::StateBags;
@@ -79,13 +80,13 @@ pub(super) fn register(
                 let data = convert_string(&convert, data, SET, 2)?;
                 let data = data.as_bytes();
                 let data = sized_buffer(&data, &length, &slot, SET, 2)?;
-                write.write(
+                let written = write.write(
                     c_string(&name.as_bytes()),
                     c_string(&key.as_bytes()),
                     data,
                     slot.call::<i32>(replicate)? != 0,
                 )?;
-                Ok(())
+                Ok(trigger_result(written))
             },
         )?,
     )?;

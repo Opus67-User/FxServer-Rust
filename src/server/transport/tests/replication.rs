@@ -236,6 +236,84 @@ async fn fog_camera_events_change_only_the_senders_view_over_enet() -> Result<()
 }
 
 #[tokio::test]
+async fn a_hit_from_a_hidden_player_reaches_the_victim_as_script_damage() -> Result<()> {
+    let world = crate::server::ScriptWorld::default();
+    let mut sync = OneSync::for_test(2);
+    sync.set_script_world(world.clone());
+    let local = Ipv4Addr::LOCALHOST;
+    let server = UdpSocket::bind((local, 0)).await?;
+    let address = server.local_addr()?;
+    let sessions = Sessions::new(2);
+    let first = sessions.admit(local.into(), 42, "First".into()).unwrap();
+    let second = sessions.admit(local.into(), 43, "Second".into()).unwrap();
+    let task = tokio::spawn(
+        Transport::new(sessions)
+            .with_onesync(Some(sync))
+            .run(server, Discovery::new("OneSync", "", "", "2".into(), 0)),
+    );
+    let (mut attacker, attacker_peer) = connect_client(address, &first, 42).await;
+    next_kind(&mut attacker, HANDSHAKE).await;
+    let (mut victim, victim_peer) = connect_client(address, &second, 43).await;
+    next_kind(&mut victim, HANDSHAKE).await;
+    for (client, peer, object, x) in [
+        (&mut attacker, attacker_peer, 1, 512),
+        (&mut victim, victim_peer, 65, 513),
+    ] {
+        next_kind(client, packet_type("msgObjectIds")).await;
+        spawn_behind_wall(client, peer, object, x);
+        next_kind(client, packet_type("msgPackedAcks")).await;
+        let ped = world.entity_for_object(object as u16).unwrap();
+        world.resolve_creation(ped.handle, true);
+    }
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), create(&mut victim)).await?,
+        1
+    );
+    let packet = game_datagram(
+        &[1, 2, 0],
+        "WEAPON_DAMAGE_EVENT",
+        1,
+        false,
+        &crate::server::onesync::HEADSHOT,
+    );
+    attacker
+        .peer_mut(attacker_peer)
+        .send(DATA_CHANNEL, &packet)?;
+    attacker.flush();
+    let game_event = next_kind(&mut victim, packet_type(GAME_EVENT_MESSAGE));
+    tokio::time::timeout(Duration::from_secs(2), game_event).await?;
+
+    world.set_player_visibility(1, false, false);
+    culled(&mut victim, 1).await?;
+    attacker
+        .peer_mut(attacker_peer)
+        .send(DATA_CHANNEL, &packet)?;
+    attacker.flush();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let (_, event) = next_kind(&mut victim, packet_type("msgNetEvent")).await;
+            let (name, args) = split_client_event(&event.data()[6..]).unwrap();
+            if name == b"rust_client:damage" {
+                assert_eq!(
+                    rmp_serde::from_slice::<(u32, bool, Option<u16>)>(args).unwrap(),
+                    (457, true, None)
+                );
+                return;
+            }
+        }
+    })
+    .await?;
+    let game_event = next_kind(&mut victim, packet_type(GAME_EVENT_MESSAGE));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), game_event)
+            .await
+            .is_err()
+    );
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn bypass_ace_and_can_see_native_control_visibility_over_enet() -> Result<()> {
     tokio::try_join!(reveal_through_wall(false), reveal_through_wall(true))?;
     Ok(())

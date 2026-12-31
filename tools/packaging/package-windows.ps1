@@ -21,7 +21,7 @@ if (!$SingleFile) {
 Push-Location -LiteralPath $root
 try {
     if (!$env:CFX_ESCROW_BRIDGE -or !(Test-Path -LiteralPath $env:CFX_ESCROW_BRIDGE -PathType Leaf)) {
-        throw 'Build the Cfx bridge and set CFX_ESCROW_BRIDGE as described in docs/svadhesive.md.'
+        throw 'Build the Cfx bridge and set CFX_ESCROW_BRIDGE as described in docs/asset-escrow.md.'
     }
     if (!$SingleFile) {
         if ($env:FXSERVER_BUNDLE) { throw 'Unset FXSERVER_BUNDLE for a legacy build.' }

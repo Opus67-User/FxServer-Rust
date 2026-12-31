@@ -142,6 +142,40 @@ def developer_environment():
     return env
 
 
+INCLUDES = [
+    "code/client/shared", "code/client/citicore", "code/shared", "code/vendor/pplx/include",
+    "code/vendor/prometheus-cpp/include", "vendor/prometheus-cpp/core/include",
+    *(f"code/components/{name}/include" for name in COMPONENTS),
+    *(f"vendor/{name}" for name in """
+        fmtlib/include libnode/include/node/uv/include citizen_util/include citizen_enet/include
+        tbb/include eastl/include eabase/include/Common nng/include concurrentqueue uvw/src
+        xenium glm utfcpp/source rapidjson/include msgpack-cpp/include
+    """.split()),
+    *(f"vendor/boost-submodules/boost-{name}/include" for name in BOOST),
+]
+UNITS = [
+    "../src/code/client/shared/EventCore.cpp",
+    *(f"../src/vendor/eastl/source/{name}.cpp" for name in
+      ("red_black_tree", "fixed_pool", "allocator_cfx", "hashtable")),
+]
+
+
+def tbb_units(root):
+    names = re.findall(r'(?m)^\s*"([^"]+\.cpp)"', (root / "code/vendor/tbb.lua").read_text(encoding="utf-8"))
+    return [f"vendor/tbb/src/tbb/{name}" for name in names]
+
+
+def script_header(root, work, environment):
+    tools = root / "code/tools"
+    run_python = [sys.executable, "-B", "-c", "from xpidl import header; header.main()"]
+    subprocess.run([
+        *run_python, "-I", root / "code/client/citicore", "-o", work / "fxScripting.h",
+        root / "code/components/citizen-scripting-core/include/fxScripting.idl",
+    ], check=True, cwd=work, env={**environment, "PYTHONPATH": os.pathsep.join(
+        map(str, (tools / "build/deps/ply-3.11-py2.py3-none-any.whl", tools / "idl")))})
+    (work / "fxIBase.h").write_text("#pragma once\n#include <om/IBase.h>\n", encoding="ascii")
+
+
 def compile_bridge(artifact, root, work, output):
     environment = developer_environment()
     common = [
@@ -174,12 +208,8 @@ def compile_bridge(artifact, root, work, output):
         )
         run("lib.exe", "/nologo", "/machine:x64", f"/def:{name}.def", f"/out:{name}.lib")
 
-    tbb = (root / "code/vendor/tbb.lua").read_text(encoding="utf-8")
     metrics = (root / "code/vendor/prometheus-cpp.lua").read_text(encoding="utf-8")
-    library("tbb", [
-        f"../../src/vendor/tbb/src/tbb/{name}"
-        for name in re.findall(r'(?m)^\s*"([^"]+\.cpp)"', tbb)
-    ], [
+    library("tbb", [f"../../src/{name}" for name in tbb_units(root)], [
         "/D__TBB_NO_IMPLICIT_LINKAGE=1", "/D__TBB_BUILD", "/D__TBB_DYNAMIC_LOAD_ENABLED=0",
         "/D_TBB_USE_DEBUG=0", "/D_HAS_STD_BYTE=0", "/DUSE_WINTHREAD", "/D_WIN32_WINNT=0x0601",
         "/I../../src/vendor/tbb/include", "/I../../src/vendor/tbb/src",
@@ -193,26 +223,7 @@ def compile_bridge(artifact, root, work, output):
         "/I../../src/vendor/prometheus-cpp/core/include",
     ])
 
-    tools = root / "code/tools"
-    run_python = [sys.executable, "-B", "-c", "from xpidl import header; header.main()"]
-    subprocess.run([
-        *run_python, "-I", root / "code/client/citicore", "-o", work / "fxScripting.h",
-        root / "code/components/citizen-scripting-core/include/fxScripting.idl",
-    ], check=True, cwd=work, env={**environment, "PYTHONPATH": os.pathsep.join(
-        map(str, (tools / "build/deps/ply-3.11-py2.py3-none-any.whl", tools / "idl")))})
-    (work / "fxIBase.h").write_text("#pragma once\n#include <om/IBase.h>\n", encoding="ascii")
-
-    includes = [
-        "code/client/shared", "code/client/citicore", "code/shared", "code/vendor/pplx/include",
-        "code/vendor/prometheus-cpp/include", "vendor/prometheus-cpp/core/include",
-        *(f"code/components/{name}/include" for name in COMPONENTS),
-        *(f"vendor/{name}" for name in """
-            fmtlib/include libnode/include/node/uv/include citizen_util/include citizen_enet/include
-            tbb/include eastl/include eabase/include/Common nng/include concurrentqueue uvw/src
-            xenium glm utfcpp/source rapidjson/include msgpack-cpp/include
-        """.split()),
-        *(f"vendor/boost-submodules/boost-{name}/include" for name in BOOST),
-    ]
+    script_header(root, work, environment)
     defines = """
         UNICODE _UNICODE IS_FXSERVER __TBB_NO_IMPLICIT_LINKAGE=1 _WIN32_WINNT=0x0A00 WIN32
         EASTL_OPENSOURCE=1 EA_DEPRECATIONS_FOR_2024_APRIL=EA_DISABLED
@@ -220,13 +231,10 @@ def compile_bridge(artifact, root, work, output):
         EASTL_USER_DEFINED_ALLOCATOR=1 FMT_HEADER_ONLY MSGPACK_NO_BOOST BOOST_ALL_NO_LIB
     """.split()
     units = [
-        PROJECT / "src/components/escrow.cpp", PROJECT / "src/components/csharp.cpp",
-        "../src/code/client/shared/EventCore.cpp",
-        *(f"../src/vendor/eastl/source/{name}.cpp" for name in
-          ("red_black_tree", "fixed_pool", "allocator_cfx", "hashtable")),
+        PROJECT / "src/components/escrow.cpp", PROJECT / "src/components/script_host.cpp", *UNITS,
     ]
     run("cl.exe", *common, "/Zc:__cplusplus", "/bigobj", "/Gw", "/utf-8", "/wd4834",
-        *(f"/D{flag}" for flag in defines), "/I.", *(f"/I../src/{name}" for name in includes), *units)
+        *(f"/D{flag}" for flag in defines), "/I.", *(f"/I../src/{name}" for name in INCLUDES), *units)
     run("link.exe", "/nologo", "/dll", "/out:cfx-escrow.dll", "/alternatename:_wwassert=_wassert",
         "/OPT:REF", "/OPT:ICF", *(Path(unit).stem + ".obj" for unit in units),
         "metrics/metrics.lib", "tbb/tbb.lib", *(f"{name}.lib" for name in IMPORTS),
@@ -234,12 +242,48 @@ def compile_bridge(artifact, root, work, output):
     os.replace(work / "cfx-escrow.dll", output)
 
 
+def compile_csharp_host(artifact, root, work, output):
+    environment = {**os.environ}
+    script_header(root, work, environment)
+    defines = """
+        IS_FXSERVER _GNU_SOURCE EASTL_OPENSOURCE=1 EASTL_USER_DEFINED_ALLOCATOR=1 FMT_HEADER_ONLY
+        MSGPACK_NO_BOOST BOOST_ALL_NO_LIB
+    """.split()
+    libraries = """
+        CoreRT citizen-resources-core citizen-scripting-core scripting-server vfs-core net-base
+    """.split()
+    compiler = ["clang++", "-std=c++17", "-O2", "-w", "-fPIC", "-march=x86-64-v2"]
+    library = work / "tbb"
+    library.mkdir()
+    subprocess.run([
+        *compiler, "-c", "-fvisibility=hidden", "-mrtm", "-mwaitpkg", "-DUSE_PTHREAD", "-D__TBB_BUILD",
+        "-D__TBB_RESUMABLE_TASKS_USE_THREADS",
+        "-D__TBB_DYNAMIC_LOAD_ENABLED=0", *(f"-I{root / 'vendor/tbb' / name}" for name in ("include", "src")),
+        *(root / name for name in tbb_units(root)),
+    ], check=True, cwd=library, env=environment)
+    subprocess.run([
+        *compiler, "-fvisibility=hidden",
+        *(f"-D{flag}" for flag in defines), "-I.", *(f"-I../src/{name}" for name in INCLUDES),
+        PROJECT / "src/components/csharp_host.cpp", PROJECT / "src/components/script_host.cpp",
+        *UNITS, *library.glob("*.o"), "-o", "csharp-host", f"-L{artifact}", *(f"-l{name}" for name in libraries),
+        "-Wl,--allow-shlib-undefined", "-s",
+    ], check=True, cwd=work, env=environment)
+    shutil.move(work / "csharp-host", output)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build the optional Windows Cfx resource bridge")
     parser.add_argument("artifact", type=Path, help="Extracted original Windows component directory")
     parser.add_argument("--cache", type=Path, help="Private build cache outside the resource tree")
     parser.add_argument("--bridge-only", action="store_true", help="Skip the Rust release build")
+    parser.add_argument("--csharp-host", type=Path, help="Write the C# host for Linux to this file")
     args = parser.parse_args()
+    if args.csharp_host:
+        root = sources(args.cache.resolve())
+        with tempfile.TemporaryDirectory(dir=root.parent) as scratch:
+            compile_csharp_host(args.artifact.resolve(strict=True), root, Path(scratch),
+                                args.csharp_host.resolve())
+        return
     if sys.platform != "win32" or sys.maxsize < 2**32:
         parser.error("Use 64-bit Windows Python and the x86_64-pc-windows-msvc Rust target")
     os.environ.pop("CFX_BENCH_LICENSE_KEY", None)

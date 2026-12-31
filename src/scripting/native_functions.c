@@ -96,6 +96,29 @@ int fxserver_noop(lua_State *state) {
     return 0;
 }
 
+int fxserver_finalize_tables(lua_State *state) {
+    lua_settop(state, 0);
+    luaL_checkstack(state, 8, NULL);
+    lua_finalizabletables(state);
+    const lua_Integer count = (lua_Integer)lua_rawlen(state, 1);
+    for (lua_Integer index = 1; index <= count; index++) {
+        lua_rawgeti(state, 1, index);
+        if (luaL_getmetafield(state, 2, "__gc") != LUA_TNIL) {
+            lua_insert(state, 2);
+            if (lua_pcall(state, 1, 0, 0) != LUA_OK) {
+                const char *message = lua_type(state, 2) == LUA_TTABLE
+                    ? "error object is not a string"
+                    : luaL_tolstring(state, 2, NULL);
+                lua_warning(state, "error in __gc (", 1);
+                lua_warning(state, message, 1);
+                lua_warning(state, ")", 0);
+            }
+        }
+        lua_settop(state, 1);
+    }
+    return 0;
+}
+
 static const luaL_Reg marker_functions[] = {
     {"PointerValueIntInitialized", initialized_integer},
     {"PointerValueFloatInitialized", initialized_float},
@@ -199,10 +222,11 @@ int fxserver_library_upvalues(lua_State *state, int index) {
 
 void fxserver_native_error(const char *text);
 
-static uint32_t hash_string(const char *text) {
+uint32_t fxserver_hash_string(const char *source) {
+    const signed char *text = (const signed char *)source;
     uint32_t hash = 0;
     for (; *text; text++) {
-        const char letter = *text >= 'A' && *text <= 'Z' ? *text + 32 : *text;
+        const signed char letter = *text >= 'A' && *text <= 'Z' ? *text + 32 : *text;
         hash += (uint32_t)letter;
         hash += hash << 10;
         hash ^= hash >> 6;
@@ -239,7 +263,7 @@ static void push_typed(lua_State *state, int index, char kind) {
         return;
     case 'h':
         if (type == LUA_TSTRING)
-            lua_pushinteger(state, (int32_t)hash_string(lua_tostring(state, index)));
+            lua_pushinteger(state, (int32_t)fxserver_hash_string(lua_tostring(state, index)));
         else
             lua_pushinteger(state, lua_isinteger(state, index) ? (int32_t)lua_tointeger(state, index) : 0);
         return;

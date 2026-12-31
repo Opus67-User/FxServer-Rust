@@ -135,6 +135,47 @@ mod tests {
     }
 
     #[test]
+    fn nested_arrays_cannot_reserve_more_than_the_message_holds() -> Result<()> {
+        let lua = Lua::new();
+        let module = lua.create_table()?;
+        register(&lua, &module)?;
+        let unpack: Function = module.raw_get("unpack")?;
+        let size = 1024 * 1024_u32;
+        let mut input = Vec::new();
+        for _ in 0..15 {
+            input.push(0xdd);
+            input.extend((size - 128).to_be_bytes());
+        }
+        input.resize(size as usize, 0xc0);
+        let input = lua.create_string(&input)?;
+        lua.set_memory_limit(64 * 1024 * 1024)?;
+        let error = unpack.call::<MultiValue>(input).unwrap_err().to_string();
+        assert!(!error.contains("memory"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn maps_of_every_size_and_key_order_keep_their_content() -> Result<()> {
+        let lua = crate::scripting::test_vm().map_err(Error::external)?;
+        lua.load(
+            r#"
+for _, size in ipairs({0, 1, 3, 5, 15, 16, 63, 64, 65, 300}) do
+    local source = {}
+    for i = 1, size do source['key' .. i] = i end
+    local copy, count = msgpack.unpack(msgpack.pack(source)), 0
+    for key, value in pairs(copy) do assert(source[key] == value) count = count + 1 end
+    assert(count == size)
+end
+local mixed = msgpack.unpack('\x84\xa1a\x01\x01\x0a\x02\x14\x03\x1e')
+assert(mixed.a == 1 and #mixed == 3 and mixed[1] == 10 and mixed[3] == 30)
+local numbered = msgpack.unpack('\x83\x01\x0a\x02\x14\xa1a\x01')
+assert(numbered.a == 1 and #numbered == 2 and rawlen(numbered) == 2)
+"#,
+        )
+        .exec()
+    }
+
+    #[test]
     fn bounds_resource_unpack_work() -> Result<()> {
         let lua = Lua::new();
         let module = lua.create_table()?;

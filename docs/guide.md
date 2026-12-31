@@ -1,6 +1,6 @@
 # Local server setup
 
-For the Windows download, follow [txAdmin](txadmin.md).
+For the Windows download, follow [txAdmin](txadmin.md). For Linux, follow [Linux](linux.md).
 
 **From source:** install stable Rust, Visual Studio C++ Build Tools and the Windows SDK. Run `setup.cmd` in the repository root. Start the server later with `server-data\run.cmd`.
 
@@ -19,15 +19,23 @@ Use `restart NAME` to reload and `quit` to stop the server.
 
 ### Server name and logo
 
-Set the name, tagline, description, tags, language, banner and logo in the [Cfx Portal](https://portal.cfx.re/). Beta 14 and later load them when `sv_licenseKey` is set. Restart the server after a Portal change.
+Set the name, tagline, description, tags, language, banner and logo in the [Cfx Portal](https://portal.cfx.re/). The server loads them when `sv_licenseKey` is set. Restart the server after a Portal change.
 
 - The console shows `Loaded the server profile from the Cfx Portal`, usually within a minute of the first start.
 - This works in txAdmin and with `FXServer.exe --escrow`. A plain `+exec server.cfg` start ignores the license key.
 - Portal values replace `sv_hostname`, `sv_projectName`, `sv_projectDesc`, `tags`, `locale`, `banner_detail` and the server icon. Empty Portal fields keep the `server.cfg` values.
-- Cfx only hands out the profile of an original FXServer. If it has none, the server runs the installed original in the background for up to three minutes, on a private loopback port, then stops it ([details](native-compatibility.md#server-profile-from-the-cfx-portal)).
-- Cfx shows this background start as a private server with your slot count for a few minutes. It does not change your own server or block players from joining by address.
-- Cfx keeps a profile for a few minutes, so a change made right after a start can need one more restart.
+- Cfx only hands out the profile of an original FXServer. If it has none, the server runs the installed original in the background for up to five minutes, on a private loopback port, then stops it ([details](native-compatibility.md#server-profile-from-the-cfx-portal)).
+- Cfx shows this background start as a private server with your slot count for a few minutes. No setting of the original turns that off. It does not change your own server or block players from joining by address.
 - The profile is saved as `cfx-profile-CODE.json` in the data folder and shown at once on later starts. Delete the file to return to `server.cfg` values.
+- A profile loaded in the last ten minutes is used again without the background start. To see a Portal change sooner, delete the file and restart.
+
+### Too many license checks
+
+After many restarts in a short time, Cfx refuses license checks for a while (HTTP 429). The server then recovers without your help:
+
+- If its own check is refused, it waits one minute, then 2, 4, 8 and at most 15 minutes between checks, and starts once Cfx accepts the key. The console shows the pause.
+- `cfx-retry.json` in the data folder keeps the pause, so a restart does not check early. It holds no key. The server deletes it after a successful check.
+- If only the check for the Portal profile is refused, the server runs with the saved profile or `server.cfg` and loads the profile later with the same pauses.
 
 ### Public server list
 
@@ -37,18 +45,20 @@ In Online mode (`FXServer.exe --network-setup`) with a license key, the server a
 sv_master1 ""
 ```
 
+Other `sv_master` addresses are ignored while a license key is set.
+
 Cfx checks the server over the internet, so forward TCP and UDP port 30120 to this PC. The console shows what Cfx answers:
 
 | Message | Meaning |
 | --- | --- |
 | `Listed publicly: https://cfx.re/join/CODE` | The server is in the list. |
+| `sv_master1 is empty, so this server does not ask ...` | `server.cfg` has `sv_master1 ""`. Remove the line and restart the server. |
 | `Cfx could not check this server: ...` | Cfx could not reach it. Check the port forwarding and the firewall. |
-| `Cfx refused this server in the public list: ...` | Cfx does not accept it. |
+| `Cfx refused this server in the public list: ...` | Cfx does not accept it. Update `FXServer.exe`. |
 | `Cfx does not show this server in the public list` | No entry after ten minutes. |
+| `Cfx does not list this server yet. ...` | Your own server has no entry yet. Check the port forwarding. |
 
-Cfx has [refused Rust servers](native-compatibility.md#server-profile-from-the-cfx-portal) so far. This server gives its real name, `FxServer-Rust`, and does not pretend to be FXServer. Players can still join by address.
-
-Your server may show up for a few minutes after a start even when Cfx refuses it. That entry belongs to the original FXServer that runs in the background to load the [name and logo](#server-name-and-logo).
+To Cfx the server reports the program name `FXServer-master SERVER v1.0.0.38435 win32` ([details](native-compatibility.md#public-server-list)).
 
 ### Missing client files
 
@@ -67,15 +77,15 @@ Packaging still fails for a missing manifest, invalid paths, files outside the r
 
 Asset Escrow staging has separate limits.
 
-Resources with 32 MiB or more of stream files are sent straight from their folder, like in FXServer. The first start reads every file once for its checksum and saves the result in `.fxserver-stream-index-v1` in the server root. Later starts read only changed files. After an update from Beta 30 or older, the first start replaces the large copies in that folder with small lists.
+Stream files are sent straight from their folder, like in FXServer. The first start reads every file once for its checksum and saves the result in `.fxserver-stream-index-v1` in the server root. Later starts only list the folders and read changed files.
 
-If you replace a stream file of such a resource while it runs, the server notices it at the next download when the size changed. It reads the changed files in the background, and players who join from then on get the new ones. Players who are already connected need `restart NAME`, like in FXServer. A deleted file always needs it.
+After the start, the server makes a hard link for each stream file in the `.links` folders inside `.fxserver-stream-index-v1`, like the `stream_cache` folders of FXServer. They take no extra space, although Explorer counts them and a copy of the folder contains full files. You can delete them while the server is stopped. They need a drive with hard links (NTFS), and both folders must be on it.
 
-While the server is running, `start`, `ensure` and `restart` from the console or txAdmin package resources with a `stream` folder in the background. The server keeps running, and a category starts one resource at a time. Later resource commands wait their turn. For a resource with JavaScript server files, the new Node.js process starts in the background while the old one still runs. Console lines wait for it, so their order stays the same.
+If you delete a stream file while its resource runs, or replace it with a new file (as Git and many FTP programs do), all players keep getting the old one until `restart NAME`, like in FXServer. The space of the old file is free again after that restart.
 
-When the server starts, the Node.js processes of all configured resources start side by side, and the stream folders and Lua files of the next resources are read ahead. Scripts still run in the configured order. A file that changes before the turn of its resource is read again.
+If a program writes into the existing file instead, the old contents are gone. The server notices it at the next download and reads the changed files in the background. Players who join from then on get the new ones, and connected players need `restart NAME`.
 
-`StartResource` and script calls to `ExecuteCommand` for a single resource still finish before they return. So that a large resource does not freeze the server there, the stream files of all stopped resources are read in the background after the server starts and after `refresh`. Protected resources, and resources with JavaScript or C# server files, are also packaged while they start.
+On a running server, `start`, `ensure` and `restart` from the console or txAdmin prepare the resource in the background, one at a time, so the server does not freeze. `StartResource` and script calls to `ExecuteCommand` finish before they return, as on FXServer. The stream files of stopped resources are therefore read ahead after the start and after `refresh`. Protected resources, and resources with JavaScript or C# server files, are still packaged while they start.
 
 ### nginx and other proxies
 
@@ -140,7 +150,7 @@ stream {
 | --- | --- |
 | Lua | Shared scripts run before server scripts. |
 | Node.js | Included in the portable setup. From source, set `node_executable` to an absolute path in `server.toml`. Optional `[node_versions]` maps a manifest major version to an executable. |
-| C# | Windows only. Add `add_unsafe_csharp_permission RESOURCE` to `server.cfg`. See [C# resources](csharp.md). |
+| C# | Add `add_unsafe_csharp_permission RESOURCE` to `server.cfg`. See [C# resources](csharp.md). |
 
 Use only trusted scripts.
 
@@ -185,7 +195,7 @@ These are Rust host limits. Scripts may run as long as they need. If one never r
 server thread hitch warning: timer interval of 301 milliseconds (resource "garage", callback "event:garage:open" took 299 ms)
 ```
 
-The callback is an event, `tick` for threads and timers, `start` for a resource that starts, or `command or handler`. Such a warning can only be fixed in that resource. Without a name, the time went to the server itself or to many small callbacks. Many programs that keep the computer busy can also cause it.
+The callback is an event, `tick` for threads and timers, `start` for a resource that starts, or `command or handler`. Such a warning can only be fixed in that resource. When more than half of that time went to one of these functions, the warning adds it, for example `151 ms of it in 96 SetResourceKvp calls`: KVP writes, `LoadResourceFile`, `SaveResourceFile`, `GetPasswordHash`, `VerifyPasswordHash` and `json.decode`. Without that part, the time went to the code of the script or to other functions. Without a name, the time went to the server itself or to many small callbacks. Many programs that keep the computer busy can also cause it.
 
 ### Node.js verification
 
@@ -209,8 +219,8 @@ The first allows `worker_threads`. The second allows `child_process`, `cluster` 
 
 **Files and network**
 
-- Scripts can read and write only their own resource folder. Use `path.join(GetResourcePath(GetCurrentResourceName()), 'data.json')`.
-- Relative paths, `@` mounts, other resources and links return `ERR_ACCESS_DENIED`.
+- Scripts can write only to their own resource folder. Use `path.join(GetResourcePath(GetCurrentResourceName()), 'data.json')`. For another folder add `add_filesystem_permission RESOURCE write OTHER_RESOURCE` to `server.cfg`.
+- `fs` can read the resource folders that were there when the resource started. `require` loads files only from the own resource. Everything else returns `ERR_ACCESS_DENIED`.
 - Network access is open, including local services. Restrict it with the host firewall.
 - The Node executable check is cached in `.fxserver-node-flag-v1-*` in the server root. It is safe to delete while stopped.
 
@@ -234,7 +244,7 @@ The destination is the Rust `db/<sv_kvsName>` directory.
 | --- | --- |
 | Run workspace tests | `cargo xtask test` or `cargo xtask test --release` |
 | Format, Clippy, tests and inventory | `cargo xtask verify` |
-| Build one Windows EXE | [Prepare the bridge](svadhesive.md), then `cargo xtask package D:\Builds\Preview` |
+| Build one Windows EXE | [Prepare the bridge](asset-escrow.md#build-from-source), then `cargo xtask package D:\Builds\Preview` |
 | Start the source checkout without resources | `cargo run --locked` |
 | Start a custom profile | `cargo run --release --locked -- server.toml +exec server.cfg` |
 | Check starter data | `python -B tools/verification/check_server_setup.py server-data` |

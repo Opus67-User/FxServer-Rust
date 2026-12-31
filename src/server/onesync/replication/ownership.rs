@@ -1,11 +1,13 @@
 use std::cell::OnceCell;
 
 use super::{
-    BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, OwnerFrame, PLAYER_TYPE, Population,
+    BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, NodeData, OwnerFrame, PLAYER_TYPE, Population,
     PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS,
     STREAM_OUT_DISTANCE, ScriptWorld, StreamScope, SyncTree, TRAIN_TYPE, Visibility, codec,
     control, is_vehicle, ped_state,
 };
+
+use crate::server::onesync::event_log::event_log;
 
 #[cfg(test)]
 mod tests;
@@ -70,12 +72,34 @@ impl NearbyPeers {
 }
 
 impl Entity {
+    fn disown(&mut self) {
+        let index = match self.tree.redm {
+            Some(tree) => tree.index("EntityScriptInfo"),
+            None if self.entity_type == 6 => Some(10),
+            None => Some(9),
+        };
+        let Some(index) = index else {
+            return;
+        };
+        self.tree.nodes[index] = Some(NodeData {
+            bits: vec![0],
+            len: 1,
+        });
+        self.revision += 1;
+        if let Some(nodes) = &mut self.node_revisions {
+            nodes[index] = self.revision;
+        }
+    }
+
     pub(super) fn detach_vehicle(&mut self, vehicle: u16) {
         let index = match self.entity_type {
             PLAYER_TYPE => 4,
             6 => 5,
             _ => return,
         };
+        if self.tree.redm.is_some() {
+            return;
+        }
         let node = &mut self.tree.nodes[index];
         let width = codec::id_width(self.tree.extended_ids);
         if let Some(detached) = node
@@ -269,6 +293,7 @@ impl Replication {
     }
 
     fn set_owner(&mut self, id: u16, owner: u16, target: u16) {
+        event_log!("reassigning entity {id} from {owner} to {target}");
         let entity = self.entities.get_mut(&id).expect("transferred clone");
         entity.owner_frame = self.players.get_mut(&target).and_then(|next| {
             next.owned.insert(id);
@@ -310,6 +335,10 @@ impl Replication {
         let Some(entity) = self.entities.remove(&object_id) else {
             return;
         };
+        event_log!(
+            "deleting [obj:{object_id}:{}] because it's deleting",
+            entity.uniqifier
+        );
         if let Some(map) = &mut self.collision {
             map.restore_prop(object_id);
         }
@@ -518,6 +547,11 @@ impl Replication {
                 world.release_server_slot(id);
             }
         }
+        for id in world.take_disowned() {
+            if let Some(entity) = self.entities.get_mut(&id) {
+                entity.disown();
+            }
+        }
     }
 
     fn update_ownership(
@@ -532,7 +566,10 @@ impl Replication {
             entities: &self.entities,
             big: self.big,
             settings: self.settings,
-            collision: self.collision.as_ref(),
+            collision: self
+                .collision
+                .as_ref()
+                .map(super::collision::CollisionMap::view),
             world: world.as_deref(),
             population,
             occupied,
@@ -557,7 +594,7 @@ impl Replication {
             {
                 continue;
             }
-            let position = entity.position_3d();
+            let position = entity.stream_position(&self.entities, false);
             let relevant = |peer: &Recipient, known: bool| {
                 scope.relevant(peer, id, entity, position, known).is_some()
             };

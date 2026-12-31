@@ -1,4 +1,4 @@
-FxServer-Rust • Windows x64 • 0.1.0 preview 8
+FxServer-Rust • Windows x64
 
 Extract the entire ZIP into a new writable directory. Use one launcher at a time.
 No Rust, Cargo, Visual Studio or separate Node installation is needed for this preset.
@@ -60,12 +60,9 @@ EXTERNAL SERVER DATA
   See docs/local-mysql.md and docs/txadmin.md on GitHub for setup and limits.
 
 SCOPE
-  Online connections require signed admission. Public listing is unverified. The panel
-  supports child controls, resource reports and controls, HTTP and trace
-  heartbeats, roster updates, announcement events and kicking players.
-  The authenticated in-game menu, persistent bans and
-  full stock parity are still open. No registration key, extra frameworks
-  or database server are bundled.
+  Online connections require signed admission. No license key, extra
+  frameworks or database server are bundled. Known differences from the
+  original FXServer are in docs/native-compatibility.md on GitHub.
 
 SETTINGS
   Edit server.cfg and server.toml together when changing port 30120.

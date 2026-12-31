@@ -13,8 +13,12 @@ use super::{
     MAX_PENDING_REMOVALS, MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE, PLAYER_TYPE, Player, Population,
     REMOVAL_RETRY_FRAMES, RETRY_FRAMES, Recipient, Replication, ReplicationSettings, Reverse,
     ScriptWorld, SentEntity, ServerClone, Sighting, SlotEvent, StreamScope, UPDATE, Visibility,
-    codec, collision::CollisionMap, control, is_vehicle,
+    codec,
+    collision::{CollisionMap, MapView, WorkerMap},
+    control, is_vehicle,
 };
+
+use crate::server::onesync::event_log::{self, event_log};
 
 #[cfg(test)]
 pub(super) static WORLD_HOLD_NS: std::sync::atomic::AtomicU64 =
@@ -84,6 +88,7 @@ impl Replication {
             big: self.big,
             settings: self.settings,
             extended_ids: self.extended_ids,
+            redm: self.redm,
             script_world: self.script_world.as_ref(),
             population,
             occupied,
@@ -100,14 +105,15 @@ impl Replication {
         let started = Instant::now();
         let mut frames = Vec::with_capacity(order.len());
         let mut scope_events = Vec::new();
-        if workers < 2 || self.collision.is_some() {
+        if workers < 2 {
+            let collision = self.collision.as_ref().map(CollisionMap::view);
             for (position, (&id, recipient)) in order.iter().zip(&mut recipients).enumerate() {
                 if expired(position) {
                     break;
                 }
                 let frame = recipient.take().and_then(|recipient| {
                     let player = self.players.get_mut(&id)?;
-                    builder.build(id, player, &recipient, self.collision.as_ref())
+                    builder.build(id, player, &recipient, collision)
                 });
                 frames.push(frame.map(|(fragments, events)| {
                     scope_events.push((id, events));
@@ -123,7 +129,12 @@ impl Replication {
                 .collect();
             let next = AtomicUsize::new(0);
             let stopped = AtomicBool::new(false);
-            let work = || {
+            let mut maps: Vec<_> = match &mut self.collision {
+                Some(map) => map.workers(workers).map(Some).collect(),
+                None => std::iter::repeat_with(|| None).take(workers).collect(),
+            };
+            let work = |map: Option<WorkerMap>| {
+                let collision = map.as_ref().map(WorkerMap::view);
                 while !stopped.load(Ordering::Relaxed) {
                     let position = next.fetch_add(1, Ordering::Relaxed);
                     let (Some(&id), Some(job)) = (order.get(position), jobs.get(position)) else {
@@ -132,7 +143,7 @@ impl Replication {
                     let mut job = job.lock().expect("replica job");
                     let (player, recipient, frame) = &mut *job;
                     *frame = Some(player.as_deref_mut().zip(recipient.as_ref()).and_then(
-                        |(player, recipient)| builder.build(id, player, recipient, None),
+                        |(player, recipient)| builder.build(id, player, recipient, collision),
                     ));
                     if expired(position + 1) {
                         stopped.store(true, Ordering::Relaxed);
@@ -140,16 +151,18 @@ impl Replication {
                 }
             };
             std::thread::scope(|scope| {
-                for _ in 1..workers {
+                let work = &work;
+                let own = maps.pop().flatten();
+                for map in maps {
                     if std::thread::Builder::new()
                         .name("replicas".into())
-                        .spawn_scoped(scope, work)
+                        .spawn_scoped(scope, move || work(map))
                         .is_err()
                     {
                         break;
                     }
                 }
-                work();
+                work(own);
             });
             for (&id, job) in order.iter().zip(jobs) {
                 let Some(frame) = job.into_inner().expect("replica job").2 else {
@@ -170,6 +183,7 @@ impl Replication {
                 }
             }
         }
+        event_log::flush();
         frames
     }
 }
@@ -178,6 +192,16 @@ const WORK_PER_THREAD: Duration = Duration::from_millis(2);
 
 type Frame = (Vec<Vec<u8>>, Vec<(u16, bool)>);
 
+const REDM_RESERVED_SLOT: u8 = 16;
+
+fn usable_slots(redm: bool) -> u128 {
+    if redm {
+        0x7fff_ffff & !(1 << REDM_RESERVED_SLOT)
+    } else {
+        !(1 << control::RESERVED_SLOT)
+    }
+}
+
 struct FrameBuilder<'a> {
     entities: &'a BTreeMap<u16, Entity>,
     table: Vec<(&'a u16, &'a Entity)>,
@@ -185,6 +209,7 @@ struct FrameBuilder<'a> {
     big: bool,
     settings: ReplicationSettings,
     extended_ids: bool,
+    redm: bool,
     script_world: Option<&'a ScriptWorld>,
     population: Option<&'a Population>,
     occupied: &'a super::BTreeSet<u16>,
@@ -198,7 +223,7 @@ impl FrameBuilder<'_> {
         net_id: u16,
         player: &mut Player,
         recipient: &Recipient,
-        collision: Option<&CollisionMap>,
+        collision: Option<MapView>,
     ) -> Option<Frame> {
         let now_millis = self.now_millis;
         let world = self.script_world.map(ScriptWorld::shared);
@@ -220,6 +245,7 @@ impl FrameBuilder<'_> {
         player
             .pending_removals
             .retain(|_, pending| pending.expires >= frame);
+        let slots = usable_slots(self.redm);
         let mut candidates = Vec::new();
         let mut slot_distances = Vec::new();
         let mut scope_events = Vec::new();
@@ -299,6 +325,10 @@ impl FrameBuilder<'_> {
                 }
                 None => {
                     if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
+                        event_log!(
+                            "destroying entity {object_id}:{} for client {net_id} due to scope exit",
+                            entity.uniqifier
+                        );
                         player.leave_scope(object_id, entity.owner, self.names);
                         player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
                         if self.big && entity.entity_type == PLAYER_TYPE {
@@ -311,7 +341,7 @@ impl FrameBuilder<'_> {
             let distance_squared =
                 position.and_then(|position| recipient.distance_squared(position, 2));
             if self.big
-                && self.names.len() > 128
+                && self.names.len() > slots.count_ones() as usize + 1
                 && entity.entity_type == PLAYER_TYPE
                 && entity.owner != net_id
                 && self.names.contains_key(&entity.owner)
@@ -387,10 +417,10 @@ impl FrameBuilder<'_> {
             std::sync::atomic::Ordering::Relaxed,
         );
         drop(world);
-        const REMOTE_SLOTS: usize = u128::BITS as usize - 1;
-        if slot_distances.len() > REMOTE_SLOTS {
-            slot_distances.select_nth_unstable(REMOTE_SLOTS);
-            let (near, far) = slot_distances.split_at_mut(REMOTE_SLOTS);
+        let remote = slots.count_ones() as usize;
+        if slot_distances.len() > remote {
+            slot_distances.select_nth_unstable(remote);
+            let (near, far) = slot_distances.split_at_mut(remote);
             near.sort_unstable_by_key(|&(_, _, id)| id);
             for &(_, _, id) in far.iter().filter(|(_, unknown, _)| !unknown).take(8) {
                 if player.pending_removals.len() >= MAX_PENDING_REMOVALS {
@@ -437,13 +467,14 @@ impl FrameBuilder<'_> {
         }
         removals.sort_unstable();
         for &(_, (object_id, uniqifier), still_alive) in &removals {
+            event_log!("Tick: deleting object {object_id}@{uniqifier} for {net_id}");
             records.push(ServerClone::Remove {
                 object_id,
                 uniqifier,
                 still_alive,
             });
         }
-        let mut free_slots = !player.assigned_slots & !(1_u128 << control::RESERVED_SLOT);
+        let mut free_slots = !player.assigned_slots & slots;
         if self.big && free_slots == 0 {
             candidates.retain(|&(_, _, id, entity, _)| {
                 entity.entity_type != PLAYER_TYPE || player.visible.contains_key(&id)
@@ -477,7 +508,7 @@ impl FrameBuilder<'_> {
                 let mut selected = 0;
                 for (index, &revision) in nodes.iter().enumerate() {
                     if revision > acknowledged {
-                        selected |= 1 << index;
+                        selected |= 1_u64 << index;
                     }
                 }
                 match self.index {
@@ -527,6 +558,7 @@ impl FrameBuilder<'_> {
         }
         for (object_id, entity, create, update, _, dependent_frame) in &written {
             if let Some(payload) = create {
+                event_log!("creating entity {object_id} for client {net_id}");
                 records.push(ServerClone::Create {
                     object_id: *object_id,
                     client_id: entity.owner,
@@ -555,7 +587,12 @@ impl FrameBuilder<'_> {
             }
         }
 
-        let fragments = codec::encode_clones(frame, &records, self.extended_ids)?;
+        let fragments = codec::encode_clones(frame, &records, self.extended_ids, self.redm)?;
+        if event_log::enabled() {
+            let size = fragments.iter().map(Vec::len).sum::<usize>();
+            event_log!("flushBuffer: sending {size} bytes to {net_id}");
+            event_log!("Tick completed for cl {net_id}.");
+        }
         player.server_frame = frame;
         for (_, key, _) in removals {
             if let Some(pending) = player.pending_removals.get_mut(&key) {
@@ -685,7 +722,7 @@ fn removal_backlog_retries_in_full_sort_order_until_acknowledged() {
         elapsed += start.elapsed();
         assert_eq!(
             packets,
-            codec::encode_clones(frame as u64, &records, false).unwrap()
+            codec::encode_clones(frame as u64, &records, false, false).unwrap()
         );
         if !acks.is_empty() {
             acknowledged += acks.len();

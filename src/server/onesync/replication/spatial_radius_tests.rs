@@ -87,7 +87,10 @@ fn compare(rounds: usize, indexed: bool) {
         entities: &sync.entities,
         big: true,
         settings: sync.settings,
-        collision: sync.collision.as_ref(),
+        collision: sync
+            .collision
+            .as_ref()
+            .map(super::super::collision::CollisionMap::view),
         world: Some(&state),
         population: None,
         occupied: &BTreeSet::new(),

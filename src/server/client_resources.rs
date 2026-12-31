@@ -516,6 +516,102 @@ assert(#sent == 1 and sent[1] == 'rust_client:ready')
     }
 
     #[test]
+    fn unseen_hits_hurt_only_a_player_who_can_be_hurt() -> mlua::Result<()> {
+        client_script(
+            r#"
+dead, invincible, protected, log = false, false, false, {}
+function PlayerPedId() return 7 end
+function PlayerId() return 1 end
+function IsEntityDead(ped) assert(ped == 7) return dead end
+function GetPlayerInvincible(player) assert(player == 1) return invincible end
+function GetEntityCanBeDamaged(ped) assert(ped == 7) return not protected end
+function GetEntityProofs(ped) assert(ped == 7) return true, bulletproof or 0 end
+function IsEntityAVehicle() return false end
+function IsEntityAPed() return true end
+function SetEntityHealth(ped, health) log[#log+1] = ('health %d %d'):format(ped, health) end
+function ApplyDamageToPed(ped, damage, armour)
+    log[#log+1] = ('damage %d %d %s'):format(ped, damage, armour)
+end
+"#,
+        )?
+        .load(
+            r#"
+local hit = events['rust_client:damage']
+hit(34, false)
+hit(457, true)
+assert(table.concat(log, ',') == 'damage 7 34 true,health 7 0')
+dead = true hit(457, true) dead = false
+invincible = true hit(457, true) invincible = false
+protected = true hit(34, false) protected = false
+bulletproof = 1 hit(34, false) bulletproof = nil
+source = 1 hit(457, true)
+assert(#log == 2)
+"#,
+        )
+        .exec()
+    }
+
+    #[test]
+    fn unseen_hits_hurt_the_vehicles_and_peds_of_the_player() -> mlua::Result<()> {
+        client_script(
+            r#"
+log, controlled, driver, tough = {}, true, 0, false
+local function set(name) return function(entity, value) log[#log+1] = ('%s %d %.1f'):format(name, entity, value) end end
+function PlayerPedId() return 7 end
+function NetworkDoesEntityExistWithNetworkId(id) return id ~= 404 end
+function NetworkGetEntityFromNetworkId(id) return id end
+function NetworkHasControlOfEntity() return controlled end
+function IsEntityDead() return false end
+function GetEntityCanBeDamaged() return true end
+function GetEntityProofs() return true, false end
+function IsEntityAVehicle(entity) return entity == 70 end
+function IsEntityAPed(entity) return entity ~= 70 end
+function IsPedAPlayer(ped) return ped == 8 end
+function GetPedConfigFlag(_, flag) return flag == 2 and tough end
+function GetVehicleHandlingFloat() return 0.3 end
+function GetPedInVehicleSeat() return driver end
+function GetEntityBoneIndexByName() return 3 end
+local mt = {}
+local function point(x, y, z) return setmetatable({x = x, y = y, z = z}, mt) end
+function mt.__sub(a, b) return point(a.x - b.x, a.y - b.y, a.z - b.z) end
+function mt.__len(a) return math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z) end
+function GetWorldPositionOfEntityBone() return point(0.0, 1.5, 0.0) end
+function GetOffsetFromEntityInWorldCoords(_, x, y, z) return point(x, y, z) end
+function GetVehicleBodyHealth() return 1000.0 end
+function GetVehicleEngineHealth() return 900.0 end
+function GetEntityHealth() return 800 end
+function GetVehicleTyresCanBurst() return true end
+SetVehicleBodyHealth, SetVehicleEngineHealth, SetVehicleTyreBurst = set('body'), set('engine'), set('tyre')
+SetEntityHealth, ApplyDamageToPed = set('health'), set('damage')
+"#,
+        )?
+        .load(
+            r#"
+local hit = events['rust_client:damage']
+local function check(expected, ...)
+    log = {}
+    hit(...)
+    assert(table.concat(log, ',') == expected, table.concat(log, ','))
+end
+check('body 70 970.0,health 70 770.0,engine 70 870.0', 100, false, {70, 0, {0.0, 1.0, 0.0}})
+check('body 70 970.0,health 70 770.0,tyre 70 4.0', 100, false, {70, 3, {0.0, -1.0, 0.0}})
+driver = 9
+check('body 70 970.0,health 70 770.0', 100, false, {70, 9, {0.0, -1.0, 0.0}})
+driver = 8
+check('body 70 985.0,health 70 785.0', 100, false, {70, 0, {0.0, -1.0, 0.0}})
+check('damage 90 26.0', 26, false, {90, 0, {0.0, 0.0, 0.0}})
+check('health 90 0.0', 26, true, {90, 0, {0.0, 0.0, 0.0}})
+tough = true
+check('damage 90 26.0', 26, true, {90, 0, {0.0, 0.0, 0.0}})
+check('', 26, true, {404, 0, {0.0, 0.0, 0.0}})
+controlled = false
+check('', 26, true, {90, 0, {0.0, 0.0, 0.0}})
+"#,
+        )
+        .exec()
+    }
+
+    #[test]
     fn fog_appearance_only_resets_new_visible_remote_peds() -> mlua::Result<()> {
         client_script(
             r#"
@@ -533,14 +629,17 @@ function SetEntityAlpha(ped, value, skin) assert(ped==remote and not skin) alpha
 function IsEntityVisible(ped) return not hidden end
 function NetworkIsEntityFading(ped) return fading end
 function NetworkIsPlayerFading(i) return playerFade end
+function PlayerPedId() return 7 end
+function GetVehiclePedIsIn() return 20 end
+function NetworkGetEntityIsNetworked() return false end
 "#,
         )?
         .load(
             r#"
 fog(true)
 local function scan() return step(threads[2]) end
-assert(scan()==0 and #threads==3)
-remote = 22
+assert(scan()==50 and #threads==2)
+remote, now = 22, 60
 assert(scan()==0 and alpha==255)
 alpha, hidden = 80, true
 assert(scan()==0 and alpha==80)
@@ -550,36 +649,36 @@ fading, playerFade = false, true
 assert(scan()==0 and alpha==80)
 alpha, playerFade = 0, false
 assert(scan()==0 and alpha==0)
-alpha, now = 55, 510
-assert(scan()==0 and alpha==55)
-remote, now = 0, 520
-assert(scan()==0 and alpha==55)
-remote, now = 22, 530
+alpha, now = 55, 560
+assert(scan()==50 and alpha==55)
+remote, now = 0, 610
+assert(scan()==50 and alpha==55)
+remote, now = 22, 660
 assert(scan()==0 and alpha==255)
-remote, now = 0, 540
-assert(scan()==0)
-joining, now = true, 550
+remote, now = 0, 710
+assert(scan()==50)
+joining, now = true, 760
 assert(scan()==0)
 local before = scans
-for time = 551, 610 do
+for time = 761, 810 do
     now = time
     assert(scan()==0 and scans==before)
 end
 alpha, joining = 75, false
-remote, now = 33, 620
+remote, now = 33, 820
 assert(scan()==0 and alpha==255)
-alpha, now = 65, 1100
+alpha, now = 65, 1300
 assert(scan()==0 and alpha==255)
-alpha, now = 65, 1120
-assert(scan()==0 and alpha==65)
+alpha, now = 65, 1320
+assert(scan()==50 and alpha==65)
 fog(false)
 fog(true)
 alpha = 75
 assert(scan()==nil and alpha==75)
-assert(step(threads[4])==0 and alpha==255)
+assert(step(threads[3])==0 and alpha==255)
 fog(false)
 alpha = 55
-assert(step(threads[4])==nil and alpha==55)
+assert(step(threads[3])==nil and alpha==55)
 "#,
         )
         .exec()
@@ -600,6 +699,9 @@ function NetworkGetEntityIsNetworked(entity) return entity==10 end
 function NetworkGetNetworkIdFromEntity(entity) assert(entity==10) return 55 end
 function GetEntityCoords(id) return point(id,0,10) end
 function GetFinalRenderedCamCoord() return point(8,2,height) end
+function PlayerId() return 1 end
+function GetNumberOfPlayers() return 1 end
+function GetActivePlayers() return {1} end
 "#,
         )?
         .load(
@@ -614,48 +716,43 @@ fog(true)
 source = 0
 fog(false)
 source = 65535
-assert(#threads==3 and running()==2)
-local function tick() return step(threads[3]) end
-assert(tick()==15 and sent[2]=='rust_client:camera,-1,1,2,3')
-now = 50
-assert(tick()==15 and #sent==2)
-now, height = 82, 13.24
-assert(tick()==15 and #sent==3)
-now, height = 114, 14
-assert(tick()==15 and #sent==3)
-now = 115
-assert(tick()==15 and #sent==4)
-now, height = 164, 14.1
-assert(tick()==15 and #sent==4)
-now = 165
-assert(tick()==15 and #sent==5)
-now = 414
-assert(tick()==15 and #sent==5)
-now = 415
-assert(tick()==15 and #sent==6)
-car = 10
-assert(tick()==15 and sent[7]=='rust_client:camera,55,-2,2,4.1')
-car = 20
-assert(tick()==15 and #sent==7)
-car = 10
+assert(#threads==2 and running()==1)
+local function tick() return step(threads[2]) end
+assert(tick()==50 and sent[2]=='rust_client:camera,-1,1,2,3')
+now, height = 50, 13.05
+assert(tick()==50 and #sent==2)
+now, height = 100, 13.24
+assert(tick()==50 and #sent==3)
+now, height = 149, 14
+assert(tick()==50 and #sent==3)
+now = 150
+assert(tick()==50 and #sent==4)
+now = 399
+assert(tick()==50 and #sent==4)
+now = 449
+assert(tick()==50 and #sent==5)
+car, now = 10, 499
+assert(tick()==50 and sent[6]=='rust_client:camera,55,-2,2,4')
+car, now = 20, 549
+assert(tick()==50 and #sent==6)
+car, now = 10, 599
 fog(true)
-assert(#threads==3 and tick()==15 and #sent==8)
+assert(#threads==2 and tick()==50 and #sent==7)
 fog(false)
-assert(tick()==nil and #sent==8)
+assert(tick()==nil and #sent==7)
 fog(true)
 fog(false)
 fog(true)
 fog(true)
-assert(#threads==7)
-for index = 4, 5 do assert(step(threads[index])==nil) end
-assert(#sent==8 and step(threads[7])==15 and #sent==9)
+assert(#threads==4 and step(threads[3])==nil)
+assert(#sent==7 and step(threads[4])==50 and #sent==8)
 "#,
         )
         .exec()
     }
 
     #[test]
-    fn repeated_fog_toggles_leave_one_pair_of_threads() -> mlua::Result<()> {
+    fn repeated_fog_toggles_leave_one_thread() -> mlua::Result<()> {
         client_script(
             r#"
 function PlayerId() return 1 end
@@ -676,17 +773,17 @@ local function advance()
 end
 assert(advance()==0)
 fog(true)
-assert(advance()==2)
+assert(advance()==1)
 for _ = 1, 5 do
     fog(false)
     fog(true)
     fog(true)
 end
-assert(advance()==2)
+assert(advance()==1)
 fog(false)
 assert(advance()==0)
 fog(true)
-assert(advance()==2)
+assert(advance()==1)
 fog(false)
 assert(advance()==0)
 "#,

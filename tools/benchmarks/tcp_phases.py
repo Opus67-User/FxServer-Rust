@@ -1,6 +1,8 @@
 import argparse
 import hashlib
 import json
+import os
+import re
 import subprocess
 import tempfile
 from contextlib import ExitStack
@@ -35,11 +37,16 @@ def main():
     parser = argparse.ArgumentParser(description="Measure fresh HTTP/1.1 connections on Windows loopback")
     parser.add_argument("output", type=Path)
     parser.add_argument("binaries", type=Path, nargs="+")
+    parser.add_argument("--stock", type=Path, help="Also measure the original FXServer.exe")
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--count", type=int, default=200)
     args = parser.parse_args()
-    binaries = [p.resolve(strict=True) for p in args.binaries]
+    stock = args.stock.resolve(strict=True) if args.stock else None
+    key = os.environ.get("CFX_BENCH_LICENSE_KEY", "") if stock else "unused-local-marker"
+    if stock and not re.fullmatch(r"cfxk_[A-Za-z0-9_-]+", key):
+        parser.error("Set CFX_BENCH_LICENSE_KEY for the original server")
+    binaries = [p.resolve(strict=True) for p in args.binaries] + ([stock] if stock else [])
     data = {binary.stem: [] for binary in binaries}
     if len(data) != len(binaries) or min(args.rounds, args.workers, args.count) < 1:
         parser.error("Use distinct executable names and positive counts")
@@ -52,16 +59,15 @@ def main():
             root = Path(directory) / binary.stem
             root.mkdir()
             servers[binary.stem], _ = server_benchmark.launch(
-                stack, binary, root, [], "unused-local-marker", False
+                stack, binary, root, [], key, binary == stock
             )
         names = list(servers)
-        expected = None
+        expected = {}
         for i in range(args.rounds + 1):
             for name in names if i % 2 == 0 else names[::-1]:
                 row = sample(driver, servers[name], args.workers, args.count)
-                if expected is not None and row["sha256"] != expected:
-                    raise RuntimeError("Different /dynamic.json bodies")
-                expected = row["sha256"]
+                if expected.setdefault(name, row["sha256"]) != row["sha256"]:
+                    raise RuntimeError("The /dynamic.json body changed")
                 if i:
                     data[name].append(row)
         args.output.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

@@ -44,6 +44,12 @@ impl Face {
     }
 }
 
+impl Default for Pack {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
 impl Pack {
     pub(super) const EMPTY: Self = Self {
         corner: [[0.; LANES]; 3],

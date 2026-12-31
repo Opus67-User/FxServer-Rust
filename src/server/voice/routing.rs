@@ -47,7 +47,7 @@ impl Lease {
         let Some(sender) = state.players.get_mut(&self.player) else {
             return;
         };
-        if sender.session == self.session && sender.identity.id().is_some() {
+        if sender.session == self.session && sender.identity.active() {
             if target.sessions.is_empty() && target.channels.is_empty() {
                 sender.targets.remove(&(request.id as u8));
             } else {
@@ -58,7 +58,7 @@ impl Lease {
 }
 
 impl State {
-    pub(super) fn audio(&self, player: u16, session: u32, data: &[u8]) {
+    pub(super) fn audio(&self, player: u32, session: u32, data: &[u8]) {
         let Some(sender) = self.players.get(&player) else {
             return;
         };
@@ -66,7 +66,7 @@ impl State {
             || sender.mute
             || sender.self_mute
             || sender.self_deaf
-            || sender.identity.id().is_none()
+            || !sender.identity.active()
         {
             return;
         }
@@ -87,7 +87,7 @@ impl State {
             }
         };
         for (&id, receiver) in &self.players {
-            if id == player || receiver.self_deaf || receiver.identity.id().is_none() {
+            if id == player || receiver.deaf || receiver.self_deaf || !receiver.identity.active() {
                 continue;
             }
             let addressed = match whisper {

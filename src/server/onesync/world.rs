@@ -29,6 +29,36 @@ const EVENTS_PER_TICK: usize = 64;
 const MAX_PENDING_CREATIONS: usize = 128;
 const CREATION_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const TRAIN_TYPE: u8 = 13;
+pub(super) const PLAYER_TYPE: u8 = 11;
+pub(super) const ANIMAL_TYPE: u8 = 14;
+const DRAFT_VEHICLE_TYPE: u8 = 15;
+pub(super) const HORSE_TYPE: u8 = 21;
+const PROJECTILE_TYPE: u8 = 23;
+const REDM_TRAIN_TYPE: u8 = 30;
+pub(super) const REDM_TYPES: u8 = 30;
+
+pub(super) fn redm_type(number: u8) -> Option<u8> {
+    match number {
+        0 => Some(ANIMAL_TYPE),
+        14 => Some(REDM_TRAIN_TYPE),
+        1..=13 => Some(number - 1),
+        15..REDM_TYPES => Some(number),
+        _ => None,
+    }
+}
+
+pub(super) fn redm_number(entity_type: u8) -> u8 {
+    match entity_type {
+        ANIMAL_TYPE => 0,
+        REDM_TRAIN_TYPE => 14,
+        0..=12 => entity_type + 1,
+        _ => entity_type,
+    }
+}
+
+pub(super) fn is_ped(entity_type: u8) -> bool {
+    matches!(entity_type, 6 | PLAYER_TYPE | ANIMAL_TYPE | HORSE_TYPE)
+}
 
 pub(super) const BOAT_TYPE: u8 = 2;
 pub(super) const OBJECT_TYPE: u8 = 5;
@@ -51,6 +81,7 @@ struct SharedWorld {
 }
 
 pub(super) struct World {
+    redm: bool,
     pub(super) radius_revision: u64,
     next_handle: i32,
     next_creation: u64,
@@ -77,12 +108,14 @@ pub(super) struct World {
     next_player_generation: u64,
     pending_script_deletions: Vec<i32>,
     rejected: Vec<u16>,
+    disowned: BTreeSet<u16>,
     bags: Bags,
 }
 
 impl Default for World {
     fn default() -> Self {
         Self {
+            redm: false,
             radius_revision: 0,
             next_handle: FIRST_HANDLE,
             next_creation: 0,
@@ -109,6 +142,7 @@ impl Default for World {
             next_player_generation: 0,
             pending_script_deletions: Vec::new(),
             rejected: Vec::new(),
+            disowned: BTreeSet::new(),
             bags: Bags::default(),
         }
     }
@@ -232,7 +266,7 @@ impl CreationKind {
         match self {
             Self::Vehicle => is_vehicle(entity_type),
             Self::Object => entity_type == 5,
-            Self::Ped => entity_type == 6,
+            Self::Ped => entity_type != PLAYER_TYPE && is_ped(entity_type),
         }
     }
 }
@@ -269,7 +303,10 @@ impl SpawnKind {
 }
 
 pub(super) fn is_vehicle(entity_type: u8) -> bool {
-    matches!(entity_type, 0..=2 | 4 | 9 | 10 | 12 | 13)
+    matches!(
+        entity_type,
+        0..=2 | 4 | 9 | 10 | 12 | TRAIN_TYPE | DRAFT_VEHICLE_TYPE | REDM_TRAIN_TYPE
+    )
 }
 
 pub(super) struct ServerSpawn {
@@ -308,6 +345,8 @@ pub(crate) struct Entity {
     pub(crate) first_owner: Option<u16>,
     pub(crate) kind: u8,
     pub(crate) net_type: u8,
+    pub(crate) wire_type: u8,
+    mount: Option<VehicleSeat>,
     pub(crate) bucket: i32,
     pub(crate) model: u32,
     pub(crate) population: u8,
@@ -338,6 +377,10 @@ pub(crate) struct Entity {
 impl Entity {
     pub(crate) fn vehicle_seat(self) -> Option<i32> {
         self.coordinates.seat.map(|seat| i32::from(seat.index) - 2)
+    }
+
+    pub(crate) fn mount_seat(self) -> Option<i32> {
+        self.mount.map(|seat| i32::from(seat.index) - 2)
     }
 
     pub(crate) fn boat_condition(&self) -> Option<BoatCondition> {
@@ -374,6 +417,7 @@ pub(super) struct DisplacedPed {
 pub(super) struct EntityData {
     pub(super) coordinates: Coordinates,
     pub(super) exiting_vehicle: Option<u16>,
+    pub(super) mount: Option<VehicleSeat>,
     pub(super) model: u32,
     pub(super) population: u8,
     pub(super) velocity: [f32; 3],
@@ -385,6 +429,13 @@ pub(super) struct EntityData {
     pub(super) appearance: VehicleAppearance,
     pub(super) train: Option<TrainState>,
     pub(super) player_sync: PlayerSync,
+    pub(super) origin: EntityOrigin,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct EntityOrigin {
+    pub(super) map_object_destroyed: Option<bool>,
+    pub(super) parachute_owner: Option<u16>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -951,6 +1002,22 @@ impl World {
         self.lockdown.get(&bucket).copied().unwrap_or(default)
     }
 
+    fn admits(&self, lockdown: EntityLockdown, data: &EntityData, requested: bool) -> bool {
+        let ambient = (1..=5).contains(&data.population);
+        let origin = data.origin;
+        match (lockdown, origin.map_object_destroyed) {
+            (EntityLockdown::Inactive, _) | (_, Some(true)) => true,
+            (EntityLockdown::NoDummy, map_object) => map_object.is_none(),
+            (EntityLockdown::Relaxed, _) if ambient => true,
+            _ => {
+                requested
+                    || origin
+                        .parachute_owner
+                        .is_some_and(|owner| self.entity(owner).is_some())
+            }
+        }
+    }
+
     fn control_requests_locked(&self, bucket: i32, default: EntityLockdown) -> bool {
         self.disabled_population.contains(&bucket)
             || self.entity_lockdown(bucket, default) == EntityLockdown::Strict
@@ -962,7 +1029,12 @@ impl ScriptWorld {
         objects: Arc<Mutex<ObjectIds>>,
         config: SharedStartupState,
     ) -> Self {
+        let redm = StartupState::read(&config).game_name() == "rdr3";
         Self(Arc::new(SharedWorld {
+            data: RwLock::new(World {
+                redm,
+                ..World::default()
+            }),
             objects,
             config: Some(config),
             ..SharedWorld::default()
@@ -976,6 +1048,14 @@ impl ScriptWorld {
             .map_or_else(EntityLockdown::default, |config| {
                 StartupState::read(config).entity_lockdown()
             })
+    }
+
+    pub(crate) fn set_default_lockdown(&self, mode: &[u8]) {
+        if let Some(config) = &self.0.config
+            && EntityLockdown::from_bucket_mode(mode).is_some()
+        {
+            StartupState::write(config).set_convar(b"sv_entityLockdown", mode);
+        }
     }
 
     pub(super) fn read(&self) -> RwLockWriteGuard<'_, World> {

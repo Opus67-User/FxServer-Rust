@@ -351,6 +351,12 @@ impl StatusResponses {
         body
     }
 
+    pub(super) fn players_online(&self) -> usize {
+        self.live
+            .as_ref()
+            .map_or(0, |live| live.sessions.connected_count())
+    }
+
     pub(super) fn fallback_data(&self) -> Value {
         let json_value = |body: Bytes| serde_json::from_slice::<Value>(&body).expect("status JSON");
         json!({

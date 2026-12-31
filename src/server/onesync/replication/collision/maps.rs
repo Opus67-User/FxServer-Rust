@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, File},
     io::{BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -7,12 +7,13 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 
 use super::{
     CollisionMap, Point, dot, pack,
     props::{FILE, Library, Model, Props},
     storage,
+    tree::Bounds,
 };
 use crate::hash::rage_hash;
 
@@ -60,6 +61,7 @@ struct Models {
     drawables: HashMap<u32, PathBuf>,
     archetypes: Vec<Archetypes>,
     placements: Vec<Vec<Placement>>,
+    manifests: HashSet<u32>,
 }
 
 struct PathAndHash {
@@ -99,16 +101,17 @@ impl MapCollision {
 }
 
 fn find_assets(server_root: &Path, resources: &[PathBuf]) -> Vec<Asset> {
+    let folders = resources
+        .iter()
+        .map(|root| root.join("stream"))
+        .chain([server_root.join(EXTRA_DIRECTORY)]);
     let mut assets = Vec::new();
-    for (index, root) in resources.iter().enumerate() {
-        visit(&root.join("stream"), index, 0, &mut assets);
+    let mut index = 0;
+    for folder in folders {
+        let before = assets.len();
+        visit(&folder, index, 0, &mut assets);
+        index += usize::from(assets.len() > before);
     }
-    visit(
-        &server_root.join(EXTRA_DIRECTORY),
-        resources.len(),
-        0,
-        &mut assets,
-    );
     assets.sort_by(|a, b| (a.resource, &a.path).cmp(&(b.resource, &b.path)));
     assets
 }
@@ -128,7 +131,10 @@ fn visit(directory: &Path, resource: usize, depth: usize, assets: &mut Vec<Asset
             }
         } else if kind.is_file()
             && assets.len() < MAX_FILES
-            && matches!(extension(&path).as_str(), "ybn" | "ymap" | "ytyp" | "ydr")
+            && matches!(
+                extension(&path).as_str(),
+                "ybn" | "ymap" | "ytyp" | "ymf" | "ydr"
+            )
             && let Ok(metadata) = entry.metadata()
         {
             assets.push(Asset {
@@ -153,28 +159,38 @@ fn stem(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn collision_owner(name: &str) -> &str {
+    let name = name.trim_start_matches('!');
+    ["hi@", "ma@"]
+        .into_iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name)
+}
+
+fn read(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes)
+}
+
 fn load(path: &Path, issues: &mut Issues) -> Option<Vec<u8>> {
-    let read = || -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        File::open(path)?
-            .take(MAX_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 <= MAX_FILE_BYTES, "file is too large");
-        Ok(bytes)
-    };
-    match read() {
-        Ok(bytes) if !bytes.starts_with(b"RSC7") && is_protected(path, &bytes) => {
+    match read(path) {
+        Some(bytes) if !bytes.starts_with(b"RSC7") && is_protected(path, &bytes) => {
             issues.protected.push(label(path));
             None
         }
-        Ok(bytes) => match resource::unpack(&bytes) {
+        Some(bytes) => match resource::unpack(&bytes) {
             Ok(data) => Some(data),
             Err(_) => {
                 issues.unreadable.push(label(path));
                 None
             }
         },
-        Err(_) => {
+        None => {
             issues.unreadable.push(label(path));
             None
         }
@@ -203,10 +219,11 @@ fn index(assets: &[Asset], resources: usize, issues: &mut Issues) -> Models {
         drawables: HashMap::new(),
         archetypes: (0..=resources).map(|_| Archetypes::default()).collect(),
         placements: (0..=resources).map(|_| Vec::new()).collect(),
+        manifests: HashSet::new(),
     };
     for asset in assets {
         let name = stem(&asset.path);
-        let hash = rage_hash(name.bytes());
+        let hash = rage_hash(collision_owner(&name).bytes());
         match extension(&asset.path).as_str() {
             "ybn" => {
                 models.bounds.insert(
@@ -217,6 +234,11 @@ fn index(assets: &[Asset], resources: usize, issues: &mut Issues) -> Models {
                         path: asset.path.clone(),
                     },
                 );
+            }
+            "ymf" => {
+                if let Some(data) = read(&asset.path) {
+                    models.manifests.extend(resource::manifest_words(&data));
+                }
             }
             "ydr" => {
                 models.drawables.insert(hash, asset.path.clone());
@@ -254,7 +276,7 @@ fn build(server_root: &Path, assets: &[Asset], resources: usize) -> Result<MapLa
         let Some(data) = load(&file.path, &mut issues) else {
             continue;
         };
-        let Some(transforms) = models.bound_transforms(file, &data) else {
+        let Some(transforms) = models.bound_transforms(file, &data, library.as_ref()) else {
             issues.unplaced.push(format!("{name}.ybn"));
             continue;
         };
@@ -345,6 +367,99 @@ impl Models {
             .collect()
     }
 
+    fn interiors(&self) -> impl Iterator<Item = &Placement> {
+        self.placements
+            .iter()
+            .flatten()
+            .filter(|placement| placement.interior || self.is_interior(placement.archetype))
+    }
+
+    fn resource_places(&self, hash: u32, library: Option<&Library>) -> Vec<Transform> {
+        let scripted = self
+            .interiors()
+            .filter(|placement| !placement.active && placement.archetype == hash)
+            .map(|placement| self.transform(placement))
+            .filter(|&place| !self.is_shared_place(hash, place, library));
+        self.placement(hash).into_iter().chain(scripted).collect()
+    }
+
+    fn places(&self, hash: u32, library: Option<&Library>) -> Vec<Transform> {
+        let game = library
+            .into_iter()
+            .flat_map(Library::interior_places)
+            .filter(|&(interior, map, place)| {
+                interior == hash
+                    && !self.maps.contains(&map)
+                    && !self.is_shared_place(hash, place, library)
+            })
+            .map(|(_, _, place)| place);
+        let mut places: Vec<Transform> = Vec::new();
+        for place in self.resource_places(hash, library).into_iter().chain(game) {
+            if !places.iter().any(|known| known.shares_origin(place)) {
+                places.push(place);
+            }
+        }
+        places
+    }
+
+    fn is_shared_place(&self, hash: u32, place: Transform, library: Option<&Library>) -> bool {
+        self.interiors()
+            .any(|other| other.archetype != hash && self.transform(other).shares_origin(place))
+            || library.is_some_and(|library| {
+                library
+                    .interior_places()
+                    .any(|(interior, _, other)| interior != hash && other.shares_origin(place))
+            })
+    }
+
+    fn is_removed(&self, hash: u32, library: Option<&Library>) -> bool {
+        library.is_some_and(|library| {
+            library
+                .interior_places()
+                .any(|(interior, map, _)| interior == hash && self.maps.contains(&map))
+        })
+    }
+
+    fn can_appear(&self, hash: u32, library: Option<&Library>) -> bool {
+        self.interiors()
+            .any(|placement| placement.archetype == hash)
+            || library.is_some_and(|library| {
+                library
+                    .interior_places()
+                    .any(|(interior, _, _)| interior == hash)
+            })
+    }
+
+    fn rooms(&self, issues: &mut Issues) -> Vec<(u32, Bounds)> {
+        let mut extents = HashMap::new();
+        for file in self.bounds.values() {
+            if self
+                .interiors()
+                .any(|p| p.active && p.archetype == file.hash)
+                && let Some(extent) =
+                    load(&file.path, issues).and_then(|data| resource::extent(&data))
+            {
+                let known = extents.entry(file.hash).or_insert(extent);
+                *known = known.join(extent);
+            }
+        }
+        self.interiors()
+            .filter(|placement| placement.active)
+            .map(|placement| {
+                let extent = extents
+                    .get(&placement.archetype)
+                    .copied()
+                    .unwrap_or(Bounds::around(&[[0.; 3]]));
+                let room = extent.transformed(self.transform(placement));
+                (placement.archetype, room)
+            })
+            .collect()
+    }
+
+    fn has_bounds(&self, hash: u32) -> bool {
+        self.bounds.values().any(|file| file.hash == hash)
+    }
+
     fn is_interior(&self, hash: u32) -> bool {
         self.archetypes
             .iter()
@@ -357,32 +472,44 @@ impl Models {
             .transform(placement.interior || self.is_interior(placement.archetype))
     }
 
-    fn bound_transforms(&self, file: &PathAndHash, data: &[u8]) -> Option<Vec<Transform>> {
+    fn bound_transforms(
+        &self,
+        file: &PathAndHash,
+        data: &[u8],
+        library: Option<&Library>,
+    ) -> Option<Vec<Transform>> {
         let known = self.is_interior(file.hash)
             || self
-                .placements
-                .iter()
-                .flatten()
-                .any(|placement| placement.interior && placement.archetype == file.hash);
+                .interiors()
+                .any(|placement| placement.archetype == file.hash)
+            || library.is_some_and(|library| library.has_interior(file.hash));
         if known {
-            let transforms = self.placement(file.hash);
-            return (!transforms.is_empty()).then_some(transforms);
+            let transforms = self.places(file.hash, library);
+            let is_unclear = transforms.is_empty()
+                && self.can_appear(file.hash, library)
+                && !self.is_removed(file.hash, library);
+            return (!is_unclear).then_some(transforms);
         }
         let interiors = &self.archetypes[file.resource].interiors;
-        if interiors.is_empty() || !resource::is_near_origin(data, LOCAL_ORIGIN_DISTANCE) {
-            return Some(vec![Transform::IDENTITY]);
-        }
         let transforms: Vec<_> = interiors
             .keys()
-            .flat_map(|&hash| self.placement(hash))
+            .filter(|&&hash| !self.has_bounds(hash))
+            .flat_map(|&hash| self.places(hash, library))
             .collect();
+        let belongs_inside = interiors.len() == 1 || self.manifests.contains(&file.hash);
+        if transforms.is_empty()
+            || !belongs_inside
+            || !resource::is_near_origin(data, LOCAL_ORIGIN_DISTANCE)
+        {
+            return Some(vec![Transform::IDENTITY]);
+        }
         if transforms
             .iter()
             .any(|transform| transform.distance() < LOCAL_ORIGIN_DISTANCE)
         {
             return None;
         }
-        (interiors.len() == 1 && !transforms.is_empty()).then_some(transforms)
+        (interiors.len() == 1).then_some(transforms)
     }
 
     fn placed(&self) -> Vec<(u32, Transform)> {
@@ -426,11 +553,36 @@ impl Models {
         let mut placed = Vec::new();
         let mut failure = None;
         if let Some(library) = &mut library {
-            match library.placed(|map, interior| {
-                self.maps.contains(&map) || interior != 0 && self.is_interior(interior)
-            }) {
+            let replaced = |map, interior, shell: bool| {
+                self.maps.contains(&map)
+                    || self.has_bounds(interior)
+                    || !shell && self.is_interior(interior)
+            };
+            let rooms = self.rooms(issues);
+            let occupied = |interior, extent: Bounds| {
+                rooms
+                    .iter()
+                    .any(|&(other, room)| other != interior && room.shares_space(extent))
+            };
+            match library.placed(replaced, occupied) {
                 Ok(props) => placed = props,
                 Err(error) => failure = Some(error),
+            }
+            let moved: BTreeSet<u32> = self
+                .interiors()
+                .map(|placement| placement.archetype)
+                .filter(|&hash| library.has_interior(hash) && !self.has_bounds(hash))
+                .collect();
+            for hash in moved {
+                let places = self.resource_places(hash, Some(library));
+                match library.shell(hash) {
+                    Ok(shell) => placed.extend(
+                        places
+                            .into_iter()
+                            .flat_map(|place| shell.iter().map(move |part| (part.clone(), place))),
+                    ),
+                    Err(error) => failure = Some(error),
+                }
             }
         }
         let mut custom = HashMap::new();
@@ -520,7 +672,7 @@ impl Issues {
             ),
             (
                 &mut self.unplaced,
-                "belong to interiors without one active placement in a .ymap",
+                "belong to interiors without one clear placement, so players stay visible through their walls. Add the .ymap that places the interior to a started resource",
             ),
             (&mut self.unreadable, "could not be read"),
         ] {

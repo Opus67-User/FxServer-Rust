@@ -11,6 +11,7 @@ mod msgpack;
 mod native_functions;
 mod natives;
 mod node;
+mod remote;
 mod runtime_helpers;
 mod scheduler;
 mod script_host;
@@ -67,6 +68,8 @@ struct InstructionBudget(Cell<u32>);
 pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
 pub(crate) use node::check_ahead as check_node_ahead;
+#[cfg(fxserver_bundle)]
+pub(crate) use node::trust_bundled as trust_bundled_node;
 
 struct StartedResource {
     sample: Cell<lifecycle::dashboard::Sample>,
@@ -99,7 +102,8 @@ struct ScriptResources {
     world: Option<crate::server::ScriptWorld>,
     state_bags: Rc<natives::state_bags::StateBags>,
     references: Rc<References>,
-    csharp: Rc<csharp::Host>,
+    csharp: Rc<remote::Host>,
+    protected: Rc<remote::Host>,
     convar_listeners: Rc<Listeners>,
     http: Rc<natives::http::Handlers>,
     outbound_http: Rc<natives::outbound_http::Requests>,
@@ -303,15 +307,38 @@ impl ScriptResources {
             grants::Grants::new(config.resource_write_permissions.clone()),
         ));
         let events = Rc::new(Events::new(sessions.clone()));
-        let csharp = csharp::Host::new(
-            &config.server_root,
-            Rc::clone(&events),
-            Rc::clone(&references),
+        let printer = Rc::clone(&admin);
+        let print: remote::Print = Rc::new(move |channel, text| printer.print(channel, text));
+        let host = |label, launch| {
+            let host = remote::Host::new(
+                label,
+                launch,
+                Rc::clone(&print),
+                Rc::clone(&events),
+                Rc::clone(&references),
+            );
+            references.remote.add(&host);
+            host
+        };
+        let root = config.server_root.clone();
+        let csharp = host("C#", Box::new(move || csharp::launch(&root)));
+        let service = config.escrow.clone();
+        let protected = host(
+            "protected script",
+            Box::new(move || {
+                let streams = service.as_ref().and_then(|service| service.take_scripts());
+                let (input, output) = streams.context("the Cfx resource host has stopped")?;
+                Ok(remote::Process {
+                    child: None,
+                    input: Box::new(input),
+                    output: std::io::BufReader::new(Box::new(output)),
+                    scratch: None,
+                })
+            }),
         );
-        events.host.replace(Rc::downgrade(&csharp));
-        references.host.replace(Rc::downgrade(&csharp));
         Self {
             csharp,
+            protected,
             open_writers: RefCell::default(),
             lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
@@ -340,6 +367,23 @@ impl ScriptResources {
 
     fn node_permissions(&self, resource: &str) -> node::Permissions {
         self.admin.grants().node(resource)
+    }
+
+    fn node_files(&self, caller: &str) -> node::FileAccess {
+        let registry = self.registry.borrow();
+        let grants = self.admin.grants();
+        let mut files = node::FileAccess::default();
+        for name in registry.order.names().filter(|name| *name != caller) {
+            if let Some(resource) = registry.entries.get(name) {
+                let root = &resource.definition.root;
+                let display = resource.definition.display_path.clone();
+                files.read.push((root.clone(), display));
+                if grants.can_write(caller, name) {
+                    files.write.push(root.clone());
+                }
+            }
+        }
+        files
     }
 
     fn write_granted(&self, caller: &str, target: &str) -> bool {

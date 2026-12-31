@@ -757,6 +757,8 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<Vec<&'static str>> {
                     "fb61f857e71698725f5e2fdb93b84d32f776f06168ea7db9d3d338afb899dd73";
                 const STATIC_MENU: &str =
                     "8c2000d01a56dfae20683e6fece04babe64325c8bbb49dd5d8de17f6f492722f";
+                const SLOW_MENU: &str =
+                    "995aadbd5a5669435e1467ad247315da39cc267741a7ac161fe1e3088cc2ed55";
                 let (backup, expected) = match name {
                     "server.lua" if hash == PREVIOUS_SERVER => {
                         ("monitor-before-beta4.lua", PREVIOUS_SERVER)
@@ -768,6 +770,7 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<Vec<&'static str>> {
                         ("menu-before-live-status.lua", STATIC_MENU)
                     }
                     "menu.lua" if hash == LATENT_MENU => ("menu-before-latent.lua", LATENT_MENU),
+                    "menu.lua" if hash == SLOW_MENU => ("menu-before-console.lua", SLOW_MENU),
                     _ => {
                         edited.push(name);
                         continue;

@@ -33,4 +33,4 @@ Resources with their own connection, such as Ox Core and NPWD, need the same lin
 
 ## Checked
 
-Windows, MariaDB 13.0, Node 26.15, no players: OxMySQL 2.14.4 and 2.15.0 with queries, prepared statements, both kinds of transactions, errors, 500 queries at once and a result of 20,000 rows, ox_lib 3.43.2 and Ox Core 1.5.14 up to their first database access. The remote address was a relay on the same computer. [Speed](benchmarks.md#database).
+Windows, MariaDB 13.0, Node 26.15, no players: OxMySQL 2.14.4 and 2.15.0 with queries, prepared statements, both kinds of transactions, errors, 500 queries at once and a result of 20,000 rows, ox_lib 3.43.2 and Ox Core 1.5.14 up to their first database access. The remote address was a relay on the same computer.

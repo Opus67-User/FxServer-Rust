@@ -317,7 +317,10 @@ fn multicast_dns_is_a_plain_boolean_before_and_after_cfg_replay() -> Result<()> 
 fn external_profile_applies_cfg_and_the_database_connection() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path();
-    fs::write(path.join("node.exe"), "")?;
+    fs::write(
+        path.join(if cfg!(windows) { "node.exe" } else { "node" }),
+        "",
+    )?;
     fs::write(
         path.join("server.cfg"),
         "endpoint_add_tcp 0.0.0.0:30120\nendpoint_add_udp 0.0.0.0:30120\nsv_filterRequestControl 2\nexec sql.cfg\n",

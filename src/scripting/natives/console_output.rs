@@ -6,7 +6,7 @@ use std::{
 
 use mlua::{Lua, LuaString, MultiValue, Value};
 
-use crate::scripting::natives::references::RetainedReference;
+use crate::{console::filters, scripting::natives::references::RetainedReference};
 
 const RECORD_LIMIT: usize = 1500;
 const BYTE_LIMIT: usize = 1024 * 1024;
@@ -53,6 +53,9 @@ impl ConsoleOutput {
     }
 
     pub(in crate::scripting) fn record(&self, channel: &str, message: &[u8]) {
+        if filters::visibility(channel) == filters::Visibility::Dropped {
+            return;
+        }
         let recent = &message[message.len().saturating_sub(BYTE_LIMIT)..];
         {
             let mut records = self.records.borrow_mut();
