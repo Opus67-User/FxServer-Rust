@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     f32::consts::{FRAC_PI_2, FRAC_PI_4},
     sync::{Arc, Mutex},
 };
@@ -15,17 +15,24 @@ use super::{
 };
 use crate::server::onesync::world::DecoySupport;
 
-const SAMPLE_MILLIS: u64 = 500;
+const STEP_MILLIS: u64 = 100;
+const AHEAD_MILLIS: u64 = 1000;
+const TRACK_MILLIS: u64 = 20_000;
+const TRACK_STEPS: usize = (TRACK_MILLIS / STEP_MILLIS) as usize;
+const CHECKED_STEPS: usize = 20;
 const SEARCH_MILLIS: u64 = 1000;
-const REFRESH_MILLIS: u64 = 200;
 const DELIVERY_MILLIS: u64 = 1000;
 const FRESH_MILLIS: u64 = 300;
 const LONGEST_STEP_MILLIS: u64 = 100;
 const LOOK_MILLIS: u64 = 400;
-const MAX_SPOTS: usize = 512;
-const PLACES_PER_SEARCH: usize = 8;
-const SPOT_SIZE: f32 = 4.0;
-const SPOT_RANGE: f32 = 150.0;
+const MAX_TRACKS: usize = 64;
+const TRACKS_PER_SEARCH: usize = 8;
+const CELL_SIZE: f32 = 4.0;
+const RECORDING_RANGE: f32 = 150.0;
+const LONGEST_STEP: f32 = 2.0;
+const HIGHEST_STEP: f32 = 0.3;
+const HALF_TURN: i32 = 63;
+const LARGEST_TURN: u64 = 30;
 const NEAREST: f32 = 15.0;
 const FARTHEST: f32 = 60.0;
 const TOO_NEAR: f32 = 10.0;
@@ -42,6 +49,7 @@ const BODY_RADIUS: f32 = 0.4;
 const KEPT_NODES: [usize; 12] = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const DYNAMIC_STATE: usize = 2;
 const ORIENTATION: usize = 17;
+const MOVEMENT: usize = 18;
 const TASKS: usize = 19;
 const SECTOR: usize = 28;
 const SECTOR_OFFSET: usize = 29;
@@ -54,13 +62,13 @@ pub(super) struct Decoy {
     pub(super) object: u16,
     pub(super) entity: Option<Entity>,
     pub(super) phase: Phase,
-    pub(super) spots: BTreeMap<[i32; 3], Spot>,
-    fixed: Option<Spot>,
+    pub(super) tracks: BTreeMap<[i32; 3], Track>,
+    trails: BTreeMap<u16, VecDeque<Arc<Step>>>,
+    fixed: Option<[f32; 3]>,
     name: Arc<str>,
     uniqifier: u16,
-    ends: u64,
+    pub(super) ends: u64,
     bucket: i32,
-    seen: BTreeMap<u16, [f32; 3]>,
     sampled: u64,
     stepped: u64,
 }
@@ -77,12 +85,15 @@ pub(super) struct Round {
     pub(super) ends: u64,
     pub(super) gaze: u64,
     refreshed: u64,
+    track: Track,
 }
 
-#[derive(Clone)]
-pub(super) struct Spot {
+type Track = Arc<[Arc<Step>]>;
+
+pub(super) struct Step {
+    at: u64,
     pub(super) position: [f32; 3],
-    nodes: [(usize, Option<NodeData>); 4],
+    nodes: [(usize, Option<NodeData>); 5],
 }
 
 fn random(limit: u64) -> u64 {
@@ -182,24 +193,30 @@ pub(super) fn concealed(
     })
 }
 
-impl Spot {
-    fn at(position @ [x, y, z]: [f32; 3]) -> Self {
+impl Step {
+    fn at(position @ [x, y, z]: [f32; 3], turn: i32, at: u64) -> Self {
         let (east, x) = sector_axis(x, 512.0, 54.0);
         let (north, y) = sector_axis(y, 512.0, 54.0);
         let (level, z) = sector_axis(z + 1700.0, 0.0, 69.0);
         let [x, y, z] = [x, y, z].map(|ratio| (12, offset(ratio, 12)));
+        let heading = [
+            (1, usize::from(turn < 0)),
+            (7, turn.unsigned_abs() as usize),
+        ];
         Self {
+            at,
             position,
             nodes: [
                 (DYNAMIC_STATE, None),
-                (ORIENTATION, Some(node(&[(16, 0)]))),
+                (ORIENTATION, Some(node(&[heading, heading].concat()))),
+                (MOVEMENT, None),
                 (SECTOR, Some(node(&[(10, east), (10, north), (6, level)]))),
                 (SECTOR_OFFSET, Some(node(&[(1, 0), x, y, z]))),
             ],
         }
     }
 
-    fn of(entity: &Entity) -> Option<Self> {
+    fn of(entity: &Entity, at: u64) -> Option<Self> {
         let tree = &entity.tree;
         let position = tree.decoded_position(PLAYER_TYPE)?;
         let mut offsets = tree.sector_offset(SECTOR_OFFSET, true)?;
@@ -212,19 +229,70 @@ impl Spot {
         };
         let copy = |index: usize| (index, tree.nodes[index].clone());
         Some(Self {
+            at,
             position,
             nodes: [
                 copy(DYNAMIC_STATE),
                 copy(ORIENTATION),
+                copy(MOVEMENT),
                 copy(SECTOR),
                 (SECTOR_OFFSET, Some(offset)),
             ],
         })
     }
+
+    fn follows(&self, before: &Self) -> bool {
+        self.at.saturating_sub(before.at) < 5 * STEP_MILLIS
+            && (self.position[2] - before.position[2]).abs() < HIGHEST_STEP
+            && distance(self.position, before.position) < LONGEST_STEP
+    }
+}
+
+fn standing_track(place: [f32; 3]) -> Track {
+    let mut turn = random(2 * HALF_TURN as u64 + 1) as i32 - HALF_TURN;
+    let mut at = 0;
+    let mut steps = Vec::new();
+    while at < TRACK_MILLIS {
+        steps.push(Arc::new(Step::at(place, turn, at)));
+        at += 2000 + random(4000);
+        turn += random(2 * LARGEST_TURN + 1) as i32 - LARGEST_TURN as i32;
+        turn = (turn + HALF_TURN).rem_euclid(2 * HALF_TURN + 1) - HALF_TURN;
+    }
+    steps.into()
+}
+
+impl Round {
+    fn step(&self, now: u64) -> &Step {
+        let elapsed = now.saturating_sub(self.started);
+        let next = self
+            .track
+            .partition_point(|step| step.at - self.track[0].at <= elapsed);
+        &self.track[next.max(1) - 1]
+    }
 }
 
 impl Decoy {
-    fn dress(&self, template: &Entity, spot: &Spot, now: u64) -> Entity {
+    fn keep_track(&mut self, trail: &VecDeque<Arc<Step>>, focus: [f32; 3]) {
+        let cell = trail[0]
+            .position
+            .map(|value| (value / CELL_SIZE).floor() as i32);
+        if self.tracks.contains_key(&cell) {
+            return;
+        }
+        if self.tracks.len() >= MAX_TRACKS {
+            let farthest = self
+                .tracks
+                .iter()
+                .max_by(|(_, a), (_, b)| {
+                    distance(a[0].position, focus).total_cmp(&distance(b[0].position, focus))
+                })
+                .map(|(&cell, _)| cell);
+            farthest.and_then(|cell| self.tracks.remove(&cell));
+        }
+        self.tracks.insert(cell, trail.iter().cloned().collect());
+    }
+
+    fn dress(&self, template: &Entity, first: &Step, now: u64) -> Entity {
         let mut tree = SyncTree {
             extended_ids: template.tree.extended_ids,
             ..SyncTree::empty(&PLAYER_TREE)
@@ -232,7 +300,7 @@ impl Decoy {
         for index in KEPT_NODES {
             tree.nodes[index] = template.tree.nodes[index].clone();
         }
-        for (index, node) in spot.nodes.clone() {
+        for (index, node) in first.nodes.clone() {
             tree.nodes[index] = node;
         }
         tree.nodes[TASKS] = Some(NodeData {
@@ -301,13 +369,13 @@ impl Replication {
                         object,
                         entity: None,
                         phase: pause(now),
-                        spots: BTreeMap::new(),
-                        fixed: order.place.map(Spot::at),
+                        tracks: BTreeMap::new(),
+                        trails: BTreeMap::new(),
+                        fixed: order.place,
                         name: self.unused_name(),
                         uniqifier: random(u64::from(u16::MAX)) as u16,
-                        ends: now + u64::from(order.minutes) * 60_000,
+                        ends: now + u64::from(order.millis),
                         bucket: self.player_bucket(suspect).unwrap_or_default(),
-                        seen: BTreeMap::new(),
                         sampled: 0,
                         stepped: now,
                     }
@@ -409,29 +477,24 @@ impl Replication {
         let map = self.testable(test, &recipient);
         if test.fixed.is_none()
             && let Some(map) = map
-            && now.saturating_sub(test.sampled) >= SAMPLE_MILLIS
+            && now.saturating_sub(test.sampled) >= STEP_MILLIS
         {
-            self.record_spots(test, &recipient, world, map);
+            self.record_tracks(test, &recipient, world, map, now);
             test.sampled = now;
         }
         if recipient.bucket != test.bucket {
             test.bucket = recipient.bucket;
-            test.spots.clear();
-            test.seen.clear();
+            test.tracks.clear();
+            test.trails.clear();
         }
         let Phase::Round(round) = &mut test.phase else {
             return None;
         };
-        let holds = recipient.focus.zip(map).is_some_and(|(focus, map)| {
-            (TOO_NEAR..=TOO_FAR).contains(&distance(focus, round.place))
-                && concealed(
-                    map,
-                    &recipient,
-                    round.place,
-                    HOLD_REACH,
-                    self.settings.fog_padding,
-                    now,
-                )
+        round.place = round.step(now).position;
+        let ahead = round.step(now + AHEAD_MILLIS).position;
+        let holds = map.is_some_and(|map| {
+            self.stays_hidden(map, &recipient, round.place, now)
+                && (ahead == round.place || self.stays_hidden(map, &recipient, ahead, now))
         });
         let missing = round.real
             && now.saturating_sub(round.started) > DELIVERY_MILLIS
@@ -449,16 +512,37 @@ impl Replication {
             round.gaze += now.saturating_sub(test.stepped).min(LONGEST_STEP_MILLIS);
         }
         if let Some(entity) = &mut test.entity
-            && now.saturating_sub(round.refreshed) >= REFRESH_MILLIS
+            && now.saturating_sub(round.refreshed) >= STEP_MILLIS
         {
             round.refreshed = now;
             entity.timestamp = now as u32;
             entity.revision += 1;
-            if let Some(nodes) = &mut entity.node_revisions {
-                nodes[SECTOR_OFFSET] = entity.revision;
+            let revisions = entity.node_revisions.as_deref_mut().unwrap_or_default();
+            for (index, node) in &round.step(now).nodes {
+                let known = &mut entity.tree.nodes[*index];
+                if *index == SECTOR_OFFSET || known != node {
+                    known.clone_from(node);
+                    if let Some(revision) = revisions.get_mut(*index) {
+                        *revision = entity.revision;
+                    }
+                }
             }
         }
         None
+    }
+
+    fn stays_hidden(&self, map: MapView, recipient: &Recipient, place: [f32; 3], now: u64) -> bool {
+        recipient
+            .focus
+            .is_some_and(|focus| (TOO_NEAR..=TOO_FAR).contains(&distance(focus, place)))
+            && concealed(
+                map,
+                recipient,
+                place,
+                HOLD_REACH,
+                self.settings.fog_padding,
+                now,
+            )
     }
 
     fn gaze(&self, recipient: &Recipient, now: u64) -> Option<([f32; 3], [f32; 3])> {
@@ -485,43 +569,42 @@ impl Replication {
         })
     }
 
-    fn record_spots(&self, test: &mut Decoy, recipient: &Recipient, world: &World, map: MapView) {
+    fn record_tracks(
+        &self,
+        test: &mut Decoy,
+        recipient: &Recipient,
+        world: &World,
+        map: MapView,
+        now: u64,
+    ) {
         let Some(focus) = recipient.focus else {
             return;
         };
-        let mut seen = BTreeMap::new();
+        let mut trails = BTreeMap::new();
         for (id, entity) in self.standing_players(test.bucket, world) {
-            let Some(position @ [x, y, z]) = entity.tree.decoded_position(PLAYER_TYPE) else {
+            let Some(step) = Step::of(entity, now) else {
                 continue;
             };
-            seen.insert(id, position);
-            let walked = test.seen.get(&id).is_some_and(|before| {
-                (before[2] - z).abs() < 0.3 && distance(*before, position) < SPOT_SIZE
-            });
-            let cell = position.map(|value| (value / SPOT_SIZE).floor() as i32);
-            if !walked
-                || distance(position, focus) > SPOT_RANGE
-                || test.spots.contains_key(&cell)
-                || map.clear_segment(position, [x, y, z - FLOOR_DEPTH])
+            let [x, y, z] = step.position;
+            if distance(step.position, focus) > RECORDING_RANGE
+                || map.clear_segment(step.position, [x, y, z - FLOOR_DEPTH])
             {
                 continue;
             }
-            let Some(spot) = Spot::of(entity) else {
-                continue;
-            };
-            if test.spots.len() >= MAX_SPOTS {
-                let farthest = test
-                    .spots
-                    .iter()
-                    .max_by(|(_, a), (_, b)| {
-                        distance(a.position, focus).total_cmp(&distance(b.position, focus))
-                    })
-                    .map(|(&cell, _)| cell);
-                farthest.and_then(|cell| test.spots.remove(&cell));
+            let mut trail = test.trails.remove(&id).unwrap_or_default();
+            if trail.back().is_some_and(|before| !step.follows(before)) {
+                trail.clear();
             }
-            test.spots.insert(cell, spot);
+            trail.push_back(Arc::new(step));
+            if trail.len() > TRACK_STEPS {
+                trail.pop_front();
+            }
+            if trail.len() == TRACK_STEPS {
+                test.keep_track(&trail, focus);
+            }
+            trails.insert(id, trail);
         }
-        test.seen = seen;
+        test.trails = trails;
     }
 
     fn start_round(
@@ -533,7 +616,7 @@ impl Replication {
         now: u64,
     ) -> bool {
         let recipient = self.recipient(suspect, Some(world), now);
-        let Some(spot) = self.choose_spot(test, &recipient, now) else {
+        let Some(track) = self.choose_track(test, &recipient, now) else {
             return false;
         };
         let player = &self.players[&suspect];
@@ -554,50 +637,59 @@ impl Replication {
         };
         if real {
             test.uniqifier = test.uniqifier.wrapping_add(1).max(1);
-            test.entity = Some(test.dress(template, &spot, now));
+            test.entity = Some(test.dress(template, &track[0], now));
             self.names.insert(test.id, Arc::clone(&test.name));
         }
         test.phase = Phase::Round(Round {
-            place: spot.position,
+            place: track[0].position,
             real,
             started: now,
             ends: now + 12_000 + random(8000),
             gaze: 0,
             refreshed: now,
+            track,
         });
         true
     }
 
-    fn choose_spot(&self, test: &Decoy, recipient: &Recipient, now: u64) -> Option<Spot> {
+    fn choose_track(&self, test: &Decoy, recipient: &Recipient, now: u64) -> Option<Track> {
         let map = self.testable(test, recipient)?;
         let focus = recipient.focus?;
         let (rotation, origin) = self.gaze(recipient, now)?;
-        let mut spots: Vec<_> = test
-            .spots
-            .values()
-            .chain(&test.fixed)
-            .filter(|spot| {
-                (NEAREST..=FARTHEST).contains(&distance(focus, spot.position))
-                    && degrees_off(rotation, origin, spot.position) >= MIN_OFF_VIEW
+        let mut tracks: Vec<_> = test
+            .fixed
+            .map(standing_track)
+            .into_iter()
+            .chain(test.tracks.values().cloned())
+            .filter(|track| {
+                let start = track[0].position;
+                (NEAREST..=FARTHEST).contains(&distance(focus, start))
+                    && degrees_off(rotation, origin, start) >= MIN_OFF_VIEW
             })
             .collect();
-        for _ in 0..PLACES_PER_SEARCH.min(spots.len()) {
-            let spot = spots.swap_remove(random(spots.len() as u64) as usize);
+        for _ in 0..TRACKS_PER_SEARCH.min(tracks.len()) {
+            let track = tracks.swap_remove(random(tracks.len() as u64) as usize);
+            let start = track[0].position;
             let crowded = self.players.keys().any(|&id| {
                 self.focus(id, self.trusted_vehicle(id))
-                    .is_some_and(|other| distance(other, spot.position) < PLAYER_GAP)
+                    .is_some_and(|other| distance(other, start) < PLAYER_GAP)
             });
             if !crowded
                 && concealed(
                     map,
                     recipient,
-                    spot.position,
+                    start,
                     CHOOSE_REACH,
                     self.settings.fog_padding,
                     now,
                 )
+                && track
+                    .iter()
+                    .step_by(CHECKED_STEPS)
+                    .chain(track.last())
+                    .all(|step| self.stays_hidden(map, recipient, step.position, now))
             {
-                return Some(spot.clone());
+                return Some(track);
             }
         }
         None

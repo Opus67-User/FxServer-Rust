@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::{ScriptWorld, WorldEvent};
 
 const MAX_RUNNING: usize = 8;
-const MAX_MINUTES: u16 = 60;
+const MAX_MILLIS: u32 = 3_600_000;
 const MIN_ROUNDS: u32 = 8;
 const MAX_CHANCE: f64 = 0.01;
 pub(crate) const NEEDS_ONESYNC: &str = "The decoy test needs OneSync with more than 128 player slots. Put \"set onesync on\" in server.cfg and restart the server.";
@@ -41,7 +41,7 @@ pub(crate) struct DecoyResult {
 struct Running {
     result: DecoyResult,
     decoy: u16,
-    minutes: u16,
+    millis: u32,
     place: Option<[f32; 3]>,
     stopped: bool,
 }
@@ -55,7 +55,7 @@ pub(super) struct Decoys {
 pub(in crate::server::onesync) struct DecoyOrder {
     pub(in crate::server::onesync) player: u16,
     pub(in crate::server::onesync) decoy: u16,
-    pub(in crate::server::onesync) minutes: u16,
+    pub(in crate::server::onesync) millis: u32,
     pub(in crate::server::onesync) place: Option<[f32; 3]>,
     pub(in crate::server::onesync) stopped: bool,
 }
@@ -132,16 +132,16 @@ impl ScriptWorld {
         &self,
         player: u16,
         name: &str,
-        minutes: i32,
+        duration: i32,
         place: Option<[f32; 3]>,
         reserve_id: impl FnOnce() -> u16,
     ) -> Result<(), String> {
-        let Some(minutes) = u16::try_from(minutes)
+        let Some(millis) = u32::try_from(duration)
             .ok()
-            .filter(|minutes| (1..=MAX_MINUTES).contains(minutes))
+            .filter(|millis| (1..=MAX_MILLIS).contains(millis))
         else {
             return Err(format!(
-                "The minutes must be a whole number from 1 to {MAX_MINUTES}, or 0 to stop."
+                "The duration must be a whole number of milliseconds from 1 to {MAX_MILLIS}, or 0 to stop."
             ));
         };
         if place.is_some_and(|place| !in_world(place)) {
@@ -159,7 +159,7 @@ impl ScriptWorld {
         }
         if decoys.running.contains_key(&player) {
             return Err(format!(
-                "A decoy test of {name} ({player}) is already running. Stop it with 0 minutes and wait for playerDecoyResult."
+                "A decoy test of {name} ({player}) is already running. Stop it with a duration of 0 and wait for playerDecoyResult."
             ));
         }
         if decoys.running.len() >= MAX_RUNNING {
@@ -174,7 +174,7 @@ impl ScriptWorld {
                     report: DecoyReport::default(),
                 },
                 decoy: reserve_id(),
-                minutes,
+                millis,
                 place,
                 stopped: false,
             },
@@ -200,7 +200,7 @@ impl ScriptWorld {
             .map(|(&player, test)| DecoyOrder {
                 player,
                 decoy: test.decoy,
-                minutes: test.minutes,
+                millis: test.millis,
                 place: test.place,
                 stopped: test.stopped,
             })

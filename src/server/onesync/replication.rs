@@ -1049,7 +1049,7 @@ struct SyncTree {
     extended_ids: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct NodeData {
     bits: Vec<u8>,
     len: usize,

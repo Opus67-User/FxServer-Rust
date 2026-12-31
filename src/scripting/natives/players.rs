@@ -264,9 +264,9 @@ pub(super) fn register_decoy(
     globals.raw_set(
         "SetPlayerDecoy",
         lua.create_function(
-            move |_, (player, minutes, x, y, z): (Value, Value, Value, Value, Value)| {
+            move |_, (player, duration, x, y, z): (Value, Value, Value, Value, Value)| {
                 let player = convert_string(&stringify, player, SET_PLAYER_DECOY, 0)?;
-                let minutes = slot.word(minutes)?;
+                let duration = slot.word(duration)?;
                 let mut place = [0.0; 3];
                 for (coordinate, value) in place.iter_mut().zip([x, y, z]) {
                     *coordinate = match value {
@@ -280,14 +280,15 @@ pub(super) fn register_decoy(
                     return Ok(0);
                 };
                 let player = player_id(&player.as_bytes());
-                if minutes == 0 {
+                if duration == 0 {
                     return Ok(i32::from(player.is_some_and(|id| world.stop_decoy(id))));
                 }
                 let started = player
                     .and_then(|id| Some((id, sessions.player_name(id.into())?)))
                     .ok_or_else(|| "This player is not connected.".to_owned())
                     .and_then(|(id, name)| {
-                        world.start_decoy(id, &name, minutes, place, || sessions.reserve_decoy_id())
+                        world
+                            .start_decoy(id, &name, duration, place, || sessions.reserve_decoy_id())
                     });
                 if let Err(reason) = &started {
                     crate::console::error!("SetPlayerDecoy: {reason}");

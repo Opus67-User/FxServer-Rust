@@ -28,14 +28,14 @@ RegisterNetEvent('probe:run', function()
     local outside = vector3(0.0, 0.0, 9000.0)
     local hash, explicit = 0xd1a8989d, Citizen.ReturnResultAnyway()
     TriggerClientEvent('probe:started', source,
-        started(SetPlayerDecoy(9, 5)),
-        started(SetPlayerDecoy(2, 61)),
-        started(SetPlayerDecoy(2, 5, outside.x, outside.y, outside.z)),
-        started(SetPlayerDecoy(2, 5, 0, 0, 9000)),
-        started(Citizen.InvokeNative(hash, '2', 5, outside, explicit)),
+        started(SetPlayerDecoy(9, 300000)),
+        started(SetPlayerDecoy(2, 3600001)),
+        started(SetPlayerDecoy(2, 300000, outside.x, outside.y, outside.z)),
+        started(SetPlayerDecoy(2, 300000, 0, 0, 9000)),
+        started(Citizen.InvokeNative(hash, '2', 300000, outside, explicit)),
         started(SetPlayerDecoy(2, 0)),
-        started(SetPlayerDecoy(2, 5)),
-        started(SetPlayerDecoy(2, 5)))
+        started(SetPlayerDecoy(2, 300000)),
+        started(SetPlayerDecoy(2, 300000)))
 end)
 RegisterNetEvent('probe:stop', function()
     TriggerClientEvent('probe:stopped', source, started(SetPlayerDecoy(2, 0)))

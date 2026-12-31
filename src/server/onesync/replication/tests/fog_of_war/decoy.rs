@@ -111,18 +111,26 @@ impl Scene {
         }
     }
 
+    fn record(&mut self, path: impl Fn(f32) -> [f32; 3]) {
+        for step in 0..=200 {
+            self.now += 80;
+            self.tick(&[(2, path(step as f32 / 200.0))]);
+            self.sync.decoys.get_mut(&SUSPECT).unwrap().phase = Phase::Waiting(u64::MAX);
+        }
+        self.tick(&[(2, [140.0, 0.0, 94.0])]);
+        self.run(400);
+    }
+
     fn order(&self, place: Option<[f32; 3]>) {
         self.world
-            .start_decoy(SUSPECT, "Player 1", 10, place, || DECOY)
+            .start_decoy(SUSPECT, "Player 1", 600_000, place, || DECOY)
             .unwrap();
     }
 
     fn start(&mut self) -> u16 {
         self.order(None);
-        self.run(1200);
-        self.tick(&[(2, [140.0, 0.0, 94.0])]);
-        self.run(400);
-        assert_eq!(self.sync.decoys[&SUSPECT].spots.len(), 3);
+        self.record(|_| HIDDEN);
+        assert_eq!(self.sync.decoys[&SUSPECT].tracks.len(), 3);
         self.sync.decoys[&SUSPECT].object
     }
 
@@ -329,7 +337,8 @@ fn only_the_suspect_receives_the_decoy_and_nothing_else_knows_it() {
     assert!(data.player_sync.vehicle.is_none());
     assert_eq!(tree.nodes[17].as_ref().unwrap().bits, [0x22, 0x22]);
     assert_eq!(tree.nodes[19].as_ref().unwrap().len, 9);
-    assert!(tree.nodes[18].is_none() && tree.nodes[20].is_none());
+    assert_eq!(tree.nodes[18].as_ref().unwrap().len, 9);
+    assert!(tree.nodes[20].is_none());
 
     for id in 2..=3 {
         for _ in 0..3 {
@@ -358,7 +367,7 @@ fn only_the_suspect_receives_the_decoy_and_nothing_else_knows_it() {
             .filter(|record| matches!(record, Sent::Sync(id, _) if *id == object))
             .count();
     }
-    assert!((4..=6).contains(&updates), "{updates}");
+    assert!((9..=11).contains(&updates), "{updates}");
 
     scene.end_round();
     assert_eq!(scene.slots(SUSPECT), [(DECOY, false)]);
@@ -520,10 +529,9 @@ fn places_need_a_floor_a_wide_wall_and_distance_from_the_view() {
         scene.tick(&[]);
         assert!(scene.active().is_none());
     }
-    scene.tick(&[(2, [140.0, 0.0, 120.0])]);
-    scene.run(1500);
-    let spots = &scene.sync.decoys[&SUSPECT].spots;
-    assert!(spots.values().all(|spot| spot.position[2] < 95.0));
+    scene.record(|_| [140.0, 0.0, 120.0]);
+    let tracks = &scene.sync.decoys[&SUSPECT].tracks;
+    assert!(tracks.values().all(|track| track[0].position[2] < 95.0));
 }
 
 #[test]
@@ -551,9 +559,45 @@ fn stopping_and_leaving_clean_up_and_free_the_object_id() {
     }
     let mut scene = Scene::new();
     scene.start();
-    scene.now += 600_000;
+    scene.now = scene.sync.decoys[&SUSPECT].ends - 40;
+    scene.tick(&[]);
+    assert!(scene.finished().is_empty());
     scene.tick(&[]);
     assert_eq!(scene.finished(), [true]);
+}
+
+#[test]
+fn the_decoy_repeats_the_recorded_walk_of_a_real_player() {
+    let mut scene = Scene::new();
+    scene.order(None);
+    let from = [50.0, -19.0, 94.0];
+    let y = |entity: &Entity| entity.tree.decoded_position(PLAYER_TYPE).unwrap()[1];
+    scene.record(|part| [from[0], from[1] + 30.0 * part, from[2]]);
+    scene.look(PI);
+    for real in [true, false] {
+        scene.round_at(real, from);
+        scene.run(5000);
+        let place = scene.active().expect("walk stays hidden").place;
+        assert!((place[1] + 11.5).abs() < 0.5, "{place:?}");
+        let entity = scene.sync.decoys[&SUSPECT].entity.as_ref();
+        assert_eq!(entity.is_some(), real);
+        if let Some(entity) = entity {
+            assert!((y(entity) - place[1]).abs() < 0.2);
+            assert_eq!(entity.tree.nodes[18].as_ref().unwrap().len, 9);
+        }
+        scene.end_round();
+        scene.frame(SUSPECT);
+        scene.run(600);
+    }
+
+    let mut scene = Scene::new();
+    scene.order(None);
+    scene.record(|part| [50.0, 120.0 * part, 94.0]);
+    for _ in 0..100 {
+        scene.sync.decoys.get_mut(&SUSPECT).unwrap().phase = Phase::Waiting(0);
+        scene.tick(&[]);
+        assert!(scene.active().is_none(), "walks out of cover");
+    }
 }
 
 #[test]
@@ -562,13 +606,24 @@ fn a_given_place_is_used_only_while_a_wall_hides_it_and_needs_ground() {
     let mut scene = Scene::new();
     scene.order(Some(place));
     scene.run(1200);
-    assert!(scene.sync.decoys[&SUSPECT].spots.is_empty());
+    assert!(scene.sync.decoys[&SUSPECT].tracks.is_empty());
     scene.round_at(true, place);
     let entity = scene.sync.decoys[&SUSPECT].entity.as_ref().unwrap();
     let position = entity.tree.decoded_position(PLAYER_TYPE).unwrap();
     for (actual, expected) in position.into_iter().zip(place) {
         assert!((actual - expected).abs() < 0.05);
     }
+    let heading = |scene: &Scene| {
+        let entity = scene.sync.decoys[&SUSPECT].entity.as_ref().unwrap();
+        entity.tree.nodes[17].as_ref().unwrap().bits.clone()
+    };
+    let mut headings = BTreeSet::from([heading(&scene)]);
+    for _ in 0..5 {
+        scene.run(2000);
+        headings.insert(heading(&scene));
+        assert_eq!(scene.active().unwrap().place, place);
+    }
+    assert!(headings.len() > 1);
     scene.world.set_player_bucket(SUSPECT, 4);
     scene.tick(&[]);
     assert!(scene.active().is_none());
@@ -730,7 +785,7 @@ fn a_hit_on_the_decoy_is_counted_and_kept_from_scripts() {
     sync.replication.run_decoys(now, &sync.objects);
     assert!(
         world
-            .start_decoy(SUSPECT, "Player 1", 10, None, || DECOY)
+            .start_decoy(SUSPECT, "Player 1", 600_000, None, || DECOY)
             .is_ok()
     );
     sync.replication.run_decoys(now, &sync.objects);
@@ -757,24 +812,24 @@ fn a_hit_on_the_decoy_is_counted_and_kept_from_scripts() {
 
 #[test]
 fn missing_requirements_and_wrong_values_are_explained() {
-    let order = |world: &ScriptWorld, id: u16, minutes, place| {
+    let order = |world: &ScriptWorld, id: u16, duration, place| {
         world
-            .start_decoy(id, "Player", minutes, place, || DECOY + id)
+            .start_decoy(id, "Player", duration, place, || DECOY + id)
             .err()
             .unwrap_or_default()
     };
     let world = ScriptWorld::default();
-    assert!(order(&world, 1, 10, None).contains("set onesync on"));
+    assert!(order(&world, 1, 600_000, None).contains("set onesync on"));
     world.decoy_orders(DecoySupport::NoMap);
-    assert!(order(&world, 1, 10, None).contains("set sv_enableFogOfWar true"));
+    assert!(order(&world, 1, 600_000, None).contains("set sv_enableFogOfWar true"));
     world.decoy_orders(DecoySupport::Ready);
-    assert!(order(&world, 1, 10, None).contains("has not spawned yet"));
+    assert!(order(&world, 1, 600_000, None).contains("has not spawned yet"));
     assert!(!world.stop_decoy(1));
 
     let (_sync, world) = big_world(9);
     world.decoy_orders(DecoySupport::Ready);
-    for minutes in [-1, 0, 61, i32::MAX, 65_537] {
-        assert!(order(&world, 1, minutes, None).contains("from 1 to 60"));
+    for duration in [i32::MIN, -1, 0, 3_600_001, i32::MAX] {
+        assert!(order(&world, 1, duration, None).contains("from 1 to 3600000"));
     }
     for place in [
         [f32::NAN, 0.0, 0.0],
@@ -782,13 +837,13 @@ fn missing_requirements_and_wrong_values_are_explained() {
         [30_000.0, 0.0, 0.0],
         [0.0, 0.0, 2_700.0],
     ] {
-        assert!(order(&world, 1, 10, Some(place)).contains("outside the world"));
+        assert!(order(&world, 1, 600_000, Some(place)).contains("outside the world"));
     }
     for id in 1..=8 {
-        assert_eq!(order(&world, id, 10, None), "");
+        assert_eq!(order(&world, id, 600_000, None), "");
     }
-    assert!(order(&world, 1, 10, None).contains("already running"));
-    assert!(order(&world, 9, 10, None).contains("Only 8 decoy tests"));
+    assert!(order(&world, 1, 600_000, None).contains("already running"));
+    assert!(order(&world, 9, 600_000, None).contains("Only 8 decoy tests"));
 }
 
 #[test]

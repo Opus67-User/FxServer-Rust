@@ -599,11 +599,11 @@ function check()
     assert(GetConvar('missing', vector3(1, 2, 3)) == 'vec3(1.000000, 2.000000, 3.000000)')
     assert(select('#', SetConvar('probe', 1)) == 0 and GetConvar('probe', '') == '1')
     assert(select('#', SetCanSeePlayer(1, true)) == 0 and fails(SetCanSeePlayer, nil, true))
-    for _, minutes in ipairs({0, 10}) do
-        local started = SetPlayerDecoy(1, minutes, 1.0, 2.0, 3.0)
+    for _, duration in ipairs({0, 60000}) do
+        local started = SetPlayerDecoy(1, duration, 1.0, 2.0, 3.0)
         assert(not started or started == 0)
     end
-    assert(fails(SetPlayerDecoy, nil, 10))
+    assert(fails(SetPlayerDecoy, nil, 60000))
 end
 "#,
     )?;

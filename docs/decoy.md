@@ -16,23 +16,25 @@ It uses the player slots of OneSync `on` and the [Fog of War](fog-of-war.md) map
 ## Run a test
 
 ```lua
-SetPlayerDecoy(player, minutes, x, y, z)
+SetPlayerDecoy(player, duration, x, y, z)
 ```
 
 | Argument | What it does |
 | --- | --- |
 | `player` | Server ID of the player to test. |
-| `minutes` | How long the test runs, a whole number from 1 to 60. `0` stops a running test. |
+| `duration` | How long the test runs in milliseconds, a whole number up to `3600000` (one hour). `0` stops a running test. |
 | `x, y, z` | Where the decoy stands. Without them, or with three zeros, the server picks the places itself. |
 
 ```lua
-SetPlayerDecoy(12, 10)
+SetPlayerDecoy(12, 600000)
 
 local spot = GetEntityCoords(GetPlayerPed(source))
-SetPlayerDecoy(12, 10, spot.x, spot.y, spot.z)
+SetPlayerDecoy(12, 600000, spot.x, spot.y, spot.z)
 
 SetPlayerDecoy(12, 0)
 ```
+
+Use at least `600000` (10 minutes). A result needs 8 rounds with and 8 without the decoy, which takes about 6 minutes or more.
 
 It returns whether the test was started or stopped. When a test cannot start, the console says why. Up to 8 tests can run at once, one per player. To change the place, stop the test, wait for `playerDecoyResult` and start a new one.
 
@@ -40,14 +42,16 @@ Server only. It works in Lua and JavaScript, and by hash `0xD1A8989D`. Every ser
 
 **With your own place:** use the position of a standing player, about 1 m above solid ground. The decoy only shows up while a wall hides it from the tested player and all rules below are met. If the player never comes near such a view, the result is `not enough data`. Inside an interior, let the server pick the places, because only those carry the room.
 
-**Without a place:** the tested player has to walk around where players have stood on both sides of walls. In an empty field no round starts.
+**Without a place:** the tested player has to walk around where players have stood on both sides of walls. In an empty field no round starts. Prefer this when it matters that the decoy moves like a real player.
 
 ## How it works
 
-- Without a given place, the server remembers where players on foot stood on solid ground during the test and uses these places. The decoy only appears 15 to 60 m away, at least 20 degrees beside the current view and with no real player within 5 m.
+- **Without a given place** the server records how players on foot walk, turn and stand during the test. The decoy repeats 12 to 20 seconds of such a recording, only where all of it stays behind walls. The first round can start after 20 seconds of recording.
+- **At a given place** the decoy stands there and turns every 2 to 6 seconds.
+- The decoy only appears 15 to 60 m away, at least 20 degrees beside the current view and with no real player within 5 m.
 - A round takes 12 to 20 seconds, with a pause of 3 to 10 seconds. In about half of the rounds the decoy is not sent, and everything else stays the same. These control rounds show how often the camera lands on such a place by chance.
 - The choice is random. When one kind of round is two ahead, the other kind follows.
-- The decoy wears the look of another player on foot in the same bucket, or of the tested player if nobody else is there. Its name is made up.
+- The decoy wears the look of another player on foot in the same bucket, or of the tested player if nobody else is there. That includes clothes, health and weapon. Its name is made up. It never shoots, aims, jumps, talks or uses animations, and state bags of a framework are missing.
 - Every server tick checks the wall again, with a wider margin than Fog of War, also from 3 m around the player and from the predicted next position. When the decoy could come into view, it is removed and the round does not count. The same happens when the player comes within 10 m, enters a vehicle, dies, teleports, uses a free camera or changes the bucket.
 - A round counts as looked at when the camera points at the body for 0.4 seconds in total. The tolerance is 2 degrees.
 
