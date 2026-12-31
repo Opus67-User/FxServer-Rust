@@ -7,8 +7,8 @@ use crate::{
 };
 
 const SPIN: &str = "local function spin(seconds)
-    local finish = os.clock() + seconds
-    while os.clock() < finish do end
+    local finish = os.microtime() + seconds * 1000000
+    while os.microtime() < finish do end
 end\n";
 
 fn runtime(
@@ -98,8 +98,9 @@ fn time_and_bytes_go_to_the_resource_and_event_that_used_them() -> Result<()> {
     assert_eq!(event("answer").unwrap().sent, 1);
     assert_eq!(inner.events_in, 0.0);
     assert!(inner.longest >= 39.0, "{}", inner.longest);
-    assert!((9.0..39.0).contains(&outer.longest), "{}", outer.longest);
     assert!(work.longest >= 49.0, "{}", work.longest);
+    let own = 9.0..=work.longest - 39.0;
+    assert!(own.contains(&outer.longest), "{}", outer.longest);
     assert!(work.cpu > nested.cpu && nested.cpu > 0.0);
     let events: f64 = snapshot.events.iter().map(|row| row.cpu).sum();
     assert!(events <= elapsed + 1.0, "{events} {elapsed}");
