@@ -38,6 +38,7 @@ const FARTHEST: f32 = 60.0;
 const TOO_NEAR: f32 = 10.0;
 const TOO_FAR: f32 = 90.0;
 const PLAYER_GAP: f32 = 5.0;
+const PLACED_RANGE: f32 = 300.0;
 const CAMERA_REACH: f32 = 8.0;
 const FLOOR_DEPTH: f32 = 1.6;
 const EXTRA_MARGIN: f32 = 1.5;
@@ -64,7 +65,7 @@ pub(super) struct Decoy {
     pub(super) phase: Phase,
     pub(super) tracks: BTreeMap<[i32; 3], Track>,
     trails: BTreeMap<u16, VecDeque<Arc<Step>>>,
-    fixed: Option<[f32; 3]>,
+    fixed: bool,
     name: Arc<str>,
     uniqifier: u16,
     pub(super) ends: u64,
@@ -248,11 +249,11 @@ impl Step {
     }
 }
 
-fn standing_track(place: [f32; 3]) -> Track {
+fn standing_track(place: [f32; 3], millis: u64) -> Track {
     let mut turn = random(2 * HALF_TURN as u64 + 1) as i32 - HALF_TURN;
     let mut at = 0;
     let mut steps = Vec::new();
-    while at < TRACK_MILLIS {
+    while at < millis {
         steps.push(Arc::new(Step::at(place, turn, at)));
         at += 2000 + random(4000);
         turn += random(2 * LARGEST_TURN + 1) as i32 - LARGEST_TURN as i32;
@@ -262,7 +263,38 @@ fn standing_track(place: [f32; 3]) -> Track {
 }
 
 impl Round {
-    fn step(&self, now: u64) -> &Step {
+    fn standing(place: [f32; 3], millis: u64, now: u64) -> Self {
+        Self {
+            place,
+            real: true,
+            started: now,
+            ends: now + millis,
+            gaze: 0,
+            refreshed: now,
+            track: standing_track(place, millis),
+        }
+    }
+
+    fn refresh(&mut self, entity: &mut Entity, now: u64) {
+        if now.saturating_sub(self.refreshed) < STEP_MILLIS {
+            return;
+        }
+        self.refreshed = now;
+        entity.timestamp = now as u32;
+        entity.revision += 1;
+        let revisions = entity.node_revisions.as_deref_mut().unwrap_or_default();
+        for (index, node) in &self.step(now).nodes {
+            let known = &mut entity.tree.nodes[*index];
+            if node.is_some() && (*index == SECTOR_OFFSET || known != node) {
+                known.clone_from(node);
+                if let Some(revision) = revisions.get_mut(*index) {
+                    *revision = entity.revision;
+                }
+            }
+        }
+    }
+
+    fn step(&self, now: u64) -> &Arc<Step> {
         let elapsed = now.saturating_sub(self.started);
         let next = self
             .track
@@ -348,13 +380,7 @@ impl Replication {
             let mut test = match self.decoys.remove(&suspect) {
                 Some(test) => test,
                 None => {
-                    let floating = order.place.is_some_and(|place| self.lacks_ground(place));
-                    if floating {
-                        crate::console::error!(
-                            "SetPlayerDecoy: There is no ground under this place. Use the position of a standing player, for example from GetEntityCoords."
-                        );
-                    }
-                    let object = (present && !order.stopped && !floating)
+                    let object = (present && !order.stopped)
                         .then(|| {
                             let mut objects = objects.lock().expect("OneSync object ID lock");
                             objects.reserve_server(|id| self.id_is_pending(id))
@@ -368,10 +394,15 @@ impl Replication {
                         id: order.decoy,
                         object,
                         entity: None,
-                        phase: pause(now),
+                        phase: order.place.map_or_else(
+                            || pause(now),
+                            |place| {
+                                Phase::Round(Round::standing(place, u64::from(order.millis), now))
+                            },
+                        ),
                         tracks: BTreeMap::new(),
                         trails: BTreeMap::new(),
-                        fixed: order.place,
+                        fixed: order.place.is_some(),
                         name: self.unused_name(),
                         uniqifier: random(u64::from(u16::MAX)) as u16,
                         ends: now + u64::from(order.millis),
@@ -385,6 +416,17 @@ impl Replication {
                 self.hide_decoy(suspect, &mut test);
                 self.retired_server_ids.insert(test.object);
                 world.finish_decoy(suspect, !order.stopped && present);
+                continue;
+            }
+            if test.fixed {
+                if let Some(looked) = self.step_placed(suspect, &mut test, &world.shared(), now) {
+                    world.update_decoy(suspect, |report| {
+                        report.rounds = 1;
+                        report.looked = u32::from(looked);
+                    });
+                }
+                test.stepped = now;
+                self.decoys.insert(suspect, test);
                 continue;
             }
             let round = self.step_decoy(suspect, &mut test, &world.shared(), now);
@@ -410,14 +452,6 @@ impl Replication {
             test.stepped = now;
             self.decoys.insert(suspect, test);
         }
-    }
-
-    fn lacks_ground(&self, place @ [x, y, z]: [f32; 3]) -> bool {
-        self.collision
-            .as_ref()
-            .map(CollisionMap::view)
-            .filter(MapView::is_complete)
-            .is_some_and(|map| map.clear_segment(place, [x, y, z - FLOOR_DEPTH]))
     }
 
     fn unused_name(&self) -> Arc<str> {
@@ -466,6 +500,54 @@ impl Replication {
             .then_some(map)
     }
 
+    fn step_placed(
+        &mut self,
+        suspect: u16,
+        test: &mut Decoy,
+        world: &World,
+        now: u64,
+    ) -> Option<bool> {
+        let recipient = self.recipient(suspect, Some(world), now);
+        let Phase::Round(round) = &test.phase else {
+            return None;
+        };
+        let place = round.place;
+        let in_range = recipient.bucket == test.bucket
+            && recipient
+                .focus
+                .is_some_and(|focus| distance(focus, place) <= PLACED_RANGE);
+        if !in_range {
+            self.hide_decoy(suspect, test);
+        } else if test.entity.is_none() {
+            let step = Arc::clone(round.step(now));
+            let mut entity = self.disguise(suspect, test, &step, world, now)?;
+            entity.tree.nodes[DYNAMIC_STATE] = self
+                .standing_players(test.bucket, world)
+                .find(|(_, player)| {
+                    let position = player.tree.decoded_position(PLAYER_TYPE);
+                    position.is_some_and(|position| distance(position, place) < PLAYER_GAP)
+                })
+                .and_then(|(_, player)| player.tree.nodes[DYNAMIC_STATE].clone());
+            self.show_decoy(test, entity);
+        }
+        let through_wall = test.entity.is_some()
+            && self
+                .gaze(&recipient, now)
+                .is_some_and(|(rotation, origin)| looks_at(rotation, origin, place))
+            && self.testable(test, &recipient).is_some_and(|map| {
+                let padding = self.settings.fog_padding;
+                concealed(map, &recipient, place, HOLD_REACH, padding, now)
+            });
+        let Phase::Round(round) = &mut test.phase else {
+            return None;
+        };
+        if through_wall {
+            round.gaze += now.saturating_sub(test.stepped).min(LONGEST_STEP_MILLIS);
+        }
+        round.refresh(test.entity.as_mut()?, now);
+        Some(round.gaze >= LOOK_MILLIS)
+    }
+
     fn step_decoy(
         &mut self,
         suspect: u16,
@@ -475,8 +557,7 @@ impl Replication {
     ) -> Option<(bool, bool)> {
         let recipient = self.recipient(suspect, Some(world), now);
         let map = self.testable(test, &recipient);
-        if test.fixed.is_none()
-            && let Some(map) = map
+        if let Some(map) = map
             && now.saturating_sub(test.sampled) >= STEP_MILLIS
         {
             self.record_tracks(test, &recipient, world, map, now);
@@ -511,22 +592,8 @@ impl Replication {
         {
             round.gaze += now.saturating_sub(test.stepped).min(LONGEST_STEP_MILLIS);
         }
-        if let Some(entity) = &mut test.entity
-            && now.saturating_sub(round.refreshed) >= STEP_MILLIS
-        {
-            round.refreshed = now;
-            entity.timestamp = now as u32;
-            entity.revision += 1;
-            let revisions = entity.node_revisions.as_deref_mut().unwrap_or_default();
-            for (index, node) in &round.step(now).nodes {
-                let known = &mut entity.tree.nodes[*index];
-                if *index == SECTOR_OFFSET || known != node {
-                    known.clone_from(node);
-                    if let Some(revision) = revisions.get_mut(*index) {
-                        *revision = entity.revision;
-                    }
-                }
-            }
+        if let Some(entity) = &mut test.entity {
+            round.refresh(entity, now);
         }
         None
     }
@@ -607,6 +674,37 @@ impl Replication {
         test.trails = trails;
     }
 
+    fn disguise(
+        &self,
+        suspect: u16,
+        test: &Decoy,
+        first: &Step,
+        world: &World,
+        now: u64,
+    ) -> Option<Entity> {
+        let player = &self.players[&suspect];
+        if player.has_pending_removal(test.object)
+            || (!player.assigned_slots & usable_slots(false)).count_ones() < 2
+        {
+            return None;
+        }
+        let templates: Vec<_> = self.standing_players(test.bucket, world).collect();
+        let others = templates.iter().filter(|(id, _)| *id != suspect).count();
+        let pick = random(others.max(1) as u64) as usize;
+        let (_, template) = templates
+            .iter()
+            .filter(|(id, _)| others == 0 || *id != suspect)
+            .nth(pick)?;
+        Some(test.dress(template, first, now))
+    }
+
+    fn show_decoy(&mut self, test: &mut Decoy, mut entity: Entity) {
+        test.uniqifier = test.uniqifier.wrapping_add(1).max(1);
+        entity.uniqifier = test.uniqifier;
+        test.entity = Some(entity);
+        self.names.insert(test.id, Arc::clone(&test.name));
+    }
+
     fn start_round(
         &mut self,
         suspect: u16,
@@ -619,26 +717,11 @@ impl Replication {
         let Some(track) = self.choose_track(test, &recipient, now) else {
             return false;
         };
-        let player = &self.players[&suspect];
-        if player.has_pending_removal(test.object)
-            || (!player.assigned_slots & usable_slots(false)).count_ones() < 2
-        {
-            return false;
-        }
-        let templates: Vec<_> = self.standing_players(test.bucket, world).collect();
-        let others = templates.iter().filter(|(id, _)| *id != suspect).count();
-        let pick = random(others.max(1) as u64) as usize;
-        let template = templates
-            .iter()
-            .filter(|(id, _)| others == 0 || *id != suspect)
-            .nth(pick);
-        let Some((_, template)) = template else {
+        let Some(entity) = self.disguise(suspect, test, &track[0], world, now) else {
             return false;
         };
         if real {
-            test.uniqifier = test.uniqifier.wrapping_add(1).max(1);
-            test.entity = Some(test.dress(template, &track[0], now));
-            self.names.insert(test.id, Arc::clone(&test.name));
+            self.show_decoy(test, entity);
         }
         test.phase = Phase::Round(Round {
             place: track[0].position,
@@ -657,15 +740,14 @@ impl Replication {
         let focus = recipient.focus?;
         let (rotation, origin) = self.gaze(recipient, now)?;
         let mut tracks: Vec<_> = test
-            .fixed
-            .map(standing_track)
-            .into_iter()
-            .chain(test.tracks.values().cloned())
+            .tracks
+            .values()
             .filter(|track| {
                 let start = track[0].position;
                 (NEAREST..=FARTHEST).contains(&distance(focus, start))
                     && degrees_off(rotation, origin, start) >= MIN_OFF_VIEW
             })
+            .cloned()
             .collect();
         for _ in 0..TRACKS_PER_SEARCH.min(tracks.len()) {
             let track = tracks.swap_remove(random(tracks.len() as u64) as usize);

@@ -35,6 +35,7 @@ pub(crate) struct DecoyReport {
 pub(crate) struct DecoyResult {
     pub(crate) player: u16,
     name: String,
+    placed: bool,
     pub(crate) report: DecoyReport,
 }
 
@@ -106,6 +107,18 @@ impl DecoyResult {
             shots,
             ..
         } = self.report;
+        let Self { name, player, .. } = self;
+        if self.placed && rounds == 0 {
+            return format!(
+                "Decoy for {name} ({player}) was never shown. {name} was more than 300 m away, in another routing bucket, or nobody stood on foot to copy the look from."
+            );
+        }
+        if self.placed {
+            let looked = if looked == 0 { "no" } else { "yes" };
+            return format!(
+                "Decoy for {name} ({player}) ended. Looked at it through a wall: {looked}. Hits on the decoy: {shots}."
+            );
+        }
         let verdict = if self.report.suspicious {
             "SUSPICIOUS, probably sees through walls"
         } else if self.report.enough() {
@@ -114,8 +127,7 @@ impl DecoyResult {
             "not enough data"
         };
         format!(
-            "Decoy test of {} ({}): {verdict}. Looked at the decoy in {looked} of {rounds} rounds, at the same kind of empty place in {control_looked} of {control_rounds}. Hits on the decoy: {shots}.",
-            self.name, self.player
+            "Decoy test of {name} ({player}): {verdict}. Looked at the decoy in {looked} of {rounds} rounds, at the same kind of empty place in {control_looked} of {control_rounds}. Hits on the decoy: {shots}."
         )
     }
 }
@@ -171,6 +183,7 @@ impl ScriptWorld {
                 result: DecoyResult {
                     player,
                     name: name.to_owned(),
+                    placed: place.is_some(),
                     report: DecoyReport::default(),
                 },
                 decoy: reserve_id(),

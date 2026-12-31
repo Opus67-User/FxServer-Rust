@@ -46,7 +46,7 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | Native | What it does |
 | --- | --- |
 | `SetCanSeePlayer(player, visible, bypassFOW)` | Hides a player from everyone, or lets that player see through cover. [Details](fog-of-war.md#control-who-is-visible). |
-| `SetPlayerDecoy(player, duration, x, y, z)` | Tests with a [decoy player](decoy.md) whether a player sees through walls. `duration` is in milliseconds, `0` stops the test. The place is optional. Needs OneSync `on` and Fog of War. |
+| `SetPlayerDecoy(player, duration, x, y, z)` | Shows a made-up player only to `player`, at once at the given place, or without a place as a [test](decoy.md) whether the player sees through walls. `duration` is in milliseconds, `0` stops it. Needs OneSync `on` and Fog of War. |
 
 ## Server events
 

@@ -601,51 +601,59 @@ fn the_decoy_repeats_the_recorded_walk_of_a_real_player() {
 }
 
 #[test]
-fn a_given_place_is_used_only_while_a_wall_hides_it_and_needs_ground() {
-    let place = [45.0, -20.0, 94.0];
-    let mut scene = Scene::new();
-    scene.order(Some(place));
-    scene.run(1200);
-    assert!(scene.sync.decoys[&SUSPECT].tracks.is_empty());
-    scene.round_at(true, place);
-    let entity = scene.sync.decoys[&SUSPECT].entity.as_ref().unwrap();
-    let position = entity.tree.decoded_position(PLAYER_TYPE).unwrap();
-    for (actual, expected) in position.into_iter().zip(place) {
-        assert!((actual - expected).abs() < 0.05);
-    }
-    let heading = |scene: &Scene| {
-        let entity = scene.sync.decoys[&SUSPECT].entity.as_ref().unwrap();
-        entity.tree.nodes[17].as_ref().unwrap().bits.clone()
-    };
-    let mut headings = BTreeSet::from([heading(&scene)]);
-    for _ in 0..5 {
-        scene.run(2000);
-        headings.insert(heading(&scene));
-        assert_eq!(scene.active().unwrap().place, place);
-    }
-    assert!(headings.len() > 1);
-    scene.world.set_player_bucket(SUSPECT, 4);
-    scene.tick(&[]);
-    assert!(scene.active().is_none());
-    scene.world.set_player_bucket(SUSPECT, 0);
-    scene.tick(&[]);
-    scene.frame(SUSPECT);
-    scene.run(600);
-    scene.round_at(true, place);
-
-    let mut scene = Scene::new();
-    scene.order(Some([-40.0, 0.0, 94.0]));
-    for _ in 0..50 {
+fn a_given_place_shows_the_decoy_at_once_and_until_the_end_of_the_test() {
+    let own_position = [0.0, 0.0, 94.0];
+    for place in [own_position, [-40.0, 0.0, 94.0], [45.0, -20.0, 160.0]] {
+        let mut scene = Scene::new();
+        scene.order(Some(place));
         scene.tick(&[]);
-        scene.sync.decoys.get_mut(&SUSPECT).unwrap().phase = Phase::Waiting(0);
-        assert!(scene.active().is_none());
-    }
+        let object = scene.sync.decoys[&SUSPECT].object;
+        assert!(
+            scene
+                .frame(SUSPECT)
+                .iter()
+                .any(|record| matches!(record, Sent::Create(id, DECOY, _) if *id == object))
+        );
+        let heading = |scene: &Scene| {
+            let tree = &scene.sync.decoys[&SUSPECT].entity.as_ref().unwrap().tree;
+            let position = tree.decoded_position(PLAYER_TYPE).unwrap();
+            for (actual, expected) in position.into_iter().zip(place) {
+                assert!((actual - expected).abs() < 0.05);
+            }
+            tree.nodes[17].as_ref().unwrap().bits.clone()
+        };
+        let mut headings = BTreeSet::from([heading(&scene)]);
+        for _ in 0..15 {
+            scene.run(2000);
+            headings.insert(heading(&scene));
+        }
+        assert!(headings.len() > 1);
+        assert_eq!((scene.report().rounds, scene.report().looked), (1, 0));
 
-    let mut scene = Scene::new();
-    scene.order(Some([45.0, -20.0, 120.0]));
-    scene.tick(&[]);
-    assert!(scene.sync.decoys.is_empty());
-    assert_eq!(scene.finished(), [false]);
+        for (bucket, shown) in [(4, false), (0, true)] {
+            scene.world.set_player_bucket(SUSPECT, bucket);
+            scene.run(1000);
+            assert_eq!(scene.sync.decoys[&SUSPECT].entity.is_some(), shown);
+        }
+        scene.now = scene.sync.decoys[&SUSPECT].ends;
+        scene.tick(&[]);
+        assert!(scene.sync.decoys.is_empty());
+        assert!(scene.frame(SUSPECT).contains(&Sent::Remove(object)));
+        assert_eq!(scene.finished(), [true]);
+    }
+}
+
+#[test]
+fn a_look_at_a_given_place_counts_only_through_a_wall() {
+    for (place, yaw, expected) in [(HIDDEN, -PI / 2.0, 1), ([-40.0, 0.0, 94.0], PI / 2.0, 0)] {
+        let mut scene = Scene::new();
+        scene.order(Some(place));
+        scene.run(1000);
+        assert_eq!(scene.report().looked, 0);
+        scene.look(yaw);
+        scene.run(1000);
+        assert_eq!(scene.report().looked, expected);
+    }
 }
 
 #[test]

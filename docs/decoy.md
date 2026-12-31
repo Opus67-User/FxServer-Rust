@@ -1,6 +1,6 @@
 # Decoy player
 
-A test for one player who may see through walls. Only that player's game receives a player who does not exist, always behind a solid wall. An honest player cannot see it. If the tested player keeps aiming at it, they probably see through walls.
+A test for one player who may see through walls. Only that player's game receives a player who does not exist. When the server picks the places, it always stands behind a solid wall and an honest player cannot see it. If the tested player keeps aiming at it, they probably see through walls.
 
 The test only reports. It never kicks, bans or changes anything for the player.
 
@@ -23,7 +23,7 @@ SetPlayerDecoy(player, duration, x, y, z)
 | --- | --- |
 | `player` | Server ID of the player to test. |
 | `duration` | How long the test runs in milliseconds, a whole number up to `3600000` (one hour). `0` stops a running test. |
-| `x, y, z` | Where the decoy stands. Without them, or with three zeros, the server picks the places itself. |
+| `x, y, z` | The decoy stands exactly there at once and for the whole duration. Without them, or with three zeros, the server picks the places itself and runs a full test. |
 
 ```lua
 SetPlayerDecoy(12, 600000)
@@ -34,20 +34,25 @@ SetPlayerDecoy(12, 600000, spot.x, spot.y, spot.z)
 SetPlayerDecoy(12, 0)
 ```
 
-Use at least `600000` (10 minutes). A result needs 8 rounds with and 8 without the decoy, which takes about 6 minutes or more.
+Without a place use at least `600000` (10 minutes). A result needs 8 rounds with and 8 without the decoy, which takes about 6 minutes or more.
 
 It returns whether the test was started or stopped. When a test cannot start, the console says why. Up to 8 tests can run at once, one per player. To change the place, stop the test, wait for `playerDecoyResult` and start a new one.
 
 Server only. It works in Lua and JavaScript, and by hash `0xD1A8989D`. Every server script can call it, so check the rights of the player in your own command.
 
-**With your own place:** use the position of a standing player, about 1 m above solid ground. The decoy only shows up while a wall hides it from the tested player and all rules below are met. If the player never comes near such a view, the result is `not enough data`. Inside an interior, let the server pick the places, because only those carry the room.
+**With your own place:** the decoy appears in the next moment, also in plain sight, and turns every 2 to 6 seconds. No wall, distance or pause is needed. Use the position of a standing player, about 1 m above the ground. It is only hidden while the tested player is more than 300 m away or in another routing bucket. Anyone can see it there, so put it behind a wall if it should catch a cheater. At the end the console says whether the player aimed at it through a wall for 0.4 seconds or longer:
+
+```text
+Decoy for Alex (12) ended. Looked at it through a wall: yes. Hits on the decoy: 0.
+```
+
+In `playerDecoyResult` this is `rounds = 1` and `looked = 1`. `suspicious` stays `false`, because one look proves nothing.
 
 **Without a place:** the tested player has to walk around where players have stood on both sides of walls. In an empty field no round starts. Prefer this when it matters that the decoy moves like a real player.
 
-## How it works
+## How the test without a place works
 
 - **Without a given place** the server records how players on foot walk, turn and stand during the test. The decoy repeats 12 to 20 seconds of such a recording, only where all of it stays behind walls. The first round can start after 20 seconds of recording.
-- **At a given place** the decoy stands there and turns every 2 to 6 seconds.
 - The decoy only appears 15 to 60 m away, at least 20 degrees beside the current view and with no real player within 5 m.
 - A round takes 12 to 20 seconds, with a pause of 3 to 10 seconds. In about half of the rounds the decoy is not sent, and everything else stays the same. These control rounds show how often the camera lands on such a place by chance.
 - The choice is random. When one kind of round is two ahead, the other kind follows.
