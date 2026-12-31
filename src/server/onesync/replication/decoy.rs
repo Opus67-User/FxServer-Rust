@@ -83,6 +83,7 @@ pub(super) struct Decoy {
     home: Option<[f32; 3]>,
     room: Option<NodeData>,
     fired: bool,
+    prefire: Option<f32>,
     aimed: u64,
     shots: u32,
     random: bool,
@@ -403,6 +404,12 @@ impl Replication {
         self.decoys.get(&suspect).map(|test| test.id)
     }
 
+    pub(in crate::server::onesync) fn decoy_distance(&self, suspect: u16) -> Option<f32> {
+        let test = self.decoys.get(&suspect)?;
+        let place = test.entity.as_ref()?.tree.decoded_position(PLAYER_TYPE)?;
+        Some(distance(self.focus(suspect, None)?, place))
+    }
+
     pub(in crate::server::onesync) fn report_shot(&mut self, suspect: u16) {
         if let Some(test) = self.decoys.get_mut(&suspect) {
             test.fired = true;
@@ -450,6 +457,7 @@ impl Replication {
                         home: order.place,
                         room: order.place.and_then(|place| self.room_at(place)),
                         fired: false,
+                        prefire: None,
                         aimed: 0,
                         shots: 0,
                         random: order.random,
@@ -473,6 +481,9 @@ impl Replication {
                 continue;
             }
             let finished = self.step_decoy(suspect, &mut test, &world.shared(), now);
+            if let Some(distance) = test.prefire.take() {
+                world.tell_decoy_shot(suspect, distance, false);
+            }
             if test.home.is_some() {
                 if matches!(test.phase, Phase::Round(_)) {
                     world.update_decoy(suspect, |report| report.placed(test.aimed, test.shots));
@@ -645,6 +656,7 @@ impl Replication {
             {
                 round.prefired = true;
                 test.shots += 1;
+                test.prefire = round.real.then(|| distance(origin, round.place));
             }
         }
         if let Some(entity) = &mut test.entity {

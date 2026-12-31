@@ -408,6 +408,11 @@ impl ScriptRuntime {
                         }
                     }
                 }
+                WorldEvent::DecoyShot(player, shot) => {
+                    if let Err(error) = self.registry.events.trigger_decoy_shot(player, shot) {
+                        crate::console::error!("could not dispatch playerShotDecoy: {error:#}");
+                    }
+                }
                 WorldEvent::DecoyFinished(result) => {
                     if result.worth_telling() {
                         crate::console::info!("{}", result.describe());

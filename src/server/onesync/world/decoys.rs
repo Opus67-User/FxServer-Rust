@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, sync::MutexGuard};
+use std::{
+    collections::BTreeMap,
+    sync::MutexGuard,
+    time::{Duration, Instant},
+};
 
 use serde::Serialize;
 
@@ -6,6 +10,7 @@ use super::{ScriptWorld, WorldEvent};
 use crate::server::onesync::replication::Outcome;
 
 const MAX_RUNNING: usize = 8;
+const SHOT_PAUSE: Duration = Duration::from_millis(200);
 const RANDOM_TEST_MILLIS: i32 = 600_000;
 const MAX_MILLIS: u32 = 3_600_000;
 const MIN_ROUNDS: u32 = 8;
@@ -49,6 +54,13 @@ pub(crate) struct DecoyResult {
     pub(crate) report: DecoyReport,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct DecoyShot {
+    pub(in crate::server::onesync) hit: bool,
+    pub(in crate::server::onesync) distance: f32,
+    pub(in crate::server::onesync) random: bool,
+}
+
 struct Running {
     result: DecoyResult,
     decoy: u16,
@@ -56,6 +68,7 @@ struct Running {
     place: Option<[f32; 3]>,
     stopped: bool,
     next: Option<Box<Running>>,
+    told: [Option<Instant>; 2],
 }
 
 #[derive(Default)]
@@ -237,6 +250,7 @@ impl ScriptWorld {
             place,
             stopped: false,
             next: None,
+            told: [None; 2],
         };
         if let Some(random) = decoys.running.get_mut(&player) {
             random.stopped = true;
@@ -310,6 +324,28 @@ impl ScriptWorld {
     ) -> Option<T> {
         let mut decoys = self.decoys();
         Some(update(&mut decoys.running.get_mut(&player)?.result.report))
+    }
+
+    pub(crate) fn tell_decoy_shot(&self, player: u16, distance: f32, hit: bool) {
+        let mut decoys = self.decoys();
+        let Some(test) = decoys.running.get_mut(&player) else {
+            return;
+        };
+        let told = &mut test.told[usize::from(hit)];
+        if told.is_some_and(|told| told.elapsed() < SHOT_PAUSE) {
+            return;
+        }
+        *told = Some(Instant::now());
+        let shot = DecoyShot {
+            hit,
+            distance,
+            random: test.result.report.random,
+        };
+        drop(decoys);
+        self.read()
+            .events
+            .push_back(WorldEvent::DecoyShot(player, shot));
+        self.0.changed.notify_one();
     }
 
     pub(in crate::server::onesync) fn finish_decoy(&self, player: u16, finished: bool) -> bool {

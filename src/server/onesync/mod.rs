@@ -27,9 +27,9 @@ pub(super) use events::{GameEvent, Hit, MESSAGE as GAME_EVENT_MESSAGE};
 pub(super) use replication::ShotThroughWall;
 pub(crate) use replication::pack_fog_of_war;
 pub(crate) use world::{
-    ClientStateBagWrite, DECOY_NEEDS_ONESYNC, DecoyResult, Entity as ScriptEntity, ObjectIdCounts,
-    OrphanMode, PlayerModifiers, PlayerProtection, PlayerWanted, ScriptWorld, SpawnKind,
-    WorldEvent,
+    ClientStateBagWrite, DECOY_NEEDS_ONESYNC, DecoyResult, DecoyShot, Entity as ScriptEntity,
+    ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection, PlayerWanted, ScriptWorld,
+    SpawnKind, WorldEvent,
 };
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
@@ -288,6 +288,9 @@ impl OneSync {
             world.update_decoy(sender, |report| {
                 report.shots = report.shots.saturating_add(1);
             });
+            if let Some(distance) = self.replication.decoy_distance(sender) {
+                world.tell_decoy_shot(sender, distance, true);
+            }
         }
         event.target_ids().len() == 1
     }

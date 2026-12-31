@@ -55,6 +55,7 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | Event | What it does |
 | --- | --- |
 | `playerShotThroughWall` | Arguments `attacker`, `victim`, `{weapon, distance, count}`. Runs when the [shot check](shot-check.md) reports a hit. |
+| `playerShotDecoy` | Arguments `player`, `{hit, distance, random}`. Runs at once when a player shoots at a hidden [decoy](decoy.md#read-the-result). |
 | `playerDecoyResult` | Arguments `player`, `{rounds, looked, prefired, controlRounds, controlLooked, controlPrefired, shots, suspicious, random, finished}`. Runs when a [decoy test](decoy.md#read-the-result) ends. |
 
 ## Starting FXServer.exe

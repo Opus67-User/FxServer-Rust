@@ -917,6 +917,19 @@ fn a_look_at_a_given_place_behind_a_wall_is_reported() {
     scene.sync.report_shot(SUSPECT);
     scene.run(100);
     assert_eq!(scene.report().prefired, 1);
+    let shots: Vec<_> = scene
+        .world
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::DecoyShot(player, shot) => Some((player, shot)),
+            _ => None,
+        })
+        .collect();
+    let [(SUSPECT, shot)] = shots[..] else {
+        panic!("{shots:?}");
+    };
+    assert!(!shot.hit && !shot.random && (shot.distance - 50.0).abs() < 1.0);
 }
 
 #[test]

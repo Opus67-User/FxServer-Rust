@@ -25,7 +25,7 @@ use crate::config::{EntityLockdown, SharedStartupState, StartupState};
 
 #[cfg(test)]
 pub(super) use decoys::DecoyReport;
-pub(crate) use decoys::{DecoyResult, NEEDS_ONESYNC as DECOY_NEEDS_ONESYNC};
+pub(crate) use decoys::{DecoyResult, DecoyShot, NEEDS_ONESYNC as DECOY_NEEDS_ONESYNC};
 pub(super) use decoys::{DecoySupport, in_world};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
@@ -718,6 +718,7 @@ pub(crate) enum WorldEvent {
     },
     StateBagWrite(ClientStateBagWrite),
     DecoyFinished(DecoyResult),
+    DecoyShot(u16, DecoyShot),
 }
 
 pub(crate) struct PedHealthChange {

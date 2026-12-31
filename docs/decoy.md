@@ -79,7 +79,15 @@ Decoy test of Alex (12): SUSPICIOUS, probably sees through walls. With the decoy
 
 Hits on the decoy are counted separately. Normal bullets stop at the wall, so a hit is a strong sign of a cheat. Scripts do not get a `weaponDamageEvent` for a hit on the decoy alone.
 
-Scripts can listen to the result. Clients cannot trigger this event.
+Scripts can listen to every shot and to the result. Clients cannot trigger these events.
+
+```lua
+AddEventHandler('playerShotDecoy', function(player, shot)
+    print(('%s shot at a decoy, %.0f m away'):format(GetPlayerName(player), shot.distance), shot.hit)
+end)
+```
+
+`playerShotDecoy` runs at once, at most every 200 ms. `hit` is `false` for a shot towards the hidden decoy or its corner, which can be chance, and `true` when a bullet hit it. `random` is `true` in a random test. Do not ban for a single shot.
 
 ```lua
 AddEventHandler('playerDecoyResult', function(player, result)

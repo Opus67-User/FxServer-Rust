@@ -40,6 +40,9 @@ end)
 RegisterNetEvent('probe:stop', function()
     TriggerClientEvent('probe:stopped', source, started(SetPlayerDecoy(2, 0)))
 end)
+RegisterNetEvent('playerShotDecoy', function(player, shot)
+    TriggerClientEvent('probe:shot', 1, player, source, shot.hit, shot.distance, shot.random)
+end)
 RegisterNetEvent('playerDecoyResult', function(player, result)
     TriggerClientEvent('probe:result', 1, player, source, result.rounds, result.looked,
         result.controlRounds, result.controlLooked, result.shots, result.suspicious,
@@ -125,8 +128,17 @@ end)
 
         let forged = rmp_serde::to_vec(&("1", [0u8; 1]))?;
         send(&mut suspect, suspect_peer, b"playerDecoyResult\0", &forged)?;
+        send(&mut suspect, suspect_peer, b"playerShotDecoy\0", &forged)?;
         send(&mut suspect, suspect_peer, b"probe:sync\0", &[0x90])?;
         assert_eq!(next_probe_event(&mut suspect).await.0, b"probe:synced");
+        world.tell_decoy_shot(2, 21.5, true);
+        world.tell_decoy_shot(2, 21.5, true);
+        let (name, payload) = next_probe_event(&mut admin).await;
+        assert_eq!(name, b"probe:shot");
+        assert_eq!(
+            rmp_serde::from_slice::<(String, String, bool, f32, bool)>(&payload)?,
+            ("2".into(), String::new(), true, 21.5, false)
+        );
         send(&mut admin, admin_peer, b"probe:stop\0", &[0x90])?;
         let (name, payload) = next_probe_event(&mut admin).await;
         assert_eq!(name, b"probe:stopped");
