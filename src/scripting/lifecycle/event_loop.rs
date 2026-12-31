@@ -198,6 +198,11 @@ impl ScriptRuntime {
                             IncomingEvent::Resource(event) => self.registry.events.trigger_network(&event),
                             IncomingEvent::NucleusConnected(host) => self.nucleus_connected(&host),
                             IncomingEvent::ServerNotices(bytes) => self.server_notices(&bytes),
+                            IncomingEvent::ShotThroughWall { shooter, arguments } => {
+                                if shooter.id().is_some() {
+                                    self.registry.events.trigger_game(b"playerShotThroughWall", &arguments);
+                                }
+                            }
                             IncomingEvent::Game { name, arguments, relay } => {
                                 if relay.source.id().is_some()
                                     && self.registry.events.trigger_game(name, &arguments)

@@ -35,6 +35,7 @@ const EDGE_DEPTH: f32 = 3.0;
 const EDGE_HOLD: f32 = 0.4;
 pub(super) const DEFAULT_PADDING: f32 = 1.2;
 pub(super) const MAX_PADDING: f32 = 5.0;
+const SOLID_DEPTH: f32 = 0.3;
 const PROP_MARGIN: f32 = 0.4;
 const MIN_SLOPE: f32 = 1e-30;
 const MAX_INVERSE: f32 = 1e30;
@@ -307,6 +308,28 @@ impl MapView<'_> {
                 props.blocker(Ray::new(start, direction)).is_none()
             }))
         })
+    }
+
+    pub(super) fn solid_wall_between(&self, from: Point, to: Point) -> bool {
+        self.crosses_solid_wall(from, to)
+            .unwrap_or_else(|error| self.geometry.read_failure(error))
+    }
+
+    fn crosses_solid_wall(&self, from: Point, to: Point) -> Result<bool> {
+        let direction = subtract(to, from);
+        let part = |start: f32, end: f32| {
+            let origin = std::array::from_fn(|axis| from[axis] + direction[axis] * start);
+            Ray::new(origin, direction.map(|d| d * (end - start)))
+        };
+        let ray = part(0., 1.);
+        let Some(face) = self.geometry.map_blocker(ray)? else {
+            return Ok(false);
+        };
+        let [near, far] = face.crossing(ray, SOLID_DEPTH);
+        Ok(
+            near > 0. && self.geometry.map_blocker(part(0., near))?.is_some()
+                || far < 1. && self.geometry.map_blocker(part(far, 1.))?.is_some(),
+        )
     }
 
     pub(super) fn player_visible(

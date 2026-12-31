@@ -121,7 +121,7 @@ pub(crate) fn check_for_updates(root: PathBuf) {
     let missing = is_missing(&root.join(PROPS));
     if missing {
         crate::console::info!(
-            "^3Warning: Players stay visible behind game props because {PROPS} is missing. Downloading it from GitHub in the background.^7"
+            "^3Warning: {PROPS} is missing, so game props and game interiors do not count as cover. Downloading it from GitHub in the background.^7"
         );
     }
     let outdated: Vec<_> = [MAP, PROPS]
@@ -155,9 +155,7 @@ pub(crate) fn check_for_updates(root: PathBuf) {
 
 fn install_props(root: &Path) {
     match install(root, PROPS, RELEASE) {
-        Ok(()) => crate::console::info!(
-            "Verified {PROPS}. Restart the server to hide players behind game props."
-        ),
+        Ok(()) => crate::console::info!("Verified {PROPS}. Restart the server to use it."),
         Err(error) => {
             crate::console::info!("^3Warning: Could not install {PROPS}: {error:#}^7");
         }
@@ -178,11 +176,13 @@ fn download_update(root: &Path, name: &str, release: &str) -> Result<bool> {
 
 pub(crate) fn unavailable(root: PathBuf, error: anyhow::Error) {
     if !is_missing(&root.join(MAP)) {
-        crate::console::info!("^3Warning: Fog of War disabled. Cannot load {MAP}: {error:#}^7");
+        crate::console::info!(
+            "^3Warning: Fog of War and the shot check stay off. Cannot load {MAP}: {error:#}^7"
+        );
         return;
     }
     crate::console::info!(
-        "^3Warning: Fog of War disabled. {MAP} is missing. Downloading it from GitHub in the background.^7"
+        "^3Warning: Fog of War and the shot check stay off. {MAP} is missing. Downloading it from GitHub in the background.^7"
     );
     let worker = std::thread::Builder::new()
         .name("fog-download".into())
@@ -193,11 +193,11 @@ pub(crate) fn unavailable(root: PathBuf, error: anyhow::Error) {
             match install(&root, MAP, RELEASE) {
                 Ok(()) => {
                     crate::console::info!(
-                        "Verified {MAP}. Restart the server to enable Fog of War."
+                        "Verified {MAP}. Restart the server to use it."
                     )
                 }
                 Err(error) => crate::console::info!(
-                    "^3Warning: Fog of War remains disabled. Could not install {MAP}: {error:#}^7"
+                    "^3Warning: Fog of War and the shot check stay off. Could not install {MAP}: {error:#}^7"
                 ),
             }
         });

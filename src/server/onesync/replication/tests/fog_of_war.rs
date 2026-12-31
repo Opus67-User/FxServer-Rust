@@ -3,6 +3,7 @@ use std::fs;
 
 mod forged;
 mod profile;
+mod shots;
 
 fn wall(x: f32, top: f32, material: u8, flags: u16) -> Vec<u8> {
     panel(x, 2.0, top, material, flags)

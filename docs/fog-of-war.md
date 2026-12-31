@@ -22,6 +22,8 @@ Put them in the server data folder (the txAdmin profile data folder, or the TOML
 - A corrupt or unreadable file disables the filter. Repair or replace it.
 - For offline use, install both files before starting. If a download fails, check GitHub access, disk space and write permission.
 
+The [shot check](shot-check.md) uses the same files.
+
 **Publishing a new map:** replace the files in that one release. Beta 41 and older leave out the script-loaded interiors in the current props file.
 
 ```sh

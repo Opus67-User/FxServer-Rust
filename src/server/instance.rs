@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 use super::{Sessions, onesync::OneSync, voice::Voice};
 use crate::{
@@ -15,6 +15,8 @@ pub(super) struct ServerInstance {
     pub(super) sessions: Option<Sessions>,
     pub(super) voice: Option<Voice>,
 }
+
+const MAP_SETTINGS: [&str; 2] = ["sv_enableFogOfWar", "sv_shotCheck"];
 
 type Handler = fn(&mut ServerInstance, Option<&Path>) -> Result<()>;
 
@@ -58,12 +60,16 @@ pub(super) fn on_server_create(
 
 fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
     let config = &mut server.config;
-    let requested_fog =
-        StartupState::read(&server.state).convar(b"sv_enablefogofwar") == Some(b"true");
-    ensure!(
-        config.local_onesync || !requested_fog,
-        "sv_enableFogOfWar requires OneSync"
-    );
+    let enabled = |name: &str| StartupState::read(&server.state).text_convar(name) == "true";
+    let requested: Vec<_> = MAP_SETTINGS
+        .into_iter()
+        .filter(|name| enabled(name))
+        .collect();
+    if !config.local_onesync
+        && let Some(name) = requested.first()
+    {
+        bail!("{name} requires OneSync");
+    }
     server.onesync = config
         .onesync_settings()
         .map(|settings| {
@@ -74,8 +80,10 @@ fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
             OneSync::new(path, settings, config.max_clients(), server.state.clone())
         })
         .transpose()?;
-    if requested_fog && !server.onesync.as_ref().is_some_and(OneSync::fog_enabled) {
-        skip_fog_assignments(config);
+    for name in requested {
+        if !enabled(name) {
+            skip_assignments(&mut config.startup_commands, name);
+        }
     }
     let voice_disabled = crate::config::console_bool(
         &StartupState::read(&server.state).text_convar("mumble_disableServer"),
@@ -93,19 +101,16 @@ fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn skip_fog_assignments(config: &mut ServerConfig) {
-    fn skip(commands: &mut Vec<StartupCommand>) {
-        commands.retain_mut(|command| match command {
-            StartupCommand::Set { name, .. } => !name.eq_ignore_ascii_case("sv_enableFogOfWar"),
-            StartupCommand::Assign(input) => !input.name.eq_ignore_ascii_case("sv_enableFogOfWar"),
-            StartupCommand::Exec(file) => {
-                skip(file);
-                true
-            }
-            _ => true,
-        });
-    }
-    skip(&mut config.startup_commands);
+fn skip_assignments(commands: &mut Vec<StartupCommand>, setting: &str) {
+    commands.retain_mut(|command| match command {
+        StartupCommand::Set { name, .. } => !name.eq_ignore_ascii_case(setting),
+        StartupCommand::Assign(input) => !input.name.eq_ignore_ascii_case(setting),
+        StartupCommand::Exec(file) => {
+            skip_assignments(file, setting);
+            true
+        }
+        _ => true,
+    });
 }
 
 fn mount_resources(server: &mut ServerInstance, directory: Option<&Path>) -> Result<()> {
@@ -189,7 +194,7 @@ mod tests {
             "true"
         );
         StartupState::write(&state).set_convar(b"sv_enableFogOfWar", b"false");
-        skip_fog_assignments(&mut config);
+        skip_assignments(&mut config.startup_commands, "sv_enableFogOfWar");
         for action in StartupCommand::flatten(&config.startup_commands) {
             action.apply(&state);
         }

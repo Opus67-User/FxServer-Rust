@@ -417,7 +417,7 @@ impl Replication {
     }
 
     pub(in crate::server::onesync) fn report_camera(&mut self, id: u16, payload: &[u8]) {
-        if !self.settings.fog_of_war || payload.len() > 40 {
+        if !(self.settings.fog_of_war || self.settings.shot_check) || payload.len() > 40 {
             return;
         }
         let Ok((net_id, x, y, z)) = rmp_serde::from_slice::<(i32, f32, f32, f32)>(payload) else {
@@ -484,11 +484,17 @@ impl Replication {
     }
 
     pub(super) fn follow_players(&mut self, now: u64) {
-        if !self.settings.fog_of_war {
+        if !self.settings.fog_of_war && !self.settings.shot_check {
             return;
         }
         if let Some(map) = &mut self.collision {
             map.trim();
+        }
+        if self.settings.shot_check {
+            self.follow_shooters(now);
+        }
+        if !self.settings.fog_of_war {
+            return;
         }
         let places: Vec<_> = self
             .players
@@ -527,7 +533,8 @@ impl Replication {
             CameraFocus::Absolute(point) => Some(point),
             CameraFocus::Offset([x, y, z]) => focus.map(|[a, b, c]| [a + x, b + y, c + z]),
         });
-        let [reported, synced, fog_turned] = if self.settings.fog_of_war {
+        let [reported, synced, fog_turned] = if self.settings.fog_of_war || self.settings.shot_check
+        {
             let synced = camera_position
                 .filter(|_| camera.is_some_and(|c| !matches!(c.focus, CameraFocus::Player)));
             focus.map_or_else(Default::default, |pos| {

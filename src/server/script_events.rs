@@ -38,6 +38,10 @@ pub(crate) enum IncomingEvent {
         arguments: Vec<u8>,
         relay: GameEventRelay,
     },
+    ShotThroughWall {
+        shooter: PlayerSnapshot,
+        arguments: Vec<u8>,
+    },
 }
 
 pub(crate) struct PlayerDrop {

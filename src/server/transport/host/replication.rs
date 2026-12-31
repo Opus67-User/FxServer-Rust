@@ -239,7 +239,7 @@ impl GameHost {
             let started = Instant::now();
             let now = control::clock_millis();
             onesync.prune_arrays();
-            if onesync.fog_enabled() {
+            if onesync.needs_latency() {
                 for (&peer, state) in &self.peers {
                     if let Some(player) = &state.player {
                         let ping = peer_statistics(self.host.peer(peer)).ping();

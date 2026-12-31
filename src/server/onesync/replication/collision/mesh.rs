@@ -1,5 +1,5 @@
 use super::{
-    Point, Ray, Triangle,
+    Point, Ray, Triangle, dot,
     maps::Transform,
     subtract,
     tree::{Bounds, LANES, Tree, lane_mask},
@@ -33,6 +33,16 @@ impl Face {
             ab: subtract(b, a),
             ac: subtract(c, a),
         }
+    }
+
+    pub(super) fn crossing(&self, ray: Ray, depth: f32) -> [f32; 2] {
+        let [ux, uy, uz] = self.ab;
+        let [vx, vy, vz] = self.ac;
+        let normal = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+        let slope = dot(normal, ray.direction);
+        let place = dot(normal, subtract(self.corner, ray.origin)) / slope;
+        let reach = depth * dot(normal, normal).sqrt() / slope.abs();
+        [place - reach, place + reach]
     }
 
     pub(super) fn transformed(self, transform: Transform) -> Self {

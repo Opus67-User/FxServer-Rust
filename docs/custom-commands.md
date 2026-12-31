@@ -18,6 +18,7 @@ ensure vMenu.Enhanced
 | --- | --- | --- |
 | `set sv_enableFogOfWar true` | Turns on [Fog of War](fog-of-war.md). Needs OneSync. The first start downloads the map files, then restart once. | `false` |
 | `set sv_fogOfWarPadding 1.2` | How far behind a corner, in meters, Fog of War already shows a player. A higher value shows players earlier when they step out, but also shows more to a cheater. `0` turns the margin off. Can be changed while the server runs. | `1.2`, from `0` to `5` |
+| `set sv_shotCheck true` | Reports hits through solid walls in the console and with the server event `playerShotThroughWall`. Needs OneSync and the map files of Fog of War. [Details](shot-check.md). | `false` |
 | `set sv_syncThreads 4` | The most processor cores that prepare player updates. A small server uses one, more join only when the work needs them. Can be changed while the server runs. | `4`, at most the number of cores |
 | `set sv_monitorEditWarning false` | Hides the warning that the [bundled txAdmin files](txadmin.md#edit-the-bundled-txadmin) were edited. | `true` |
 | `set sv_updateNotice false` | Hides the message at every start that a newer FxServer-Rust is out. The server asks GitHub in the background and never updates itself. | `true` |
@@ -33,6 +34,7 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | Command | What it does |
 | --- | --- |
 | `set sv_enableFogOfWar false` | Turns Fog of War off while the server runs. `true` turns it back on if the server started with it. |
+| `set sv_shotCheck false` | Turns the [shot check](shot-check.md) off while the server runs. `true` turns it on if the map files were loaded at the start. |
 | `remove_ace group.admin bypassFOW allow` | Takes the right away at once. |
 | `rustperf` | Lists the players, their ping and the Lua memory of every resource. |
 | `rustperf on` | Also shows every 5 seconds how much CPU time each Lua resource used and its longest tick. `rustperf off` stops it. |
@@ -42,6 +44,12 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | Native | What it does |
 | --- | --- |
 | `SetCanSeePlayer(player, visible, bypassFOW)` | Hides a player from everyone, or lets that player see through cover. [Details](fog-of-war.md#control-who-is-visible). |
+
+## Server events
+
+| Event | What it does |
+| --- | --- |
+| `playerShotThroughWall` | Arguments `attacker`, `victim`, `{weapon, distance, count}`. Runs when the [shot check](shot-check.md) reports a hit. |
 
 ## Starting FXServer.exe
 

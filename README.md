@@ -57,6 +57,7 @@ add_unsafe_csharp_permission my_resource
 | Setting | What it does |
 | --- | --- |
 | `sv_enableFogOfWar` | Hides players behind walls. Restart once after the first download. |
+| `sv_shotCheck` | [Reports hits through walls](docs/shot-check.md). |
 | `add_unsafe_worker_permission`, `add_unsafe_child_process_permission` | Let a JavaScript resource use workers or child processes. |
 | `add_unsafe_csharp_permission` | Lets a C# resource run. |
 | `sv_master1` | Leave it out to ask Cfx for a public entry. `sv_master1 ""` keeps an Online server off the [public list](docs/guide.md#public-server-list). |

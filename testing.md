@@ -48,6 +48,7 @@ December 31, 2026, build 3889, both clients on the server's computer:
 - [ ] Fog of War interiors: A stands in the hall of Rogers Salvage (-598, -1610, 27), B outside behind the metal wall. B must not receive A, and both must see each other through the two open doorways and inside. Repeat behind the painted windows of the building.
 - [ ] Fog of War script-loaded interiors: load an office, an apartment and the heist yacht with an IPL script. A inside must be hidden from B outside, and two players in the same room must always see each other, in every style.
 - [ ] Fog of War after a teleport: script teleport, elevator, garage, warp into a vehicle and leaving a vehicle. Others appear within half a second, and nobody blinks when leaving a vehicle.
+- [ ] Shot check: `sv_shotCheck true`, Fog of War off, both on foot with a game pistol. Shoot around corners, over low walls, out of cover, through fences, glass, doors and thin walls, and while both run, also with 100 ms ping: no report. Then let a test script move the shooter's bullets through a building: one report before each `weaponDamageEvent` ([details](docs/shot-check.md)). Repeat with a victim who has not moved for a minute.
 - [ ] Routing buckets: stale clones and state bags.
 - [ ] Leaving scope: `player-sync-positions`, scope and drop events.
 - [ ] Removal and reorder: deleted vehicles stay gone under packet loss.

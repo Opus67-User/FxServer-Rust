@@ -189,7 +189,11 @@ impl Events {
     pub(in crate::scripting) fn trigger_network(&self, event: &ClientEvent) {
         if matches!(
             event.name.as_slice(),
-            b"playerConnecting" | b"playerJoining" | b"playerDropped" | b"onPlayerNameChanged"
+            b"playerConnecting"
+                | b"playerJoining"
+                | b"playerDropped"
+                | b"onPlayerNameChanged"
+                | b"playerShotThroughWall"
         ) {
             return;
         }

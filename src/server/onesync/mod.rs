@@ -23,6 +23,7 @@ use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
 pub(super) use events::{GameEvent, Hit, MESSAGE as GAME_EVENT_MESSAGE};
+pub(super) use replication::ShotThroughWall;
 pub(crate) use replication::pack_fog_of_war;
 pub(crate) use world::{
     ClientStateBagWrite, Entity as ScriptEntity, ObjectIdCounts, OrphanMode, PlayerModifiers,
@@ -80,8 +81,10 @@ impl OneSync {
         let dictionary = Dictionary::load(dictionary_path)?;
         let root = StartupState::read(&state).server_root.clone();
         let redm = StartupState::read(&state).game_name() == "rdr3";
-        let requested =
-            !redm && StartupState::read(&state).convar(b"sv_enablefogofwar") == Some(b"true");
+        let requested = !redm
+            && [b"sv_enablefogofwar".as_slice(), b"sv_shotcheck"]
+                .iter()
+                .any(|name| StartupState::read(&state).convar(name) == Some(b"true"));
         if requested {
             crate::portable::fog::activate_updates(&root);
         }
@@ -120,7 +123,14 @@ impl OneSync {
         let mut state = StartupState::write(&self.state);
         state.server_root = root.to_owned();
         state.set_convar(b"sv_enableFogOfWar", b"true");
-        self.replication.initialize_settings(&mut state)
+        drop(state);
+        self.load_map_for_test()
+    }
+
+    #[cfg(test)]
+    pub(super) fn load_map_for_test(&mut self) -> Result<()> {
+        self.replication
+            .initialize_settings(&mut StartupState::write(&self.state))
     }
 
     #[cfg(test)]
@@ -190,6 +200,24 @@ impl OneSync {
 
     pub(super) fn fog_enabled(&self) -> bool {
         self.replication.settings.fog_of_war
+    }
+
+    pub(super) fn needs_latency(&self) -> bool {
+        self.fog_enabled() || self.replication.settings.shot_check
+    }
+
+    pub(super) fn shot_through_wall(
+        &mut self,
+        shooter: u16,
+        victim: u16,
+        event: &GameEvent<'_>,
+    ) -> Option<ShotThroughWall> {
+        if !self.replication.settings.shot_check {
+            return None;
+        }
+        let weapon = event.bullet_hit(self.replication.player_entity_id(victim)?)?;
+        self.replication
+            .shot_through_wall(shooter, victim, weapon, control::clock_millis())
     }
 
     pub(super) fn report_latency(&mut self, id: u16, millis: u64) {

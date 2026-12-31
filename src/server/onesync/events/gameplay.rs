@@ -1,5 +1,15 @@
+use std::{collections::HashSet, sync::LazyLock};
+
 use super::{BitReader, Scalar};
+use crate::hash::rage_hash;
 use serde::Serialize;
+
+static BULLET_WEAPONS: LazyLock<HashSet<u32>> = LazyLock::new(|| {
+    include_str!("bullet_weapons.txt")
+        .lines()
+        .map(|name| rage_hash(name.bytes()))
+        .collect()
+});
 
 struct Payload<'a> {
     bits: BitReader<'a>,
@@ -180,6 +190,17 @@ impl Gameplay {
             kills,
             entity,
         })
+    }
+
+    pub(super) fn bullet_hit(&self, ped: u16) -> Option<u32> {
+        let Self::Damage(hit) = self else {
+            return None;
+        };
+        (matches!(hit.damage_type, PLAYER_HIT | PED_HIT)
+            && !hit.has_action_result
+            && hit.hit_global_ids.contains(&ped)
+            && BULLET_WEAPONS.contains(&hit.weapon_type))
+        .then_some(hit.weapon_type)
     }
 
     pub(super) fn resolve(&mut self, ids: impl Iterator<Item = u16>) {

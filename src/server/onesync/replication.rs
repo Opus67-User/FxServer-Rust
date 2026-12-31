@@ -54,7 +54,9 @@ mod scope;
 mod spatial;
 pub(super) use spatial::SpatialIndex;
 mod server_spawns;
+mod shot_check;
 pub(super) use server_spawns::spawn_rotation;
+pub(in crate::server) use shot_check::ShotThroughWall;
 mod sync_tree;
 mod train_state;
 mod vehicle_state;
@@ -87,6 +89,7 @@ pub(super) struct ReplicationSettings {
     distance_culling: bool,
     vehicle_culling: bool,
     pub(super) fog_of_war: bool,
+    pub(super) shot_check: bool,
     radius_frequency: bool,
     force_migration: bool,
     protect_server_entities: bool,
@@ -101,6 +104,7 @@ impl Default for ReplicationSettings {
             distance_culling: true,
             vehicle_culling: false,
             fog_of_war: false,
+            shot_check: false,
             radius_frequency: true,
             force_migration: true,
             protect_server_entities: false,
@@ -118,6 +122,7 @@ impl ReplicationSettings {
             distance_culling: enabled(b"onesync_distanceculling"),
             vehicle_culling: enabled(b"onesync_distancecullvehicles"),
             fog_of_war: enabled(b"sv_enablefogofwar"),
+            shot_check: enabled(b"sv_shotcheck"),
             radius_frequency: enabled(b"onesync_radiusfrequency"),
             force_migration: enabled(b"onesync_forcemigration"),
             protect_server_entities: enabled(b"sv_protectserverentities"),
@@ -163,6 +168,7 @@ pub(super) struct Replication {
     extended_ids: bool,
     pub(super) redm: bool,
     frame_work: std::time::Duration,
+    shot_work: shot_check::ShotWork,
 }
 
 pub(in crate::server) struct SlotEvent {
@@ -178,6 +184,7 @@ struct Player {
     latency: u64,
     footing: Option<Footing>,
     turn: Option<Turn>,
+    shots: shot_check::ShotRecord,
     arq_frames: Option<BTreeMap<u64, Vec<SentEntity>>>,
     slot: u16,
     assigned_slots: u128,
@@ -477,12 +484,19 @@ impl Replication {
             state.set_convar(b"sv_enableFogOfWar", b"false");
             crate::console::error!("Fog of War needs the GTA V map and stays off for RedM.");
         }
-        if settings.fog_of_war {
+        if self.redm && settings.shot_check {
+            settings.shot_check = false;
+            state.set_convar(b"sv_shotCheck", b"false");
+            crate::console::error!("The shot check needs the GTA V map and stays off for RedM.");
+        }
+        if settings.fog_of_war || settings.shot_check {
             match collision::CollisionMap::load(&state.server_root) {
                 Ok(map) => self.collision = Some(map),
                 Err(error) => {
                     settings.fog_of_war = false;
+                    settings.shot_check = false;
                     state.set_convar(b"sv_enableFogOfWar", b"false");
+                    state.set_convar(b"sv_shotCheck", b"false");
                     self.update_settings(settings);
                     return Err(error);
                 }
@@ -542,6 +556,13 @@ impl Replication {
             StartupState::write(state).set_convar(b"sv_enableFogOfWar", b"false");
             crate::console::error!(
                 "No collision map loaded. Start with sv_enableFogOfWar true before toggling it live."
+            );
+        }
+        if settings.shot_check && self.collision.is_none() {
+            settings.shot_check = false;
+            StartupState::write(state).set_convar(b"sv_shotCheck", b"false");
+            crate::console::error!(
+                "No collision map loaded. Start with sv_shotCheck true before toggling it live."
             );
         }
         self.update_settings(settings);
@@ -800,6 +821,16 @@ impl Replication {
                 player.fog_camera = None;
                 player.footing = None;
                 player.turn = None;
+            }
+        }
+        if self.settings.shot_check && !settings.shot_check {
+            for player in self.players.values_mut() {
+                player.shots.forget_positions();
+            }
+            if !settings.fog_of_war
+                && let Some(map) = self.collision.as_mut()
+            {
+                map.clear_cache();
             }
         }
         if self.settings.arq != settings.arq {
