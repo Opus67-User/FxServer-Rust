@@ -321,6 +321,7 @@ async fn serve(config: ServerConfig, citizen: Option<&std::path::Path>) -> Resul
     let network_watchdog = Arc::clone(&watchdog);
     let started = started_resources.len();
     crate::scripting::txadmin::warn_about_edits(&state);
+    crate::portable::update::notify(&state);
     let mut game = JoinSet::new();
     if let Some(sessions) = sessions {
         game.spawn_blocking(move || {

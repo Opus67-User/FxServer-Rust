@@ -20,6 +20,10 @@ if (!$SingleFile) {
 }
 Push-Location -LiteralPath $root
 try {
+    $tag = 'v' + [IO.File]::ReadAllText("$root/src/portable/release.txt").Trim()
+    if (git ls-remote --tags origin "refs/tags/$tag") {
+        throw "$tag is already released. Raise src/portable/release.txt."
+    }
     if (!$env:CFX_ESCROW_BRIDGE -or !(Test-Path -LiteralPath $env:CFX_ESCROW_BRIDGE -PathType Leaf)) {
         throw 'Build the Cfx bridge and set CFX_ESCROW_BRIDGE as described in docs/asset-escrow.md.'
     }

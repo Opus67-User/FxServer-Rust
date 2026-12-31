@@ -20,6 +20,7 @@ ensure vMenu.Enhanced
 | `set sv_fogOfWarPadding 1.2` | How far behind a corner, in meters, Fog of War already shows a player. A higher value shows players earlier when they step out, but also shows more to a cheater. `0` turns the margin off. Can be changed while the server runs. | `1.2`, from `0` to `5` |
 | `set sv_syncThreads 4` | The most processor cores that prepare player updates. A small server uses one, more join only when the work needs them. Can be changed while the server runs. | `4`, at most the number of cores |
 | `set sv_monitorEditWarning false` | Hides the warning that the [bundled txAdmin files](txadmin.md#edit-the-bundled-txadmin) were edited. | `true` |
+| `set sv_updateNotice false` | Hides the message at every start that a newer FxServer-Rust is out. The server asks GitHub in the background and never updates itself. | `true` |
 | `add_ace group.admin bypassFOW allow` | The group sees players through cover. | Nobody |
 | `add_unsafe_csharp_permission RESOURCE` | Lets a [C# resource](csharp.md) run. | Not allowed |
 

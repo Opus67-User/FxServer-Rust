@@ -138,6 +138,7 @@ const CONVAR_NAMES: &[&str] = &[
     "sv_requestParanoia",
     "sv_stateBagStrictMode",
     "sv_threadedClientHttp",
+    "sv_updateNotice",
     "sv_useAccurateSends",
 ];
 

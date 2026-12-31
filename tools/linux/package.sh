@@ -4,6 +4,11 @@ set -euo pipefail
 host=$(readlink -f "$1")
 output=$(readlink -m "$2")
 cd "$(dirname "$(readlink -f "$0")")/../.."
+tag="v$(cat src/portable/release.txt)"
+if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+  echo "$tag is already released. Raise src/portable/release.txt." >&2
+  exit 1
+fi
 cargo build --locked --release --bin fxserver-rust
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
