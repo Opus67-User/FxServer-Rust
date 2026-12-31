@@ -938,6 +938,22 @@ impl World {
             .is_some_and(|player| player.culling_radius_squared != 0.0)
     }
 
+    pub(super) fn entity_scope(&self, object: u16) -> (Option<i32>, Option<f32>) {
+        self.entities.get(&object).map_or((None, None), |entity| {
+            (
+                (entity.state == CloneState::Visible).then_some(entity.bucket),
+                Some(entity.culling_radius_squared).filter(|&radius| radius != 0.0),
+            )
+        })
+    }
+
+    pub(super) fn player_radius_squared(&self, player: u16) -> Option<f32> {
+        self.players
+            .get(&player)
+            .map(|player| player.culling_radius_squared)
+            .filter(|&radius| radius != 0.0)
+    }
+
     pub(super) fn culling_radius_squared(&self, player: u16, object_id: u16) -> Option<f32> {
         let entity = self.entities.get(&object_id)?;
         if entity.culling_radius_squared != 0.0 {

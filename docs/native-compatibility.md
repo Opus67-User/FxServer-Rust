@@ -289,6 +289,8 @@ Setup steps: [server name and logo](guide.md#server-name-and-logo).
 
 ## RedM
 
+This server is made for FiveM. The RedM support described here is not developed further.
+
 ```cfg
 set gamename rdr3
 set onesync on

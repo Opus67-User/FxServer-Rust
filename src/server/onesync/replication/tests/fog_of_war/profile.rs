@@ -529,3 +529,201 @@ fn peeking_players_profile() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires FX_FOG_ROOT with the exported game collision file"]
+fn returning_players_profile() {
+    let root = std::env::var_os("FX_FOG_ROOT").unwrap();
+    let truth = CollisionMap::load(Path::new(&root)).unwrap();
+    let (speed, ramp) = (7., 0.2);
+    let mut random = 0x1234_5678;
+    let mut leads: Vec<i64> = Vec::new();
+    for _ in 0..ROUNDS {
+        let peeks: Vec<_> = (0..PAIRS)
+            .map(|_| Peek::find(&truth, [1., 8.], false, &mut random))
+            .collect();
+        let (mut sync, _world) = big_world(PAIRS * 2);
+        sync.settings.fog_of_war = true;
+        sync.collision = Some(CollisionMap::load(Path::new(&root)).unwrap());
+        for id in 1..=PAIRS * 2 {
+            sync.report_latency(id, 80);
+        }
+        let order: Vec<_> = (1..=PAIRS * 2).collect();
+        let mut pending = vec![None; peeks.len()];
+        let mut known_since = vec![None; peeks.len()];
+        let mut hidden = vec![true; peeks.len()];
+        for tick in 1..=12_000 / TICK {
+            let time = tick * TICK;
+            let now = 1_000_000 + time;
+            let place = |pair: usize, time: u64| {
+                let peek: &Peek = &peeks[pair];
+                let rest = 100 + pair as u64 * 40;
+                let cycle = peek.travel(speed, ramp) * 2 + PAUSE + rest;
+                let moved = time.saturating_sub(peek.start);
+                peek.mover(peek.start + moved % cycle, speed, ramp)
+            };
+            for (pair, peek) in (0..).zip(&peeks) {
+                for (id, position) in [
+                    (pair * 2 + 1, peek.stander),
+                    (
+                        pair * 2 + 2,
+                        place(usize::from(pair), time.saturating_sub(WIRE)),
+                    ),
+                ] {
+                    if (tick + u64::from(id)).is_multiple_of(SEND_TICKS) {
+                        sync.handle_clones(id, vec![position_at(id, position)], |_| true, now);
+                    }
+                }
+            }
+            sync.follow_players(now);
+            let index = sync.spatial_index();
+            let occupied = sync.occupied_vehicles();
+            sync.frames_for_tick(&order, now, None, &occupied, index.as_ref(), 1, None);
+            for (i, (pair, peek)) in (0..).zip(&peeks).enumerate() {
+                let known = sync.players[&(pair * 2 + 1)]
+                    .visible
+                    .contains_key(&(pair * 2 + 2));
+                known_since[i] = known.then(|| known_since[i].unwrap_or(time));
+                let clear = truth.target_visible(eye(peek.stander), place(i, time), None);
+                let first = time < peek.start + peek.travel(speed, ramp) + PAUSE;
+                if clear && hidden[i] && !first {
+                    pending[i] = Some(time);
+                }
+                hidden[i] = !clear;
+                if let (Some(shown), Some(since)) = (pending[i], known_since[i]) {
+                    leads.push(shown as i64 - since as i64);
+                    pending[i] = None;
+                }
+            }
+        }
+        leads.extend(
+            pending
+                .into_iter()
+                .flatten()
+                .map(|shown| shown as i64 - 12_000),
+        );
+    }
+    leads.sort_unstable();
+    let under = |limit| leads.iter().filter(|&&lead| lead < limit).count();
+    println!(
+        "FOG_RETURN appearances={} late={} over_100ms_late={} over_200ms_late={} worst_ms={} median_lead_ms={}",
+        leads.len(),
+        under(0),
+        under(-100),
+        under(-200),
+        leads[0],
+        leads[leads.len() / 2],
+    );
+}
+
+const TURN: f32 = 3.5;
+const REACH: f32 = 3.5;
+
+#[test]
+#[ignore = "requires FX_FOG_ROOT with the exported game collision file"]
+fn turning_camera_profile() {
+    let root = std::env::var_os("FX_FOG_ROOT").unwrap();
+    let truth = CollisionMap::load(Path::new(&root)).unwrap();
+    let mut random = 0x1234_5678;
+    let mut leads: Vec<i64> = Vec::new();
+    let offset = |angle: f32| [REACH * angle.cos(), REACH * angle.sin(), 1.0_f32];
+    let camera = |[x, y, z]: [f32; 3], angle: f32| {
+        let [dx, dy, dz] = offset(angle);
+        [x + dx, y + dy, z + dz]
+    };
+    for _ in 0..ROUNDS {
+        let mut scenes = Vec::new();
+        while scenes.len() < usize::from(PAIRS) {
+            let [x, y, z] = SITES[(next_random(&mut random) * SITES.len() as f32) as usize];
+            let mut spot = || {
+                let dx = (next_random(&mut random) - 0.5) * 60.;
+                [x + dx, y + (next_random(&mut random) - 0.5) * 60., z]
+            };
+            let (observer, target) = (spot(), spot());
+            let start = next_random(&mut random) * std::f32::consts::TAU;
+            let sees = |angle: f32| {
+                let camera = camera(observer, angle);
+                truth.clear_segment(eye(observer), camera)
+                    && truth.target_visible(camera, target, None)
+            };
+            if [observer, target]
+                .iter()
+                .all(|&[x, y, z]| !truth.clear_segment([x, y, z], [x, y, z - 4.]))
+                && (observer[0] - target[0]).hypot(observer[1] - target[1]) > 5.
+                && !truth.player_visible(eye(observer), eye(observer), target, true)
+                && (0..=4).all(|step| !sees(start + step as f32 * 0.07))
+                && (5..30).any(|step| sees(start + step as f32 * 0.07))
+            {
+                scenes.push((observer, target, start));
+            }
+        }
+        let (mut sync, _world) = big_world(PAIRS * 2);
+        sync.settings.fog_of_war = true;
+        sync.collision = Some(CollisionMap::load(Path::new(&root)).unwrap());
+        for id in 1..=PAIRS * 2 {
+            sync.report_latency(id, 80);
+        }
+        let order: Vec<_> = (1..=PAIRS * 2).collect();
+        let mut known_since = vec![None; scenes.len()];
+        let mut shown = vec![None; scenes.len()];
+        let mut done = vec![false; scenes.len()];
+        for tick in 1..=4000 / TICK {
+            let time = tick * TICK;
+            let now = 1_000_000 + time;
+            for (pair, &(observer, target, start)) in (0..).zip(&scenes) {
+                let turned =
+                    |time: u64| start + time.saturating_sub(WARMUP / 2) as f32 / 1000. * TURN;
+                for (id, position) in [(pair * 2 + 1, observer), (pair * 2 + 2, target)] {
+                    if (tick + u64::from(id)).is_multiple_of(SEND_TICKS) {
+                        sync.handle_clones(id, vec![position_at(id, position)], |_| true, now);
+                    }
+                }
+                if (tick + u64::from(pair)).is_multiple_of(3) {
+                    let angle = turned(time.saturating_sub(WIRE));
+                    sync.report_camera(pair * 2 + 1, &super::camera_payload(-1, offset(angle)));
+                }
+            }
+            sync.follow_players(now);
+            let index = sync.spatial_index();
+            let occupied = sync.occupied_vehicles();
+            sync.frames_for_tick(&order, now, None, &occupied, index.as_ref(), 1, None);
+            for (i, (pair, &(observer, target, start))) in (0..).zip(&scenes).enumerate() {
+                let known = sync.players[&(pair * 2 + 1)]
+                    .visible
+                    .contains_key(&(pair * 2 + 2));
+                known_since[i] = known.then(|| known_since[i].unwrap_or(time));
+                let angle = start + time.saturating_sub(WARMUP / 2) as f32 / 1000. * TURN;
+                let from = camera(observer, angle);
+                let clear = truth.clear_segment(eye(observer), from)
+                    && truth.target_visible(from, target, None);
+                if clear && shown[i].is_none() && !done[i] {
+                    shown[i] = Some(time);
+                }
+                if let (Some(at), Some(since)) = (shown[i], known_since[i])
+                    && !done[i]
+                {
+                    leads.push(at as i64 - since as i64);
+                    done[i] = true;
+                }
+            }
+        }
+        leads.extend(
+            shown
+                .into_iter()
+                .zip(done)
+                .filter_map(|(at, done)| at.filter(|_| !done))
+                .map(|at| at as i64 - 4000),
+        );
+    }
+    leads.sort_unstable();
+    let under = |limit| leads.iter().filter(|&&lead| lead < limit).count();
+    println!(
+        "FOG_TURN appearances={} late={} under_100ms={} over_100ms_late={} worst_ms={} median_lead_ms={}",
+        leads.len(),
+        under(0),
+        under(100),
+        under(-100),
+        leads[0],
+        leads[leads.len() / 2],
+    );
+}

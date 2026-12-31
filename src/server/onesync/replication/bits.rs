@@ -1,4 +1,4 @@
-use super::NodeData;
+use super::{NodeData, codec};
 
 pub(super) struct Bits<'a> {
     bytes: &'a [u8],
@@ -23,6 +23,10 @@ impl<'a> Bits<'a> {
         }
     }
 
+    pub(super) fn position(&self) -> usize {
+        self.offset
+    }
+
     pub(super) fn remaining(&self) -> usize {
         self.len - self.offset
     }
@@ -32,10 +36,14 @@ impl<'a> Bits<'a> {
             return None;
         }
         let mut value = 0;
-        for _ in 0..len {
-            let bit = self.bytes[self.offset / 8] >> (7 - self.offset % 8) & 1;
-            value = (value << 1) | usize::from(bit);
-            self.offset += 1;
+        let mut remaining = len;
+        while remaining != 0 {
+            let start = self.offset % 8;
+            let count = remaining.min(8 - start);
+            let byte = usize::from(self.bytes[self.offset / 8]) >> (8 - start - count);
+            value = (value << count) | (byte & ((1 << count) - 1));
+            self.offset += count;
+            remaining -= count;
         }
         Some(value)
     }
@@ -80,17 +88,7 @@ impl BitOutput {
         self.write(head, reader.read(head)?);
         let count = (len - head) / 8;
         if count > 0 {
-            let source = &reader.bytes[reader.offset / 8..];
-            let shift = reader.offset % 8;
-            if shift == 0 {
-                self.bytes.extend_from_slice(&source[..count]);
-            } else {
-                self.bytes.extend(
-                    source[..=count]
-                        .windows(2)
-                        .map(|pair| (pair[0] << shift) | (pair[1] >> (8 - shift))),
-                );
-            }
+            codec::extend_from_bits(&mut self.bytes, reader.bytes, reader.offset, count);
             reader.offset += count * 8;
             self.offset += count * 8;
         }
@@ -100,12 +98,17 @@ impl BitOutput {
     }
 
     pub(super) fn write(&mut self, len: usize, value: usize) {
-        for shift in (0..len).rev() {
-            if self.offset.is_multiple_of(8) {
+        let mut remaining = len;
+        while remaining != 0 {
+            let start = self.offset % 8;
+            let count = remaining.min(8 - start);
+            if start == 0 {
                 self.bytes.push(0);
             }
-            self.bytes[self.offset / 8] |= (((value >> shift) & 1) as u8) << (7 - self.offset % 8);
-            self.offset += 1;
+            remaining -= count;
+            let bits = (value >> remaining) & ((1 << count) - 1);
+            self.bytes[self.offset / 8] |= (bits << (8 - start - count)) as u8;
+            self.offset += count;
         }
     }
 }
@@ -113,6 +116,26 @@ impl BitOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_keep_their_bits_at_every_alignment() {
+        for prefix in 0..8 {
+            for len in 0..=64 {
+                let value = 0x9e37_79b9_7f4a_7c15_usize
+                    .checked_shr(64 - len as u32)
+                    .unwrap_or_default();
+                let mut output = BitOutput::default();
+                output.write(prefix, 0x55);
+                output.write(len, value);
+                output.write(3, 5);
+                assert_eq!(output.bytes.len(), (prefix + len + 3).div_ceil(8));
+                let mut bits = Bits::new(&output.bytes);
+                assert_eq!(bits.read(prefix), Some(0x55 & ((1 << prefix) - 1)));
+                assert_eq!(bits.read(len), Some(value));
+                assert_eq!(bits.read(3), Some(5));
+            }
+        }
+    }
 
     #[test]
     fn bulk_copy_matches_individual_bits_at_every_alignment() {

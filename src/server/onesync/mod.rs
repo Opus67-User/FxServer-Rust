@@ -476,12 +476,27 @@ impl OneSync {
         decision
     }
 
+    #[cfg(test)]
     pub(super) fn state_bag_updates(
         &self,
         player: u16,
         sent: &mut state_bags::SentBags,
     ) -> Vec<state_bags::BagUpdate> {
         self.replication.state_bag_updates(player, sent)
+    }
+
+    pub(super) fn bag_holders(&self) -> replication::BagHolders {
+        self.replication.bag_holders()
+    }
+
+    pub(super) fn state_bag_updates_from(
+        &self,
+        holders: &replication::BagHolders,
+        player: u16,
+        sent: &mut state_bags::SentBags,
+    ) -> Vec<state_bags::BagUpdate> {
+        self.replication
+            .state_bag_updates_from(holders, player, sent)
     }
 
     pub(super) fn arq(&self) -> bool {

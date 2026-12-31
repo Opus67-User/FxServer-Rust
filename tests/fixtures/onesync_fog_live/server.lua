@@ -4,7 +4,7 @@ end
 
 local open = {{195.0, -934.0, 31.0}, {203.0, -934.0, 31.0}}
 local wall = {{301.0, -980.0, 36.8}, {308.0, -980.0, 36.8}}
-local glass = {{306.0, -961.0, 36.8, 180.0}, {306.0, -966.0, 36.8, 0.0}}
+local glass = {{26.0, -1345.0, 29.5, 180.0}, {26.0, -1354.0, 29.4, 0.0}}
 local stages = {
     stage('open', open, 10),
     stage('concrete', wall, 0),
@@ -13,14 +13,14 @@ local stages = {
     stage('glass', glass, 10),
     stage('return', open, 10),
 }
-local lower = {420.0, 5520.0, 749.4, 1.2}
+local lower = {420.0, 5518.0, 749.4, 1.2}
 local observer = {195.0, -949.0, 31.0, 1.2}
 local function car(y, heading)
     return {207.0, y, 31.0, 1.2, heading}
 end
 local forward = stage('forward', {observer, car(-954.5, 0.0)}, 10, 0)
 forward.travel = 3.5
-local runway = stage('runway', {{-1310.0, -3150.0, 14.8, 1.2, 0.0}, {-1310.0, -3130.0, 14.8, 1.2, 0.0}}, 10)
+local runway = stage('runway', {{-1295.0, -3150.0, 14.8, 1.2, 0.0}, {-1295.0, -3130.0, 14.8, 1.2, 0.0}}, 10)
 runway.travel = 40.0
 local chase = {
     stage('low', {{420.0, 5532.0, 756.4, 0.65}, lower}, 0),

@@ -385,9 +385,24 @@ impl<'a> BitReader<'a> {
         if self.position + 8 * length > self.bytes.len() * 8 {
             return None;
         }
-        (0..length)
-            .map(|_| self.read(8).map(|value| value as u8))
-            .collect()
+        let mut payload = Vec::with_capacity(length);
+        extend_from_bits(&mut payload, self.bytes, self.position, length);
+        self.position += 8 * length;
+        Some(payload)
+    }
+}
+
+pub(super) fn extend_from_bits(output: &mut Vec<u8>, bytes: &[u8], position: usize, count: usize) {
+    let source = &bytes[position / 8..];
+    let shift = position % 8;
+    if shift == 0 {
+        output.extend_from_slice(&source[..count]);
+    } else {
+        output.extend(
+            source[..=count]
+                .windows(2)
+                .map(|pair| (pair[0] << shift) | (pair[1] >> (8 - shift))),
+        );
     }
 }
 
@@ -426,8 +441,21 @@ impl BitWriter {
             return None;
         }
         self.write(12, bytes.len() as u64)?;
-        for &byte in bytes {
-            self.write(8, byte.into())?;
+        if self.position + bytes.len() * 8 > MAX_BLOCK_SIZE * 8 {
+            return None;
+        }
+        let offset = self.position % 8;
+        self.position += bytes.len() * 8;
+        if offset == 0 {
+            self.bytes.extend_from_slice(bytes);
+        } else if let Some((&last, end)) = bytes.last().zip(self.bytes.last_mut()) {
+            *end |= bytes[0] >> offset;
+            self.bytes.extend(
+                bytes
+                    .windows(2)
+                    .map(|pair| (pair[0] << (8 - offset)) | (pair[1] >> offset)),
+            );
+            self.bytes.push(last << (8 - offset));
         }
         Some(())
     }
@@ -450,6 +478,31 @@ mod tests {
     use lz4_flex::block::{compress_with_dict, decompress};
 
     use super::*;
+
+    #[test]
+    fn payloads_keep_their_bytes_at_every_alignment() {
+        let payload: Vec<_> = (0..300).map(|n| (n * 71 + 173) as u8).collect();
+        for prefix in 0..8 {
+            for length in [0, 1, 2, 7, 300] {
+                let mut writer = BitWriter::default();
+                writer.write(prefix, 0).unwrap();
+                writer.payload(&payload[..length]).unwrap();
+                writer.write(5, 21).unwrap();
+                let mut expected = BitWriter::default();
+                expected.write(prefix, 0).unwrap();
+                expected.write(12, length as u64).unwrap();
+                for &byte in &payload[..length] {
+                    expected.write(8, byte.into()).unwrap();
+                }
+                expected.write(5, 21).unwrap();
+                assert_eq!(writer.bytes, expected.bytes);
+                let mut reader = BitReader::new(&writer.bytes);
+                reader.read(prefix).unwrap();
+                assert_eq!(reader.payload().as_deref(), Some(&payload[..length]));
+                assert_eq!(reader.read(5), Some(21));
+            }
+        }
+    }
 
     #[test]
     fn reads_writes_most_significant_bits_across_byte_boundaries() {

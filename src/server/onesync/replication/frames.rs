@@ -70,20 +70,41 @@ impl Replication {
         workers: usize,
         deadline: Option<Instant>,
     ) -> Vec<Option<Vec<Vec<u8>>>> {
-        let mut recipients: Vec<_> = {
+        let (mut recipients, table): (Vec<_>, Vec<_>) = {
             let world = self.script_world.as_ref().map(ScriptWorld::shared);
-            order
+            let recipients = order
                 .iter()
                 .map(|id| {
                     self.players
                         .contains_key(id)
                         .then(|| self.recipient(*id, world.as_deref(), now_millis))
                 })
-                .collect()
+                .collect();
+            let table = self
+                .entities
+                .iter()
+                .map(|(&id, entity)| {
+                    let (bucket, radius) = world
+                        .as_ref()
+                        .map_or((None, None), |world| world.entity_scope(id));
+                    Tracked {
+                        id,
+                        owner: entity.owner,
+                        kind: entity.entity_type,
+                        owner_update: entity.needs_owner_update(),
+                        revision: entity.revision,
+                        entity,
+                        bucket,
+                        radius,
+                        occupied: occupied.contains(&id),
+                    }
+                })
+                .collect();
+            (recipients, table)
         };
         let builder = FrameBuilder {
             entities: &self.entities,
-            table: self.entities.iter().collect(),
+            table,
             names: &self.names,
             big: self.big,
             settings: self.settings,
@@ -202,9 +223,21 @@ fn usable_slots(redm: bool) -> u128 {
     }
 }
 
+struct Tracked<'a> {
+    id: u16,
+    owner: u16,
+    kind: u8,
+    owner_update: bool,
+    revision: u64,
+    entity: &'a Entity,
+    bucket: Option<i32>,
+    radius: Option<f32>,
+    occupied: bool,
+}
+
 struct FrameBuilder<'a> {
     entities: &'a BTreeMap<u16, Entity>,
-    table: Vec<(&'a u16, &'a Entity)>,
+    table: Vec<Tracked<'a>>,
     names: &'a BTreeMap<u16, Arc<str>>,
     big: bool,
     settings: ReplicationSettings,
@@ -252,23 +285,31 @@ impl FrameBuilder<'_> {
         let selected = scope
             .index
             .and_then(|index| index.select(&scope, recipient, player));
-        let mut all = self.entities.iter();
-        let mut subset = selected
-            .as_ref()
-            .map(|slots| slots.iter().map(|&slot| self.table[usize::from(slot)]));
-        let entities: &mut dyn Iterator<Item = _> = match &mut subset {
-            Some(iter) => iter,
-            None => &mut all,
+        let count = match &selected {
+            _ if player.entity_id.is_none() => 0,
+            Some(slots) => slots.len(),
+            None => self.table.len(),
         };
-        for (&object_id, entity) in entities {
-            if player.entity_id.is_none() {
-                break;
-            }
+        for position in 0..count {
+            let slot = selected
+                .as_ref()
+                .map_or(position, |slots| usize::from(slots[position]));
+            let &Tracked {
+                id: object_id,
+                owner,
+                kind,
+                owner_update,
+                revision,
+                entity,
+                bucket,
+                radius,
+                occupied,
+            } = &self.table[slot];
             if player.has_pending_removal(object_id) {
                 continue;
             }
-            if entity.owner == net_id
-                && entity.entity_type != PLAYER_TYPE
+            if owner == net_id
+                && kind != PLAYER_TYPE
                 && scope.world.is_some_and(|world| {
                     world
                         .entity(object_id)
@@ -284,13 +325,13 @@ impl FrameBuilder<'_> {
                 continue;
             }
             let mut known = player.visible.get_mut(&object_id);
-            let owner_notice = entity.owner == net_id
+            let owner_notice = owner == net_id
                 && (player.culled_owned.contains(&object_id)
                     || known.as_ref().is_some_and(|entry| entry.owner_notice));
-            if entity.owner == net_id && !owner_notice && !entity.needs_owner_update() {
+            if owner == net_id && !owner_notice && !owner_update {
                 continue;
             }
-            let in_bucket = scope.bucket_allows(recipient, object_id);
+            let in_bucket = scope.world.is_none() || bucket == Some(recipient.bucket);
             if !in_bucket && known.is_none() {
                 continue;
             }
@@ -299,9 +340,16 @@ impl FrameBuilder<'_> {
             } else {
                 None
             };
-            let relevant = if in_bucket && entity.owner != 0 {
+            let relevant = if in_bucket && owner != 0 {
                 scope
-                    .in_range(recipient, object_id, entity, position, known.is_some())
+                    .in_range(
+                        recipient,
+                        object_id,
+                        (owner, kind),
+                        position,
+                        radius.or(recipient.radius),
+                        known.is_some(),
+                    )
                     .filter(|_| {
                         let in_sight =
                             |known| scope.in_sight(recipient, object_id, entity, position, known);
@@ -317,12 +365,7 @@ impl FrameBuilder<'_> {
             };
             let player_or_vehicle = match relevant {
                 Some(player_or_vehicle) => player_or_vehicle,
-                None if (owner_notice || entity.needs_owner_update())
-                    && entity.owner == net_id
-                    && in_bucket =>
-                {
-                    false
-                }
+                None if (owner_notice || owner_update) && owner == net_id && in_bucket => false,
                 None => {
                     if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
                         event_log!(
@@ -342,9 +385,9 @@ impl FrameBuilder<'_> {
                 position.and_then(|position| recipient.distance_squared(position, 2));
             if self.big
                 && self.names.len() > slots.count_ones() as usize + 1
-                && entity.entity_type == PLAYER_TYPE
-                && entity.owner != net_id
-                && self.names.contains_key(&entity.owner)
+                && kind == PLAYER_TYPE
+                && owner != net_id
+                && self.names.contains_key(&owner)
             {
                 let distance = distance_squared.unwrap_or(f32::INFINITY);
                 let rank = if known.is_some() {
@@ -357,9 +400,8 @@ impl FrameBuilder<'_> {
             let (last_frame, creating) = if let Some(known) = known {
                 let creating = known.create_frame.is_none();
                 if known.sent_frame != 0 {
-                    let delay = scope.sync_delay(recipient, entity, position, player_or_vehicle);
-                    let deltas = !self.settings.arq && entity.node_revisions.is_some();
-                    let unchanged = known.sent_revision == entity.revision;
+                    let delay = scope.sync_delay(recipient, kind, position, player_or_vehicle);
+                    let unchanged = known.sent_revision == revision;
                     if !creating
                         && known
                             .last_sync_millis
@@ -367,13 +409,13 @@ impl FrameBuilder<'_> {
                     {
                         continue;
                     }
-                    if deltas {
+                    if !self.settings.arq && entity.node_revisions.is_some() {
                         if unchanged && known.create_frame != Some(known.sent_frame) {
                             known.last_sync_millis = Some(now_millis);
                             continue;
                         }
                     } else if self.settings.arq {
-                        if known.acknowledged_revision == Some(entity.revision)
+                        if known.acknowledged_revision == Some(revision)
                             || ((creating || unchanged)
                                 && known.last_sync_millis.is_some_and(|sent| {
                                     now_millis.saturating_sub(sent) < ARQ_RETRY_MILLIS
@@ -389,11 +431,11 @@ impl FrameBuilder<'_> {
             } else {
                 (0, true)
             };
-            let priority = match entity.entity_type {
-                _ if owner_notice || entity.needs_owner_update() => 20,
+            let priority = match kind {
+                _ if owner_notice || owner_update => 20,
                 PLAYER_TYPE => 12,
                 vehicle if is_vehicle(vehicle) => {
-                    if self.occupied.contains(&object_id) {
+                    if occupied {
                         10
                     } else {
                         4
@@ -453,12 +495,9 @@ impl FrameBuilder<'_> {
                             } else {
                                 frame - sent >= REMOVAL_RETRY_FRAMES
                             }
-                        })))
-                .then_some((
-                    pending.last_sent,
-                    key,
-                    pending.culled_type.is_some(),
-                ))
+                        })
+                        && !candidates.iter().any(|&(_, _, id, ..)| id == key.0)))
+                .then_some((pending.last_sent, key, pending.culled_type.is_some()))
             })
             .collect();
         if removals.len() > MAX_REMOVALS_PER_FRAME {

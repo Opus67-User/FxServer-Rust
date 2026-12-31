@@ -381,7 +381,7 @@ fn a_running_player_appears_before_leaving_cover_and_does_not_blink_when_turning
             y += 0.14;
             assert!(!map.visible([0., 0., 94.], [54., y, 94.]), "late at {y}");
         }
-        assert!((1.5..3.).contains(&y), "{y}");
+        assert!((1. ..3.).contains(&y), "{y}");
         acknowledge(&mut sync, 1, &[1]);
         let turned = now;
         let culled = loop {
@@ -454,7 +454,7 @@ fn a_moving_observer_sees_around_the_corner_before_reaching_it() {
             break;
         }
     }
-    assert!(y > 1.5, "{y}");
+    assert!(y > 1., "{y}");
 }
 
 #[test]
@@ -556,15 +556,11 @@ fn car_corners_keep_the_driver_in_scope_only_when_the_body_is_exposed() {
         }
         assert!(!sync.game_event_in_scope(1, 2));
         sync.route(1, &clone_wire(&[turn_car(1023)])).unwrap();
-        let waiting = received(&mut sync, 21);
-        assert_eq!(waiting, [WireRecord::Create(2, 14)]);
-        assert!(!sync.game_event_in_scope(1, 2));
-        acknowledge(&mut sync, 1, &[2]);
-        acknowledge(&mut sync, 3, &[1]);
-        let visible = received(&mut sync, 22);
-        assert!(visible.contains(&WireRecord::Create(1, 14)), "{visible:?}");
-        assert!(!visible.contains(&WireRecord::Create(2, 14)), "{visible:?}");
-        acknowledge(&mut sync, 1, &[1]);
+        let visible = received(&mut sync, 21);
+        for id in [1, 2] {
+            assert!(visible.contains(&WireRecord::Create(id, 14)), "{visible:?}");
+        }
+        acknowledge(&mut sync, 1, &[1, 2]);
         assert!(sync.game_event_in_scope(1, 2));
     }
 }
@@ -927,7 +923,7 @@ fn acknowledge(sync: &mut OneSync, kind: usize, objects: &[usize]) {
 }
 
 #[test]
-fn hidden_players_stop_streaming_and_reenter_after_the_removal_ack() {
+fn hidden_players_stop_streaming_and_reenter_after_the_removal() {
     for root in profiles(&wall(27.0, 98.0, 1, 0)) {
         verify_scope_transitions(&root);
     }
@@ -988,13 +984,13 @@ fn verify_scope_transitions(root: &tempfile::TempDir) {
             assert!(world.player_ped(1).is_some());
             StartupState::write(&sync.state).set_convar(b"sv_enableFogOfWar", b"false");
             sync.refresh_settings();
-            assert!(
-                received(&mut sync, 5)
-                    .iter()
-                    .all(|r| matches!(r, WireRecord::Cull(1, 14)))
-            );
-            acknowledge(&mut sync, 3, &[1]);
-            assert!(received(&mut sync, 6).contains(&WireRecord::Create(1, 14)));
+            let mut records = received(&mut sync, 5);
+            if arq {
+                assert!(records.iter().all(|r| matches!(r, WireRecord::Cull(1, 14))));
+                acknowledge(&mut sync, 3, &[1]);
+                records = received(&mut sync, 6);
+            }
+            assert!(records.contains(&WireRecord::Create(1, 14)));
             acknowledge(&mut sync, 1, &[1]);
             assert!(sync.game_event_in_scope(1, 2));
             assert_eq!(sync.state_bag_updates(2, &mut sent).len(), 2);

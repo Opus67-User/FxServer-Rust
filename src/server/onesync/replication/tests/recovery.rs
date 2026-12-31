@@ -110,6 +110,88 @@ fn distant_vehicle_reenters_scope_after_removal_ack() {
 }
 
 #[test]
+fn a_player_who_returns_is_created_again_right_after_the_removal() {
+    let mut sync = Replication::default();
+    sync.add_peer(10);
+    sync.add_peer(20);
+    sync.handle(10, ClientPacket::Clones(vec![create(24)]), |_| true);
+    sync.handle(20, ClientPacket::Clones(vec![create(27)]), |_| true);
+    let place = |sync: &mut Replication, x| {
+        set_position(
+            &mut sync.entities.get_mut(&24).unwrap().tree,
+            28,
+            29,
+            x,
+            true,
+        );
+    };
+    sync.big = true;
+    for (id, name) in [(10, "a"), (20, "b")] {
+        sync.names.insert(id, Arc::from(name));
+    }
+    set_position(
+        &mut sync.entities.get_mut(&27).unwrap().tree,
+        28,
+        29,
+        512,
+        true,
+    );
+    place(&mut sync, 512);
+    sync.frame(20, 20).unwrap();
+    assert!(sync.players[&20].visible.contains_key(&24));
+    place(&mut sync, 530);
+    sync.frame(20, 40).unwrap();
+    assert!(!sync.players[&20].visible.contains_key(&24));
+    place(&mut sync, 512);
+    sync.frame(20, 60).unwrap();
+    assert_eq!(sync.players[&20].visible[&24].create_frame, Some(3));
+    for frame in 4..30 {
+        let records: Vec<_> = sync
+            .frame(20, frame * 20)
+            .unwrap()
+            .iter()
+            .flat_map(|packet| outbound_records(packet))
+            .collect();
+        assert!(!records.contains(&WireRecord::Cull(24, 14)));
+    }
+}
+
+#[test]
+fn a_player_is_never_removed_in_the_frame_that_creates_them_again() {
+    for away in 1..40 {
+        let mut sync = Replication::default();
+        sync.add_peer(10);
+        sync.add_peer(20);
+        sync.handle(10, ClientPacket::Clones(vec![create(24)]), |_| true);
+        sync.handle(20, ClientPacket::Clones(vec![create(27)]), |_| true);
+        sync.big = true;
+        for (id, name) in [(10, "a"), (20, "b")] {
+            sync.names.insert(id, Arc::from(name));
+        }
+        let place = |sync: &mut Replication, object, x| {
+            let tree = &mut sync.entities.get_mut(&object).unwrap().tree;
+            set_position(tree, 28, 29, x, true);
+        };
+        place(&mut sync, 27, 512);
+        place(&mut sync, 24, 512);
+        sync.frame(20, 20).unwrap();
+        place(&mut sync, 24, 530);
+        for frame in 0..away {
+            sync.frame(20, 40 + frame * 20).unwrap();
+        }
+        place(&mut sync, 24, 512);
+        let records: Vec<_> = sync
+            .frame(20, 40 + away * 20)
+            .unwrap()
+            .iter()
+            .flat_map(|packet| outbound_records(packet))
+            .collect();
+        assert!(records.contains(&WireRecord::Create(24, 14)), "away {away}");
+        assert!(!records.contains(&WireRecord::Cull(24, 14)), "away {away}");
+    }
+}
+
+#[test]
 fn recreate_nak_only_resets_the_target_recipient_clone() {
     let mut sync = Replication::default();
     sync.add_peer(10);
