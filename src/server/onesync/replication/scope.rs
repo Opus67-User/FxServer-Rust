@@ -10,7 +10,7 @@ use crate::hash::rage_hash;
 use super::{
     BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, Footing, Motion, OBJECT_TYPE, Ordering,
     PLAYER_TYPE, Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope,
-    View, World,
+    Turn, View, World,
     collision::{CollisionMap, MapView},
     is_ped, is_vehicle,
     redm::{self, Place},
@@ -140,9 +140,14 @@ impl Recipient {
     }
 
     fn fog_ahead(&self, map: MapView, now: u64) -> Option<[f32; 3]> {
-        *self
-            .fog_ahead
-            .get_or_init(|| point_ahead(map, self.motion, now, self.fog_origin(map)?))
+        *self.fog_ahead.get_or_init(|| {
+            let origin = self.fog_origin(map)?;
+            let eye = eye_position(self.focus?);
+            let turned = self
+                .fog_turned
+                .filter(|&point| map.clear_segment(eye, point));
+            point_ahead(map, self.motion, now, turned.unwrap_or(origin)).or(turned)
+        })
     }
 
     pub(super) fn distance_squared(&self, position: [f32; 3], dimensions: usize) -> Option<f32> {
@@ -441,15 +446,22 @@ impl Replication {
         vehicle: Option<u16>,
         focus: [f32; 3],
         synced: Option<[f32; 3]>,
-    ) -> [Option<[f32; 3]>; 2] {
-        let reported = self.players[&id]
+        now: u64,
+    ) -> [Option<[f32; 3]>; 3] {
+        let player = &self.players[&id];
+        let offset = player
             .fog_camera
             .filter(|sample| {
                 sample.vehicle == vehicle && sample.received.elapsed() < Duration::from_millis(600)
             })
-            .map(|sample| std::array::from_fn(|i| focus[i] + sample.offset[i]));
+            .map(|sample| sample.offset);
+        let turned = offset
+            .zip(player.turn.as_ref())
+            .and_then(|(offset, turn)| turn.ahead(offset, player.latency, now));
+        let place = |offset: [f32; 3]| std::array::from_fn(|i| focus[i] + offset[i]);
         let reach = CameraReach::of(vehicle.and_then(|vehicle| self.entities.get(&vehicle)));
-        [reported, synced].map(|camera| camera.map(|point| reach.limit(focus, point)))
+        [offset.map(place), synced, turned.map(place)]
+            .map(|camera| camera.map(|point| reach.limit(focus, point)))
     }
 
     pub(super) fn trusted_vehicle(&self, id: u16) -> Option<u16> {
@@ -490,6 +502,9 @@ impl Replication {
             let Some(player) = self.players.get_mut(&id) else {
                 continue;
             };
+            if let Some(camera) = &player.fog_camera {
+                Turn::track(&mut player.turn, camera.offset, now);
+            }
             let map = self.collision.as_ref().map(CollisionMap::view);
             player
                 .footing
@@ -512,11 +527,11 @@ impl Replication {
             CameraFocus::Absolute(point) => Some(point),
             CameraFocus::Offset([x, y, z]) => focus.map(|[a, b, c]| [a + x, b + y, c + z]),
         });
-        let fog_cameras = if self.settings.fog_of_war {
+        let [reported, synced, fog_turned] = if self.settings.fog_of_war {
             let synced = camera_position
                 .filter(|_| camera.is_some_and(|c| !matches!(c.focus, CameraFocus::Player)));
             focus.map_or_else(Default::default, |pos| {
-                self.fog_cameras(id, vehicle, pos, synced)
+                self.fog_cameras(id, vehicle, pos, synced, now)
             })
         } else {
             Default::default()
@@ -539,7 +554,8 @@ impl Replication {
             radius: world.and_then(|world| world.player_radius_squared(id)),
             bypasses_fog: world.is_some_and(|world| world.bypasses_fog(id)),
             hidden: self.hidden_objects(id, world),
-            fog_cameras,
+            fog_cameras: [reported, synced],
+            fog_turned,
             fog_origin: OnceCell::new(),
             fog_ahead: OnceCell::new(),
             motion: vehicle

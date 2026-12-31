@@ -134,12 +134,13 @@ Pack or re-sort an existing file (no game export needed, about 3 GB temporary sp
 - Without a valid report, a OneSync camera position is used, else a point 0.65 m above the player.
 - Five points on the target body are tested, plus four extra points around occupied cars.
 - On foot, a player who stands up to about 1.2 m behind a corner is already shown. The margin is 0.4 m larger for a player who is on screen. `sv_fogOfWarPadding` changes it, see [Change the margin at corners](#change-the-margin-at-corners).
-- The server predicts where the observer and the target will be in 250 ms plus their own ping, at most 500 ms. If they would see each other there, the target is sent early. This works on foot and in vehicles.
+- The server predicts where the observer and the target will be in 350 ms plus their own ping, at most 600 ms. If they would see each other there, the target is sent early. This works on foot and in vehicles.
 - A player on foot who starts to move counts as sprinting for the first 300 ms, so a fast peek is predicted from the first position that changes.
 - If a wall is in the way, the prediction follows it up to 60 degrees to the side, for example at a door frame.
+- When the camera turns, the server also predicts where it will be in 250 ms plus ping, at most a quarter turn ahead. So a player also appears in time when the observer only looks around a corner.
 - A prediction never goes through a wall. Teleports and jumps faster than 150 m/s are not predicted.
 - A target that goes behind cover stays for up to 600 ms, so it does not blink at a corner. A teleport ends this at once.
-- Hidden players are not sent. Returning players are created again. The collision map never leaves the server.
+- Hidden players are not sent. A returning player is created again in the next server tick, like on the original server. The collision map never leaves the server.
 
 ## Forged client data
 
@@ -150,7 +151,7 @@ Hooked natives, a changed `rust_client` or edited packets can send any value. Th
 | Camera position | On foot at most 6.5 m away and 6 m up. In a car or on a bike 14 m and 13 m, in one of the [97 large game vehicles](../src/server/onesync/replication/large_vehicles.txt) such as a bus or truck 30 m and 28 m. In a helicopter 36 m and 32 m, in a plane 75 m and 66 m, in other vehicles 24 m and 22 m. A camera outside this is moved along its line to the player until it is inside, so a forged one gains nothing beyond the limit. If a wall is in between, the player's own eyes count. The limits are a little above the farthest camera measured in the game. Large add-on vehicles count as cars. |
 | Seat in a vehicle | Counts only for a vehicle that the server has already sent to this client or that the client owns. A hidden car with its driver cannot be claimed. |
 | Position | After a jump the player sees no new players for 350 ms. A jump is faster than 40 m/s on foot or 150 m/s in a vehicle, or a step over 3 m (10 m in a vehicle) through a wall. A position that switches back and forth reveals nobody. |
-| Speed and ping | The prediction counts at most 12 m/s on foot, 75 m/s in a vehicle and 500 ms, and never goes through a wall. |
+| Speed and ping | The prediction counts at most 12 m/s on foot, 75 m/s in a vehicle and 600 ms, and never goes through a wall. |
 
 A real teleport by a script causes the same 350 ms wait. Players who were already visible stay for up to 600 ms.
 
@@ -203,7 +204,19 @@ On the real map, a server tick with Fog of War took this long (median, December 
 | 256 standing | 26.9 ms | 14.7 ms | 8.6 ms |
 | 256 sprinting | 34.3 ms | 16.0 ms | 9.5 ms |
 
-In 320 simulated peeks for each case, 11% of the players who sprint out of cover came into view before the server had sent them, 14% when the observer sprints out and 6% in a car. Repeat it with `FX_FOG_ROOT` set to a folder with both map files:
+How often a player came into view before the server had sent them, in simulated scenes with 80 ms ping (AMD Ryzen 5 5500, December 31, 2026):
+
+| Case | Before | Now |
+| --- | ---: | ---: |
+| 32 players sprinting around, sent less than 100 ms early | 5.9% | 1.2% |
+| 128 players sprinting around, sent less than 100 ms early | 5.4% | 1.7% |
+| Steps out of cover again and again, late | 14% | 6% |
+| The same, more than 100 ms late | 6.8% | 0.3% |
+| The observer only turns the camera, late | 99% | 14% |
+| First sprint out of cover from a standstill, late | 11% | 11% |
+| The observer sprints out from a standstill, late | 14% | 16% |
+
+"Before" is Beta 45. The numbers do not include the time the game needs to load the player. In return, sprinting players behind cover are sent 27% to 34% of the time instead of 24% to 30%. Standing players stay at 3%. Repeat it with `FX_FOG_ROOT` set to a folder with both map files:
 
 ```sh
 cargo test --release --locked --bin fxserver-rust players_profile -- --ignored --nocapture

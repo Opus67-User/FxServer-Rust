@@ -43,16 +43,6 @@ fn big_mode_scopes_slots_per_recipient_and_keeps_them_through_naks() {
     assert_eq!(slot_changes(&mut sync, 2), [(3, 127, false)]);
     world.set_player_bucket(3, 0);
     sync.frame(2, 100).unwrap();
-    assert!(slot_changes(&mut sync, 2).is_empty());
-    sync.handle(
-        2,
-        ClientPacket::Acks(vec![Ack::Remove {
-            object_id: 3,
-            uniqifier: 14,
-        }]),
-        |_| false,
-    );
-    sync.frame(2, 120).unwrap();
     assert_eq!(slot_changes(&mut sync, 2), [(3, 127, true)]);
     sync.remove_peer(3);
     assert_eq!(slot_changes(&mut sync, 2), [(3, 127, false)]);

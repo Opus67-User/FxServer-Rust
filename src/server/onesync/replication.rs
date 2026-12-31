@@ -27,7 +27,7 @@ use super::world::{
 
 use bits::{BitOutput, Bits};
 pub(crate) use collision::pack_fog_of_war;
-use motion::{Footing, Motion, Sighting};
+use motion::{Footing, Motion, Sighting, Turn};
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
     PICKUP_PLACEMENT_TREE, PICKUP_TREE, PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
@@ -174,6 +174,7 @@ struct Player {
     fog_camera: Option<scope::FogCamera>,
     latency: u64,
     footing: Option<Footing>,
+    turn: Option<Turn>,
     arq_frames: Option<BTreeMap<u64, Vec<SentEntity>>>,
     slot: u16,
     assigned_slots: u128,
@@ -240,6 +241,7 @@ struct Recipient {
     fog_cameras: [Option<[f32; 3]>; 2],
     fog_origin: OnceCell<[f32; 3]>,
     fog_ahead: OnceCell<Option<[f32; 3]>>,
+    fog_turned: Option<[f32; 3]>,
     motion: Option<Motion>,
     settled: bool,
     vehicle: Option<u16>,
@@ -380,11 +382,13 @@ impl PendingRemoval {
     }
 
     fn blocks_creation(&self, frame: u64) -> bool {
+        if self.culled_type.is_some() {
+            return self.retry_now || self.last_sent.is_none();
+        }
         self.awaits_send()
-            || (!self.culled_type.is_some_and(is_vehicle)
-                && self
-                    .last_sent
-                    .is_some_and(|last| frame - last < REMOVAL_RETRY_FRAMES))
+            || self
+                .last_sent
+                .is_some_and(|last| frame - last < REMOVAL_RETRY_FRAMES)
     }
 
     fn record_send(&mut self, frame: u64, now_millis: u64) {
@@ -776,6 +780,7 @@ impl Replication {
             for player in self.players.values_mut() {
                 player.fog_camera = None;
                 player.footing = None;
+                player.turn = None;
             }
         }
         if self.settings.arq != settings.arq {

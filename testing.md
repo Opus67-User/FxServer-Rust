@@ -37,7 +37,7 @@ December 31, 2026, build 3889, both clients on the server's computer:
 
 - [ ] Shot sync: `IsPedShooting`, bullet impacts.
 - [ ] Player visibility: `SetCanSeePlayer` with `false` and with the bypass, and the `bypassFOW` ACE with a wall between the players, on foot and in a vehicle ([setup](docs/fog-of-war.md)).
-- [ ] Fog of War corners: B watches a corner while A sprints, walks and drives around it, then steps back and forth. A must not pop in or blink. Repeat with 100 ms ping, and with A starting to sprint from a standstill behind a door and a corner.
+- [ ] Fog of War corners: B watches a corner while A sprints, walks and drives around it, then steps back and forth. A must not pop in or blink. Repeat with 100 ms ping, and with A starting to sprint from a standstill behind a door and a corner. Then let A hide for one second and step out again several times, and let B stand still and only turn the camera around a corner. A must appear at once each time, with clothes and weapon.
 - [ ] Fog of War interiors: A stands in the hall of Rogers Salvage (-598, -1610, 27), B outside behind the metal wall. B must not receive A, and both must see each other through the two open doorways and inside. Repeat behind the painted windows of the building.
 - [ ] Fog of War script-loaded interiors: load an office, an apartment and the heist yacht with an IPL script. A inside must be hidden from B outside, and two players in the same room must always see each other, in every style.
 - [ ] Fog of War after a teleport: script teleport, elevator, garage, warp into a vehicle and leaving a vehicle. Others appear within half a second, and nobody blinks when leaving a vehicle.
