@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Server performance</title>
+<style>
+:root {
+  --page: #f6f7f8;
+  --panel: #ffffff;
+  --text: #1b1f24;
+  --muted: #59636e;
+  --line: #d5dade;
+  --series: #0b62c4;
+  --warn: #8f5600;
+  --bad: #bf2020;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #14171a;
+    --panel: #1c2024;
+    --text: #e6e9ec;
+    --muted: #9ba5af;
+    --line: #333a41;
+    --series: #6cb0ff;
+    --warn: #f0b04a;
+    --bad: #ff8078;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto;
+  max-width: 1500px;
+  padding: 20px;
+  background: var(--page);
+  color: var(--text);
+  font: 14px/1.45 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+h1, h2, p { margin: 0; }
+h1 { font-size: 20px; }
+h2 { font-size: 16px; }
+header, .title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+}
+.muted, small { color: var(--muted); }
+small { display: block; font-size: 12px; }
+small.warn { color: var(--warn); }
+small.bad { color: var(--bad); }
+#message {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--bad);
+  border-radius: 6px;
+  background: var(--panel);
+}
+#content.stale { opacity: .55; }
+dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 1px;
+  margin: 16px 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--line);
+}
+dl div { padding: 10px 14px; background: var(--panel); }
+dt { color: var(--muted); }
+dd { margin: 0; font-size: 20px; font-weight: 600; }
+dd small:not(.warn, .bad) { font-weight: 400; }
+#charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+}
+figure {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+figcaption { display: flex; justify-content: space-between; gap: 12px; }
+svg { display: block; width: 100%; height: 90px; margin: 6px 0 2px; }
+svg path { fill: none; stroke: var(--series); stroke-width: 2; vector-effect: non-scaling-stroke; }
+svg line { stroke: var(--line); vector-effect: non-scaling-stroke; }
+.axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+#find { display: block; margin: 20px 0 0; }
+input {
+  display: block;
+  width: min(100%, 360px);
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+}
+section { margin-top: 24px; }
+.scroll {
+  margin-top: 8px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+table { width: 100%; border-collapse: collapse; }
+th, td {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  vertical-align: top;
+  white-space: nowrap;
+}
+tbody tr:last-child > * { border-bottom: 0; }
+th.text, td.text, tbody th { text-align: left; }
+tbody th {
+  position: sticky;
+  left: 0;
+  min-width: 180px;
+  max-width: 340px;
+  background: var(--panel);
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+thead th { padding: 0; }
+thead button {
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+thead button:hover, [aria-sort] button { color: var(--text); }
+[aria-sort] button { font-weight: 600; }
+[aria-sort=descending] button::after { content: " ↓"; }
+[aria-sort=ascending] button::after { content: " ↑"; }
+:focus-visible { outline: 2px solid var(--series); outline-offset: -2px; }
+.warn { color: var(--warn); font-weight: 600; }
+.bad { color: var(--bad); font-weight: 700; }
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  th, td { padding: 6px 8px; }
+  thead button { padding: 8px; }
+  tbody th { min-width: 130px; max-width: 150px; }
+  dl { grid-template-columns: 1fr 1fr; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Server performance</h1>
+  <p class="muted" id="since"></p>
+</header>
+<p id="message" role="status" hidden></p>
+<main id="content" hidden>
+  <dl id="facts"></dl>
+  <div id="charts"></div>
+  <label id="find">Search resources and events
+    <input id="search" type="search" autocomplete="off" spellcheck="false">
+  </label>
+  <section aria-labelledby="resources-title">
+    <div class="title">
+      <h2 id="resources-title">Resources</h2>
+      <p class="muted">Use during the last second. 100% is one full processor core.</p>
+    </div>
+    <div class="scroll"><table id="resources" aria-labelledby="resources-title"></table></div>
+  </section>
+  <section aria-labelledby="events-title">
+    <div class="title">
+      <h2 id="events-title">Events</h2>
+      <p class="muted">Totals since the page was turned on.</p>
+    </div>
+    <div class="scroll"><table id="events" aria-labelledby="events-title"></table></div>
+    <p class="muted" id="more"></p>
+  </section>
+</main>
+<script>
+"use strict";
+const HISTORY = 120000;
+const SHOWN_ROWS = 200;
+const token = location.hash.slice(1);
+const byId = id => document.getElementById(id);
+const history = [];
+let latest = null;
+
+function element(name, text, className) {
+  const node = document.createElement(name);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+const known = value => value !== null && value !== undefined;
+const fixed = (value, digits) => value.toLocaleString("en", {
+  minimumFractionDigits: digits,
+  maximumFractionDigits: digits
+});
+const digits = value => value >= 100 ? 0 : value >= 10 ? 1 : 2;
+const optional = format => value => known(value) ? format(value) : "not measured";
+const milliseconds = optional(value => value >= 10000
+  ? `${fixed(value / 1000, 1)} s`
+  : `${fixed(value, digits(value))} ms`);
+const average = optional(value => value < 1
+  ? `${fixed(value * 1000, 0)} µs`
+  : milliseconds(value));
+const percent = optional(value => `${fixed(value / 10, digits(value / 10))}%`);
+const count = optional(value => fixed(value, 0));
+const rate = optional(value => `${fixed(value, value > 0 && value < 10 ? 1 : 0)}/s`);
+const bytes = optional(value => {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${fixed(value, unit && value < 100 ? 1 : 0)} ${units[unit]}`;
+});
+const byteRate = optional(value => `${bytes(value)}/s`);
+
+function duration(seconds) {
+  const parts = [[86400, "d"], [3600, "h"], [60, "min"], [1, "s"]];
+  const first = parts.findIndex(([size]) => seconds >= size);
+  if (first < 0) return "0 s";
+  return parts.slice(first, first + 2)
+    .map(([size, unit], index) => {
+      const left = index ? seconds % parts[first][0] : seconds;
+      return `${Math.floor(left / size)} ${unit}`;
+    })
+    .join(" ");
+}
+
+const level = (warn, bad) => value => value >= bad ? "bad" : value >= warn ? "warn" : "";
+const cpuLevel = level(100, 300);
+const runLevel = level(50, 150);
+
+const resourceTable = {
+  id: "resources",
+  sort: "cpu",
+  descending: true,
+  columns: [
+    {key: "name", label: "Resource", text: true},
+    {key: "kind", label: "Type", text: true},
+    {key: "cpu", label: "CPU", format: percent, level: cpuLevel,
+      note: row => row.process ? `own process ${percent(row.process.cpu)}` : ""},
+    {key: "time", label: "CPU time per second", format: milliseconds},
+    {key: "longest", label: "Longest run", format: milliseconds, level: runLevel},
+    {key: "memory", label: "Memory", format: bytes,
+      note: row => row.process ? `own process ${bytes(row.process.memory)}` : ""},
+    {key: "bytesIn", label: "Data in", format: byteRate},
+    {key: "eventsIn", label: "Events in", format: rate},
+    {key: "bytesOut", label: "Data out", format: byteRate},
+    {key: "eventsOut", label: "Events out", format: rate}
+  ]
+};
+
+const eventTable = {
+  id: "events",
+  sort: "cpu",
+  descending: true,
+  columns: [
+    {key: "name", label: "Event", text: true},
+    {key: "cpu", label: "Total CPU time", format: milliseconds},
+    {key: "calls", label: "Calls", format: count},
+    {key: "callsPerSecond", label: "Calls per second", format: rate},
+    {key: "average", label: "Average", format: average, level: level(5, 50)},
+    {key: "longest", label: "Longest", format: milliseconds, level: runLevel},
+    {key: "resource", label: "Most time in", text: true},
+    {key: "sent", label: "Sent", format: count},
+    {key: "sentPerSecond", label: "Sent per second", format: rate},
+    {key: "bytesIn", label: "Data in", format: bytes},
+    {key: "bytesOut", label: "Data out", format: bytes}
+  ]
+};
+
+const sum = (...values) => values.every(known)
+  ? values.reduce((total, value) => total + value, 0)
+  : null;
+
+function resourceRows(data) {
+  const rows = data.resources.map(row => {
+    const cpu = row.process ? sum(row.cpu, row.process.cpu) : row.cpu;
+    const memory = row.process ? sum(row.memory, row.process.memory) : row.memory;
+    return {...row, cpu, time: cpu, memory};
+  });
+  const processes = data.processes.map(process => ({
+    name: `${process.name} process`,
+    kind: `Shared by ${process.resources.join(", ") || "no resource"}`,
+    cpu: process.usage.cpu,
+    time: process.usage.cpu,
+    memory: process.usage.memory
+  }));
+  return rows.concat(processes);
+}
+
+function eventRows(data) {
+  return data.events.map(row => ({
+    ...row,
+    name: row.name ?? "All other events",
+    resource: row.resource ?? "",
+    average: row.calls ? row.cpu / row.calls : null,
+    longest: row.calls ? row.longest : null
+  }));
+}
+
+function createHead(table) {
+  const row = element("tr");
+  for (const column of table.columns) {
+    const cell = element("th", undefined, column.text ? "text" : "");
+    cell.scope = "col";
+    const button = element("button", column.label);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      table.descending = table.sort === column.key ? !table.descending : !column.text;
+      table.sort = column.key;
+      render();
+    });
+    cell.append(button);
+    column.head = cell;
+    row.append(cell);
+  }
+  const head = element("thead");
+  head.append(row);
+  table.body = element("tbody");
+  byId(table.id).append(head, table.body);
+}
+
+function compare(table) {
+  const direction = table.descending ? -1 : 1;
+  return (left, right) => {
+    const a = left[table.sort];
+    const b = right[table.sort];
+    if (!known(a) || !known(b)) return known(b) - known(a);
+    return direction * (typeof a === "string" ? a.localeCompare(b) : a - b);
+  };
+}
+
+function renderTable(table, rows) {
+  const search = byId("search").value.trim().toLowerCase();
+  const found = rows
+    .filter(row => row.name.toLowerCase().includes(search))
+    .sort(compare(table));
+  for (const column of table.columns) {
+    if (column.key === table.sort) {
+      column.head.setAttribute("aria-sort", table.descending ? "descending" : "ascending");
+    } else {
+      column.head.removeAttribute("aria-sort");
+    }
+  }
+  const nodes = found.slice(0, SHOWN_ROWS).map(row => {
+    const node = element("tr");
+    table.columns.forEach((column, index) => {
+      const value = row[column.key];
+      const text = column.text ? value : column.format(value);
+      const cell = element(index ? "td" : "th", text, column.text ? "text" : "");
+      if (!index) cell.scope = "row";
+      if (!column.text && !known(value)) cell.className = "muted";
+      else if (column.level) cell.className = column.level(value);
+      const note = column.note ? column.note(row) : "";
+      if (note) cell.append(element("small", note));
+      node.append(cell);
+    });
+    return node;
+  });
+  if (!nodes.length) {
+    const cell = element("td", search ? "Nothing matches the search." : "Nothing measured yet.", "text muted");
+    cell.colSpan = table.columns.length;
+    const node = element("tr");
+    node.append(cell);
+    nodes.push(node);
+  }
+  table.body.replaceChildren(...nodes);
+  return found.length - Math.min(found.length, SHOWN_ROWS);
+}
+
+function renderFacts(data) {
+  const names = {svMain: "Main loop", svSync: "Sync loop", svNetwork: "Network loop"};
+  const facts = [
+    ["Players", count(data.players)],
+    ["Server CPU", percent(data.server.cpu), "of one core", ""],
+    ["Server memory", bytes(data.server.memory)],
+    ...["svMain", "svSync", "svNetwork"]
+      .map(name => data.loops.find(entry => entry.name === name))
+      .filter(Boolean)
+      .map(entry => [
+        names[entry.name],
+        milliseconds(entry.average),
+        known(entry.longest) ? `longest ${milliseconds(entry.longest)}` : "no tick in the last second",
+        runLevel(entry.longest)
+      ]),
+    ["Hitch warnings", count(data.hitches), data.lastHitch ?? "", data.hitches ? "warn" : ""],
+    ["Uptime", duration(data.uptimeSeconds)]
+  ];
+  byId("facts").replaceChildren(...facts.map(([label, value, note, className]) => {
+    const group = element("div");
+    const definition = element("dd", value);
+    if (note) definition.append(element("small", note, className));
+    group.append(element("dt", label), definition);
+    return group;
+  }));
+}
+
+function chart(label, key, format) {
+  const namespace = "http://www.w3.org/2000/svg";
+  const figure = element("figure");
+  const caption = element("figcaption");
+  const current = element("strong");
+  caption.append(element("span", label), current);
+  const picture = document.createElementNS(namespace, "svg");
+  picture.setAttribute("viewBox", "0 0 1200 100");
+  picture.setAttribute("preserveAspectRatio", "none");
+  picture.setAttribute("role", "img");
+  const base = document.createElementNS(namespace, "line");
+  for (const [name, value] of Object.entries({x1: 0, x2: 1200, y1: 99, y2: 99})) {
+    base.setAttribute(name, value);
+  }
+  const path = document.createElementNS(namespace, "path");
+  picture.append(base, path);
+  const axis = element("div", undefined, "axis");
+  const highest = element("span");
+  axis.append(element("span", "2 min ago"), highest, element("span", "now"));
+  figure.append(caption, picture, axis);
+  byId("charts").append(figure);
+  return () => {
+    const now = history.at(-1).at;
+    const top = Math.max(1, ...history.map(point => point[key] ?? 0));
+    let previous = null;
+    const steps = [];
+    for (const point of history) {
+      if (!known(point[key])) continue;
+      const joined = previous !== null && point.at - previous < 5000;
+      const x = 1200 - (now - point.at) * 1200 / HISTORY;
+      const y = 98 - point[key] / top * 94;
+      steps.push(`${joined ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`);
+      previous = point.at;
+    }
+    path.setAttribute("d", steps.join(""));
+    current.textContent = format(history.at(-1)[key]);
+    highest.textContent = `highest ${format(Math.max(0, ...history.map(point => point[key] ?? 0)))}`;
+    picture.setAttribute("aria-label", `${label}: now ${current.textContent}, ${highest.textContent}`);
+  };
+}
+
+function record(data) {
+  const processes = [
+    ...data.resources.filter(row => row.process).map(row => row.process),
+    ...data.processes.map(process => process.usage)
+  ];
+  const cpu = known(data.server.cpu)
+    ? processes.reduce((total, usage) => total + (usage.cpu ?? 0), data.server.cpu)
+    : null;
+  const main = data.loops.find(entry => entry.name === "svMain");
+  history.push({at: performance.now(), cpu, tick: main?.longest ?? null});
+  while (history[0].at < history.at(-1).at - HISTORY) history.shift();
+}
+
+function render() {
+  if (!latest) return;
+  byId("since").textContent = `Measured for ${duration(latest.measuredSeconds)}`;
+  renderFacts(latest);
+  charts.forEach(draw => draw());
+  renderTable(resourceTable, resourceRows(latest));
+  const hidden = renderTable(eventTable, eventRows(latest));
+  byId("more").textContent = hidden ? `${count(hidden)} more events. Use the search to find them.` : "";
+}
+
+function show(message) {
+  const box = byId("message");
+  if (box.textContent !== message) box.textContent = message;
+  box.hidden = !message;
+  byId("content").classList.toggle("stale", Boolean(message));
+}
+
+const INVALID = "This link is no longer valid. Type \"rustperf page\" in the server console and open the new link.";
+
+async function update() {
+  let wait = 1000;
+  try {
+    const response = await fetch("/rustperf/data", {
+      headers: {Authorization: `Bearer ${token}`},
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000)
+    });
+    if (response.status === 401 || response.status === 404) {
+      show(INVALID);
+      return;
+    }
+    if (!response.ok) throw new Error(`status ${response.status}`);
+    latest = await response.json();
+    show("");
+    byId("content").hidden = false;
+    record(latest);
+    render();
+  } catch (error) {
+    show("The connection to the server is lost. Trying again every few seconds.");
+    wait = 3000;
+  }
+  setTimeout(update, wait);
+}
+
+createHead(resourceTable);
+createHead(eventTable);
+const charts = [
+  chart("CPU of the server and its script processes", "cpu", percent),
+  chart("Longest main loop tick", "tick", milliseconds)
+];
+byId("search").addEventListener("input", render);
+addEventListener("hashchange", () => location.reload());
+if (token) update();
+else show("The link is not complete. Open the whole link that the server console shows.");
+</script>
+</body>
+</html>

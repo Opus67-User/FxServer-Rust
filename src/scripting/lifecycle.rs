@@ -1,6 +1,7 @@
 mod advisories;
 pub(super) mod dashboard;
 mod event_loop;
+mod performance;
 mod waiting;
 
 use std::{
@@ -39,6 +40,8 @@ mod build_tests;
 #[cfg(test)]
 mod node_tests;
 #[cfg(test)]
+mod performance_tests;
+#[cfg(test)]
 mod startup_tests;
 #[cfg(test)]
 mod world_tests;
@@ -54,6 +57,7 @@ pub(crate) struct ScriptRuntime {
     quit_reason: Option<String>,
     next_colshape_tick: Instant,
     waiting: waiting::Commands,
+    report: Option<performance::Report>,
 }
 
 pub(super) struct ResourceLifecycle {
@@ -179,6 +183,7 @@ impl ScriptRuntime {
             quit_reason: None,
             next_colshape_tick: Instant::now(),
             waiting: waiting::Commands::default(),
+            report: None,
         };
 
         let shared = super::shared_scripts::Session::start();

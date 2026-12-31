@@ -21,6 +21,7 @@ ensure vMenu.Enhanced
 | `set sv_shotCheck true` | Reports hits through solid walls in the console and with the server event `playerShotThroughWall`. Needs OneSync and the map files of Fog of War. [Details](shot-check.md). | `false` |
 | `set sv_syncThreads 4` | The most processor cores that prepare player updates. A small server uses one, more join only when the work needs them. Can be changed while the server runs. | `4`, at most the number of cores |
 | `set sv_monitorEditWarning false` | Hides the warning that the [bundled txAdmin files](txadmin.md#edit-the-bundled-txadmin) were edited. | `true` |
+| `set sv_performancePage true` | Turns on the [performance page](performance.md) at start and prints its secret link. | `false` |
 | `set sv_updateNotice false` | Hides the message at every start that a newer FxServer-Rust is out. The server asks GitHub in the background and never updates itself. | `true` |
 | `add_ace group.admin bypassFOW allow` | The group sees players through cover. | Nobody |
 | `add_ace group.admin command.rustdecoy allow` | The group can run [decoy tests](decoy.md). | Nobody |
@@ -42,6 +43,7 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | `rustdecoy` | Lists the running tests and the last results. |
 | `rustperf` | Lists the players, their ping and the Lua memory of every resource. |
 | `rustperf on` | Also shows every 5 seconds how much CPU time each Lua resource used and its longest tick. `rustperf off` stops it. |
+| `rustperf page` | Turns on the [performance page](performance.md) and prints its secret link. `rustperf page off` stops it. Only from the server console. |
 
 ## Server natives
 

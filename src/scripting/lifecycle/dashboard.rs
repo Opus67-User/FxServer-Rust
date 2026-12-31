@@ -6,7 +6,7 @@ unsafe extern "C" {
     fn fxserver_thread_cpu_ns() -> u64;
 }
 
-pub(super) fn cpu_ns() -> u64 {
+pub(in crate::scripting) fn cpu_ns() -> u64 {
     unsafe { fxserver_thread_cpu_ns() }
 }
 

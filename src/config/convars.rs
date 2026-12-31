@@ -134,6 +134,7 @@ const CONVAR_NAMES: &[&str] = &[
     "sv_monitorEditWarning",
     "sv_netEventReassemblyMaxPendingEvents",
     "sv_netEventReassemblyUnlimitedPendingEvents",
+    "sv_performancePage",
     "sv_proxyIPRanges",
     "sv_registerMulticastDns",
     "sv_requestParanoia",

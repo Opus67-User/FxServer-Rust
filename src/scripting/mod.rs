@@ -11,6 +11,7 @@ mod msgpack;
 mod native_functions;
 mod natives;
 mod node;
+mod performance;
 mod remote;
 mod runtime_helpers;
 mod scheduler;

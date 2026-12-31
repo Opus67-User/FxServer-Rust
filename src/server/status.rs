@@ -563,6 +563,9 @@ async fn stock_status(State(routes): State<Arc<StatusRoutes>>, request: Request)
             }
         }
     } else {
+        if let Some(response) = crate::performance::serve(&routes.startup, &parts) {
+            return response;
+        }
         if let Some(response) = super::resource_http::handle(&parts, request_body).await {
             return response;
         }
@@ -623,6 +626,9 @@ fn has_prefix(path: &str, prefix: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod performance_page;
 
 #[cfg(test)]
 mod players_snapshot;

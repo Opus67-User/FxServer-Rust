@@ -24,7 +24,7 @@ use super::{
     references::References,
 };
 use crate::scripting::{
-    messagepack, remote,
+    messagepack, performance, remote,
     script_host::{self, Host},
 };
 
@@ -379,6 +379,13 @@ impl Events {
         source: Option<u16>,
         owner: Option<&str>,
     ) -> mlua::Result<bool> {
+        if performance::collecting()
+            && source.is_some()
+            && let Some(routes) = self.routes.borrow().get(event)
+        {
+            let resources = routes.iter().map(|route| &route.resource);
+            performance::received(event, payload.len(), resources);
+        }
         self.dispatch_with(event, source.is_none(), owner, |route| {
             route.deliver(event, payload, source)
         })
@@ -404,6 +411,8 @@ impl Events {
                 [local.then_some(b"*".as_slice()), Some(event)]
                     .map(|name| name.and_then(|name| routes.get(name).cloned()))
             };
+            let _measured = (performance::collecting() && deliveries[1].is_some())
+                .then(|| performance::event(event));
             for entry in deliveries
                 .iter()
                 .flatten()
@@ -708,19 +717,17 @@ fn send_client_event(
         }
     };
     if let Some(transmit) = transmit {
-        let name = name.to_vec();
-        let payload = payload.to_vec();
         let event = match latent_bps {
             Some(bps) => ServerEvent::Latent {
                 target,
-                name,
-                payload,
+                name: name.to_vec(),
+                payload: payload.to_vec(),
                 bps,
             },
             None => ServerEvent::Resource {
                 target,
-                name,
-                payload,
+                name: name.to_vec(),
+                payload: payload.to_vec(),
             },
         };
         transmit.try_send(event).map_err(|error| {
@@ -729,6 +736,9 @@ fn send_client_event(
                 mpsc::error::TrySendError::Closed(_) => "client event transport stopped",
             })
         })?;
+        if performance::collecting() {
+            performance::sent(name, payload.len(), target.is_none());
+        }
     }
     Ok(())
 }

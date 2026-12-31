@@ -44,6 +44,7 @@ compile_error!(
     "The embedded Escrow host requires the shared MSVC runtime and the Cfx bridge without the launcher bundle"
 );
 
+mod performance;
 mod portable;
 mod profiler;
 mod resources;
