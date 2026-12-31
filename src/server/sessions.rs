@@ -125,6 +125,13 @@ struct ConnectingPlayer {
     proxied: bool,
 }
 
+struct JoiningPlayer<'a> {
+    identity: &'a PlayerIdentity,
+    guid: u64,
+    name: &'a str,
+    ip: IpAddr,
+}
+
 pub(super) struct ConnectingPlayerGuard {
     entries: Arc<Mutex<Registry>>,
     pub(super) id: u32,
@@ -813,44 +820,32 @@ impl Sessions {
         if let Ok(id) = u16::try_from(id) {
             return self.connected_player(id, |session| session.name.clone());
         }
-        let entries = self.live_entries();
-        entries
-            .connecting
-            .get(&id)
-            .map(|entry| entry.name.clone())
-            .or_else(|| {
-                entries
-                    .slots
-                    .iter()
-                    .flatten()
-                    .find(|session| session.temporary_id == Some(id))
-                    .map(|session| session.name.clone())
-            })
+        self.joining_player(id, |player| player.name.to_owned())
     }
 
-    pub(crate) fn has_player(&self, id: u16) -> bool {
-        self.connected_player(id, |_| ()).is_some()
+    pub(crate) fn has_player(&self, id: u32) -> bool {
+        self.identity(id, |_| ()).is_some()
     }
 
     pub(crate) fn player_guid(&self, id: u32) -> Option<String> {
         u16::try_from(id)
             .ok()
             .and_then(|id| self.connected_player(id, |session| session.guid.to_string()))
-            .or_else(|| self.connecting_player(id, |entry| entry.guid.to_string()))
+            .or_else(|| self.joining_player(id, |player| player.guid.to_string()))
     }
 
     pub(crate) fn player_endpoint(&self, id: u32) -> Option<String> {
         u16::try_from(id)
             .ok()
             .and_then(|id| self.connected_player(id, |session| session.ip.to_string()))
-            .or_else(|| self.connecting_player(id, |entry| entry.ip.to_string()))
+            .or_else(|| self.joining_player(id, |player| player.ip.to_string()))
     }
 
     fn identity<T>(&self, id: u32, read: impl FnOnce(&PlayerIdentity) -> T) -> Option<T> {
         if let Ok(id) = u16::try_from(id) {
             self.connected_player(id, |session| read(&session.identity))
         } else {
-            self.connecting_player(id, |entry| read(&entry.identity))
+            self.joining_player(id, |player| read(player.identity))
         }
     }
 
@@ -987,14 +982,7 @@ impl Sessions {
             return self
                 .connected_player(id, |session| session.peer_statistics.unwrap_or_default());
         }
-        let entries = self.live_entries();
-        (entries.connecting.contains_key(&id)
-            || entries
-                .slots
-                .iter()
-                .flatten()
-                .any(|session| session.peer.is_none() && session.temporary_id == Some(id)))
-        .then(PeerStatistics::default)
+        self.joining_player(id, |_| PeerStatistics::default())
     }
 
     pub(crate) fn player_last_message(&self, id: u16) -> Option<i32> {
@@ -1010,19 +998,34 @@ impl Sessions {
         })
     }
 
-    fn connecting_player<T>(
-        &self,
-        id: u32,
-        read: impl FnOnce(&ConnectingPlayer) -> T,
-    ) -> Option<T> {
+    fn joining_player<T>(&self, id: u32, read: impl FnOnce(JoiningPlayer<'_>) -> T) -> Option<T> {
         if id < 0x1_0000 {
             return None;
         }
-        let entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        entries.connecting.get(&id).map(read)
+        let entries = self.live_entries();
+        let player = entries
+            .connecting
+            .get(&id)
+            .map(|entry| JoiningPlayer {
+                identity: &entry.identity,
+                guid: entry.guid,
+                name: &entry.name,
+                ip: entry.ip,
+            })
+            .or_else(|| {
+                entries
+                    .slots
+                    .iter()
+                    .flatten()
+                    .find(|session| session.temporary_id == Some(id))
+                    .map(|session| JoiningPlayer {
+                        identity: &session.identity,
+                        guid: session.guid,
+                        name: &session.name,
+                        ip: session.ip,
+                    })
+            })?;
+        Some(read(player))
     }
 
     fn connected_player<T>(&self, id: u16, read: impl FnOnce(&Session) -> T) -> Option<T> {

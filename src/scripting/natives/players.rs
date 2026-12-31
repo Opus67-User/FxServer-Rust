@@ -99,7 +99,7 @@ pub(super) fn strict_integer(bytes: &[u8], hash: u32) -> mlua::Result<i32> {
         .map_err(|_| error("stoi argument out of range"))
 }
 
-fn script_player_id(bytes: &[u8]) -> Option<u32> {
+pub(super) fn script_player_id(bytes: &[u8]) -> Option<u32> {
     let bytes = c_string(bytes);
     let first = bytes
         .iter()
@@ -160,7 +160,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
         "DoesPlayerExist",
         lua.create_function(move |_, id: Value| {
             let text = convert_string(&stringify, id, 0x1203_8599, 0)?;
-            let exists = player_id(&text.as_bytes()).is_some_and(|id| {
+            let exists = script_player_id(&text.as_bytes()).is_some_and(|id| {
                 roster
                     .sessions
                     .as_ref()
@@ -242,7 +242,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
                 roster
                     .sessions
                     .as_ref()
-                    .is_some_and(|sessions| sessions.has_player(id))
+                    .is_some_and(|sessions| sessions.has_player(u32::from(id)))
             });
         Ok(player.unwrap_or_default())
     })?;

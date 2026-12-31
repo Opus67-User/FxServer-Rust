@@ -1954,6 +1954,31 @@ end)
 }
 
 #[test]
+fn a_connecting_player_exists_and_has_the_rights_of_their_identifiers() -> Result<()> {
+    const SCRIPT: &str = r#"
+AddEventHandler('playerConnecting', function()
+    print(('CONNECTING|%s|%s|%s'):format(not not DoesPlayerExist(source),
+        not not IsPlayerAceAllowed(source, 'queue.join'), not not IsPlayerAceAllowed(source, 'queue.vip')))
+end)
+AddEventHandler('playerJoining', function(old)
+    print(('JOINED|%s|%s'):format(not not DoesPlayerExist(old), not not DoesPlayerExist(source)))
+end)
+"#;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut server, tcp, udp) = launch_probe(root, SCRIPT, "")?;
+    server.send("add_ace identifier.ip:127.0.0.1 queue.join allow")?;
+    let _player = PlayerPeer::connect(tcp, udp, 42)?;
+    let log = server.wait_for(root, "JOINED|")?;
+    for line in ["CONNECTING|true|true|false", "JOINED|false|true"] {
+        assert!(log.contains(line), "{line} is missing in {log}");
+    }
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
 fn command_floods_drop_the_player_with_the_stock_reason_code() -> Result<()> {
     const SCRIPT: &str = r#"
 AddEventHandler('playerDropped', function(reason, resource, code)
