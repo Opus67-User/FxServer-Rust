@@ -435,6 +435,28 @@ impl OneSync {
         })
     }
 
+    pub(super) fn unseen_takeover(
+        &self,
+        sender: u16,
+        owner: u16,
+        event: &GameEvent<'_>,
+    ) -> Option<u16> {
+        event.wanted_vehicle().filter(|&id| {
+            !self.game_event_in_scope(sender, owner)
+                && self.replication.can_take_over(sender, owner, id)
+        })
+    }
+
+    pub(super) fn take_over(&mut self, sender: u16, owner: u16, id: u16) {
+        if !self.replication.can_take_over(sender, owner, id) {
+            return;
+        }
+        let mut objects = self.objects.lock().expect("OneSync object ID lock");
+        for (object, target) in self.replication.transfer_entity(owner, sender, id) {
+            objects.transfer(object, owner, target);
+        }
+    }
+
     fn game_event_reaches(&self, sender: u16, target: u16, unseen: bool) -> bool {
         self.game_event_in_scope(sender, target)
             || (unseen

@@ -370,15 +370,19 @@ fn signed_identifiers_follow_the_reservation_and_expire_with_the_peer() {
         .reserve_connecting(peer.ip(), false, 42, "Test".into(), identity.clone())
         .unwrap();
     let temporary = pending.id;
+    assert!(sessions.has_player(temporary));
     assert_eq!(sessions.player_tokens(temporary), Some(tokens.clone()));
     assert_eq!(sessions.player_identifiers(temporary).as_ref(), Some(&ids));
     let token = sessions
         .admit_with_source(peer.ip(), 42, "Test".into(), identity, Some(&pending), None)
         .unwrap();
     drop(pending);
-    assert!(sessions.player_tokens(temporary).is_none());
-    assert!(sessions.player_identifiers(temporary).is_none());
+    assert!(sessions.has_player(temporary));
+    assert_eq!(sessions.player_tokens(temporary), Some(tokens.clone()));
+    assert_eq!(sessions.player_identifiers(temporary).as_ref(), Some(&ids));
     sessions.connect(peer, "42", &token).unwrap();
+    assert!(!sessions.has_player(temporary));
+    assert!(sessions.player_identifiers(temporary).is_none());
     let snapshot = sessions.connected_snapshot(1).unwrap();
     assert_eq!(sessions.player_tokens(1), Some(tokens));
     assert_eq!(sessions.player_identifiers(1), Some(ids.clone()));

@@ -64,6 +64,9 @@ const UPDATE: u8 = 2;
 const MAX_TREE_BITS: usize = 4000 * 8;
 const ARQ_HISTORY_FRAMES: u64 = 64;
 const RETRY_FRAMES: u64 = 10;
+const CREATE_REPEAT_FRAMES: u64 = 50;
+const CREATE_REPEATS: u8 = 2;
+const RECENT_LOSS_FRAMES: u64 = 500;
 const ARQ_RETRY_MILLIS: u64 = 50;
 const REMOVAL_RETRY_FRAMES: u64 = 6;
 const REMOVAL_SEND_ATTEMPTS: usize = 3;
@@ -183,6 +186,7 @@ struct Player {
     client_frame: Option<u32>,
     ack_frame: Option<u32>,
     server_frame: u64,
+    last_loss: Option<u64>,
     entity_id: Option<u16>,
     owned: BTreeSet<u16>,
     culled_owned: BTreeSet<u16>,
@@ -324,6 +328,7 @@ struct Visibility {
     acknowledged_revision: Option<u64>,
     last_sync_millis: Option<u64>,
     create_frame: Option<u64>,
+    create_repeats: u8,
     sighting: Option<Sighting>,
 }
 
@@ -691,6 +696,20 @@ impl Replication {
                     })
                 })
         })
+    }
+
+    pub(in crate::server::onesync) fn can_take_over(
+        &self,
+        sender: u16,
+        owner: u16,
+        id: u16,
+    ) -> bool {
+        self.can_request_control(sender, owner, id)
+            && is_vehicle(self.entities[&id].entity_type)
+            && !self
+                .players
+                .keys()
+                .any(|&player| player != sender && self.player_vehicle(player) == Some(id))
     }
 
     fn has_seen_entity(&self, player: u16, id: u16) -> bool {

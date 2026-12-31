@@ -298,7 +298,7 @@ impl GameHost {
         let Some(sender) = self.sessions.connected_snapshot(source) else {
             return;
         };
-        let (mut targets, mut hits) = (Vec::new(), Vec::new());
+        let (mut targets, mut hits, mut takeovers) = (Vec::new(), Vec::new(), Vec::new());
         for recipient in event.target_ids() {
             if !self.player_peers.contains_key(&recipient)
                 || !onesync.can_route_game_event(source, recipient, &event, config.as_deref())
@@ -308,9 +308,12 @@ impl GameHost {
             let Some(target) = self.sessions.connected_snapshot(recipient) else {
                 continue;
             };
-            match onesync.unseen_hit(source, recipient, &event) {
-                Some(hit) => hits.push((target, hit)),
-                None => targets.push(target),
+            if let Some(vehicle) = onesync.unseen_takeover(source, recipient, &event) {
+                takeovers.push((target, vehicle));
+            } else if let Some(hit) = onesync.unseen_hit(source, recipient, &event) {
+                hits.push((target, hit));
+            } else {
+                targets.push(target);
             }
         }
         drop(config);
@@ -318,6 +321,7 @@ impl GameHost {
             source: sender,
             targets,
             hits,
+            takeovers,
             name: event.name,
             event: event.event().to_vec(),
         };
@@ -387,6 +391,13 @@ impl GameHost {
                 let packet =
                     client_event(b"rust_client:damage\0", &rmp_serde::to_vec(hit).unwrap());
                 let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
+            }
+        }
+        if let Some(onesync) = &mut self.onesync {
+            for (snapshot, vehicle) in &event.takeovers {
+                if let Some(owner) = snapshot.id() {
+                    onesync.take_over(source, owner, *vehicle);
+                }
             }
         }
         if event.targets.is_empty() {

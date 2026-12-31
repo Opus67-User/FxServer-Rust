@@ -9,11 +9,11 @@ use std::{
 };
 
 use super::{
-    ARQ_HISTORY_FRAMES, ARQ_RETRY_MILLIS, CREATE, Entity, Entry, MAX_FRAME_PAYLOAD,
-    MAX_PENDING_REMOVALS, MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE, PLAYER_TYPE, Player, Population,
-    REMOVAL_RETRY_FRAMES, RETRY_FRAMES, Recipient, Replication, ReplicationSettings, Reverse,
-    ScriptWorld, SentEntity, ServerClone, Sighting, SlotEvent, StreamScope, UPDATE, Visibility,
-    codec,
+    ARQ_HISTORY_FRAMES, ARQ_RETRY_MILLIS, CREATE, CREATE_REPEAT_FRAMES, CREATE_REPEATS, Entity,
+    Entry, MAX_FRAME_PAYLOAD, MAX_PENDING_REMOVALS, MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE,
+    PLAYER_TYPE, Player, Population, RECENT_LOSS_FRAMES, REMOVAL_RETRY_FRAMES, RETRY_FRAMES,
+    Recipient, Replication, ReplicationSettings, Reverse, ScriptWorld, SentEntity, ServerClone,
+    Sighting, SlotEvent, StreamScope, UPDATE, Visibility, codec,
     collision::{CollisionMap, MapView, WorkerMap},
     control, is_vehicle,
 };
@@ -278,6 +278,10 @@ impl FrameBuilder<'_> {
         player
             .pending_removals
             .retain(|_, pending| pending.expires >= frame);
+        let loses_packets = !self.settings.arq
+            && player
+                .last_loss
+                .is_some_and(|loss| frame - loss < RECENT_LOSS_FRAMES);
         let slots = usable_slots(self.redm);
         let mut candidates = Vec::new();
         let mut slot_distances = Vec::new();
@@ -398,6 +402,17 @@ impl FrameBuilder<'_> {
                 slot_distances.push((rank.to_bits(), known.is_none(), object_id));
             }
             let (last_frame, creating) = if let Some(known) = known {
+                if loses_packets
+                    && owner != net_id
+                    && known.create_repeats < CREATE_REPEATS
+                    && known
+                        .create_frame
+                        .is_some_and(|created| frame - created >= CREATE_REPEAT_FRAMES)
+                {
+                    known.create_repeats += 1;
+                    known.create_frame = None;
+                    known.sent_frame = 0;
+                }
                 let creating = known.create_frame.is_none();
                 if known.sent_frame != 0 {
                     let delay = scope.sync_delay(recipient, kind, position, player_or_vehicle);

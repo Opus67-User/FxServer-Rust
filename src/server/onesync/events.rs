@@ -297,6 +297,15 @@ impl<'a> GameEvent<'a> {
         )
     }
 
+    pub(super) fn wanted_vehicle(&self) -> Option<u16> {
+        self.vehicle.or(match &self.vehicle_control {
+            Some(VehicleControl::Request(wanted)) if wanted.request => {
+                Some(wanted.vehicle_global_id)
+            }
+            _ => None,
+        })
+    }
+
     pub(super) fn hit(&self, ped: u16, owned: impl Fn(u16) -> bool) -> Option<Hit> {
         match &self.extra {
             Some(ExtraEvent::Gameplay(event)) => event.hit(ped, owned),

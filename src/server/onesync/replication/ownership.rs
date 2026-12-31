@@ -1,10 +1,10 @@
 use std::cell::OnceCell;
 
 use super::{
-    BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, NodeData, OwnerFrame, PLAYER_TYPE, Population,
-    PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS,
-    STREAM_OUT_DISTANCE, ScriptWorld, StreamScope, SyncTree, TRAIN_TYPE, Visibility, codec,
-    control, is_vehicle, ped_state,
+    BTreeMap, BTreeSet, CREATE_REPEATS, Entity, MAX_OWNED_ENTITIES, NodeData, OwnerFrame,
+    PLAYER_TYPE, Population, PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT,
+    STALE_OWNER_MILLIS, STREAM_OUT_DISTANCE, ScriptWorld, StreamScope, SyncTree, TRAIN_TYPE,
+    Visibility, codec, control, is_vehicle, ped_state,
 };
 
 use crate::server::onesync::event_log::event_log;
@@ -269,7 +269,12 @@ impl Replication {
             })
     }
 
-    pub(super) fn transfer_entity(&mut self, owner: u16, target: u16, id: u16) -> Vec<(u16, u16)> {
+    pub(in crate::server::onesync) fn transfer_entity(
+        &mut self,
+        owner: u16,
+        target: u16,
+        id: u16,
+    ) -> Vec<(u16, u16)> {
         let Some(group) = self.transfer_group(owner, id) else {
             return Vec::new();
         };
@@ -305,6 +310,7 @@ impl Replication {
                 previous.visible.entry(id).or_insert_with(|| Visibility {
                     uniqifier: entity.uniqifier,
                     create_frame: Some(previous.server_frame),
+                    create_repeats: CREATE_REPEATS,
                     ..Visibility::default()
                 });
             }

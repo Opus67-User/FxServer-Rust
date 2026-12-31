@@ -812,6 +812,11 @@ fn an_unseen_player_can_still_use_the_vehicle_of_another_player() {
     }
     let hidden = names.map(|name| routed(&sync, name));
     assert_eq!((visible, hidden), ([true; 2], [true; 2]));
+
+    assert!(sync.replication.can_take_over(1, 2, 66));
+    sync.take_over(1, 2, 66);
+    assert!(sync.replication.owns(1, 66) && !sync.replication.owns(2, 66));
+    assert!(!sync.replication.can_take_over(1, 2, 66));
 }
 
 #[test]

@@ -4,7 +4,7 @@ use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
 
 use super::{
     arguments::{c_string, convert_string, scalar_argument, string_argument},
-    players::player_id,
+    players::script_player_id,
 };
 use crate::scripting::ScriptResources;
 
@@ -198,7 +198,7 @@ pub(super) fn register(
         "IsPlayerAceAllowed",
         lua.create_function(move |_, (id, object)| {
             let id = convert_string(&convert, id, 0xdeda_e23d, 0)?;
-            let Some(id) = player_id(&id.as_bytes()) else {
+            let Some(id) = script_player_id(&id.as_bytes()) else {
                 return Ok(Value::Boolean(false));
             };
             if matches!(object, Value::Nil) {

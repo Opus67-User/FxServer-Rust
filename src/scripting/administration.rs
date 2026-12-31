@@ -307,19 +307,21 @@ impl Administration {
         self.acl.borrow().allowed(principal, object)
     }
 
-    fn player_principals(&self, id: u16) -> Option<Vec<String>> {
-        let identifiers = self.sessions.as_ref()?.player_identifiers(u32::from(id))?;
+    fn player_principals(&self, id: u32) -> Option<Vec<String>> {
+        let identifiers = self.sessions.as_ref()?.player_identifiers(id)?;
         Some(player_principals(id, &identifiers))
     }
 
-    pub(super) fn player_allowed(&self, id: u16, object: &str) -> bool {
+    pub(super) fn player_allowed(&self, id: u32, object: &str) -> bool {
         self.player_principals(id)
             .is_some_and(|principals| self.allowed(&principals, object))
     }
 
     pub(super) fn refresh_fog_bypass(&self, observer: Option<u16>) {
         if let Some(world) = &self.world {
-            world.refresh_fog_bypass(observer, |id| self.player_allowed(id, BYPASS_FOW));
+            world.refresh_fog_bypass(observer, |id| {
+                self.player_allowed(u32::from(id), BYPASS_FOW)
+            });
         }
     }
 
@@ -464,7 +466,12 @@ impl Administration {
             && let Some(input) = ConsoleInput::single(line)
         {
             let output = self.capture(Some(id), || {
-                self.run(input, player_principals(id, &identifiers), id, None);
+                self.run(
+                    input,
+                    player_principals(u32::from(id), &identifiers),
+                    id,
+                    None,
+                );
             });
             return (!output.is_empty()).then_some(output);
         }
@@ -1002,7 +1009,7 @@ impl Administration {
     }
 }
 
-fn player_principals(id: u16, identifiers: &[String]) -> Vec<String> {
+fn player_principals(id: u32, identifiers: &[String]) -> Vec<String> {
     identifiers
         .iter()
         .map(|value| format!("identifier.{value}"))

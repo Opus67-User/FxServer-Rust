@@ -13,6 +13,7 @@ fn event(source: &PlayerSnapshot, index: usize) -> IncomingEvent {
             source: source.clone(),
             targets: Vec::new(),
             hits: Vec::new(),
+            takeovers: Vec::new(),
             name: "WEAPON_DAMAGE_EVENT",
             event: Vec::new(),
         },
