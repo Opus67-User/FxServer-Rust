@@ -511,6 +511,13 @@ typedef struct Vector {
 #define getvector(u)	cast(Vector *, getudatamem(u))
 #define vectorsize(kind)	lua_vectorsize(kind)
 
+#define eqvector(v1,v2) \
+	((v1)->kind == (v2)->kind && \
+	 (v1)->components[0] == (v2)->components[0] && \
+	 (v1)->components[1] == (v2)->components[1] && \
+	 (v1)->components[2] == (v2)->components[2] && \
+	 (v1)->components[3] == (v2)->components[3])
+
 /* }================================================================== */
 
 

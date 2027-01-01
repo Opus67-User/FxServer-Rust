@@ -644,12 +644,7 @@ int luaV_equalobj (lua_State *L, const TValue *t1, const TValue *t2) {
     case LUA_VVECTOR: {
       const Vector *v1 = vectorvalue(t1);
       const Vector *v2 = vectorvalue(t2);
-      if (v1 == v2 && (v1->shared || L == NULL)) return 1;
-      else if (L == NULL || v1->kind != v2->kind) return 0;
-      return v1->components[0] == v2->components[0] &&
-             v1->components[1] == v2->components[1] &&
-             v1->components[2] == v2->components[2] &&
-             v1->components[3] == v2->components[3];
+      return (v1 == v2 && v1->shared) || eqvector(v1, v2);
     }
     case LUA_VTABLE: {
       if (hvalue(t1) == hvalue(t2)) return 1;

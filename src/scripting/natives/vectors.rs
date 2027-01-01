@@ -402,7 +402,20 @@ mod tests {
                 end
             end
             assert(not rawequal(vector2(1, 2), vector3(1, 2, 0)) and vector2(1, 2) ~= vector3(1, 2, 0))
-            assert(not rawequal(vector2(0, 0), vector2(-0.0, 0)) and vector2(0, 0) == vector2(-0.0, 0))
+            local plus, minus = vector2(0, 0), vector2(-0.0, 0)
+            assert(rawequal(plus, minus) and plus == minus and 1 / plus.x == huge and 1 / minus.x == -huge)
+            local zero = {[plus] = 'a', other = 1}
+            zero[minus] = zero[minus] .. 'b'
+            local found = 0
+            for key, value in pairs(zero) do
+                if key ~= 'other' then
+                    found = found + 1
+                    assert(value == 'ab' and 1 / key.x == huge)
+                    zero[minus] = nil
+                end
+            end
+            collectgarbage()
+            assert(found == 1 and zero[plus] == nil and next(zero, 'other') == nil)
             local weak = setmetatable({}, {__mode = 'kv'})
             weak[vector3(9, 9, 9)] = vector3(8, 8, 8)
             weak[1] = vector3(7, 7, 7)
@@ -411,8 +424,10 @@ mod tests {
             assert(weak[vector3(9, 9, 9)] == vector3(8, 8, 8) and weak[1] == vector3(7, 7, 7))
             local broken = vector2(nan, 0)
             assert(broken ~= broken and broken ~= vector2(nan, 0))
-            keys[broken] = 1
-            assert(keys[broken] == 1 and keys[vector2(nan, 0)] == nil)
+            local ok, err = pcall(function() keys[broken] = 1 end)
+            assert(not ok and tostring(err):find('vector index has NaN component', 1, true))
+            assert(not rawequal(broken, broken) and keys[broken] == nil)
+            assert(not pcall(rawset, keys, broken, 1))
             local function same(expected, ...)
                 local actual = table.pack(...)
                 assert(actual.n == #expected)

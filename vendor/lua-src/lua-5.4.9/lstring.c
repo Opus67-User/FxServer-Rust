@@ -353,9 +353,13 @@ static lua_Unsigned foldedproduct (lua_Unsigned a, lua_Unsigned b) {
 
 static unsigned int hashvector (const vectortable *tb,
                                 const float *components, int kind) {
+  float positive[4];
   lua_Unsigned words[2];
   lua_Unsigned h;
-  memcpy(words, components, sizeof(words));
+  int i;
+  for (i = 0; i < 4; i++)
+    positive[i] = components[i] + 0.0f;
+  memcpy(words, positive, sizeof(words));
   h = foldedproduct(words[0] ^ tb->secret[0], words[1] ^ tb->secret[1]);
   h = foldedproduct(h ^ tb->secret[0], cast(lua_Unsigned, kind) ^ tb->secret[1]);
   return cast_uint(h ^ (h >> 32));

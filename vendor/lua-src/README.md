@@ -46,8 +46,8 @@ of their own, because they got slower when they were part of it.
 
 A vector is a second kind of full userdata (`LUA_VVECTOR`). Equal vectors
 are one object, which the state finds in a table next to the one for short
-strings, so they are the same table key and a new vector needs one small
-allocation. The virtual machine reads `v.x`, `#v`, `v == w` and does
+strings, so a new vector needs one small allocation. Vectors that differ
+only in the sign of a zero are two objects, but one table key. The virtual machine reads `v.x`, `#v`, `v == w` and does
 `+ - * /` itself. Everything else calls the metamethods of the table given
 to `lua_setvectormetatable`, which the caller has to keep alive.
 
