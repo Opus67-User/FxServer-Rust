@@ -1,5 +1,7 @@
 use super::{Vector, arithmetic, location, math, vector};
-use mlua::{Error, IntoLua, Lua, MultiValue, Result, Value};
+use crate::scripting::native_functions::{general, with_fast_path};
+use mlua::{Error, IntoLua, Lua, MultiValue, Result, Value, ffi};
+use std::{ffi::c_int, rc::Rc};
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -56,9 +58,12 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
             };
             let name = format!("{prefix}{suffix}");
             let key = name.clone();
-            let constructor = lua.create_function(move |lua, args: MultiValue| {
+            let mut constructor = lua.create_function(move |lua, args: MultiValue| {
                 construct(lua, &name, kind, size, args)
             })?;
+            if matches!(kind, Kind::Float) && size >= 2 {
+                constructor = with_fast_path(lua, &constructor, &Rc::new(size), from_numbers)?;
+            }
             globals.raw_set(key, &constructor)?;
             if matches!(kind, Kind::Float) {
                 globals.raw_set(format!("vector{suffix}"), constructor)?;
@@ -68,6 +73,31 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
     let quat = lua.create_function(quaternion)?;
     globals.raw_set("qua", &quat)?;
     globals.raw_set("quat", quat)
+}
+
+unsafe extern "C-unwind" fn from_numbers(state: *mut ffi::lua_State) -> c_int {
+    unsafe {
+        let size = *ffi::lua_touserdata(state, ffi::lua_upvalueindex(2)).cast::<usize>();
+        let mut components = [0.0; 4];
+        if ffi::lua_gettop(state) as usize != size {
+            return general(state);
+        }
+        for (index, component) in (1..).zip(&mut components[..size]) {
+            *component = match ffi::lua_type(state, index) {
+                ffi::LUA_TNUMBER if ffi::lua_isinteger(state, index) != 0 => {
+                    ffi::lua_tointeger(state, index) as f32
+                }
+                ffi::LUA_TNUMBER => ffi::lua_tonumber(state, index) as f32,
+                _ => return general(state),
+            };
+        }
+        let vector = Vector {
+            tag: 18 + size as i8,
+            components,
+        };
+        vector.push(state);
+        1
+    }
 }
 
 fn construct(lua: &Lua, name: &str, kind: Kind, size: usize, args: MultiValue) -> Result<Value> {

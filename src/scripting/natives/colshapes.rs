@@ -1,9 +1,10 @@
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, ffi::c_int, rc::Rc};
 
-use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
+use mlua::{Function, Lua, LuaString, MultiValue, Table, Value, ffi};
 use serde::{Deserialize, de::IgnoredAny};
 
 use super::arguments::ScalarArgument;
+use crate::scripting::native_functions::{general, with_fast_path};
 
 #[cfg(test)]
 mod tests;
@@ -173,6 +174,10 @@ impl Shapes {
         self.slots.get(id as usize)?.as_ref()
     }
 
+    fn contains(&self, id: i32, point: [f32; 3]) -> bool {
+        self.get(id).is_some_and(|shape| shape.contains(point))
+    }
+
     fn delete(&mut self, id: i32) -> bool {
         if let Some(shape) = self.slots.get_mut(id as usize).and_then(Option::take) {
             self.point_count -= shape.points.len();
@@ -264,6 +269,33 @@ impl Shapes {
                 shape.disabled_types |= mask;
             }
         }
+    }
+}
+
+unsafe extern "C-unwind" fn contains_point(state: *mut ffi::lua_State) -> c_int {
+    unsafe {
+        let shapes =
+            &*ffi::lua_touserdata(state, ffi::lua_upvalueindex(2)).cast::<RefCell<Shapes>>();
+        let coordinate = |index| {
+            (ffi::lua_type(state, index) == ffi::LUA_TNUMBER
+                && ffi::lua_isinteger(state, index) == 0)
+                .then(|| ffi::lua_tonumber(state, index) as f32)
+        };
+        let (true, Some(x), Some(y), Some(z), Ok(shapes)) = (
+            ffi::lua_isinteger(state, 1) != 0,
+            coordinate(2),
+            coordinate(3),
+            coordinate(4),
+            shapes.try_borrow(),
+        ) else {
+            return general(state);
+        };
+        if shapes.contains(ffi::lua_tointeger(state, 1) as i32, [x, y, z]) {
+            ffi::lua_pushinteger(state, 1);
+        } else {
+            ffi::lua_pushboolean(state, 0);
+        }
+        1
     }
 }
 
@@ -489,19 +521,13 @@ pub(super) fn register(
 
     let store = Rc::clone(shapes);
     let convert = ScalarArgument::new(lua, 0x324d_cfa6)?;
-    globals.raw_set(
-        "IsPointInsideColshape",
-        lua.create_function(move |_, (id, x, y, z): (Value, Value, Value, Value)| {
-            let id = word(&convert, id)?;
-            let [x, y, z, ..] = floats(&convert, [x, y, z], 3)?;
-            Ok(flag(
-                store
-                    .borrow()
-                    .get(id)
-                    .is_some_and(|shape| shape.contains([x, y, z])),
-            ))
-        })?,
-    )?;
+    let contains = lua.create_function(move |_, (id, x, y, z): (Value, Value, Value, Value)| {
+        let id = word(&convert, id)?;
+        let [x, y, z, ..] = floats(&convert, [x, y, z], 3)?;
+        Ok(flag(store.borrow().contains(id, [x, y, z])))
+    })?;
+    let contains = with_fast_path(lua, &contains, shapes, contains_point)?;
+    globals.raw_set("IsPointInsideColshape", contains)?;
 
     let store = Rc::clone(shapes);
     let convert = ScalarArgument::new(lua, 0xb5b2_2c62)?;
