@@ -296,6 +296,15 @@ static int finish_typed(lua_State *state, int status, lua_KContext count) {
     return lua_error(state);
 }
 
+int fxserver_typed_native(lua_State *state);
+
+int fxserver_typed_hash_key(lua_State *state) {
+    if (lua_gettop(state) != 1 || !lua_isplainstring(state, 1))
+        return fxserver_typed_native(state);
+    lua_pushinteger(state, (int32_t)fxserver_hash_string(lua_tostring(state, 1)));
+    return 1;
+}
+
 int fxserver_typed_native(lua_State *state) {
     const int count = lua_gettop(state);
     const char *kinds = lua_tostring(state, lua_upvalueindex(2));

@@ -7,6 +7,7 @@ use super::entities::queries;
 unsafe extern "C-unwind" {
     fn fxserver_oal_boolean(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_oal_void(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_typed_hash_key(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_typed_native(state: *mut ffi::lua_State) -> c_int;
 }
 
@@ -96,9 +97,14 @@ pub(in crate::scripting) fn install(lua: &Lua) -> Result<()> {
         {
             direct.push((name, query));
         }
+        let wrapper = if name == "GetHashKey" {
+            fxserver_typed_hash_key
+        } else {
+            fxserver_typed_native
+        };
         let typed: Function = unsafe {
             lua.exec_raw((native, types), |state| {
-                ffi::lua_pushcclosure(state, fxserver_typed_native, 2);
+                ffi::lua_pushcclosure(state, wrapper, 2);
             })?
         };
         globals.raw_set(name, typed)?;
