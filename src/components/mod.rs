@@ -1,8 +1,25 @@
+#![cfg_attr(target_os = "linux", allow(dead_code))]
+
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(super) mod windows;
+
+#[cfg(target_os = "linux")]
+pub(super) mod linux;
+
+#[cfg(any(
+    target_os = "linux",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+mod packages;
+
+#[cfg(any(
+    target_os = "linux",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
+mod requests;
 
 #[derive(Deserialize)]
 struct Manifest {

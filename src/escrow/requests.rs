@@ -2,20 +2,33 @@
 pub(super) use windows::Listener;
 
 #[cfg(not(windows))]
-pub(super) struct Listener;
+pub(super) struct Listener {
+    socket: std::os::unix::net::UnixListener,
+    path: std::path::PathBuf,
+    _directory: tempfile::TempDir,
+}
 
 #[cfg(not(windows))]
 impl Listener {
     pub(super) fn new() -> anyhow::Result<Self> {
-        anyhow::bail!("protected resources need Windows")
+        let directory = tempfile::Builder::new()
+            .prefix(super::RESOURCE_PREFIX)
+            .tempdir()?;
+        let path = directory.path().join("requests");
+        Ok(Self {
+            socket: std::os::unix::net::UnixListener::bind(&path)?,
+            path,
+            _directory: directory,
+        })
     }
 
-    pub(super) fn name(&self) -> &str {
-        ""
+    pub(super) fn name(&self) -> &std::path::Path {
+        &self.path
     }
 
     pub(super) fn accept(self, _worker: u32) -> anyhow::Result<std::fs::File> {
-        anyhow::bail!("protected resources need Windows")
+        let (stream, _) = self.socket.accept()?;
+        Ok(std::os::fd::OwnedFd::from(stream).into())
     }
 }
 

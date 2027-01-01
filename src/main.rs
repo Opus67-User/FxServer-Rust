@@ -24,6 +24,7 @@ macro_rules! eprintln {
 }
 
 #[cfg(any(
+    target_os = "linux",
     test,
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
 ))]
@@ -65,7 +66,7 @@ use anyhow::Result;
 
 use crate::config::ServerConfig;
 
-const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR | --cfx-init | --cfx-escrow] [CONFIG_PATH] [+exec server.cfg] [+set NAME VALUE]...\nWithout arguments, loads server.toml.\n--cfx-components loads verified Windows x64 component factories only.\n--cfx-init initializes the verified components beside the Rust executable through CoreRT.\nThese two modes leave licensing, anti-cheat and Asset Escrow inactive.\n--cfx-escrow uses the optional Windows bridge for licensing, signed admission and client assets on loopback.\nAll component modes run the Rust game host directly and skip portable setup and txAdmin.";
+const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR | --cfx-init | --cfx-escrow] [CONFIG_PATH] [+exec server.cfg] [+set NAME VALUE]...\nWithout arguments, loads server.toml.\n--cfx-components loads verified Windows x64 component factories only.\n--cfx-init initializes the verified components beside the Rust executable through CoreRT.\nThese two modes leave licensing, anti-cheat and Asset Escrow inactive.\n--cfx-escrow uses the original Cfx components for licensing, signed admission and client assets on loopback.\nAll component modes run the Rust game host directly and skip portable setup and txAdmin.";
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SERVER_START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -113,6 +114,12 @@ fn start() -> Result<()> {
         && flag == "--cfx-escrow-worker"
     {
         return components::windows::worker(requests.as_ref());
+    }
+    #[cfg(target_os = "linux")]
+    if let [flag, requests] = args.as_slice()
+        && flag == "--cfx-escrow-worker"
+    {
+        return components::linux::worker(requests.as_ref());
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if let [flag, scratch] = args.as_slice()

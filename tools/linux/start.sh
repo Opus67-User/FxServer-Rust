@@ -61,7 +61,7 @@ setup() {
     trap - EXIT
 }
 
-csharp() {
+cfx() {
     [ -e cfx/ld-musl-x86_64.so.1 ] && return
     local stage
     stage=$(mktemp -d ./.setup.XXXXXX)
@@ -74,13 +74,20 @@ csharp() {
     mv "$stage/alpine/opt/cfx-server" cfx
     rm -rf "$stage"
     trap - EXIT
-    echo "C# resources can run now."
+    echo "The Cfx runtime is ready."
 }
 
 setup
 case "${1-}" in
     --setup) exit 0 ;;
-    --csharp) csharp; exit 0 ;;
+    --cfx|--csharp) cfx; exit 0 ;;
+    --online|--local) echo "${1#--}" > network-mode.txt; echo "Network mode: ${1#--}"; exit 0 ;;
+    --escrow)
+        cfx
+        shift
+        [ $# -gt 0 ] || set -- +exec server.cfg
+        exec ./fxserver-rust --cfx-escrow server.toml "$@"
+        ;;
 esac
 if [ $# -eq 0 ]; then
     set -- +exec server.cfg

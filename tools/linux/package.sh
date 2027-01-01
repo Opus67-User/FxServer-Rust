@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[ $# -eq 2 ] || { echo "Usage: package.sh CSHARP_HOST OUTPUT.tar.gz" >&2; exit 1; }
-host=$(readlink -f "$1")
-output=$(readlink -m "$2")
+[ $# -eq 3 ] || { echo "Usage: package.sh CSHARP_HOST ESCROW_HOST OUTPUT.tar.gz" >&2; exit 1; }
+csharp=$(readlink -f "$1")
+escrow=$(readlink -f "$2")
+output=$(readlink -m "$3")
 cd "$(dirname "$(readlink -f "$0")")/../.."
 tag="v$(cat src/portable/release.txt)"
 if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
@@ -14,7 +15,9 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 root="$stage/FXServer"
 mkdir -p "$root/licenses" "$root/resources/[local]"
-install -m 755 target/release/fxserver-rust "$host" tools/linux/start.sh "$root"
+install -m 755 target/release/fxserver-rust tools/linux/start.sh "$root"
+install -m 755 "$csharp" "$root/csharp-host"
+install -m 755 "$escrow" "$root/escrow-host"
 strip "$root/fxserver-rust"
 cp tools/server-data/server.toml tools/server-data/server.cfg LICENSE "$root"
 cp -r "resources/[local]/freeroam" "$root/resources/[local]/"

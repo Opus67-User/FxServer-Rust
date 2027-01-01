@@ -10,6 +10,10 @@ on:
       - 'tools/packaging/build_escrow.py'
       - 'src/components/csharp_host.cpp'
       - 'src/components/script_host.cpp'
+      - 'src/components/escrow.cpp'
+      - 'src/components/escrow_host.cpp'
+      - 'src/components/host_output.h'
+      - 'src/components/linux.rs'
       - 'src/scripting/csharp.rs'
       - 'src/scripting/remote.rs'
 
@@ -24,7 +28,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Build the C# host against the original Linux libraries
+      - name: Build the C# and Asset Escrow hosts against the original Linux libraries
         run: |
           url=$(sed -n 's/^CFX=//p' tools/linux/start.sh)
           sha=$(sed -n 's/^CFX_SHA=//p' tools/linux/start.sh)
@@ -34,12 +38,14 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work alpine:3.21 sh -c '
             apk add --no-cache clang g++ git linux-headers python3 py3-six >/dev/null
             git config --global --add safe.directory "*"
-            python3 -B tools/packaging/build_escrow.py runtime/alpine/opt/cfx-server --cache /cache --csharp-host csharp-host
+            python3 -B tools/packaging/build_escrow.py runtime/alpine/opt/cfx-server --cache /cache --csharp-host csharp-host --escrow-host escrow-host
           '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: csharp-host
-          path: csharp-host
+          name: cfx-hosts
+          path: |
+            csharp-host
+            escrow-host
           if-no-files-found: error
 
   package:
@@ -52,10 +58,10 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: csharp-host
+          name: cfx-hosts
           path: host
       - name: Build the package
-        run: bash tools/linux/package.sh host/csharp-host "$RUNNER_TEMP/FXServer-linux-x64.tar.gz"
+        run: bash tools/linux/package.sh host/csharp-host host/escrow-host "$RUNNER_TEMP/FXServer-linux-x64.tar.gz"
       - name: Start the package and compare C# with the original output
         run: |
           sudo apt-get update -q && sudo apt-get install -qy mono-mcs >/dev/null

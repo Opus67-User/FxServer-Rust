@@ -29,7 +29,7 @@ fn peer_ipv4(peer: SocketAddr) -> Result<u32> {
 }
 
 const MAX_REQUEST: usize = 8 * 1024 * 1024;
-const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_STARTUP_REPLY: usize = 8192;
@@ -43,7 +43,7 @@ const RESOURCE_LIFETIME: Duration = Duration::from_secs(60);
 
 pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
     ensure!(
-        cfg!(cfx_escrow_bridge),
+        cfg!(any(cfx_escrow_bridge, target_os = "linux")),
         "--cfx-escrow requires a Windows x64 build with the optional Cfx bridge. See docs/asset-escrow.md"
     );
     ensure!(
@@ -55,7 +55,8 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
         .parent()
         .filter(|dir| dir.ends_with("escrowRuntime"))
         .and_then(Path::parent)
-        .filter(|root| cfg!(fxserver_escrow_host) || root.join("portable-setup.exe").is_file());
+        .filter(|root| cfg!(fxserver_escrow_host) || root.join("portable-setup.exe").is_file())
+        .or_else(|| exe.parent().filter(|_| cfg!(target_os = "linux")));
     configure_game(args, package, false)
 }
 
@@ -173,7 +174,10 @@ fn authenticate(
         );
     }
     ensure!(
-        matches!(ready.as_slice(), b"38781" | b"38790"),
+        matches!(
+            ready.as_slice(),
+            b"Windows 38781" | b"Windows 38790" | b"Linux"
+        ),
         "Cfx artifact or bridge rejected"
     );
     let timing = if profile {
@@ -220,7 +224,7 @@ fn authenticate(
     crate::console::line(
         crate::console::SERVER,
         format_args!(
-            "Windows {} Cfx license authentication succeeded. Rust owns the game transport.",
+            "{} Cfx license authentication succeeded. Rust owns the game transport.",
             String::from_utf8_lossy(&ready)
         ),
         !crate::console::styled(),
@@ -895,7 +899,7 @@ mod tests {
     #[test]
     fn invalid_timing_frame_fails_before_sending_a_key() -> Result<()> {
         let mut challenge = Vec::new();
-        write_packet(&mut challenge, b"38781")?;
+        write_packet(&mut challenge, b"Windows 38781")?;
         write_packet(&mut challenge, b"bad")?;
         let mut sent = Vec::new();
         let key = Zeroizing::new("not-a-real-key".to_owned());
@@ -945,7 +949,7 @@ mod tests {
 
         for (reason, visible) in [("rejected by Cfx", true), ("bad not-a-real-key", false)] {
             let mut replies = Vec::new();
-            write_packet(&mut replies, b"38790")?;
+            write_packet(&mut replies, b"Windows 38790")?;
             write_packet(
                 &mut replies,
                 &serde_json::to_vec(&json!({"error": reason}))?,
@@ -969,7 +973,7 @@ mod tests {
             json!({"sv_licenseKeyToken":"metadata", "sv_licenseKey":"not-a-real-key"}),
         ] {
             let mut challenge = Vec::new();
-            write_packet(&mut challenge, b"38781")?;
+            write_packet(&mut challenge, b"Windows 38781")?;
             write_packet(&mut challenge, &serde_json::to_vec(&response)?)?;
             let key = Zeroizing::new("not-a-real-key".to_owned());
             let error = authenticate(&mut io::sink(), &mut &challenge[..], key, json!({}), false)

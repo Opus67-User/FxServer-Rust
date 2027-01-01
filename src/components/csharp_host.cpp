@@ -1,5 +1,7 @@
 #include <StdInc.h>
 
+#include "host_output.h"
+
 #include <ComponentLoader.h>
 #include <ResourceManager.h>
 
@@ -49,8 +51,8 @@ void load(int count, char** arguments) {
 }
 
 int main(int count, char** arguments) {
-    const int output = dup(STDOUT_FILENO);
-    if (output < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) return 1;
+    const int output = reserve_output();
+    if (output < 0) return 1;
     try {
         load(count, arguments);
     } catch (const std::exception& error) {
