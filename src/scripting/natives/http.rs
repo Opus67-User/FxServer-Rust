@@ -17,7 +17,7 @@ use super::references::{References, RetainedReference};
 use crate::server::resource_http::{Request, RequestLimits, handler_timeout};
 
 pub(super) const HASH: i64 = 0xf5c6_330c;
-const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PENDING: usize = 4096;
 
 #[derive(Default)]

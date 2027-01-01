@@ -26,7 +26,7 @@ const EVENT: &[u8] = b"__cfx_internal:httpResponse";
 const MAX_REQUESTS: usize = 1024;
 const MAX_TRANSFERS: usize = 100;
 const MAX_IDLE: usize = 32;
-const BYTE_LIMIT: usize = 8 * 1024 * 1024;
+const BYTE_LIMIT: usize = messagepack::MAX_BYTES - 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(300);
 
