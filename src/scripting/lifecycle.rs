@@ -712,6 +712,7 @@ impl ResourceLifecycle {
     ) -> Result<Vec<String>> {
         let definition = scripts.definition;
         let mut assemblies = Vec::new();
+        let mut libraries = Vec::new();
         for declaration in definition.metadata.scripts() {
             let Ok(script) = std::str::from_utf8(declaration) else {
                 continue;
@@ -719,11 +720,18 @@ impl ResourceLifecycle {
             if !super::csharp::assembly(script) && !script.ends_with('*') {
                 continue;
             }
-            let (_, paths) = scripts.paths(&self.registry, script)?;
+            let library = script
+                .strip_prefix('@')
+                .and_then(|reference| reference.split_once('/'))
+                .map(|(library, _)| library);
+            let (root, paths) = scripts.paths(&self.registry, script)?;
             for path in paths.iter() {
-                let path = path.to_string_lossy().replace('\\', "/");
+                let mut path = path.to_string_lossy().replace('\\', "/");
+                if let Some(library) = library {
+                    path = format!("@{library}/{path}");
+                }
                 if super::csharp::assembly(&path) && !assemblies.contains(&path) {
-                    ensure!(!script.starts_with('@'), "C# assemblies must be local");
+                    libraries.extend(library.map(|library| (library.to_owned(), root.clone())));
                     assemblies.push(path);
                 }
             }
@@ -733,6 +741,9 @@ impl ResourceLifecycle {
             "C# has full access to this computer. If you trust this resource, add this line to server.cfg before it starts: {} {name}",
             super::CSHARP_PERMISSION
         );
+        for (library, root) in libraries {
+            self.registry.csharp.library(&library, &root)?;
+        }
         Ok(assemblies)
     }
 

@@ -364,7 +364,7 @@ impl Host {
         let generation = self.references.generation();
         let known = self.generation.replace(generation);
         if known != generation {
-            for (name, instance) in self.references.runtimes_since(known) {
+            for (name, instance) in self.references.runtimes_since(known, self.label) {
                 let runtime = Message::new(b'P').bytes(name.as_bytes());
                 self.write(runtime.raw(&instance.to_le_bytes()))?;
             }
@@ -400,7 +400,7 @@ impl Host {
             busy = true;
             let mut reader = Reader(&message);
             let kind = reader.byte()?;
-            let host_waits = !matches!(kind, b'L' | b'd' | b'x');
+            let host_waits = !matches!(kind, b'L' | b'd' | b'x' | b'i');
             if host_waits {
                 self.deliver_output();
             }
@@ -427,6 +427,10 @@ impl Host {
                         None
                     });
                     self.send(Message::new(b'r').optional(result.as_deref()))?;
+                }
+                b'i' => {
+                    let (name, instance) = (reader.name()?, reader.number()? as i32);
+                    self.references.add_foreign(self.label, name, instance);
                 }
                 b'd' => self.references.retain_raw(reader.bytes()?)?,
                 b'x' => self.references.release_raw(reader.bytes()?)?,
