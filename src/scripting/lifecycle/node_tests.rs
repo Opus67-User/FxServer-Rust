@@ -1608,6 +1608,86 @@ SetConvar('file_results', JSON.stringify([
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_requires_files_of_other_resources_and_records_a_profile() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resources = directory.path().canonicalize()?;
+    std::fs::write(resources.join("outside.js"), "module.exports = 'outside';")?;
+    for (file, text) in [
+        (
+            "probe/fxmanifest.lua",
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.js'",
+        ),
+        ("lib/fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta5'"),
+        (
+            "lib/index.js",
+            "module.exports = [require('dep'), require('./inner/near'), require('../probe/own')];",
+        ),
+        (
+            "lib/inner/near.js",
+            "module.exports = require('..//data.json').a;",
+        ),
+        ("lib/data.json", "{\"a\":1}"),
+        (
+            "lib/esm.mjs",
+            "import near from './inner/near.js'; export const value = near;",
+        ),
+        ("lib/node_modules/dep/index.js", "module.exports = 'dep';"),
+        ("probe/own.js", "module.exports = 'own';"),
+        (
+            "probe/test.js",
+            r"
+const attempt = action => { try { return action(); } catch (error) { return error.code; } };
+const lib = GetResourcePath('lib');
+const busy = () => { const end = Date.now() + 60; while (Date.now() < end); };
+Citizen.startProfiling();
+busy();
+const find = node => node.functionName === 'busy' ? node : node.children.map(find).find(Boolean);
+const profile = Citizen.stopProfiling('work');
+SetConvar('results', JSON.stringify([
+    attempt(() => require(lib)),
+    attempt(() => require('../lib/index.js') === require(lib + '/index')),
+    attempt(() => require(lib + '/esm.mjs').value),
+    attempt(() => require('module').createRequire(lib + '/index.js')('dep')),
+    attempt(() => require(lib + '/missing.js')),
+    attempt(() => require(lib + '/../outside.js')),
+    attempt(() => require('../outside.js')),
+    attempt(() => require('./own')),
+    [profile.typeId, profile.title, find(profile.head).url, profile.samples.length === profile.timestamps.length],
+    Citizen.stopProfiling() === undefined,
+]));
+",
+        ),
+    ] {
+        let path = resources.join(file);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, text)?;
+    }
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["probe".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(&resources)?, &config)?;
+    let results = crate::config::StartupState::read(&runtime.state).text_convar("results");
+    let expected = serde_json::json!([
+        ["dep", 1, "own"],
+        true,
+        1,
+        "dep",
+        "MODULE_NOT_FOUND",
+        "ERR_ACCESS_DENIED",
+        "ERR_ACCESS_DENIED",
+        "own",
+        ["CPU", "work", "@probe/test.js", true],
+        true,
+    ]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&results)?,
+        expected
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn a_node_process_that_fails_to_start_reports_its_error_once() -> Result<()> {
     const CHILD: &str = "FXSERVER_RUST_NODE_CRASH_CHILD";
     const TEST: &str = "scripting::lifecycle::node_tests::a_node_process_that_fails_to_start_reports_its_error_once";

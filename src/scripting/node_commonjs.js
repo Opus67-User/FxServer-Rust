@@ -25,15 +25,23 @@ function commonJS(readFile, compile, evaluate, names, host) {
     const builtin = globalThis.require;
     const directory = file => file.slice(0, file.lastIndexOf('/') + 1);
     const packages = dir => /(?:^|\/)node_modules\/$/.test(dir);
-    function normalize(path) {
+    const foreignRoot = path => /^\/\d+(?=\/|$)/.exec(path)?.[0] ?? '';
+    const isRoot = dir => !dir || dir === foreignRoot(dir) + '/';
+    function inside(path) {
+        const root = foreignRoot(path);
         const result = [];
-        for (const part of path.split('/')) {
+        for (const part of path.slice(root.length).split('/')) {
             if (!part || part === '.') continue;
             if (part === '..') {
-                if (!result.pop()) throw Error('Module outside resource');
+                if (!result.pop()) return;
             } else result.push(part);
         }
-        return result.join('/');
+        return root ? [root, ...result].join('/') : result.join('/');
+    }
+    function normalize(path) {
+        const key = inside(path);
+        if (key === undefined) throw Error('Module outside resource');
+        return key;
     }
     function fileAt(base) {
         return [base, base + '.js', base + '.json', base + '.node'].find(key => source(key) != null);
@@ -130,16 +138,19 @@ function commonJS(readFile, compile, evaluate, names, host) {
         while (!packages(dir)) {
             const info = manifest(dir);
             if (info) return {dir, info};
-            if (!dir) return;
+            if (isRoot(dir)) return;
             dir = directory(dir.slice(0, -1));
         }
     }
     function resolve(id, parent, condition = 'require') {
-        const inside = typeof id === 'string' ? host?.local(id) : undefined;
-        if (inside !== undefined) return find(inside);
+        const absolute = typeof id === 'string' ? host?.local(id) : undefined;
+        if (absolute !== undefined) return find(absolute);
         if (typeof id !== 'string' || !id || /[\\:\0]/.test(id) || id.startsWith('/')) return;
         let dir = directory(parent);
-        if (/^\.\.?($|\/)/.test(id)) return find(normalize(dir + id), /(?:^|\/)\.{0,2}$/.test(id));
+        if (/^\.\.?($|\/)/.test(id)) {
+            const key = inside(dir + id) ?? host?.outside(dir, id) ?? normalize(dir + id);
+            return find(key, /(?:^|\/)\.{0,2}$/.test(id));
+        }
         if (id.split('/').some(part => !part || part === '.' || part === '..')) return;
         const local = parent && scope(parent);
         if (parent && id.startsWith('#')) return mapped(local?.dir, local?.info, id, true, condition);
@@ -158,7 +169,7 @@ function commonJS(readFile, compile, evaluate, names, host) {
                 const found = find(base + (tail ? '/' + tail : ''));
                 if (found) return found;
             }
-            if (!dir) return;
+            if (isRoot(dir)) return;
             dir = directory(dir.slice(0, -1));
         }
     }
