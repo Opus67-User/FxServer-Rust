@@ -8,7 +8,7 @@ set sv_websitePing false
 
 ## What is sent
 
-One HTTPS request a minute to `https://api.fxserver.hu/ping`, for example:
+One HTTPS request a minute to `https://rust.fxserver.hu/admin/ping`, for example:
 
 ```json
 {"code": "abc123"}
@@ -22,11 +22,12 @@ One HTTPS request a minute to `https://api.fxserver.hu/ping`, for example:
 
 ## Run the receiver
 
-The receiver in `tools/website-ping` is a Cloudflare Worker with a D1 database. The website itself is on GitHub Pages, which cannot receive or store anything.
+The website is on GitHub Pages, which cannot receive or store anything. So Cloudflare stands in front of it: the Worker in `tools/website-ping` answers `/admin/ping` and `/admin/servers` and keeps the codes in a D1 database, and GitHub still answers every other address.
 
-1. Create a Cloudflare account and add `fxserver.hu` to it. Check that Cloudflare copied all DNS records, especially the `rust` record of the website, and set that one to **DNS only**.
+1. Create a Cloudflare account and add `fxserver.hu` to it. Check that Cloudflare copied all DNS records, and that the `rust` record of the website is **Proxied** (orange cloud). Without that the Worker gets no pings.
 2. At the domain registrar, replace the name servers with the two that Cloudflare shows. Wait until Cloudflare calls the domain active.
-3. In `tools/website-ping`, log in, publish the receiver and create the table:
+3. In Cloudflare under **SSL/TLS**, set the mode to **Full**. With **Flexible** the website redirects forever.
+4. In `tools/website-ping`, log in, publish the receiver and create the table:
 
 ```sh
 npx wrangler login
@@ -34,9 +35,13 @@ npx wrangler deploy
 npx wrangler d1 execute DB --remote --file schema.sql
 ```
 
-The deploy creates the database and the address `api.fxserver.hu`, and writes the database ID to `wrangler.toml`. Commit that line.
+The deploy creates the database and writes its ID to `wrangler.toml`. Commit that line.
 
-List the servers seen in the last five minutes:
+## See the servers
+
+Open `https://rust.fxserver.hu/admin` and log in with Discord. The Worker checks the login with Discord and answers only the accounts in `ADMINS` in `worker.js`. Keep that list the same as `adminIds` in the website.
+
+The same list without the website, here the servers of the last five minutes:
 
 ```sh
 npx wrangler d1 execute DB --remote --command "SELECT 'https://cfx.re/join/' || code AS link, datetime(first_seen, 'unixepoch') AS first_seen, datetime(last_seen, 'unixepoch') AS last_seen, pings FROM servers WHERE last_seen > unixepoch() - 300 ORDER BY last_seen DESC"

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::config::{SharedStartupState, StartupState, console_bool};
 
-const ADDRESS: &str = "https://api.fxserver.hu/ping";
+const ADDRESS: &str = "https://rust.fxserver.hu/admin/ping";
 const INTERVAL: Duration = Duration::from_secs(60);
 
 fn public_code(state: &StartupState) -> Option<String> {

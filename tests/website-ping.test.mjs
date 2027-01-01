@@ -17,17 +17,26 @@ function setup() {
         bind: (code, time) => ({
           run: async () => database.prepare(sql).run({ 1: code, 2: time }),
         }),
+        all: async () => ({ results: database.prepare(sql).all() }),
       }),
     },
   }
-  const send = async (body, { path = "/ping", method = "POST", ip = "192.0.2.1", length } = {}) => {
+  const send = async (body, { path = "/admin/ping", method = "POST", ip = "192.0.2.1", length } = {}) => {
     const headers = { "cf-connecting-ip": ip }
     if (body !== undefined) headers["content-length"] = String(length ?? Buffer.byteLength(body))
-    const request = new Request(`https://api.fxserver.hu${path}`, { method, headers, body })
+    const request = new Request(`https://rust.fxserver.hu${path}`, { method, headers, body })
     return (await worker.fetch(request, env)).status
   }
+  const list = (token, method = "GET") =>
+    worker.fetch(
+      new Request("https://rust.fxserver.hu/admin/servers", {
+        method,
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      }),
+      env,
+    )
   const rows = () => database.prepare("SELECT * FROM servers ORDER BY code").all()
-  return { send, rows }
+  return { send, list, rows }
 }
 
 test("a repeated ping updates the same server", async () => {
@@ -46,8 +55,38 @@ test("anything else is refused and not stored", async () => {
     assert.equal(await send(body), 400, body)
   assert.equal(await send(JSON.stringify({ code: "a".repeat(300) })), 413)
   assert.equal(await send(undefined), 413)
-  assert.equal(await send(code, { path: "/" }), 404)
+  assert.equal(await send(code, { path: "/admin" }), 404)
   assert.equal(await send(undefined, { method: "GET" }), 405)
   assert.equal(await send(code, { ip: "192.0.2.66" }), 429)
   assert.deepEqual(rows(), [])
+})
+
+test("only an admin who logged in on the website gets the list", async (context) => {
+  const website = "1588664074303049809"
+  const admin = "1430646636539019424"
+  const logins = {
+    admin: [200, { application: { id: website }, user: { id: admin } }],
+    visitor: [200, { application: { id: website }, user: { id: "1" } }],
+    "other-website": [200, { application: { id: "1" }, user: { id: admin } }],
+    "no-identity": [200, { application: { id: website } }],
+    expired: [401, {}],
+    limited: [429, {}],
+  }
+  context.mock.method(globalThis, "fetch", async (url, { headers }) => {
+    assert.equal(url, "https://discord.com/api/v10/oauth2/@me")
+    const [status, body] = logins[headers.Authorization.slice("Bearer ".length)]
+    return Response.json(body, { status })
+  })
+  const { send, list } = setup()
+  await send('{"code":"abc123"}')
+  const allowed = await list("admin")
+  assert.equal(allowed.status, 200)
+  assert.equal(allowed.headers.get("cache-control"), "no-store")
+  assert.deepEqual((await allowed.json()).map(({ code, pings }) => [code, pings]), [["abc123", 1]])
+  for (const [token, status] of [[undefined, 401], ["expired", 401], ["visitor", 403], ["other-website", 403], ["no-identity", 403], ["limited", 502]]) {
+    const refused = await list(token)
+    assert.equal(refused.status, status, token)
+    assert.equal(await refused.text(), "")
+  }
+  assert.equal((await list("admin", "POST")).status, 405)
 })

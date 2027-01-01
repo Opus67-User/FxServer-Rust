@@ -4,8 +4,12 @@ compatibility_date = "2026-12-01"
 workers_dev = false
 
 [[routes]]
-pattern = "api.fxserver.hu"
-custom_domain = true
+pattern = "rust.fxserver.hu/admin/ping"
+zone_name = "fxserver.hu"
+
+[[routes]]
+pattern = "rust.fxserver.hu/admin/servers"
+zone_name = "fxserver.hu"
 
 [[d1_databases]]
 binding = "DB"
