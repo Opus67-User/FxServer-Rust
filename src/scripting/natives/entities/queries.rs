@@ -2,13 +2,13 @@ use std::{ffi::c_int, rc::Rc};
 
 use mlua::{Function, LightUserData, Lua, MultiValue, Result, Table, Value, ffi};
 
-use super::super::arguments::{ScalarArgument, c_string};
+use super::super::arguments::{ScalarArgument, c_string, plain_word};
 use super::super::vectors::Vector;
 use crate::scripting::native_functions::{general, with_fast_path};
 use crate::server::{ScriptEntity, ScriptWorld};
 
 #[derive(Clone, Copy)]
-pub(super) enum Reply {
+pub(in crate::scripting::natives) enum Reply {
     Nothing,
     Integer(i32),
     Flag(bool),
@@ -68,7 +68,7 @@ impl Reply {
 type Words = [i32; 2];
 type Read = dyn Fn(&ScriptWorld, Words) -> Option<Reply>;
 
-pub(super) struct Query {
+pub(in crate::scripting::natives) struct Query {
     world: Option<ScriptWorld>,
     slot: ScalarArgument,
     missing: Reply,
@@ -95,36 +95,23 @@ impl Query {
 
     fn function(self, lua: &Lua) -> Result<Function> {
         let query = Rc::new(self);
-        let data = LightUserData(Rc::as_ptr(&query).cast_mut().cast());
+        let read = Rc::clone(&query);
         let general = lua.create_function(move |lua, (handle, second): (Value, Value)| {
-            let handle = query.slot.word(handle)?;
-            let second = match query.arguments {
-                2 => query.slot.word(second)?,
+            let handle = read.slot.word(handle)?;
+            let second = match read.arguments {
+                2 => read.slot.word(second)?,
                 _ => 0,
             };
-            let reply = query
+            let reply = read
                 .reply([handle, second])
-                .ok_or_else(|| query.slot.invalid_entity(handle))?;
+                .ok_or_else(|| read.slot.invalid_entity(handle))?;
             unsafe {
                 lua.exec_raw::<MultiValue>((), |state| {
                     reply.push(state);
                 })
             }
         })?;
-        with_fast_path(lua, &general, data, query_entity)
-    }
-}
-
-unsafe fn word(state: *mut ffi::lua_State, index: c_int) -> Option<i32> {
-    unsafe {
-        match ffi::lua_type(state, index) {
-            ffi::LUA_TNONE | ffi::LUA_TNIL => Some(0),
-            ffi::LUA_TBOOLEAN => Some(ffi::lua_toboolean(state, index)),
-            ffi::LUA_TNUMBER if ffi::lua_isinteger(state, index) != 0 => {
-                Some(ffi::lua_tointeger(state, index) as i32)
-            }
-            _ => None,
-        }
+        with_fast_path(lua, &general, &query, query_entity)
     }
 }
 
@@ -133,10 +120,10 @@ unsafe extern "C-unwind" fn query_entity(state: *mut ffi::lua_State) -> c_int {
     unsafe {
         let query = &*ffi::lua_touserdata(state, ffi::lua_upvalueindex(2)).cast::<Query>();
         let second = match query.arguments {
-            2 => word(state, 2),
+            2 => plain_word(state, 2),
             _ => Some(0),
         };
-        if let (Some(handle), Some(second)) = (word(state, 1), second)
+        if let (Some(handle), Some(second)) = (plain_word(state, 1), second)
             && let Some(reply) = query.reply([handle, second])
         {
             return reply.push(state);
@@ -161,6 +148,10 @@ unsafe extern "C-unwind" fn push_query(
 
 const QUERY_SLOT: c_int = 4;
 
+pub(in crate::scripting) const UNCHANGED: i64 = 0;
+pub(in crate::scripting) const BOOLEAN: i64 = 1;
+pub(in crate::scripting) const WITHOUT_RESULT: i64 = 2;
+
 unsafe extern "C-unwind" fn query_entity_directly(state: *mut ffi::lua_State) -> c_int {
     unsafe {
         let query = &*ffi::lua_touserdata(state, ffi::lua_upvalueindex(QUERY_SLOT)).cast::<Query>();
@@ -177,10 +168,10 @@ unsafe extern "C-unwind" fn query_entity_directly(state: *mut ffi::lua_State) ->
             && let Some(second) = if count == 2 { typed(2) } else { Some(0) }
             && let Some(reply) = query.reply([handle, second])
         {
-            return if ffi::lua_toboolean(state, ffi::lua_upvalueindex(QUERY_SLOT + 1)) != 0 {
-                reply.push_boolean(state)
-            } else {
-                reply.push(state)
+            return match ffi::lua_tointeger(state, ffi::lua_upvalueindex(QUERY_SLOT + 1)) {
+                BOOLEAN => reply.push_boolean(state),
+                WITHOUT_RESULT => 0,
+                _ => reply.push(state),
             };
         }
         match ffi::lua_tocfunction(state, ffi::lua_upvalueindex(QUERY_SLOT + 2)) {
@@ -210,10 +201,10 @@ pub(in crate::scripting) fn typed_query(
     lua: &Lua,
     typed: &Function,
     query: LightUserData,
-    boolean: bool,
+    result: i64,
 ) -> Result<Function> {
     unsafe {
-        lua.exec_raw((typed, query, boolean), |state| {
+        lua.exec_raw((typed, query, result), |state| {
             let function = ffi::lua_tocfunction(state, 1);
             for index in 1..QUERY_SLOT {
                 if ffi::lua_getupvalue(state, 1, index).is_null() {
@@ -231,14 +222,14 @@ pub(in crate::scripting) fn typed_query(
     }
 }
 
-pub(super) struct Queries<'a> {
-    pub(super) lua: &'a Lua,
-    pub(super) globals: &'a Table,
-    pub(super) world: &'a Option<ScriptWorld>,
+pub(in crate::scripting::natives) struct Queries<'a> {
+    pub(in crate::scripting::natives) lua: &'a Lua,
+    pub(in crate::scripting::natives) globals: &'a Table,
+    pub(in crate::scripting::natives) world: &'a Option<ScriptWorld>,
 }
 
 impl Queries<'_> {
-    pub(super) fn function(
+    pub(in crate::scripting::natives) fn function(
         &self,
         hash: u32,
         missing: Reply,
@@ -256,7 +247,7 @@ impl Queries<'_> {
         .function(self.lua)
     }
 
-    pub(super) fn entity(
+    pub(in crate::scripting::natives) fn entity(
         &self,
         name: &str,
         hash: u32,
@@ -268,7 +259,7 @@ impl Queries<'_> {
         })
     }
 
-    pub(super) fn related(
+    pub(in crate::scripting::natives) fn related(
         &self,
         name: &str,
         hash: u32,
@@ -283,7 +274,7 @@ impl Queries<'_> {
         self.globals.raw_set(name, query)
     }
 
-    pub(super) fn any_handle(
+    pub(in crate::scripting::natives) fn any_handle(
         &self,
         name: &str,
         hash: u32,

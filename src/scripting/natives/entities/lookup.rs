@@ -1,7 +1,8 @@
-use mlua::{LuaString, Value};
+use mlua::Value;
 
 use super::super::arguments::{c_string, convert_string, string_argument};
-use super::super::players::{player_id, wrap_query};
+use super::super::players::player_id;
+use super::super::text_queries::{Answer, NullError, text_query};
 use super::queries::{Queries, Reply};
 use crate::server::ScriptWorld;
 
@@ -87,12 +88,11 @@ pub(super) fn register(queries: &Queries) -> mlua::Result<()> {
         ),
     ] {
         let read = world.clone();
-        let lookup = lua.create_function(move |_, id: LuaString| {
-            Ok(player_id(&id.as_bytes())
-                .and_then(|id| query(read.as_ref()?, id))
-                .unwrap_or_default())
+        let lookup = text_query(lua, hash, NullError::LuaText, move |id| {
+            let value = player_id(id).and_then(|id| query(read.as_ref()?, id));
+            Answer::Integer(value.unwrap_or_default())
         })?;
-        globals.raw_set(name, wrap_query(lua, lookup, hash)?)?;
+        globals.raw_set(name, lookup)?;
     }
     Ok(())
 }

@@ -2,7 +2,7 @@ use std::ffi::c_int;
 
 use mlua::{Function, Lua, Result, ffi};
 
-use super::entities::queries::{query, typed_query};
+use super::entities::queries;
 
 unsafe extern "C-unwind" {
     fn fxserver_oal_boolean(state: *mut ffi::lua_State) -> c_int;
@@ -87,14 +87,14 @@ const WITHOUT_RESULT: &str = "
 
 pub(in crate::scripting) fn install(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
-    let mut queries = Vec::new();
+    let mut direct = Vec::new();
     for row in ARGUMENT_TYPES.lines() {
         let (name, types) = row.split_once(' ').unwrap_or((row, ""));
         let native: Function = globals.raw_get(name)?;
         if types.bytes().all(|kind| matches!(kind, b'i' | b'b'))
-            && let Some(query) = query(lua, &native)?
+            && let Some(query) = queries::query(lua, &native)?
         {
-            queries.push((name, query));
+            direct.push((name, query));
         }
         let typed: Function = unsafe {
             lua.exec_raw((native, types), |state| {
@@ -119,10 +119,17 @@ pub(in crate::scripting) fn install(lua: &Lua) -> Result<()> {
             globals.raw_set(name, typed)?;
         }
     }
-    for (name, query) in queries {
+    for (name, query) in direct {
         let typed: Function = globals.raw_get(name)?;
-        let boolean = BOOLEANS.split_whitespace().any(|boolean| boolean == name);
-        globals.raw_set(name, typed_query(lua, &typed, query, boolean)?)?;
+        let listed = |names: &str| names.split_whitespace().any(|listed| listed == name);
+        let result = if listed(BOOLEANS) {
+            queries::BOOLEAN
+        } else if listed(WITHOUT_RESULT) {
+            queries::WITHOUT_RESULT
+        } else {
+            queries::UNCHANGED
+        };
+        globals.raw_set(name, queries::typed_query(lua, &typed, query, result)?)?;
     }
     Ok(())
 }

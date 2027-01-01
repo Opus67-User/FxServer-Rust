@@ -1395,6 +1395,56 @@ assert(GetEntityCoords(placed) == vector3(10.0, 2.0, 0.5))
     }
 
     #[test]
+    fn finalizers_of_a_stopping_resource_can_read_entities() -> Result<()> {
+        for manifest in ["", "lua54 'yes'\nuse_experimental_fxv2_oal 'yes'\n"] {
+            let directory = tempfile::tempdir()?;
+            let root = directory.path().join("finalizers");
+            fs::create_dir(&root)?;
+            fs::write(
+                root.join("fxmanifest.lua"),
+                format!(
+                    "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n{manifest}"
+                ),
+            )?;
+            fs::write(
+                root.join("probe.lua"),
+                r#"
+local car = CreateVehicleServerSetter(`blista`, 'automobile', 1.5, 2.5, 3.5, 0.0)
+local shape = CreateColshapeSphere(1.5, 2.5, 3.5, 2.0)
+GlobalState.word = 'kept'
+local function read()
+    local first, second = GetVehicleColours(car)
+    return table.concat({tostring(GetEntityCoords(car)), tostring(first), tostring(second),
+        tostring(IsPointInsideColshape(shape, 1.5, 2.5, 3.5) ~= nil),
+        tostring(GetPlayerName('1')), GlobalState.word}, ' ')
+end
+SaveResourceFile('finalizers', 'before.txt', read(), -1)
+kept = setmetatable({}, {__gc = function() SaveResourceFile('finalizers', 'after.txt', read(), -1) end})
+"#,
+            )?;
+            let mut config = ServerConfig::default();
+            config.start_resources.push("finalizers".into());
+            let (world, _process_world) = crate::server::test_onesync_world();
+            let mut runtime = ScriptRuntime::start_with_state(
+                &ResourceCatalog::discover(directory.path())?,
+                &config,
+                crate::config::StartupState::new(&config),
+                None,
+                None,
+                Some(world),
+            )?;
+            runtime.stop_all();
+            drop(runtime);
+            let before = fs::read_to_string(root.join("before.txt"))?;
+            assert!(before.starts_with("vec3(1.500000, 2.500000, 3.500000) "));
+            assert!(before.ends_with(" kept"));
+            let after = fs::read_to_string(root.join("after.txt"))?;
+            assert_eq!(after, before);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn invokes_startup_mutations_and_reads_by_hash() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let name = "hash_extended_probe";

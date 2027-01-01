@@ -1,4 +1,5 @@
 mod changes;
+mod values;
 
 use std::rc::Rc;
 
@@ -7,6 +8,7 @@ use mlua::{Function, Lua, LuaString, Table, Value};
 use super::arguments::{
     ScalarArgument, c_string, convert_string, scalar_argument, sized_buffer, string_argument,
 };
+use super::entities::queries::{Queries, Reply};
 use super::events::trigger_result;
 use crate::scripting::messagepack;
 
@@ -26,18 +28,17 @@ pub(super) fn register(
 ) -> mlua::Result<Function> {
     let string = string_argument(lua)?;
     let read = bags.world.clone();
-    let convert = string.clone();
-    let get_value = lua.create_function(move |lua, (name, key): (Value, Value)| {
-        let name = convert_string(&convert, name, 0x637f_4c75, 0)?;
-        let key = convert_string(&convert, key, 0x637f_4c75, 1)?;
-        let Some(value) =
-            read.state_bag_value(c_string(&name.as_bytes()), c_string(&key.as_bytes()))
-        else {
-            return Ok(Value::Nil);
-        };
-        messagepack::read_state(lua, &value)
-    })?;
-    globals.raw_set("GetStateBagValue", &get_value)?;
+    let get_value = values::reader(
+        lua,
+        bags,
+        values::read_value,
+        move |lua, name, key| {
+            read.state_bag_value(name, key)
+                .map_or(Ok(Value::Nil), |value| messagepack::read_state(lua, &value))
+        },
+        0x637f_4c75,
+    )?;
+    globals.raw_set("GetStateBagValue", get_value)?;
 
     let read = bags.world.clone();
     let convert = string.clone();
@@ -55,18 +56,21 @@ pub(super) fn register(
     )?;
 
     let read = bags.world.clone();
-    let convert = string.clone();
-    globals.raw_set(
-        "StateBagHasKey",
-        lua.create_function(move |_, (name, key): (Value, Value)| {
-            let name = convert_string(&convert, name, 0x0012_a330, 0)?;
-            let key = convert_string(&convert, key, 0x0012_a330, 1)?;
-            Ok(read
-                .state_bag_value(c_string(&name.as_bytes()), c_string(&key.as_bytes()))
-                .filter(|data| data != &[0xc0])
-                .map_or(Value::Boolean(false), |_| Value::Integer(1)))
-        })?,
+    let has_key = values::reader(
+        lua,
+        bags,
+        values::has_key,
+        move |_, name, key| {
+            let value = read.state_bag_value(name, key);
+            Ok(if value.is_some_and(|data| data != [0xc0]) {
+                Value::Integer(1)
+            } else {
+                Value::Boolean(false)
+            })
+        },
+        0x0012_a330,
     )?;
+    globals.raw_set("StateBagHasKey", has_key)?;
 
     let slot = scalar_argument(lua, SET)?;
     let replicated = ScalarArgument::new(lua, SET)?;
@@ -92,16 +96,14 @@ pub(super) fn register(
         )?,
     )?;
 
-    let read = bags.world.clone();
-    let slot = ScalarArgument::new(lua, 0x3bb7_8f05)?;
-    let ensure = lua.create_function(move |_, handle: Value| {
-        let handle = slot.word(handle)?;
-        if handle != 0 && read.script_entity(handle).is_none() {
-            return Err(slot.invalid_entity(handle));
-        }
-        Ok(())
+    let queries = Queries {
+        lua,
+        globals,
+        world: &Some(bags.world.clone()),
+    };
+    queries.entity("EnsureEntityStateBag", 0x3bb7_8f05, Reply::Nothing, |_| {
+        Reply::Nothing
     })?;
-    globals.raw_set("EnsureEntityStateBag", &ensure)?;
 
     let read = bags.world.clone();
     let string = string_argument(lua)?;

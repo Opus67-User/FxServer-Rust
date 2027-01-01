@@ -1,6 +1,10 @@
-use std::ffi::{CStr, c_int};
+use std::{
+    any::Any,
+    ffi::{CStr, c_int},
+    rc::Rc,
+};
 
-use mlua::{Function, IntoLua, Lua, Result, Table, Value, ffi};
+use mlua::{Function, LightUserData, Lua, Result, Table, Value, ffi};
 
 unsafe extern "C-unwind" {
     fn fxserver_compact_table(state: *mut ffi::lua_State) -> c_int;
@@ -68,12 +72,26 @@ fn is_script_builtin(lua: &Lua, function: &Function) -> Result<bool> {
 
 const GENERAL_SLOT: c_int = 3;
 
-pub(super) fn with_fast_path(
+#[derive(Default)]
+struct KeptForVm(Vec<Rc<dyn Any>>);
+
+fn keep_for_vm(lua: &Lua, data: Rc<dyn Any>) {
+    let kept = lua.app_data_mut::<KeptForVm>();
+    if let Some(mut kept) = kept {
+        kept.0.push(data);
+        return;
+    }
+    lua.set_app_data(KeptForVm(vec![data]));
+}
+
+pub(super) fn with_fast_path<T: 'static>(
     lua: &Lua,
     function: &Function,
-    data: impl IntoLua,
+    data: &Rc<T>,
     fast: ffi::lua_CFunction,
 ) -> Result<Function> {
+    keep_for_vm(lua, Rc::<T>::clone(data));
+    let data = LightUserData(Rc::as_ptr(data).cast_mut().cast());
     unsafe {
         lua.exec_raw((function, data), |state| {
             let general = ffi::lua_tocfunction(state, 1);
