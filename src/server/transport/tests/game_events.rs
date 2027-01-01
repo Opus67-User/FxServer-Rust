@@ -183,6 +183,50 @@ end)
         first.flush();
         let (_, forwarded) = next_kind(&mut second, game_kind).await;
         assert_eq!(&forwarded.data()[6..], &sound.data()[7..]);
+
+        let fields = [(13, 1), (32, 0), (32, 0xb1ca_77b1_u64)];
+        let bits: Vec<u8> = fields
+            .iter()
+            .flat_map(|&(width, value)| (0..width).rev().map(move |bit| (value >> bit & 1) as u8))
+            .collect();
+        let rpg: Vec<u8> = bits
+            .chunks(8)
+            .map(|byte| byte.iter().enumerate().map(|(i, bit)| bit << (7 - i)).sum())
+            .collect();
+        let headshot = crate::server::onesync::HEADSHOT;
+        let explosion = ("EXPLOSION_EVENT", [].as_slice());
+        let particles = ("NETWORK_PTFX_EVENT", [0; 64].as_slice());
+        let hit = ("WEAPON_DAMAGE_EVENT", headshot.as_slice());
+        let rocket = ("START_PROJECTILE_EVENT", rpg.as_slice());
+        let weapons = "weapon_rpg, WEAPON_PISTOL_MK2";
+        for (id, (setting, value, normal, (name, data), passes)) in [
+            ("sv_allowExplosions", "false", "true", explosion, false),
+            ("sv_allowExplosions", "false", "true", particles, true),
+            ("sv_allowParticles", "false", "true", particles, false),
+            ("sv_allowParticles", "false", "true", explosion, true),
+            ("sv_blockedWeapons", weapons, "", hit, false),
+            ("sv_blockedWeapons", "weapon_bat", "", rocket, true),
+            ("sv_blockedWeapons", "weapon_rpg", "", hit, true),
+            ("sv_blockedWeapons", "weapon_bat", "", explosion, true),
+            ("sv_blockedWeapons", "0xB1CA77B1", "", rocket, false),
+            ("sv_blockedWeapons", weapons, "", explosion, false),
+            ("sv_blockedWeapons", weapons, "", particles, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let set = |value: &str| {
+                StartupState::write(&state).set_convar(setting.as_bytes(), value.as_bytes())
+            };
+            set(value);
+            let packet = game_datagram(&[1, 2, 0], name, 80 + id as u16, false, data);
+            first.peer_mut(first_peer).send(DATA_CHANNEL, &packet)?;
+            first.flush();
+            let wait = Duration::from_millis(if passes { 2000 } else { 100 });
+            let arrived = tokio::time::timeout(wait, next_kind(&mut second, game_kind)).await;
+            assert_eq!(arrived.is_ok(), passes, "{setting} {value:?} {name}");
+            set(normal);
+        }
         Ok::<(), anyhow::Error>(())
     };
     tokio::select! {

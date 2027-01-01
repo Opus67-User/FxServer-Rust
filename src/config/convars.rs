@@ -1,7 +1,7 @@
 mod state;
 
 use super::ServerConfig;
-pub(crate) use state::{SharedStartupState, StartupState};
+pub(crate) use state::{BlockList, SharedStartupState, StartupState};
 use std::collections::HashMap;
 
 pub(crate) const VOICE_ADMIN_PASSWORD: &str = "mumble_adminPass";
@@ -122,8 +122,12 @@ const CONVAR_NAMES: &[&str] = &[
     "onesync_forceMigration",
     "onesync_radiusFrequency",
     "resources_useSystemChat",
+    "sv_allowExplosions",
+    "sv_allowParticles",
     "sv_authMaxVariance",
     "sv_authMinTrust",
+    "sv_blockedModels",
+    "sv_blockedWeapons",
     "sv_enableFogOfWar",
     "sv_enableNetEventReassembly",
     "sv_enableNetworkedPhoneExplosions",
@@ -150,7 +154,9 @@ const CONVAR_NAMES: &[&str] = &[
     "sv_useAccurateSends",
 ];
 
-const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
+const GAME_EVENT_CONVARS: [(&str, bool); 5] = [
+    ("sv_allowexplosions", true),
+    ("sv_allowparticles", true),
     ("sv_enablenetworkedsounds", true),
     ("sv_enablenetworkedphoneexplosions", false),
     ("sv_enablenetworkedscriptentitystates", true),

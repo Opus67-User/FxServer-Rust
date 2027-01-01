@@ -7,9 +7,9 @@ mod startup;
 mod validation;
 
 pub(crate) use convars::{
-    ConvarMode, DEFAULT_LATENT_PENDING, DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE, EntityLockdown,
-    POOL_SIZES, SharedStartupState, StartupState, VOICE_ADMIN_PASSWORD, console_bool,
-    console_decimal, console_decimal_prefix,
+    BlockList, ConvarMode, DEFAULT_LATENT_PENDING, DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE,
+    EntityLockdown, POOL_SIZES, SharedStartupState, StartupState, VOICE_ADMIN_PASSWORD,
+    console_bool, console_decimal, console_decimal_prefix,
 };
 pub(crate) use file_servers::FileServers;
 pub(crate) use startup::{ConsoleInput, ResourceCommand, StartupCommand, private_convar};

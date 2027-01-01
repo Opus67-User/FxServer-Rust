@@ -4,7 +4,10 @@ use std::{
     time::Instant,
 };
 
-use crate::server::onesync::control::SERVER_OBJECT_SLOT;
+use crate::{
+    config::{BlockList, StartupState},
+    server::onesync::control::SERVER_OBJECT_SLOT,
+};
 
 use super::{
     BagId, CloneState, DisplacedPed, Entity, EntityAdmissionError, EntityData, MAX_PENDING_EVENTS,
@@ -105,6 +108,7 @@ impl ScriptWorld {
         data: EntityData,
     ) -> Result<Option<DisplacedPed>, EntityAdmissionError> {
         let default_lockdown = self.default_lockdown();
+        let blocked = entity_type != PLAYER_TYPE && self.blocks_model(data.model);
         let mut world = self.read();
         if world.events.len() >= MAX_PENDING_EVENTS {
             return Err(EntityAdmissionError::Unavailable);
@@ -120,6 +124,9 @@ impl ScriptWorld {
         let lockdown = world.entity_lockdown(bucket, default_lockdown);
         if !player && !world.admits(lockdown, &data, reserved.is_some()) {
             return Err(EntityAdmissionError::Lockdown);
+        }
+        if blocked && reserved.is_none() {
+            return Err(EntityAdmissionError::BlockedModel);
         }
         let handle = match reserved {
             Some(pending)
@@ -201,6 +208,13 @@ impl ScriptWorld {
         Ok(displaced)
     }
 
+    fn blocks_model(&self, model: u32) -> bool {
+        self.0
+            .config
+            .as_ref()
+            .is_some_and(|config| StartupState::read(config).blocks(BlockList::Models, model))
+    }
+
     pub(in crate::server::onesync) fn update_entity(
         &self,
         object_id: u16,
@@ -208,6 +222,7 @@ impl ScriptWorld {
     ) -> Option<DisplacedPed> {
         let mut world = self.read();
         let entity = world.entities.get_mut(&object_id)?;
+        let replaced = entity.model != data.model && !entity.player && !entity.server_created;
         let previous = entity.coordinates.seat;
         let current = data.coordinates.seat;
         if current.is_none() {
@@ -250,7 +265,12 @@ impl ScriptWorld {
                 }));
             self.0.changed.notify_one();
         }
-        world.update_seat(handle, previous, current)
+        let displaced = world.update_seat(handle, previous, current);
+        drop(world);
+        if replaced && self.blocks_model(data.model) {
+            self.request_entity_deletion(handle);
+        }
+        displaced
     }
 
     #[cfg(test)]

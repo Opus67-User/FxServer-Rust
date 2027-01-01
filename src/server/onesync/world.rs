@@ -196,6 +196,7 @@ impl RequestControlFilter {
 pub(super) enum EntityAdmissionError {
     Unavailable,
     Lockdown,
+    BlockedModel,
 }
 
 #[derive(Default)]

@@ -17,7 +17,7 @@ use std::{
 
 use anyhow::Result;
 
-use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
+use crate::config::{BlockList, OneSyncSettings, SharedStartupState, StartupState};
 
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use super::sessions::Sessions;
@@ -55,6 +55,8 @@ fn event_layout_build(state: &StartupState) -> u16 {
         })
 }
 
+const REFUSED_PROJECTILE_LIFETIME: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub(super) struct OneSync {
     arrays: arrays::Arrays,
     dictionary: Dictionary,
@@ -68,6 +70,7 @@ pub(super) struct OneSync {
     game_build: u16,
     redm: bool,
     last_scene_denial: Option<std::time::Instant>,
+    refused_projectiles: std::collections::BTreeMap<u16, std::time::Instant>,
 }
 
 impl OneSync {
@@ -116,6 +119,7 @@ impl OneSync {
             game_build,
             redm,
             last_scene_denial: None,
+            refused_projectiles: std::collections::BTreeMap::new(),
         })
     }
 
@@ -184,6 +188,7 @@ impl OneSync {
             game_build,
             redm,
             last_scene_denial: None,
+            refused_projectiles: std::collections::BTreeMap::new(),
         }
     }
 
@@ -348,6 +353,7 @@ impl OneSync {
     }
 
     pub(super) fn remove_peer(&mut self, player: u16) {
+        self.refused_projectiles.remove(&player);
         if let Some(slot) = self.replication.player_slot(player) {
             self.arrays.remove_player(player, slot);
         }
@@ -461,6 +467,33 @@ impl OneSync {
             );
         }
         false
+    }
+
+    pub(super) fn blocks_weapon(
+        &mut self,
+        sender: u16,
+        event: &GameEvent<'_>,
+        config: Option<&StartupState>,
+    ) -> bool {
+        let blocked =
+            |weapon| config.is_some_and(|config| config.blocks(BlockList::Weapons, weapon));
+        if event.weapons().into_iter().any(blocked) {
+            if event.is_projectile() {
+                self.refused_projectiles
+                    .insert(sender, std::time::Instant::now());
+            }
+            return true;
+        }
+        event.is_explosion()
+            && (self
+                .refused_projectiles
+                .get(&sender)
+                .is_some_and(|refused| refused.elapsed() < REFUSED_PROJECTILE_LIFETIME)
+                || self
+                    .replication
+                    .script_world()
+                    .and_then(|world| world.player_weapon(sender))
+                    .is_some_and(blocked))
     }
 
     pub(super) fn can_route_game_event(

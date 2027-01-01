@@ -153,6 +153,10 @@ impl Replication {
                                         player.queue_removal(object_id, uniqifier, None);
                                         "bucket lockdown"
                                     }
+                                    EntityAdmissionError::BlockedModel => {
+                                        player.queue_removal(object_id, uniqifier, None);
+                                        "blocked model"
+                                    }
                                     EntityAdmissionError::Unavailable => {
                                         "script entity unavailable"
                                     }

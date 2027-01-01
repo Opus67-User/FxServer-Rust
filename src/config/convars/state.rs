@@ -10,6 +10,32 @@ use crate::config::{FileServers, MAX_CLIENTS, PlayersToken, private_convar};
 
 pub(crate) type SharedStartupState = Arc<RwLock<StartupState>>;
 
+#[derive(Clone, Copy)]
+pub(crate) enum BlockList {
+    Models,
+    Weapons,
+}
+
+impl BlockList {
+    fn convar(self) -> &'static [u8] {
+        match self {
+            Self::Models => b"sv_blockedmodels",
+            Self::Weapons => b"sv_blockedweapons",
+        }
+    }
+}
+
+fn numeric_hash(text: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(text).ok()?;
+    if let Some(digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return u32::from_str_radix(digits, 16).ok();
+    }
+    let number = text.parse::<i64>().ok()?;
+    u32::try_from(number)
+        .ok()
+        .or_else(|| i32::try_from(number).ok().map(|number| number as u32))
+}
+
 pub(crate) struct StartupState {
     pub(crate) escrow: Option<crate::escrow::Service>,
     convars: HashMap<Vec<u8>, Vec<u8>>,
@@ -141,6 +167,19 @@ impl StartupState {
                 .contains(&crate::hash::rage_hash(name.bytes()))
     }
 
+    pub(crate) fn blocks(&self, list: BlockList, hash: u32) -> bool {
+        let Some(names) = self.convar(list.convar()).filter(|names| !names.is_empty()) else {
+            return false;
+        };
+        names
+            .split(|byte| matches!(byte, b',' | b';') || byte.is_ascii_whitespace())
+            .filter(|name| !name.is_empty())
+            .any(|name| {
+                crate::hash::rage_hash(name.to_ascii_lowercase()) == hash
+                    || numeric_hash(name) == Some(hash)
+            })
+    }
+
     pub(crate) fn latent_pending_limit(&self) -> usize {
         if self.convar(LATENT_UNLIMITED.as_bytes()) == Some(b"true") {
             return usize::MAX;
@@ -231,6 +270,8 @@ impl StartupState {
             | b"resources_usesystemchat"
             | b"sv_neteventreassemblyunlimitedpendingevents"
             | b"sv_enableneteventreassembly"
+            | b"sv_allowexplosions"
+            | b"sv_allowparticles"
             | b"sv_enablenetworkedsounds"
             | b"sv_enablenetworkedphoneexplosions"
             | b"sv_enablenetworkedscriptentitystates"

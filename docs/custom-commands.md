@@ -30,6 +30,29 @@ ensure vMenu.Enhanced
 | `add_ace group.admin bypassFOW allow` | The group sees players through cover. | Nobody |
 | `add_unsafe_csharp_permission RESOURCE` | Lets a [C# resource](csharp.md) run. | Not allowed |
 
+### Block things
+
+Nothing is blocked by default. All four can be changed while the server runs.
+
+```cfg
+set sv_allowExplosions false
+set sv_allowParticles false
+set sv_blockedWeapons "weapon_rpg, weapon_grenadelauncher"
+set sv_blockedModels "rhino, hydra"
+```
+
+| Setting | What it blocks |
+| --- | --- |
+| `sv_allowExplosions false` | Explosions that a player sends to the others, also when a car blows up. |
+| `sv_allowParticles false` | Particle effects that a player sends to the others. Looped effects can still arrive, because the game sends them in another way. |
+| `sv_blockedWeapons "NAMES"` | Hits, projectiles and fire of these weapons, and giving them to another player. Explosions are blocked while the player holds such a weapon and for 30 seconds after a blocked projectile. |
+| `sv_blockedModels "NAMES"` | Vehicles, peds and objects with these models when a client creates them. They are removed at once. Player models are not checked. |
+
+- Separate names with commas or spaces. Hashes such as `0xB1CA77B1` work too.
+- Blocked things do not reach scripts either, so `explosionEvent`, `ptFxEvent`, `weaponDamageEvent` and `entityCreating` do not run for them.
+- The player who did it still sees it on their own screen. Nobody is kicked and nothing is printed.
+- `sv_blockedModels` also stops client scripts, such as a garage that spawns the vehicle on the client. Vehicles from server scripts are allowed.
+
 > C# code has full access to the computer. Allow only resources you trust.
 
 Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the console of a running server.

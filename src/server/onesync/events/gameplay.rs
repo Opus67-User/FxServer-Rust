@@ -192,6 +192,17 @@ impl Gameplay {
         })
     }
 
+    pub(super) fn weapons(&self) -> Vec<u32> {
+        match self {
+            Self::Give { weapon_type, .. } => vec![*weapon_type as u32],
+            Self::Damage(hit) => vec![hit.weapon_type],
+            Self::Fires([fires]) => fires.iter().map(|fire| fire.weapon_hash as u32).collect(),
+            Self::Blast(blast) => vec![blast.f164],
+            Self::Projectile(projectile) => vec![projectile.weapon_hash as u32],
+            Self::Remove { .. } | Self::Clear { .. } | Self::Reply { .. } => Vec::new(),
+        }
+    }
+
     pub(super) fn bullet_hit(&self, ped: u16) -> Option<u32> {
         let Self::Damage(hit) = self else {
             return None;
