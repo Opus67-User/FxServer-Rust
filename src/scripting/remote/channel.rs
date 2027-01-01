@@ -70,6 +70,7 @@ mod windows {
     const SPIN: Duration = Duration::from_micros(50);
     const YIELD: Duration = Duration::from_millis(2);
     const CHECKS: u32 = 32;
+    const ASLEEP: u32 = 1;
     const LISTENING: u32 = 2;
     const CAPACITY: usize = 64 * 1024;
     const PAGE_READWRITE: u32 = 4;
@@ -265,7 +266,7 @@ mod windows {
                 }
             }
             while size == 0 {
-                self.incoming.waiting().store(1, Ordering::SeqCst);
+                self.incoming.waiting().store(ASLEEP, Ordering::SeqCst);
                 size = self.received(Ordering::SeqCst)?;
                 if size == 0 {
                     let handles = [self.wake.as_raw_handle(), self.process.as_raw_handle()];
@@ -326,8 +327,11 @@ mod windows {
             self.outgoing.position += size as u64;
             let position = self.outgoing.position;
             self.outgoing.written().store(position, Ordering::SeqCst);
-            if self.outgoing.waiting().load(Ordering::SeqCst) != 0
-                && self.outgoing.waiting().swap(0, Ordering::SeqCst) != 0
+            let waiting = self.outgoing.waiting();
+            if waiting.load(Ordering::SeqCst) == ASLEEP
+                && waiting
+                    .compare_exchange(ASLEEP, 0, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
                 && unsafe { SetEvent(self.wake_peer.as_raw_handle()) } == 0
             {
                 return Err(Error::last_os_error());
@@ -398,11 +402,19 @@ mod windows {
         fn only_a_listening_peer_is_claimed_and_only_once() {
             let (server, host) = pair();
             assert!(!server.claim());
-            host.incoming.waiting().store(1, Ordering::SeqCst);
+            host.incoming.waiting().store(ASLEEP, Ordering::SeqCst);
             assert!(!server.claim());
             host.incoming.waiting().store(LISTENING, Ordering::SeqCst);
             assert!(server.claim());
             assert!(!server.claim());
+        }
+
+        #[test]
+        fn a_late_wake_up_check_does_not_end_listening() {
+            let (mut server, host) = pair();
+            host.incoming.waiting().store(LISTENING, Ordering::SeqCst);
+            server.write_all(b"late").unwrap();
+            assert!(server.claim());
         }
 
         #[test]
