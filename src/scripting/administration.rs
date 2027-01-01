@@ -4,6 +4,7 @@ mod icon;
 mod pools;
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     rc::{Rc, Weak},
@@ -269,18 +270,18 @@ impl Administration {
     }
 
     pub(super) fn enumerate(&self, lua: &Lua, resource: Option<&str>) -> mlua::Result<Table> {
-        let mut entries = Vec::new();
+        let mut entries: Vec<(Cow<'static, str>, Option<String>, i32)> = Vec::new();
         if resource.is_none() {
             entries.extend(
                 BUILTINS
                     .iter()
                     .filter(|(name, _)| !UNLISTED.contains(name))
-                    .map(|&(name, arity)| (name.to_owned(), "internal".to_owned(), arity)),
+                    .map(|&(name, arity)| (name.into(), None, arity)),
             );
             let state = StartupState::read(&self.state);
             let settings = state.named_convars().map(|(name, _)| name);
             for name in settings.filter(|name| !UNLISTED.contains(&name.as_str())) {
-                entries.extend([0, 1].map(|arity| (name.clone(), "internal".to_owned(), arity)));
+                entries.extend([0, 1].map(|arity| (name.clone().into(), None, arity)));
             }
         }
         entries.extend(
@@ -288,21 +289,31 @@ impl Administration {
                 .borrow()
                 .values()
                 .filter(|command| resource.is_none_or(|resource| command.resource == resource))
-                .map(|command| (command.name.clone(), command.resource.clone(), -1)),
+                .map(|command| {
+                    let resource = Some(command.resource.clone());
+                    (command.name.clone().into(), resource, -1)
+                }),
         );
-        entries.sort_by_cached_key(|(name, _, _)| name.to_ascii_lowercase());
-        lua.create_sequence_from(
-            entries
-                .into_iter()
-                .map(|(name, resource, arity)| {
-                    let entry = lua.create_table_with_capacity(0, 3)?;
-                    entry.raw_set("name", name)?;
-                    entry.raw_set("resource", resource)?;
-                    entry.raw_set("arity", arity)?;
-                    Ok(entry)
-                })
-                .collect::<mlua::Result<Vec<_>>>()?,
-        )
+        entries.sort_by(|(left, ..), (right, ..)| {
+            let left = left.bytes().map(|byte| byte.to_ascii_lowercase());
+            left.cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
+        });
+        let name_key = lua.create_string("name")?;
+        let resource_key = lua.create_string("resource")?;
+        let arity_key = lua.create_string("arity")?;
+        let internal = lua.create_string("internal")?;
+        let list = lua.create_table_with_capacity(entries.len(), 0)?;
+        for (index, (name, resource, arity)) in entries.into_iter().enumerate() {
+            let entry = lua.create_table_with_capacity(0, 3)?;
+            entry.raw_set(&name_key, &*name)?;
+            match resource {
+                Some(resource) => entry.raw_set(&resource_key, resource)?,
+                None => entry.raw_set(&resource_key, &internal)?,
+            }
+            entry.raw_set(&arity_key, arity)?;
+            list.raw_set(index + 1, entry)?;
+        }
+        Ok(list)
     }
 
     pub(super) fn principal_allowed(&self, principal: &str, object: &str) -> bool {
@@ -1033,6 +1044,42 @@ fn object_id_summary(counts: &ObjectIdCounts) -> String {
 mod tests {
     use super::*;
     use crate::{config::ServerConfig, server::SpawnKind};
+
+    #[test]
+    fn registered_commands_are_listed_by_name_without_case() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resource = directory.path().join("probe");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 's.lua'",
+        )?;
+        std::fs::write(
+            resource.join("s.lua"),
+            r#"
+RegisterCommand('Zeta', function() end)
+RegisterCommand('alpha', function() end)
+local own = GetResourceCommands(GetCurrentResourceName())
+assert(#own == 2 and own[1].name == 'alpha' and own[2].name == 'Zeta')
+assert(own[1].resource == 'probe' and own[1].arity == -1)
+local all, previous, internal = GetRegisteredCommands(), '', 0
+for _, command in ipairs(all) do
+    assert(previous <= command.name:lower(), command.name)
+    previous = command.name:lower()
+    if command.resource == 'internal' then internal = internal + 1 end
+end
+assert(internal == #all - 2 and internal > 20)
+listed = true
+"#,
+        )?;
+        let mut config = ServerConfig::default();
+        config.start_resources.push("probe".into());
+        let catalog = crate::resources::ResourceCatalog::discover(directory.path())?;
+        let runtime = crate::scripting::ScriptRuntime::start(&catalog, &config)?;
+        let globals = runtime.lifecycle.resources.borrow()[0].test_lua().globals();
+        assert!(globals.get::<bool>("listed")?);
+        Ok(())
+    }
 
     #[test]
     fn seta_and_cmdlist_keep_secrets_hidden_and_read_only_settings_stay() {
