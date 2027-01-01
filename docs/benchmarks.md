@@ -64,9 +64,9 @@ Other programs were open during the runs. Rust was faster in both launch orders,
 
 ## Single calls
 
-Nanoseconds for one call, measured after Beta 54 on the same PC against FXServer 38781: best of 3 starts, OneSync on, 101 server vehicles, no players. Differences below 20% can be noise.
+Nanoseconds for one call, measured on the same PC against FXServer 38781: best of 3 starts, OneSync on, 101 server vehicles, no players. Differences below 20% can be noise.
 
-| Call | FXServer | Beta 54 | Now |
+| Call | FXServer | Beta 54 | Beta 55 |
 | --- | ---: | ---: | ---: |
 | `GetEntityCoords` | 94 | 426 | **93** |
 | `GetEntityRotation` | 130 | 350 | **93** |
