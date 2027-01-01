@@ -174,6 +174,9 @@ fn metatable(lua: &Lua) -> mlua::Result<Table> {
             Err::<(), _>(Error::runtime("attempt to mutate a vector value"))
         })?,
     )?;
+    set(MetaMethod::Call, unsafe {
+        lua.create_c_function(components)?
+    })?;
     set(
         MetaMethod::Eq,
         lua.create_function(|_, (left, right): (Value, Value)| {
@@ -213,6 +216,25 @@ unsafe extern "C-unwind" fn vector_type(state: *mut ffi::lua_State) -> c_int {
             ffi::lua_pushstring(state, name.as_ptr());
         }
         1
+    }
+}
+
+unsafe extern "C-unwind" fn components(state: *mut ffi::lua_State) -> c_int {
+    unsafe {
+        let mut kind = 0;
+        let values = lua_tovector(state, 1, &mut kind);
+        if values.is_null() {
+            return 0;
+        }
+        let vector = Vector {
+            tag: kind as i8,
+            components: *values.cast(),
+        };
+        ffi::luaL_checkstack(state, 4, std::ptr::null());
+        for component in vector.components() {
+            ffi::lua_pushnumber(state, component.into());
+        }
+        vector.dimensions() as c_int
     }
 }
 
@@ -401,9 +423,34 @@ mod tests {
             collectgarbage()
             assert(weak[vector3(9, 9, 9)] == vector3(8, 8, 8) and weak[1] == vector3(7, 7, 7))
             local broken = vector2(nan, 0)
-            assert(broken == broken and broken ~= vector2(nan, 0))
+            assert(broken ~= broken and broken ~= vector2(nan, 0))
             keys[broken] = 1
             assert(keys[broken] == 1 and keys[vector2(nan, 0)] == nil)
+            local function same(expected, ...)
+                local actual = table.pack(...)
+                assert(actual.n == #expected)
+                for i = 1, actual.n do assert(rawequal(actual[i], expected[i])) end
+            end
+            local place, turn = vector3(1, 2.5, 3), quat(4, 1, 2, 3)
+            same({1.0, 2.5, 3.0}, table.unpack(place))
+            same({1.0, 2.5, 3.0}, place())
+            same({2.5, 3.0}, table.unpack(place, 2))
+            same({2.5}, table.unpack(place, 2, 2))
+            same({}, table.unpack(place, 3, 2))
+            same({1.0, 2.0, 3.0, 4.0}, table.unpack(turn))
+            same({1.0, 2.0, 3.0, 4.0}, turn())
+            assert(not pcall(table.unpack, place, 1, 4) and not pcall(table.unpack, place, 0))
+            for message, action in pairs({
+                ["attempt to index a vector value (upvalue 'place')"] = function() return place[4] end,
+                ["attempt to mutate a vector value (upvalue 'place')"] = function() place.x = 1 end,
+                ["attempt to perform unsupported operation on a vector value (upvalue 'place')"] =
+                    function() return place + nil end,
+                ["attempt to perform unsupported operation on a vector value (local 'copy')"] =
+                    function() local copy = place return copy * vector2(1, 2) end,
+            }) do
+                local ok, err = pcall(action)
+                assert(not ok and tostring(err):match(':%d+: (.*)') == message, err)
+            end
             assert(#vector3(3, 4, 12) == 13.0 and math.type(#vector2(0, 0)) == 'float')
             "#
             .replace("is_vector(", "(function(v) return type(v):find('^vec') or type(v) == 'quat' end)(")

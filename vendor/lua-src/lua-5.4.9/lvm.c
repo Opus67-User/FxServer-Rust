@@ -293,8 +293,14 @@ static int vectorindex (const Vector *v, const TValue *key) {
       default: break;
     }
   }
-  else if (ttisinteger(key) && ivalue(key) >= 1 && ivalue(key) <= 4)
-    index = cast_int(ivalue(key)) - 1;
+  else if (!ttisstring(key)) {
+    lua_Integer position = 0;
+    if (ttisinteger(key))
+      position = ivalue(key);
+    else if (ttisfloat(key))
+      luaV_flttointeger(fltvalue(key), &position, F2Ifloor);
+    index = (int)(unsigned int)l_castS2U(position) - 1;
+  }
   return index < vectorsize(v->kind) ? index : -1;
 }
 
@@ -314,6 +320,8 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
       setfltvalue(s2v(val), cast_num(vectorvalue(t)->components[index]));
       return;
     }
+    if (!ttisstring(key))
+      luaG_typeerror(L, t, "index");
   }
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
     if (slot == NULL) {  /* 't' is not a table? */
@@ -357,6 +365,8 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
 void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
                      TValue *val, const TValue *slot) {
   int loop;  /* counter to avoid infinite loops */
+  if (l_unlikely(ttisvector(t)))
+    luaG_typeerror(L, t, "mutate");
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
     const TValue *tm;  /* '__newindex' metamethod */
     if (slot != NULL) {  /* is 't' a table? */
@@ -634,7 +644,7 @@ int luaV_equalobj (lua_State *L, const TValue *t1, const TValue *t2) {
     case LUA_VVECTOR: {
       const Vector *v1 = vectorvalue(t1);
       const Vector *v2 = vectorvalue(t2);
-      if (v1 == v2) return 1;
+      if (v1 == v2 && (v1->shared || L == NULL)) return 1;
       else if (L == NULL || v1->kind != v2->kind) return 0;
       return v1->components[0] == v2->components[0] &&
              v1->components[1] == v2->components[1] &&

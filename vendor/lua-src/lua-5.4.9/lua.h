@@ -465,6 +465,9 @@ LUA_API void (lua_finalizabletables) (lua_State *L);
 #define LUA_VECTOR4	22
 #define LUA_QUATERNION	23
 
+#define lua_vectorsize(kind) \
+	((kind) == LUA_VECTOR2 ? 2 : (kind) == LUA_VECTOR3 ? 3 : 4)
+
 LUA_API int (lua_isplainstring) (lua_State *L, int idx);
 LUA_API int (lua_writeinteger) (lua_Integer value, char *buff);
 

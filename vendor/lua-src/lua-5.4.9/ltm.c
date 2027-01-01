@@ -161,6 +161,17 @@ static int vectoroperand (const TValue *o, int kind, float *components) {
 }
 
 
+static int unsupportedoperand (lua_State *L, const TValue *o, TMS event) {
+  switch (ttype(o)) {
+    case LUA_TNIL: case LUA_TBOOLEAN: return 1;
+    case LUA_TTABLE: return notm(luaT_gettmbyobj(L, o, event));
+    case LUA_TUSERDATA:
+      return ttisvector(o) && vectorvalue(o)->kind != LUA_QUATERNION;
+    default: return 0;
+  }
+}
+
+
 static int vectorarith (lua_State *L, const TValue *p1, const TValue *p2,
                         StkId res, TMS event) {
   float a[4], b[4];
@@ -168,9 +179,13 @@ static int vectorarith (lua_State *L, const TValue *p1, const TValue *p2,
   if (!ttisvector(p1) && !ttisvector(p2))
     return 0;
   kind = vectorvalue(ttisvector(p1) ? p1 : p2)->kind;
-  if (kind == LUA_QUATERNION || !vectoroperand(p1, kind, a) ||
-      !vectoroperand(p2, kind, b))
+  if (kind == LUA_QUATERNION)
     return 0;
+  if (!vectoroperand(p1, kind, a) || !vectoroperand(p2, kind, b)) {
+    if (ttisvector(p1) && event <= TM_IDIV && unsupportedoperand(L, p2, event))
+      luaG_typeerror(L, p1, "perform unsupported operation on");
+    return 0;
+  }
   for (i = 0; i < vectorsize(kind); i++) {
     switch (event) {
       case TM_ADD: a[i] += b[i]; break;

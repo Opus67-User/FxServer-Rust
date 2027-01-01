@@ -509,8 +509,7 @@ typedef struct Vector {
 } Vector;
 
 #define getvector(u)	cast(Vector *, getudatamem(u))
-#define vectorsize(kind) \
-	((kind) == LUA_VECTOR2 ? 2 : (kind) == LUA_VECTOR3 ? 3 : 4)
+#define vectorsize(kind)	lua_vectorsize(kind)
 
 /* }================================================================== */
 
