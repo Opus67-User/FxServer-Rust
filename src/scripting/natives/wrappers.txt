@@ -338,6 +338,7 @@ SetPedToRagdoll 10 7 0x83cb5052 p0,p1,p2,p3,p4,p5,p6
 SetPedToRagdollWithFall 32 14 0xfa12e286 p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11,p12,p13
 SetPlayerControl 15 3 0xd17afcd8 _ts(p0),p1,p2
 SetPlayerCullingRadius 6 2 0x8a2fbad4 _ts(p0),p1
+SetPlayerDecoy 5 5 0xd1a8989d _ts(p0),p1,p2,p3,p4,_r
 SetPlayerInvincible 3 2 0xdfb9a2a2 _ts(p0),p1
 SetPlayerModel 5 2 0x774a4c54 _ts(p0),_ch(p1)
 SetPlayerName 11 2 0xd9857112 _ts(p0),_ts(p1),_r

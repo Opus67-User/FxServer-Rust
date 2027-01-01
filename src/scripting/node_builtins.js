@@ -87,6 +87,12 @@ function createProcess(context, root, permissions) {
     const restricted = () => {
         throw Object.assign(Error('Access to this API has been restricted.'), { code: 'ERR_ACCESS_DENIED' });
     };
+    let environmentFlags;
+    Object.defineProperty(system, 'allowedNodeEnvironmentFlags', {
+        configurable: true, enumerable: true,
+        get: () => environmentFlags ??= new Set(process.allowedNodeEnvironmentFlags),
+        set(value) { environmentFlags = value; }
+    });
     return Object.assign(system, {
         title: 'node', platform: process.platform, arch: process.arch, version: process.version,
         versions: { ...process.versions }, release: { name: 'node' }, features: { ...process.features },
@@ -103,8 +109,7 @@ function createProcess(context, root, permissions) {
         constrainedMemory: process.constrainedMemory, threadCpuUsage: process.threadCpuUsage,
         hasUncaughtExceptionCaptureCallback: () => false,
         ref() {}, unref() {}, setSourceMapsEnabled() {},
-        sourceMapsEnabled: false, domain: null, allowedNodeEnvironmentFlags: new Set(process.allowedNodeEnvironmentFlags),
-        stdin,
+        sourceMapsEnabled: false, domain: null, stdin,
         stdout: output(1, message => context.console.log(message)),
         stderr: output(2, message => context.console.error(message))
     });
@@ -190,7 +195,7 @@ function installBuiltins(context, resourceRoot, permissions, folders) {
         process: system,
         os: createOs(root),
         tty: {isatty: () => false, ReadStream: class ReadStream {}, WriteStream: class WriteStream {}},
-        fs: files, 'fs/promises': files.promises,
+        fs: files, 'fs/promises': undefined,
         timers: {promises: require('node:timers/promises'), setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate},
         v8: Object.fromEntries(['serialize', 'deserialize', 'Serializer', 'Deserializer', 'DefaultSerializer',
             'DefaultDeserializer', 'getHeapStatistics', 'getHeapSpaceStatistics'].map(key => [key, require('node:v8')[key]])),
@@ -246,6 +251,7 @@ function installBuiltins(context, resourceRoot, permissions, folders) {
         require(id) {
             const key = id.replace(/^node:/, '');
             if (native.has(key)) return require('node:' + key);
+            if (key === 'fs/promises') return files.promises;
             if (local.has(key)) {
                 if (!local.get(key)) local.set(key, deniedBuiltin(key, context));
                 return local.get(key);
@@ -386,7 +392,13 @@ function resourceFilesystem(resourceRoot, context, folders) {
             }
         }
     }
-    const files = { constants: fs.constants, Dirent: fs.Dirent, Stats: fs.Stats, promises: {} };
+    const files = { constants: fs.constants, Dirent: fs.Dirent, Stats: fs.Stats };
+    let promises;
+    Object.defineProperty(files, 'promises', {
+        configurable: true, enumerable: true,
+        get: () => promises ??= createPromises(),
+        set(value) { promises = value; }
+    });
     const descriptors = new Set();
     function owned(fd) {
         if (!descriptors.has(fd)) denied();
@@ -461,9 +473,6 @@ function resourceFilesystem(resourceRoot, context, folders) {
             files[key] = key.endsWith('Sync') || ['watch', 'exists', 'createReadStream', 'createWriteStream'].includes(key)
                 ? run : callbackOperation(run);
         }
-        if (typeof fs.promises[operation] === 'function') {
-            files.promises[operation] = async (...args) => invoke(fs.promises[operation], operation, args);
-        }
     }
     for (const key of ['ReadStream', 'WriteStream']) {
         files[key] = function (...args) {
@@ -472,15 +481,27 @@ function resourceFilesystem(resourceRoot, context, folders) {
         };
         files[key].prototype = fs[key].prototype;
     }
-    for (const [target, original] of [[files, fs], [files.promises, fs.promises]]) {
+    function denyRemaining(target, original) {
         for (const key of Object.keys(original)) {
             if (!Object.hasOwn(target, key) && typeof original[key] === 'function') target[key] = function () { denied(); };
         }
     }
-    files.promises.watch = (...args) => invoke(fs.promises.watch, 'watch', args);
+    denyRemaining(files, fs);
     files.realpathSync.native = file => fs.realpathSync.native(checked(file, true));
     files.realpath.native = callbackOperation((file, ...args) => fs.realpath.native(checked(file, true), ...args));
-    files.promises.constants = fs.constants;
-    files.promises.open = async (file, ...args) => fs.promises.open(checked(file, false), ...args);
+    function createPromises() {
+        const original = fs.promises;
+        const created = {};
+        for (const operation of operations) {
+            if (typeof original[operation] === 'function') {
+                created[operation] = async (...args) => invoke(original[operation], operation, args);
+            }
+        }
+        denyRemaining(created, original);
+        created.watch = (...args) => invoke(original.watch, 'watch', args);
+        created.constants = fs.constants;
+        created.open = async (file, ...args) => original.open(checked(file, false), ...args);
+        return created;
+    }
     return files;
 }

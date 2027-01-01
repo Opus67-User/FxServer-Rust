@@ -20,8 +20,10 @@ impl Replication {
             };
             if sent.uniqifier != known.uniqifier
                 || known.sent_frame == 0
-                || frame <= known.last_response
-                || known.create_frame.is_none_or(|created| frame <= created)
+                || frame <= known.last_response.into()
+                || known
+                    .create_frame
+                    .is_none_or(|created| frame <= created.into())
             {
                 continue;
             }
@@ -32,8 +34,8 @@ impl Replication {
                 known.reset_delivery();
             } else {
                 known.owner_notice = false;
-                known.last_response = frame;
-                known.acknowledged_revision = Some(sent.revision);
+                known.last_response = frame as u32;
+                known.acknowledged_revision = Some(sent.revision as u32);
             }
         }
         true
@@ -53,17 +55,18 @@ impl Replication {
             return false;
         }
 
-        for (&object_id, known) in &mut player.visible {
-            let lost_create = known.create_frame.is_some_and(|created| {
+        for (object_id, known) in player.visible.iter_mut() {
+            let sent_frame = u64::from(known.sent_frame);
+            let lost_create = known.create_frame.map(u64::from).is_some_and(|created| {
                 (nak.recreate.contains(&object_id) && created <= nak.frame)
                     || nak
                         .missing
                         .is_some_and(|(first, last)| (first..=last).contains(&created))
             });
             if lost_create
-                || (known.sent_frame <= nak.frame && nak.ignore.contains(&object_id))
+                || (sent_frame <= nak.frame && nak.ignore.contains(&object_id))
                 || nak.missing.is_some_and(|(first, last)| {
-                    first <= known.sent_frame && last >= known.base_frame
+                    first <= sent_frame && last >= known.base_frame.into()
                 })
             {
                 if lost_create {

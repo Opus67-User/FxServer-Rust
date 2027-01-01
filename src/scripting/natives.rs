@@ -93,6 +93,7 @@ pub(super) fn register(
     players::register(lua, &globals, &resources.players)?;
     players::register_sync(lua, &globals, &resources.world)?;
     players::register_wanted(lua, &globals, &resources.world)?;
+    players::register_decoy(lua, &globals, &resources)?;
     let mut raw_bindings = entities::register(lua, &globals, &resources, resource)?;
     raw_bindings.extend(players::register_administration(
         lua, &globals, &resources, resource,

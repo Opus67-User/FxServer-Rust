@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use mlua::{Function, Lua, LuaString, Table, Value};
 use rusqlite::{Connection, params, types::ValueRef};
 
-use super::arguments::{c_string, scalar_argument, string_argument, string_getter};
+use super::arguments::{ScalarArgument, c_string, scalar_argument, string_argument, string_getter};
 use crate::config::{SharedStartupState, StartupState};
 
 use journal::{Journal, JournalWrite};
@@ -776,11 +776,14 @@ pub(super) fn register(
     })?;
     let find_store = Rc::clone(&store);
     let find_resource = resource;
-    let find =
-        lua.create_function(move |lua, index: i32| find_store.find(lua, index, &find_resource))?;
+    let find_index = ScalarArgument::new(lua, 0xbd7b_ebc5)?;
+    let find = lua.create_function(move |lua, index: Value| {
+        find_store.find(lua, find_index.word(index)?, &find_resource)
+    })?;
     let end_find_store = Rc::clone(&store);
-    let end_find = lua.create_function(move |_, index: i32| {
-        end_find_store.end_find(index);
+    let end_find_index = ScalarArgument::new(lua, 0xb321_0203)?;
+    let end_find = lua.create_function(move |_, index: Value| {
+        end_find_store.end_find(end_find_index.word(index)?);
         Ok(Value::Boolean(false))
     })?;
     let flush_store = Rc::clone(&store);
@@ -813,8 +816,6 @@ pub(super) fn register(
             "native_set_float_no_sync",
             scalar_argument(lua, 0x3517_bfbe)?,
         ),
-        ("native_find_int", scalar_argument(lua, 0xbd7b_ebc5)?),
-        ("native_end_find_int", scalar_argument(lua, 0xb321_0203)?),
         ("make_string_getter", string_getter(lua)?),
     ])?;
     let (set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush) = crate::scripting::builtin::load!(lua, "Resource KVP natives", r#"
@@ -822,7 +823,6 @@ local bindings = ...
 local set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush = bindings.set_string, bindings.set_string_no_sync, bindings.set_int, bindings.set_int_no_sync, bindings.set_float, bindings.set_float_no_sync, bindings.get_string, bindings.get_int, bindings.get_float, bindings.delete, bindings.delete_no_sync, bindings.start_find, bindings.find, bindings.end_find, bindings.flush
 local native_string = bindings.native_string
 local make_string_getter = bindings.make_string_getter
-local number_kind = math.type
 local fail = error
 local function wrap(fn, hash, second, required_second)
     local null_name = "native " .. hash .. ": Argument at index 0 was null."
@@ -850,13 +850,8 @@ return wrap(set_string, "0000000021c7a35b", native_string, true),
     wrap(delete, "000000007389b5df"),
     wrap(delete_no_sync, "0000000004152c90"),
     wrap(start_find, "00000000dd379006"),
-    function(index)
-        if number_kind(index) == "integer" and index >= 0 and index <= 2147483647 then
-            return find(index)
-        end
-        return find(bindings.native_find_int(index))
-    end,
-    function(index) return end_find(bindings.native_end_find_int(index)) end,
+    find,
+    end_find,
     flush
 "#)?.call::<(Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function)>(
         bindings

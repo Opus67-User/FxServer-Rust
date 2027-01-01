@@ -103,3 +103,9 @@ Linux. With a frame, Windows walks and unwinds every C and Rust frame in
 between for each yield and each error, which took most of the time of a
 `Wait`. Rust destructors therefore do not run in frames that a Lua error
 jumps over, so such frames must not own anything that needs one.
+
+`lua_loadstatic` loads a chunk that `lua_dump` wrote with
+`LUA_DUMPSTATIC`. Its functions run the code and read the line numbers in
+place, so all resources share one copy of the built-in Lua files. The
+chunk must stay in memory as long as the process. Scripts cannot reach
+either function.

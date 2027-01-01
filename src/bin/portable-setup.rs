@@ -22,6 +22,8 @@ mod console {
 #[path = "../portable/setup.rs"]
 mod setup;
 
+fn release_free_memory() {}
+
 use anyhow::{Context, Result, ensure};
 use setup::{base, dashboard, dashboard_resources, escrow, prepare_wmic};
 use std::env;

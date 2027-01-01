@@ -10,7 +10,7 @@ use mlua::{
     thread::ThreadStatus,
 };
 
-use super::{error_text, scheduler};
+use super::{error_text, performance, scheduler};
 
 pub(super) const MAX_CALL_DEPTH: usize = 256;
 
@@ -69,6 +69,9 @@ impl Drop for Entered {
         }
         let frame = STACK.with_borrow_mut(Vec::pop);
         drop(frame);
+        if performance::collecting() {
+            performance::leave();
+        }
         if STACK.with_borrow(Vec::is_empty) {
             RECOVERING.set(false);
         }
@@ -76,6 +79,9 @@ impl Drop for Entered {
 }
 
 fn push(host: Option<Rc<Host>>, name: Rc<str>) -> Entered {
+    if performance::collecting() {
+        performance::enter(&name);
+    }
     STACK.with_borrow_mut(|stack| {
         stack.push(Frame {
             host,

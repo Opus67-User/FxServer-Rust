@@ -307,9 +307,9 @@ impl Replication {
         if let Some(previous) = self.players.get_mut(&owner) {
             previous.owned.remove(&id);
             if !previous.culled_owned.remove(&id) {
-                previous.visible.entry(id).or_insert_with(|| Visibility {
+                previous.visible.get_or_insert_with(id, || Visibility {
                     uniqifier: entity.uniqifier,
-                    create_frame: Some(previous.server_frame),
+                    create_frame: Some(previous.server_frame as u32),
                     create_repeats: CREATE_REPEATS,
                     ..Visibility::default()
                 });

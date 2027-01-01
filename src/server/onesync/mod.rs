@@ -20,13 +20,16 @@ use anyhow::Result;
 use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
+use super::sessions::Sessions;
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
 pub(super) use events::{GameEvent, Hit, MESSAGE as GAME_EVENT_MESSAGE};
+pub(super) use replication::ShotThroughWall;
 pub(crate) use replication::pack_fog_of_war;
 pub(crate) use world::{
-    ClientStateBagWrite, Entity as ScriptEntity, ObjectIdCounts, OrphanMode, PlayerModifiers,
-    PlayerProtection, PlayerWanted, ScriptWorld, SpawnKind, WorldEvent,
+    ClientStateBagWrite, DECOY_NEEDS_ONESYNC, DecoyResult, DecoyShot, Entity as ScriptEntity,
+    ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection, PlayerWanted, ScriptWorld,
+    SpawnKind, WorldEvent,
 };
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
@@ -80,8 +83,10 @@ impl OneSync {
         let dictionary = Dictionary::load(dictionary_path)?;
         let root = StartupState::read(&state).server_root.clone();
         let redm = StartupState::read(&state).game_name() == "rdr3";
-        let requested =
-            !redm && StartupState::read(&state).convar(b"sv_enablefogofwar") == Some(b"true");
+        let requested = !redm
+            && [b"sv_enablefogofwar".as_slice(), b"sv_shotcheck"]
+                .iter()
+                .any(|name| StartupState::read(&state).convar(name) == Some(b"true"));
         if requested {
             crate::portable::fog::activate_updates(&root);
         }
@@ -120,7 +125,14 @@ impl OneSync {
         let mut state = StartupState::write(&self.state);
         state.server_root = root.to_owned();
         state.set_convar(b"sv_enableFogOfWar", b"true");
-        self.replication.initialize_settings(&mut state)
+        drop(state);
+        self.load_map_for_test()
+    }
+
+    #[cfg(test)]
+    pub(super) fn load_map_for_test(&mut self) -> Result<()> {
+        self.replication
+            .initialize_settings(&mut StartupState::write(&self.state))
     }
 
     #[cfg(test)]
@@ -192,12 +204,46 @@ impl OneSync {
         self.replication.settings.fog_of_war
     }
 
+    pub(super) fn needs_latency(&self) -> bool {
+        self.fog_enabled() || self.replication.settings.shot_check
+    }
+
+    pub(super) fn shot_through_wall(
+        &mut self,
+        shooter: u16,
+        victim: u16,
+        event: &GameEvent<'_>,
+    ) -> Option<ShotThroughWall> {
+        if !self.replication.settings.shot_check {
+            return None;
+        }
+        let weapon = event.bullet_hit(self.replication.player_entity_id(victim)?)?;
+        self.replication
+            .shot_through_wall(shooter, victim, weapon, control::clock_millis())
+    }
+
     pub(super) fn report_latency(&mut self, id: u16, millis: u64) {
         self.replication.report_latency(id, millis);
     }
 
     pub(super) fn report_camera(&mut self, id: u16, payload: &[u8]) {
         self.replication.report_camera(id, payload);
+    }
+
+    pub(super) fn start_random_test(&mut self, now: u64, sessions: &Sessions) {
+        let Some(id) = self.replication.random_suspect(now) else {
+            return;
+        };
+        if let Some(world) = self.replication.script_world()
+            && let Some(name) = sessions.player_name(id.into())
+            && world.start_random_decoy(id, &name, || sessions.reserve_decoy_id())
+        {
+            self.replication.count_random_test(id);
+        }
+    }
+
+    pub(super) fn report_shot(&mut self, id: u16) {
+        self.replication.report_shot(id);
     }
 
     pub(super) fn refresh_settings(&mut self) -> bool {
@@ -223,7 +269,30 @@ impl OneSync {
                 objects.transfer(object, previous, owner);
             }
         }
+        self.replication.learn(now, || {
+            let root = StartupState::read(&self.state).server_root.clone();
+            (root, self.game_build)
+        });
+        self.replication.run_decoys(now, &self.objects);
         occupied
+    }
+
+    pub(super) fn takes_decoy_hit(&self, sender: u16, event: &GameEvent<'_>) -> bool {
+        let Some(decoy) = self.replication.decoy_of(sender) else {
+            return false;
+        };
+        if event.name != "WEAPON_DAMAGE_EVENT" || !event.targets(decoy) {
+            return false;
+        }
+        if let Some(world) = self.replication.script_world() {
+            world.update_decoy(sender, |report| {
+                report.shots = report.shots.saturating_add(1);
+            });
+            if let Some(distance) = self.replication.decoy_distance(sender) {
+                world.tell_decoy_shot(sender, distance, true);
+            }
+        }
+        event.target_ids().len() == 1
     }
 
     pub(super) fn keep_dropped_player(&self, player: u16) {

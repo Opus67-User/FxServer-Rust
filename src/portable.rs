@@ -9,6 +9,7 @@ mod setup;
 #[cfg(fxserver_bundle)]
 mod single;
 mod transfer;
+pub(crate) mod update;
 
 pub(crate) fn download_file(url: &str, path: &std::path::Path, name: &str) -> Result<()> {
     transfer::transfer(url, path, name, None, |_| {})

@@ -13,6 +13,7 @@ use super::{
     Bounds, Face, Mesh, Point, Ray, Triangle,
     maps::{Entity, Transform},
     pack::order_triangles,
+    pages::Pages,
     storage::{MAX_COORDINATE, open_file},
     subtract,
     tree::Tree,
@@ -25,12 +26,26 @@ const MAX_INDEX: usize = 128 * 1024 * 1024;
 const TRIANGLE_BYTES: usize = 36;
 const MOVABLE: u16 = 1;
 const SHELL: u16 = 2;
+const MAX_IDLE_TRIANGLES: usize = 524_288;
 pub(super) const SAME_PLACE: f32 = 0.5;
 
 pub(super) struct Model {
-    mesh: Mesh,
+    shape: Shape,
     bounds: Bounds,
     movable: bool,
+}
+
+enum Shape {
+    Open(Vec<Triangle>),
+    Packed { part: Part, checksum: u32 },
+}
+
+#[derive(Clone)]
+struct Part {
+    file: Arc<File>,
+    offset: u64,
+    packed: u32,
+    triangles: u16,
 }
 
 struct Placement {
@@ -53,29 +68,26 @@ struct Interior {
 struct Entry {
     movable: bool,
     shell: bool,
-    triangles: u16,
-    offset: u32,
-    packed: u32,
+    part: Part,
     model: Option<Arc<Model>>,
 }
 
 pub(super) struct Library {
-    file: File,
-    shapes: u64,
     models: HashMap<u32, Entry>,
     hashes: Vec<u32>,
     groups: Vec<Group>,
     interiors: HashMap<u32, Interior>,
 }
 
+#[derive(Clone, Copy)]
 struct Instance {
-    model: Arc<Model>,
+    model: u32,
     transform: Transform,
-    bounds: Bounds,
 }
 
 pub(super) struct Props {
     instances: Vec<Instance>,
+    models: Pages<Vec<Arc<Model>>>,
     tree: Tree,
     movable: Vec<([i32; 2], u32)>,
     displaced: HashMap<u16, Vec<u32>>,
@@ -91,24 +103,60 @@ impl Placement {
 }
 
 impl Model {
-    pub(super) fn new(mut triangles: Vec<Triangle>, movable: bool) -> Option<Self> {
-        if triangles.is_empty() {
-            return None;
-        }
+    pub(super) fn new(triangles: Vec<Triangle>, movable: bool) -> Option<Self> {
+        (!triangles.is_empty()).then(|| Self {
+            bounds: Bounds::around(triangles.as_flattened()),
+            shape: Shape::Open(triangles),
+            movable,
+        })
+    }
+
+    fn mesh(&self) -> Result<Mesh> {
+        let mut triangles = match &self.shape {
+            Shape::Open(triangles) => triangles.clone(),
+            Shape::Packed { part, checksum } => {
+                let (triangles, found) = part
+                    .read()
+                    .with_context(|| format!("reading {FILE} again"))?;
+                ensure!(found == *checksum, "{FILE} changed after startup");
+                triangles
+            }
+        };
         order_triangles(&mut triangles);
         let mut mesh = Mesh::default();
         mesh.rebuild(&triangles);
-        Some(Self {
-            bounds: Bounds::around(triangles.as_flattened()),
-            mesh,
-            movable,
-        })
+        Ok(mesh)
     }
 
     #[cfg(test)]
     pub(super) fn extent(&self) -> (Point, Point) {
         (self.bounds.min, self.bounds.max)
     }
+}
+
+impl Part {
+    fn read(&self) -> Result<(Vec<Triangle>, u32)> {
+        let size = usize::from(self.triangles) * TRIANGLE_BYTES;
+        let (data, checksum) = read(&self.file, self.offset, self.packed, size)?;
+        let (values, _) = data.as_chunks::<4>();
+        let values: Vec<_> = values.iter().map(|&v| f32::from_le_bytes(v)).collect();
+        ensure!(
+            values.iter().all(|value| value.abs() <= MAX_COORDINATE),
+            "invalid prop coordinate"
+        );
+        let (points, _) = values.as_chunks::<3>();
+        Ok((points.as_chunks::<3>().0.to_vec(), checksum))
+    }
+}
+
+fn read(mut file: &File, offset: u64, packed: u32, size: usize) -> Result<(Vec<u8>, u32)> {
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(offset))?;
+    file.take(u64::from(packed)).read_to_end(&mut bytes)?;
+    let data = miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes, size)
+        .map_err(|_| anyhow::anyhow!("corrupt prop data"))?;
+    ensure!(data.len() == size, "invalid prop data length");
+    Ok((data, crc32fast::hash(&bytes)))
 }
 
 impl Reader<'_> {
@@ -156,32 +204,18 @@ impl Library {
             digest.update(&buffer[..count]);
         }
         ensure!(digest.finalize()[..] == header[16..], "corrupt prop data");
+        let (index, _) = read(&file, HEADER as u64, packed, size)?;
         let mut library = Self {
-            shapes: HEADER as u64 + u64::from(packed),
-            file,
             models: HashMap::new(),
             hashes: Vec::new(),
             groups: Vec::new(),
             interiors: HashMap::new(),
         };
-        let index = library.read(HEADER as u64, packed, size)?;
-        library.parse(&index)?;
+        library.parse(&index, &Arc::new(file), HEADER as u64 + u64::from(packed))?;
         Ok(library)
     }
 
-    fn read(&mut self, offset: u64, packed: u32, size: usize) -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        self.file.seek(SeekFrom::Start(offset))?;
-        (&self.file)
-            .take(u64::from(packed))
-            .read_to_end(&mut bytes)?;
-        let data = miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes, size)
-            .map_err(|_| anyhow::anyhow!("corrupt prop data"))?;
-        ensure!(data.len() == size, "invalid prop data length");
-        Ok(data)
-    }
-
-    fn parse(&mut self, index: &[u8]) -> Result<()> {
+    fn parse(&mut self, index: &[u8], file: &Arc<File>, shapes: u64) -> Result<()> {
         let mut reader = Reader(index);
         for _ in 0..reader.word()? {
             let hash = reader.word()?;
@@ -192,9 +226,12 @@ impl Library {
                 Entry {
                     movable: kind & MOVABLE != 0,
                     shell: kind & SHELL != 0,
-                    triangles: reader.half()?,
-                    offset: reader.word()?,
-                    packed: reader.word()?,
+                    part: Part {
+                        file: file.clone(),
+                        triangles: reader.half()?,
+                        offset: shapes + u64::from(reader.word()?),
+                        packed: reader.word()?,
+                    },
                     model: None,
                 },
             );
@@ -278,34 +315,23 @@ impl Library {
     }
 
     pub(super) fn model(&mut self, hash: u32) -> Result<Option<Arc<Model>>> {
-        let Some(entry) = self.models.get(&hash) else {
+        let Some(entry) = self.models.get_mut(&hash) else {
             return Ok(None);
         };
         if let Some(model) = &entry.model {
             return Ok(Some(model.clone()));
         }
-        let &Entry {
-            movable,
-            triangles,
-            offset,
-            packed,
-            ..
-        } = entry;
-        let data = self.read(
-            self.shapes + u64::from(offset),
-            packed,
-            usize::from(triangles) * TRIANGLE_BYTES,
-        )?;
-        let mut reader = Reader(&data);
-        let triangles = (0..triangles)
-            .map(|_| Ok([reader.vector()?, reader.vector()?, reader.vector()?]))
-            .collect::<Result<_>>()?;
-        let model = Model::new(triangles, movable)
-            .context("empty prop model")
-            .map(Arc::new)?;
-        if let Some(entry) = self.models.get_mut(&hash) {
-            entry.model = Some(model.clone());
-        }
+        let (triangles, checksum) = entry.part.read()?;
+        ensure!(!triangles.is_empty(), "empty prop model");
+        let model = Arc::new(Model {
+            bounds: Bounds::around(triangles.as_flattened()),
+            shape: Shape::Packed {
+                part: entry.part.clone(),
+                checksum,
+            },
+            movable: entry.movable,
+        });
+        entry.model = Some(model.clone());
         Ok(Some(model))
     }
 
@@ -361,31 +387,39 @@ fn cell(value: f32) -> i32 {
 
 impl Props {
     pub(super) fn new(placed: Vec<(Arc<Model>, Transform)>) -> Option<Self> {
+        let mut models = Vec::new();
+        let mut known = HashMap::new();
         let mut instances: Vec<_> = placed
             .into_iter()
             .filter(|(_, transform)| transform.is_invertible())
-            .map(|(model, transform)| Instance {
-                bounds: model.bounds.transformed(transform),
-                model,
-                transform,
+            .map(|(model, transform)| {
+                let bounds = model.bounds.transformed(transform);
+                let model = *known.entry(Arc::as_ptr(&model)).or_insert_with(|| {
+                    models.push(model);
+                    models.len() as u32 - 1
+                });
+                (bounds, Instance { model, transform })
             })
             .collect();
         if instances.is_empty() {
             return None;
         }
-        let tree = Tree::index(&mut instances, |instance| instance.bounds);
+        let tree = Tree::index(&mut instances, |&(bounds, _)| bounds);
+        let instances: Vec<_> = instances.iter().map(|&(_, instance)| instance).collect();
         let mut movable: Vec<_> = instances
             .iter()
             .enumerate()
-            .filter(|(_, instance)| instance.model.movable)
+            .filter(|(_, instance)| models[instance.model as usize].movable)
             .map(|(i, instance)| {
                 let [x, y, _] = instance.transform.origin();
                 ([cell(x), cell(y)], i as u32)
             })
             .collect();
         movable.sort_unstable();
+        let count = models.len();
         Some(Self {
             instances,
+            models: Pages::new(models, count, MAX_IDLE_TRIANGLES, usize::MAX),
             tree,
             movable,
             displaced: HashMap::new(),
@@ -393,23 +427,50 @@ impl Props {
         })
     }
 
-    pub(super) fn blocker(&self, ray: Ray) -> Option<Face> {
-        self.tree.find(ray, |index| {
+    pub(super) fn blocker(&self, ray: Ray) -> Result<Option<Face>> {
+        let visit = |index| {
             if self.absent.contains(&(index as u32)) {
                 return None;
             }
-            let Instance {
-                model, transform, ..
-            } = &self.instances[index];
+            let Instance { model, transform } = &self.instances[index];
+            let model = *model as usize;
             let local = Ray::new(
                 transform.to_local(subtract(ray.origin, transform.origin())),
                 transform.to_local(ray.direction),
             );
-            model
-                .mesh
-                .blocker(local)
-                .map(|face| face.transformed(*transform))
-        })
+            self.models
+                .blocker(model, local, |models| models[model].mesh())
+                .transpose()
+                .map(|hit| hit.map(|face| face.transformed(*transform)))
+        };
+        self.tree.find(ray, visit).transpose()
+    }
+
+    pub(super) fn trim(&mut self) {
+        self.models.trim_one();
+    }
+
+    pub(super) fn clear_pages(&mut self) {
+        self.models.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn loaded(&self) -> usize {
+        super::locked(&self.models.loader).loaded.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn keep_at_most(&mut self, packs: usize) {
+        self.models.capacity = packs;
+    }
+
+    #[cfg(test)]
+    pub(super) fn damage(&mut self, model: usize) {
+        let mut loader = super::locked(&self.models.loader);
+        let model = Arc::get_mut(&mut loader.source[model]).unwrap();
+        if let Shape::Packed { checksum, .. } = &mut model.shape {
+            *checksum ^= 1;
+        }
     }
 
     pub(super) fn displace(&mut self, object: u16, position: Point) -> bool {

@@ -918,6 +918,10 @@ async function main() {
     if (ahead) setFlagsFromString('--no-lazy');
     for (const script of scripts) script[1] = esModules.prepareScript(script[1], script[0].replaceAll('\\', '/'));
     if (ahead) setFlagsFromString('--lazy');
+    function releaseMemory() {
+        collectGarbage({ type: 'major', execution: 'sync', flavor: 'last-resort' });
+        nativeFunctions?.releaseMemory();
+    }
     async function loadScript(index) {
         const [filename, runScript] = scripts[index];
         scripts[index] = undefined;
@@ -932,7 +936,7 @@ async function main() {
             loadError = text.slice(0, 65536);
         }
         if (scripts.some(Boolean)) return;
-        if (freeRunning) setTimeout(collectGarbage, 100).unref();
+        if (freeRunning) setTimeout(releaseMemory, 100).unref();
         else collectGarbage();
     }
     try {

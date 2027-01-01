@@ -1,7 +1,12 @@
 use super::*;
 use tokio::sync::watch;
 
-fn send(client: &mut Host<StdUdpSocket>, peer: PeerID, name: &[u8], args: &[u8]) -> Result<()> {
+pub(super) fn send(
+    client: &mut Host<StdUdpSocket>,
+    peer: PeerID,
+    name: &[u8],
+    args: &[u8],
+) -> Result<()> {
     let packet = message(
         SERVER_EVENT,
         &[&(name.len() as u16).to_le_bytes(), name, args],
@@ -48,19 +53,30 @@ async fn culled(client: &mut Host<StdUdpSocket>, object: u64) -> Result<()> {
     Ok(())
 }
 
-fn walled_map() -> Result<tempfile::TempDir> {
+pub(super) fn walled_map() -> Result<tempfile::TempDir> {
+    walls_at(&[27.], -43.)
+}
+
+fn walls_at(places: &[f32], top: f32) -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
     let mut file = b"FXLOS001".to_vec();
-    file.extend(1u32.to_le_bytes());
-    file.extend([1, 0, 0, 0]);
-    for value in [27f32, -10., -43., 27., 10., -43., 27., 0., -60.] {
-        file.extend(value.to_le_bytes());
+    file.extend((places.len() as u32).to_le_bytes());
+    for &x in places {
+        file.extend([1, 0, 0, 0]);
+        for value in [x, -10., top, x, 10., top, x, 0., -60.] {
+            file.extend(value.to_le_bytes());
+        }
     }
     std::fs::write(root.path().join("fog-of-war.bin"), file)?;
     Ok(root)
 }
 
-fn spawn_behind_wall(client: &mut Host<StdUdpSocket>, peer: PeerID, object: u64, x: u64) {
+pub(super) fn spawn_behind_wall(
+    client: &mut Host<StdUdpSocket>,
+    peer: PeerID,
+    object: u64,
+    x: u64,
+) {
     send_transform_test_clones(
         client,
         peer,
@@ -310,6 +326,128 @@ async fn a_hit_from_a_hidden_player_reaches_the_victim_as_script_damage() -> Res
             .is_err()
     );
     task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn scripts_learn_about_a_shot_through_a_wall_before_its_damage_event() -> Result<()> {
+    use crate::{
+        config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime,
+        server::script_events::GameEvents,
+    };
+
+    let root = walls_at(&[26., 28.], -30.)?;
+    let probe = root.path().join("shots");
+    std::fs::create_dir(&probe)?;
+    std::fs::write(
+        probe.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+    )?;
+    std::fs::write(
+        probe.join("server.lua"),
+        r#"
+local seen = ''
+RegisterNetEvent('playerShotThroughWall', function(shooter, victim, hit)
+    seen = seen .. ('%s %q %q %s %s %s|'):format(source, shooter, victim, hit.weapon, hit.distance, hit.count)
+end)
+AddEventHandler('weaponDamageEvent', function()
+    SetConvar('seen', seen .. 'damage')
+end)
+"#,
+    )?;
+    let mut sync = OneSync::for_test(2);
+    let world = sync.create_script_world();
+    let state = sync.test_state();
+    {
+        let mut state = StartupState::write(&state);
+        state.server_root = root.path().to_owned();
+        state.set_convar(b"sv_shotCheck", b"true");
+    }
+    sync.load_map_for_test()?;
+    let local = Ipv4Addr::LOCALHOST;
+    let server = UdpSocket::bind((local, 0)).await?;
+    let address = server.local_addr()?;
+    let sessions = Sessions::new(2);
+    let first = sessions.admit(local.into(), 42, "First".into()).unwrap();
+    let second = sessions.admit(local.into(), 43, "Second".into()).unwrap();
+    let (incoming, mut client_events) = mpsc::channel(16);
+    let (server_events, outgoing) = mpsc::channel(16);
+    let (_console, commands) = mpsc::channel(1);
+    let (output, _outputs) = mpsc::channel(1);
+    let mut config = ServerConfig::default();
+    config.server_root = root.path().to_path_buf();
+    config.start_resources.push("shots".into());
+    let mut scripts = ScriptRuntime::start_with_state(
+        &ResourceCatalog::discover(root.path())?,
+        &config,
+        state.clone(),
+        Some(sessions.clone()),
+        Some(server_events),
+        Some(world),
+    )?;
+    let transport = tokio::spawn(
+        Transport::new(sessions)
+            .with_onesync(Some(sync))
+            .with_script_events(Some(GameEvents {
+                incoming,
+                outgoing,
+                state: state.clone(),
+            }))
+            .run(server, Discovery::new("OneSync", "", "", "2".into(), 0)),
+    );
+    let exercise = async {
+        let (mut attacker, attacker_peer) = connect_client(address, &first, 42).await;
+        next_kind(&mut attacker, HANDSHAKE).await;
+        let (mut victim, victim_peer) = connect_client(address, &second, 43).await;
+        next_kind(&mut victim, HANDSHAKE).await;
+        for (client, peer, object, x) in [
+            (&mut attacker, attacker_peer, 1, 512),
+            (&mut victim, victim_peer, 65, 513),
+        ] {
+            next_kind(client, packet_type("msgObjectIds")).await;
+            spawn_behind_wall(client, peer, object, x);
+            next_kind(client, packet_type("msgPackedAcks")).await;
+        }
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), create(&mut victim)).await?,
+            1
+        );
+        let forged = rmp_serde::to_vec(&("9", "8", [0]))?;
+        send(
+            &mut attacker,
+            attacker_peer,
+            b"playerShotThroughWall\0",
+            &forged,
+        )?;
+        for _ in 0..12 {
+            send(&mut victim, victim_peer, b"alive\0", &[0x90])?;
+            for client in [&mut attacker, &mut victim] {
+                let quiet = next_kind(client, 0);
+                let _ = tokio::time::timeout(Duration::from_millis(50), quiet).await;
+            }
+        }
+        let shot = game_datagram(
+            &[1, 2, 0],
+            "WEAPON_DAMAGE_EVENT",
+            1,
+            false,
+            &crate::server::onesync::HEADSHOT,
+        );
+        attacker.peer_mut(attacker_peer).send(DATA_CHANNEL, &shot)?;
+        attacker.flush();
+        let game_event = next_kind(&mut victim, packet_type(GAME_EVENT_MESSAGE));
+        tokio::time::timeout(Duration::from_secs(2), game_event).await?;
+        assert_eq!(
+            StartupState::read(&state).text_convar("seen"),
+            r#" "1" "2" 3219281620 54.0 1|damage"#
+        );
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(20), exercise) => result??,
+        _ = scripts.run(commands, output, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
+    }
+    transport.abort();
     Ok(())
 }
 

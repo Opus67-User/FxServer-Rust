@@ -1,4 +1,5 @@
 mod admission;
+mod decoy;
 mod event_limits;
 mod game_events;
 mod lua_rpc;

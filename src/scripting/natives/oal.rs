@@ -44,7 +44,7 @@ const BOOLEANS: &str = "
     IsPlayerInFreeCamMode IsPlayerUsingSuperJump IsPointInsideColshape IsPrincipalAceAllowed
     IsTrainCaboose IsVehicleEngineStarting IsVehicleExtraTurnedOn IsVehicleSirenOn
     IsVehicleTyreBurst IsVehicleWindowIntact MumbleIsPlayerMuted ProfilerIsRecording
-    SaveResourceFile SetPlayerName StartResource StateBagHasKey StopResource
+    SaveResourceFile SetPlayerDecoy SetPlayerName StartResource StateBagHasKey StopResource
     VerifyPasswordHash WasEventCanceled
 ";
 

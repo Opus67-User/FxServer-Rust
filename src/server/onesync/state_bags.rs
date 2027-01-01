@@ -3,6 +3,7 @@ pub(in crate::server) mod ingress;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Bound,
+    sync::Arc,
 };
 
 const MAX_KEYS_PER_BAG: usize = 4096;
@@ -43,18 +44,20 @@ impl BagId {
     }
 }
 
+type Key = Arc<[u8]>;
+
 #[derive(Default)]
 pub(super) struct Bags {
     entries: BTreeMap<BagId, Bag>,
     bytes: usize,
     revision: u64,
-    changes: VecDeque<(BagId, Vec<u8>)>,
-    deletions: BTreeSet<(BagId, Vec<u8>)>,
+    changes: VecDeque<(BagId, Key)>,
+    deletions: BTreeSet<(BagId, Key)>,
 }
 
 struct Bag {
     created: u64,
-    values: BTreeMap<Vec<u8>, Entry>,
+    values: BTreeMap<Key, Entry>,
 }
 
 struct Entry {
@@ -86,12 +89,45 @@ impl Entry {
 }
 
 #[derive(Default)]
+struct KnownKeys(Vec<(Key, u64)>);
+
+impl KnownKeys {
+    fn position(&self, key: &[u8]) -> Result<usize, usize> {
+        self.0.binary_search_by(|(known, _)| (**known).cmp(key))
+    }
+
+    fn get(&self, key: &[u8]) -> Option<u64> {
+        self.position(key).ok().map(|index| self.0[index].1)
+    }
+
+    fn insert(&mut self, key: Key, revision: u64) {
+        match self.position(&key) {
+            Ok(index) => self.0[index].1 = revision,
+            Err(index) => self.0.insert(index, (key, revision)),
+        }
+    }
+
+    fn remove(&mut self, key: &[u8]) {
+        if let Ok(index) = self.position(key) {
+            self.0.remove(index);
+        }
+    }
+}
+
+struct VisibleBag {
+    id: BagId,
+    joined: u64,
+    settled: bool,
+}
+
+#[derive(Default)]
 pub(in crate::server) struct SentBags {
-    known: BTreeMap<BagId, BTreeMap<Vec<u8>, u64>>,
-    visible: Vec<(BagId, u64)>,
+    known: BTreeMap<BagId, KnownKeys>,
+    visible: Vec<VisibleBag>,
     seen: Option<u64>,
+    checked: u64,
     revision: Option<u64>,
-    cursor: Option<(BagId, Vec<u8>)>,
+    cursor: Option<(BagId, Key)>,
     player_revision_limit: u64,
     outstanding: usize,
 }
@@ -99,11 +135,11 @@ pub(in crate::server) struct SentBags {
 impl SentBags {
     fn joined(&self, id: BagId) -> u64 {
         self.visible
-            .binary_search_by_key(&id, |(bag, _)| *bag)
-            .map_or(0, |index| self.visible[index].1)
+            .binary_search_by_key(&id, |bag| bag.id)
+            .map_or(0, |index| self.visible[index].joined)
     }
 
-    fn update(&mut self, id: BagId, key: &[u8], entry: &Entry) -> Option<BagUpdate> {
+    fn update(&mut self, id: BagId, key: &Key, entry: &Entry) -> Option<BagUpdate> {
         let revision = entry.replicated_revision();
         let mut joined = self.joined(id);
         if matches!(id, BagId::Player(_)) {
@@ -117,7 +153,7 @@ impl SentBags {
         }
         let previous = self.known.get(&id).and_then(|bag| bag.get(key));
         let data = match previous {
-            Some(&known) => entry
+            Some(known) => entry
                 .replicated
                 .as_ref()
                 .filter(|(revision, _)| *revision > known)
@@ -135,7 +171,7 @@ impl SentBags {
         payload.extend_from_slice(data);
         Some(BagUpdate {
             id,
-            key: key.to_vec(),
+            key: Arc::clone(key),
             revision,
             deleted: data == [0xc0],
             payload,
@@ -145,7 +181,7 @@ impl SentBags {
 
 pub(in crate::server) struct BagUpdate {
     id: BagId,
-    key: Vec<u8>,
+    key: Key,
     revision: u64,
     deleted: bool,
     pub(in crate::server) payload: Vec<u8>,
@@ -157,7 +193,7 @@ impl BagUpdate {
         if self.deleted {
             if let Some(bag) = sent.known.get_mut(&self.id) {
                 bag.remove(&self.key);
-                if bag.is_empty() {
+                if bag.0.is_empty() {
                     sent.known.remove(&self.id);
                 }
             }
@@ -197,7 +233,7 @@ impl Bags {
             .into_iter()
             .flat_map(|bag| &bag.values)
             .filter(|(_, entry)| entry.local != [0xc0])
-            .map(|(key, _)| key.clone())
+            .map(|(key, _)| key.to_vec())
             .collect()
     }
 
@@ -214,9 +250,10 @@ impl Bags {
         let deletion_pending = existing
             .and_then(|entry| entry.replicated.as_ref())
             .is_some_and(|(_, data)| data == &[0xc0]);
+        let key: Key = key.into();
         if deleting && !replicate && !deletion_pending {
-            self.remove_key(id, key);
-            self.record_change(id, key);
+            self.remove_key(id, &key);
+            self.record_change(id, &key);
             return true;
         }
         if existing.is_none() && self.key_count(id) >= MAX_KEYS_PER_BAG {
@@ -237,17 +274,22 @@ impl Bags {
             return false;
         }
         self.bytes = bytes;
-        self.record_change(id, key);
+        let bag = self.entries.entry(id).or_insert_with(|| Bag {
+            created: self.revision + 1,
+            values: BTreeMap::new(),
+        });
+        let key = bag
+            .values
+            .get_key_value(&key)
+            .map_or(key, |(known, _)| Arc::clone(known));
+        self.record_change(id, &key);
         let revision = self.revision;
         let entry = self
             .entries
-            .entry(id)
-            .or_insert_with(|| Bag {
-                created: revision,
-                values: BTreeMap::new(),
-            })
+            .get_mut(&id)
+            .expect("bag of the written key")
             .values
-            .entry(key.to_vec())
+            .entry(Arc::clone(&key))
             .or_insert_with(|| Entry {
                 local: Vec::new(),
                 created: revision,
@@ -262,20 +304,20 @@ impl Bags {
         if replicate {
             entry.replicated = Some((revision, data.to_vec()));
             if deleting {
-                self.deletions.insert((id, key.to_vec()));
+                self.deletions.insert((id, key));
             } else {
-                self.deletions.remove(&(id, key.to_vec()));
+                self.deletions.remove(&(id, key));
             }
         }
         true
     }
 
-    fn record_change(&mut self, id: BagId, key: &[u8]) {
+    fn record_change(&mut self, id: BagId, key: &Key) {
         self.revision += 1;
         if self.changes.len() == MAX_CHANGES {
             self.changes.pop_front();
         }
-        self.changes.push_back((id, key.to_vec()));
+        self.changes.push_back((id, Arc::clone(key)));
     }
 
     fn remove_key(&mut self, id: BagId, key: &[u8]) {
@@ -333,7 +375,7 @@ impl Bags {
                     sent.known
                         .get(id)
                         .and_then(|bag| bag.get(key))
-                        .is_some_and(|known| *known < revision)
+                        .is_some_and(|known| known < revision)
                 })
             })
             .collect();
@@ -350,6 +392,7 @@ impl Bags {
             } else if let Some((_, data)) = entry.replicated.take() {
                 self.bytes -= data.len();
             }
+            self.record_change(id, &key);
         }
     }
 
@@ -367,10 +410,13 @@ impl Bags {
             .is_none_or(|(&id, _)| id == BagId::Global)
     }
 
-    pub(super) fn players(&self) -> impl Iterator<Item = BagId> + '_ {
+    pub(super) fn players(&self) -> impl Iterator<Item = u16> + '_ {
         self.entries
             .range(BagId::Player(0)..=BagId::Player(u16::MAX))
-            .map(|(&id, _)| id)
+            .filter_map(|(id, _)| match id {
+                BagId::Player(player) => Some(*player),
+                _ => None,
+            })
     }
 
     #[cfg(test)]
@@ -395,33 +441,55 @@ impl Bags {
         player_revision_limit: u64,
         scope: &[BagId],
     ) -> Vec<BagUpdate> {
-        let bags = |ids: &'_ [BagId]| {
-            ids.iter()
-                .filter_map(|id| Some((*id, self.entries.get(id)?)))
-                .collect::<Vec<_>>()
-        };
-        let same_scope = scope.iter().eq(sent.visible.iter().map(|(id, _)| id));
+        let same_scope = scope.iter().eq(sent.visible.iter().map(|bag| &bag.id));
         if !same_scope {
-            let next = bags(scope)
-                .into_iter()
-                .map(|(id, bag)| {
-                    let joined = match sent.visible.binary_search_by_key(&id, |(bag, _)| *bag) {
-                        Ok(index) => sent.visible[index].1,
-                        Err(_) => sent
-                            .seen
-                            .filter(|seen| bag.created > *seen)
-                            .unwrap_or(self.revision),
-                    };
-                    (id, joined)
-                })
-                .collect();
-            sent.visible = next;
-            sent.known.retain(|id, _| {
-                sent.visible
-                    .binary_search_by_key(id, |(bag, _)| *bag)
-                    .is_ok()
-            });
+            let mut previous = std::mem::take(&mut sent.visible).into_iter().peekable();
+            let mut left = false;
+            for &id in scope {
+                while previous.next_if(|bag| bag.id < id).is_some() {
+                    left = true;
+                }
+                if let Some(bag) = previous.next_if(|bag| bag.id == id) {
+                    sent.visible.push(bag);
+                } else if let Some(bag) = self.entries.get(&id) {
+                    let existed = sent.seen.filter(|seen| bag.created > *seen);
+                    sent.visible.push(VisibleBag {
+                        id,
+                        joined: existed.unwrap_or(self.revision),
+                        settled: false,
+                    });
+                }
+            }
+            if left || previous.next().is_some() {
+                sent.known
+                    .retain(|id, _| sent.visible.binary_search_by_key(id, |bag| bag.id).is_ok());
+            }
         }
+        let missed = (self.revision - sent.checked) as usize;
+        if missed > self.changes.len() || player_revision_limit != sent.player_revision_limit {
+            for bag in &mut sent.visible {
+                bag.settled = false;
+            }
+            for (id, keys) in &mut sent.known {
+                if let Some(bag) = self.entries.get(id) {
+                    keys.0.retain(|(key, _)| bag.values.contains_key(key));
+                }
+            }
+        } else {
+            for (id, key) in self.changes.iter().rev().take(missed) {
+                let Ok(index) = sent.visible.binary_search_by_key(id, |bag| bag.id) else {
+                    continue;
+                };
+                sent.visible[index].settled = false;
+                if let Some(keys) = sent.known.get_mut(id)
+                    && let Some(bag) = self.entries.get(id)
+                    && !bag.values.contains_key(key)
+                {
+                    keys.remove(key);
+                }
+            }
+        }
+        sent.checked = self.revision;
         sent.seen = Some(self.revision);
         let delta = sent
             .revision
@@ -450,29 +518,32 @@ impl Bags {
                 }
             }
         } else {
-            for (id, keys) in &mut sent.known {
-                if let Some(bag) = self.entries.get(id) {
-                    keys.retain(|key, _| bag.values.contains_key(key));
-                }
-            }
+            let scope: Vec<_> = sent
+                .visible
+                .iter()
+                .filter(|bag| !bag.settled)
+                .map(|bag| bag.id)
+                .collect();
+            let bag = |id: &BagId| Some((*id, self.entries.get(id)?));
             let cursor = sent.cursor.take();
             let (first, resume) = cursor
                 .as_ref()
                 .map_or((BagId::Global, None), |(id, key)| (*id, Some(key)));
             let from = scope.partition_point(|id| *id < first);
             let until = scope.partition_point(|id| *id <= first);
-            let after = bags(&scope[from..]).into_iter().flat_map(|(id, bag)| {
+            let after = scope[from..].iter().filter_map(bag).flat_map(|(id, bag)| {
                 let start = match resume {
                     Some(key) if id == first => Bound::Excluded(key),
                     _ => Bound::Unbounded,
                 };
                 bag.values
-                    .range::<Vec<u8>, _>((start, Bound::Unbounded))
+                    .range::<Key, _>((start, Bound::Unbounded))
                     .map(move |(key, entry)| (id, key, entry))
             });
             let before = resume.into_iter().flat_map(|last| {
-                bags(&scope[..until])
-                    .into_iter()
+                scope[..until]
+                    .iter()
+                    .filter_map(bag)
                     .flat_map(move |(id, bag)| {
                         let end = if id == first {
                             Bound::Included(last)
@@ -480,7 +551,7 @@ impl Bags {
                             Bound::Unbounded
                         };
                         bag.values
-                            .range::<Vec<u8>, _>((Bound::Unbounded, end))
+                            .range::<Key, _>((Bound::Unbounded, end))
                             .map(move |(key, entry)| (id, key, entry))
                     })
             });
@@ -488,6 +559,12 @@ impl Bags {
                 updates.extend(sent.update(id, key, entry));
                 if updates.len() == MAX_UPDATES {
                     break;
+                }
+            }
+            if updates.len() < MAX_UPDATES {
+                let sending: BTreeSet<_> = updates.iter().map(|update| update.id).collect();
+                for bag in &mut sent.visible {
+                    bag.settled = !sending.contains(&bag.id);
                 }
             }
         }
@@ -498,7 +575,7 @@ impl Bags {
             sent.revision = None;
             sent.cursor = updates
                 .last()
-                .map(|update: &BagUpdate| (update.id, update.key.clone()));
+                .map(|update: &BagUpdate| (update.id, Arc::clone(&update.key)));
         }
         updates
     }
@@ -590,14 +667,14 @@ mod tests {
         }
         let mut batch = bags.updates(&mut sent, u64::MAX, |_| true);
         assert_eq!(batch.len(), 2);
-        assert_eq!(batch[0].key, [3]);
+        assert_eq!(*batch[0].key, [3]);
         let last = batch.pop().unwrap();
-        assert_eq!(last.key, [7]);
+        assert_eq!(*last.key, [7]);
         assert_eq!(last.payload.last(), Some(&3));
         last.mark_sent(&mut sent);
         let mut retry = bags.updates(&mut sent, u64::MAX, |_| true);
         assert_eq!(retry.len(), 1);
-        assert_eq!(retry[0].key, [3]);
+        assert_eq!(*retry[0].key, [3]);
         retry.pop().unwrap().mark_sent(&mut sent);
         assert!(bags.updates(&mut sent, u64::MAX, |_| true).is_empty());
         assert!(bags.set(id, &[1], &[0xc0], true));
@@ -607,11 +684,11 @@ mod tests {
         let delta = bags.updates(&mut sent, u64::MAX, |_| true);
         assert_eq!(delta.len(), 2);
         assert!(delta[0].deleted);
-        assert_eq!(delta[1].key, [4]);
+        assert_eq!(*delta[1].key, [4]);
         assert!(bags.updates(&mut sent, u64::MAX, |_| false).is_empty());
         let joined = bags.updates(&mut sent, u64::MAX, |_| true);
         assert_eq!(joined.len(), MAX_UPDATES);
-        assert_eq!(joined[0].key, [2]);
+        assert_eq!(*joined[0].key, [2]);
     }
 
     #[test]
@@ -630,7 +707,7 @@ mod tests {
                     update.mark_sent(sent);
                 }
             }
-            assert_eq!(sent.known[&id].len(), 33);
+            assert_eq!(sent.known[&id].0.len(), 33);
         }
         assert!(bags.set(id, &[33], &[0xc0], true));
         let mut delivered = [None; 2];
@@ -648,7 +725,7 @@ mod tests {
                 }
                 for update in batch {
                     if update.deleted {
-                        assert_eq!(update.key, [33]);
+                        assert_eq!(*update.key, [33]);
                         assert_eq!(update.payload.last(), Some(&0xc0));
                         assert!(delivered[index].replace(round).is_none());
                     } else {
@@ -657,7 +734,7 @@ mod tests {
                     update.mark_sent(sent);
                 }
                 assert_eq!(
-                    sent.known[&id].contains_key(&[33][..]),
+                    sent.known[&id].get(&[33]).is_some(),
                     delivered[index].is_none()
                 );
                 bags.reap_deletions(recipients.iter());
@@ -736,7 +813,7 @@ mod tests {
         bags.updates(sent, u64::MAX, |_| true)
             .into_iter()
             .map(|update| {
-                let value = (update.key.clone(), *update.payload.last().unwrap());
+                let value = (update.key.to_vec(), *update.payload.last().unwrap());
                 update.mark_sent(sent);
                 value
             })
@@ -779,5 +856,37 @@ mod tests {
         assert_eq!(deliver(&bags, &mut late), [(b"hidden".to_vec(), 0xc0)]);
         bags.reap_deletions([&existing, &late].into_iter());
         assert_eq!((total_keys(&bags), bags.bytes), (0, 0));
+    }
+
+    #[test]
+    fn settled_bags_still_deliver_changes_made_while_others_come_into_view() {
+        let mut bags = Bags::default();
+        let mut sent = SentBags::default();
+        let [near, far] = [BagId::Entity(1), BagId::Entity(2)];
+        let mut next = |bags: &Bags, scope: &[BagId]| {
+            bags.updates_in(&mut sent, u64::MAX, scope)
+                .into_iter()
+                .map(|update| {
+                    let value = (update.id, *update.payload.last().unwrap());
+                    update.mark_sent(&mut sent);
+                    value
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(bags.set(near, b"fuel", &[1], true));
+        assert!(bags.set(far, b"fuel", &[1], true));
+        assert!(next(&bags, &[near]) == [(near, 1)]);
+        assert!(next(&bags, &[]).is_empty());
+        assert!(next(&bags, &[near]) == [(near, 1)]);
+        assert!(next(&bags, &[near, far]) == [(far, 1)]);
+        assert!(next(&bags, &[near]).is_empty());
+        for (value, others) in [(2, 0), (3, MAX_CHANGES + 1)] {
+            assert!(bags.set(near, b"fuel", &[value], true));
+            for other in 0..others {
+                assert!(bags.set(BagId::Global, b"time", &[(other % 2) as u8 + 1], true));
+            }
+            assert!(next(&bags, &[near, far]) == [(near, value), (far, 1)]);
+            assert!(next(&bags, &[near]).is_empty());
+        }
     }
 }

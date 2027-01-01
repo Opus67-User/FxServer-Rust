@@ -31,13 +31,16 @@ const LATENT_PENDING: &str = "sv_neteventreassemblymaxpendingevents";
 const LATENT_UNLIMITED: &str = "sv_neteventreassemblyunlimitedpendingevents";
 pub(crate) const DEFAULT_LATENT_PENDING: usize = 100;
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
-const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 6] = [
+const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 9] = [
     ("onesync_automaticresend", false),
     ("onesync_distanceculling", true),
     ("onesync_distancecullvehicles", false),
     ("onesync_radiusfrequency", true),
     ("onesync_forcemigration", true),
     ("sv_enablefogofwar", false),
+    ("sv_shotcheck", false),
+    ("sv_decoylearning", false),
+    ("sv_randomwhtest", false),
 ];
 const AUTH_MIN_TRUST: &str = "sv_authmintrust";
 const AUTH_MAX_VARIANCE: &str = "sv_authmaxvariance";
@@ -133,11 +136,14 @@ const CONVAR_NAMES: &[&str] = &[
     "sv_monitorEditWarning",
     "sv_netEventReassemblyMaxPendingEvents",
     "sv_netEventReassemblyUnlimitedPendingEvents",
+    "sv_performancePage",
     "sv_proxyIPRanges",
     "sv_registerMulticastDns",
     "sv_requestParanoia",
+    "sv_shotCheck",
     "sv_stateBagStrictMode",
     "sv_threadedClientHttp",
+    "sv_updateNotice",
     "sv_useAccurateSends",
 ];
 

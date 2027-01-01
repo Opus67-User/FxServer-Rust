@@ -1,74 +1,123 @@
-use std::{
-    borrow::Cow,
-    collections::HashSet,
-    ffi::{c_int, c_void},
-    rc::Rc,
-};
+use std::{borrow::Cow, collections::HashSet, ffi::c_int, rc::Rc};
 
-use mlua::{AnyUserData, Error, Function, Lua, Result, Table, Value, ffi};
+use mlua::{Error, Function, LightUserData, Lua, LuaString, Result, Table, Value, ffi};
 
 use super::{MAX_BYTES, MAX_DEPTH, has_type};
 use crate::scripting::natives::vectors::{Vector, type_name};
 
 const SPARSE_ARRAY_INDEX_CUTOFF: i64 = 11;
-const MAX_PLAIN_DEPTH: usize = 32;
+const NUMBER_BYTES: usize = 32;
 const OUTPUT_BYTES: usize = 1024;
+
+unsafe extern "C-unwind" {
+    fn fxserver_json_encode(state: *mut ffi::lua_State) -> c_int;
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fxserver_json_number(value: f64, output: *mut u8) -> usize {
+    let output = unsafe { std::slice::from_raw_parts_mut(output, NUMBER_BYTES) };
+    let mut rest = &mut *output;
+    let written = match non_finite(value) {
+        Some(name) => std::io::Write::write_all(&mut rest, name.as_bytes()).is_ok(),
+        None => serde_json::to_writer(&mut rest, &value).is_ok(),
+    };
+    assert!(written, "a JSON number fits its buffer");
+    NUMBER_BYTES - rest.len()
+}
+
+fn non_finite(value: f64) -> Option<&'static str> {
+    if value.is_nan() {
+        Some("NaN")
+    } else if value == f64::INFINITY {
+        Some("Infinity")
+    } else if value == f64::NEG_INFINITY {
+        Some("-Infinity")
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Style {
+    pretty: bool,
+    sort_keys: bool,
+    vector_arrays: bool,
+    empty_table_as_array: bool,
+    with_hole: bool,
+    single_line_arrays: bool,
+}
+
+impl Style {
+    pub(super) fn read(settings: &Table, options: Option<&Table>) -> Result<Self> {
+        let option = |name: &str| -> Result<Option<bool>> {
+            options.map_or(Ok(None), |options| options.raw_get(name))
+        };
+        let setting = |name: &str| -> Result<bool> {
+            option(name)?.map_or_else(|| settings.raw_get(name), Ok)
+        };
+        Ok(Self {
+            pretty: match option("pretty")? {
+                Some(value) => value,
+                None => option("indent")?.unwrap_or(settings.raw_get("pretty")?),
+            },
+            sort_keys: setting("sort_keys")?,
+            vector_arrays: setting("vectorarray")?,
+            empty_table_as_array: setting("empty_table_as_array")?,
+            with_hole: setting("with_hole")?,
+            single_line_arrays: setting("single_line")?,
+        })
+    }
+
+    pub(super) fn flags(self) -> c_int {
+        c_int::from(self.sort_keys)
+            | c_int::from(self.vector_arrays) << 1
+            | c_int::from(self.empty_table_as_array) << 2
+            | c_int::from(self.with_hole) << 3
+            | c_int::from(self.pretty) << 4
+            | c_int::from(self.single_line_arrays) << 5
+    }
+}
 
 pub(super) fn register(
     lua: &Lua,
     json: &Table,
     settings: Table,
     return_null: Function,
+    flags_pointer: LightUserData,
 ) -> Result<()> {
-    let describe_vector = lua.create_function(|lua, data: AnyUserData| {
-        let vector = *data.borrow::<Vector>()?;
-        let mut description = vector.bytes();
-        description.push(vector.tag() as u8);
-        lua.create_string(description)
+    let null = return_null.clone();
+    let general = lua.create_function(move |lua, (value, options): (Value, Option<Table>)| {
+        let style = Style::read(&settings, options.as_ref())?;
+        let key_order = match &options {
+            Some(options) => KeyOrder::read(lua, options.raw_get("keyorder")?)?,
+            None => Rc::default(),
+        };
+        let mut encoder = Encoder {
+            lua,
+            output: Vec::with_capacity(OUTPUT_BYTES),
+            object_budget: MAX_BYTES,
+            null: &null,
+            style,
+            key_order,
+        };
+        encoder.encode(value, 0)?;
+        lua.create_string(encoder.output)
     })?;
-    json.raw_set(
-        "encode",
-        lua.create_function(move |lua, (value, options): (Value, Option<Table>)| {
-            let option = |name| -> Result<Option<bool>> {
-                match &options {
-                    Some(table) => table.raw_get(name),
-                    None => Ok(None),
-                }
-            };
-            let pretty = match option("pretty")? {
-                Some(value) => value,
-                None => option("indent")?.unwrap_or(settings.raw_get("pretty")?),
-            };
-            let mut encoder = Encoder {
-                lua,
-                output: Vec::with_capacity(OUTPUT_BYTES),
-                object_budget: MAX_BYTES,
-                null: &return_null,
-                sort_keys: option("sort_keys")?.unwrap_or(settings.raw_get("sort_keys")?),
-                key_order: match &options {
-                    Some(options) => KeyOrder::read(lua, options.raw_get("keyorder")?)?,
-                    None => Rc::default(),
-                },
-                pretty,
-                single_line_arrays: option("single_line")?
-                    .unwrap_or(settings.raw_get("single_line")?),
-                vector_arrays: option("vectorarray")?.unwrap_or(settings.raw_get("vectorarray")?),
-                empty_table_as_array: option("empty_table_as_array")?
-                    .unwrap_or(settings.raw_get("empty_table_as_array")?),
-                with_hole: option("with_hole")?.unwrap_or(settings.raw_get("with_hole")?),
-            };
-            if !encoder.plain(&value, &describe_vector)? {
-                encoder.encode(value, 0)?;
+    let encode: Function = unsafe {
+        lua.exec_raw((general, flags_pointer, return_null), |state| {
+            for key in [c"__jsonorder", c"__jsontype"] {
+                ffi::lua_pushstring(state, key.as_ptr());
             }
-            lua.create_string(encoder.output)
-        })?,
-    )
+            ffi::lua_pushcclosure(state, fxserver_json_encode, 5);
+        })?
+    };
+    json.raw_set("encode", encode)
 }
 
 #[derive(Default)]
 struct KeyOrder {
-    keys: Vec<(Value, mlua::LuaString)>,
-    strings: HashSet<mlua::LuaString>,
+    keys: Vec<(Value, LuaString)>,
+    strings: HashSet<LuaString>,
 }
 
 impl KeyOrder {
@@ -109,172 +158,18 @@ struct Encoder<'a> {
     lua: &'a Lua,
     output: Vec<u8>,
     null: &'a Function,
-    sort_keys: bool,
+    style: Style,
     key_order: Rc<KeyOrder>,
-    pretty: bool,
-    single_line_arrays: bool,
-    vector_arrays: bool,
-    empty_table_as_array: bool,
-    with_hole: bool,
     object_budget: usize,
 }
 
 impl Encoder<'_> {
-    fn plain(&mut self, value: &Value, describe_vector: &Function) -> Result<bool> {
-        if self.pretty || self.sort_keys || !self.key_order.keys.is_empty() || !value.is_table() {
-            return Ok(false);
-        }
-        let null = self.null.to_pointer();
-        let mut complete = false;
-        let lua = self.lua;
-        unsafe {
-            lua.exec_raw::<()>((value, describe_vector), |state| {
-                complete = self.raw_table(state, 1, 0, null);
-                ffi::lua_settop(state, 0);
-            })?;
-        }
-        if !complete {
-            self.output.clear();
-            self.object_budget = MAX_BYTES;
-        }
-        Ok(complete)
-    }
-
-    unsafe fn raw_value(
-        &mut self,
-        state: *mut ffi::lua_State,
-        depth: usize,
-        null: *const c_void,
-    ) -> bool {
-        unsafe {
-            let index = ffi::lua_gettop(state);
-            let written = match ffi::lua_type(state, index) {
-                ffi::LUA_TNIL => self.push("null"),
-                ffi::LUA_TBOOLEAN => {
-                    self.encode(Value::Boolean(ffi::lua_toboolean(state, index) != 0), depth)
-                }
-                ffi::LUA_TNUMBER if ffi::lua_isinteger(state, index) != 0 => {
-                    self.encode(Value::Integer(ffi::lua_tointeger(state, index)), depth)
-                }
-                ffi::LUA_TNUMBER => {
-                    self.encode(Value::Number(ffi::lua_tonumber(state, index)), depth)
-                }
-                ffi::LUA_TSTRING => self.string(raw_string(state, index)),
-                ffi::LUA_TFUNCTION if ffi::lua_topointer(state, index) == null => self.push("null"),
-                ffi::LUA_TTABLE => return self.raw_table(state, index, depth, null),
-                ffi::LUA_TUSERDATA => {
-                    ffi::lua_pushvalue(state, 2);
-                    ffi::lua_pushvalue(state, index);
-                    if ffi::lua_pcall(state, 1, 1, 0) != ffi::LUA_OK {
-                        return false;
-                    }
-                    let Some(vector) = raw_string(state, -1)
-                        .split_last()
-                        .and_then(|(&tag, bytes)| Vector::from_bytes(tag as i8, bytes))
-                    else {
-                        return false;
-                    };
-                    self.vector(vector, depth)
-                }
-                _ => return false,
-            };
-            written.is_ok()
-        }
-    }
-
-    unsafe fn raw_table(
-        &mut self,
-        state: *mut ffi::lua_State,
-        index: c_int,
-        depth: usize,
-        null: *const c_void,
-    ) -> bool {
-        unsafe {
-            if depth >= MAX_PLAIN_DEPTH || ffi::lua_checkstack(state, 6) == 0 {
-                return false;
-            }
-            let mut object = false;
-            if ffi::lua_getmetatable(state, index) != 0 {
-                ffi::lua_pushstring(state, c"__jsonorder".as_ptr());
-                if ffi::lua_rawget(state, -2) != ffi::LUA_TNIL {
-                    return false;
-                }
-                ffi::lua_pushstring(state, c"__jsontype".as_ptr());
-                object = ffi::lua_rawget(state, -3) == ffi::LUA_TSTRING
-                    && raw_string(state, -1) == b"object";
-                ffi::lua_pop(state, 3);
-            }
-            let mut last = 0;
-            let mut present = 0;
-            let mut array = true;
-            ffi::lua_pushnil(state);
-            while ffi::lua_next(state, index) != 0 {
-                if ffi::lua_isinteger(state, -2) == 0 || ffi::lua_tointeger(state, -2) <= 0 {
-                    array = false;
-                    ffi::lua_pop(state, 2);
-                    break;
-                }
-                last = last.max(ffi::lua_tointeger(state, -2));
-                present += 1;
-                ffi::lua_pop(state, 1);
-            }
-            if array && self.is_array(last, present, object) {
-                let top = ffi::lua_gettop(state);
-                let mut separator = "[";
-                for position in 1..=last {
-                    ffi::lua_rawgeti(state, index, position);
-                    if self.push(separator).is_err() || !self.raw_value(state, depth + 1, null) {
-                        return false;
-                    }
-                    separator = ",";
-                    ffi::lua_settop(state, top);
-                }
-                return (last > 0 || self.push(separator).is_ok()) && self.push("]").is_ok();
-            }
-            let mut separator = "{";
-            ffi::lua_pushnil(state);
-            while ffi::lua_next(state, index) != 0 {
-                let value = ffi::lua_gettop(state);
-                if self.push(separator).is_err()
-                    || !self.raw_key(state, value - 1)
-                    || self.push(":").is_err()
-                    || !self.raw_value(state, depth + 1, null)
-                {
-                    return false;
-                }
-                separator = ",";
-                ffi::lua_settop(state, value - 1);
-            }
-            (separator == "," || self.push(separator).is_ok()) && self.push("}").is_ok()
-        }
-    }
-
-    unsafe fn raw_key(&mut self, state: *mut ffi::lua_State, index: c_int) -> bool {
-        unsafe {
-            let key = match ffi::lua_type(state, index) {
-                ffi::LUA_TSTRING => Cow::Borrowed(raw_string(state, index)),
-                ffi::LUA_TNUMBER if ffi::lua_isinteger(state, index) != 0 => {
-                    Cow::Owned(ffi::lua_tointeger(state, index).to_string().into_bytes())
-                }
-                ffi::LUA_TNUMBER => {
-                    Cow::Owned(ffi::lua_tonumber(state, index).to_string().into_bytes())
-                }
-                _ => return false,
-            };
-            let Some(budget) = self.object_budget.checked_sub(key.len() + 32) else {
-                return false;
-            };
-            self.object_budget = budget;
-            self.string(&key).is_ok()
-        }
-    }
-
     fn is_array(&self, last: i64, present: i64, object: bool) -> bool {
         if last == 0 {
-            return self.empty_table_as_array && !object;
+            return self.style.empty_table_as_array && !object;
         }
         last == present
-            || (self.with_hole && (last < SPARSE_ARRAY_INDEX_CUTOFF || present >= last / 2))
+            || (self.style.with_hole && (last < SPARSE_ARRAY_INDEX_CUTOFF || present >= last / 2))
     }
 
     fn vector(&mut self, vector: Vector, depth: usize) -> Result<()> {
@@ -282,7 +177,7 @@ impl Encoder<'_> {
         let components = vector
             .components()
             .map(|component| Value::Number(f64::from(component)));
-        if self.vector_arrays {
+        if self.style.vector_arrays {
             return self.array(components.map(Ok), depth);
         }
         self.push("{")?;
@@ -373,10 +268,10 @@ impl Encoder<'_> {
             Value::Nil => self.push("null"),
             Value::Boolean(value) => self.push(if value { "true" } else { "false" }),
             Value::Integer(value) => self.number(value),
-            Value::Number(value) if value.is_nan() => self.push("NaN"),
-            Value::Number(f64::INFINITY) => self.push("Infinity"),
-            Value::Number(f64::NEG_INFINITY) => self.push("-Infinity"),
-            Value::Number(value) => self.number(value),
+            Value::Number(value) => match non_finite(value) {
+                Some(name) => self.push(name),
+                None => self.number(value),
+            },
             Value::String(value) => self.string(&value.as_bytes()),
             Value::Function(value) if &value == self.null => self.push("null"),
             Value::Table(table) => self.table(table, depth),
@@ -414,8 +309,8 @@ impl Encoder<'_> {
             if index > 0 {
                 self.push(",")?;
             }
-            if self.pretty {
-                if !self.single_line_arrays {
+            if self.style.pretty {
+                if !self.style.single_line_arrays {
                     self.newline(depth + 1)?;
                 } else if index > 0 {
                     self.push(" ")?;
@@ -423,7 +318,7 @@ impl Encoder<'_> {
             }
             self.encode(value?, depth + 1)?;
         }
-        if has_values && self.pretty && !self.single_line_arrays {
+        if has_values && self.style.pretty && !self.style.single_line_arrays {
             self.newline(depth)?;
         }
         self.push("]")
@@ -486,7 +381,7 @@ impl Encoder<'_> {
                     Cow::Borrowed(bytes.as_ref())
                 }
                 Value::Integer(_) | Value::Number(_)
-                    if self.sort_keys || !order.keys.is_empty() =>
+                    if self.style.sort_keys || !order.keys.is_empty() =>
                 {
                     return Ok(());
                 }
@@ -501,7 +396,7 @@ impl Encoder<'_> {
             entries.push((key.into_owned(), value));
             Ok(())
         })?;
-        if self.sort_keys {
+        if self.style.sort_keys {
             entries.sort_by(|(left, _), (right, _)| left.cmp(right));
         }
         let nonempty = written != 0 || !entries.is_empty();
@@ -515,27 +410,19 @@ impl Encoder<'_> {
         if index != 0 {
             self.push(",")?;
         }
-        if self.pretty {
+        if self.style.pretty {
             self.newline(depth + 1)?;
         }
         self.string(key)?;
-        self.push(if self.pretty { ": " } else { ":" })?;
+        self.push(if self.style.pretty { ": " } else { ":" })?;
         self.encode(value, depth + 1)
     }
 
     fn end_object(&mut self, depth: usize, nonempty: bool) -> Result<()> {
-        if nonempty && self.pretty {
+        if nonempty && self.style.pretty {
             self.newline(depth)?;
         }
         self.push("}")
-    }
-}
-
-unsafe fn raw_string<'a>(state: *mut ffi::lua_State, index: c_int) -> &'a [u8] {
-    unsafe {
-        let mut length = 0;
-        let text = ffi::lua_tolstring(state, index, &mut length);
-        std::slice::from_raw_parts(text.cast(), length)
     }
 }
 
@@ -615,6 +502,36 @@ mod tests {
                 assert(not ok and not expected)
                 assert(tostring(message):match('^[^\n]*') == tostring(second):match('^[^\n]*'), message)
             end
+            for size = 0, 24 do
+                for _, special in ipairs({'"', '\\', '\n', '\0', '\31', '\127', '\200', ' '}) do
+                    for at = 0, size do
+                        local text = ('b'):rep(at) .. special .. ('z'):rep(size - at)
+                        assert(json.encode({text, {[text] = text}}) == general({text, {[text] = text}}))
+                    end
+                end
+            end
+            for _ = 1, 2000 do
+                local number = string.unpack('<d', string.pack('<I4I4', random(2147483648), random(2147483648)))
+                local values = {number, -number, random(1000) / 8, random(100000) / 1000, 10.0 ^ random(40)}
+                assert(json.encode(values) == general(values))
+            end
+            for _, name in ipairs({'pretty', 'indent', 'single_line', 'vectorarray', 'empty_table_as_array', 'with_hole'}) do
+                for _, other in ipairs({'pretty', 'indent', 'single_line', 'sort_keys', 'unknown'}) do
+                    for round = 1, 24 do
+                        local options = {[name] = round % 2 == 0}
+                        if round % 3 > 0 then options[other] = round % 3 == 1 end
+                        if other ~= 'unknown' and round % 4 == 0 then json.setoption(other, true) end
+                        local v = {value(0), {value(0), vector3(1, 2, 3)}, {x = vector2(1, 2), y = {}}, 1, nil, 3}
+                        local forced = {keyorder = {}}
+                        for key, set in pairs(options) do forced[key] = set end
+                        local expected = json.encode(v, forced)
+                        assert(json.encode(v, options) == expected, name .. ' ' .. other .. ' ' .. round)
+                        if other ~= 'unknown' then json.setoption(other, false) end
+                    end
+                end
+            end
+            assert(json.encode({1, {}, {a = 1}}, {indent = true}) ==
+                '[\n    1,\n    {},\n    {\n        "a": 1\n    }\n]')
             local cycle = {} cycle[1] = cycle
             assert(not pcall(json.encode, cycle) and json.encode({{1}}) == '[[1]]')
             "#,

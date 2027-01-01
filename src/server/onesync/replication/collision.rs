@@ -1,6 +1,7 @@
 mod maps;
 mod mesh;
 mod pack;
+mod pages;
 mod props;
 mod storage;
 #[cfg(test)]
@@ -12,7 +13,7 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::{
-        Mutex, MutexGuard, OnceLock,
+        Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -22,6 +23,7 @@ use anyhow::Result;
 pub(super) use maps::{MapCollision, MapLayers};
 use mesh::{Face, Mesh, Pack};
 pub(crate) use pack::pack_fog_of_war;
+use pages::Pages;
 use props::Props;
 use storage::{Block, Storage};
 use tree::{Bounds, LANES, Tree};
@@ -35,6 +37,7 @@ const EDGE_DEPTH: f32 = 3.0;
 const EDGE_HOLD: f32 = 0.4;
 pub(super) const DEFAULT_PADDING: f32 = 1.2;
 pub(super) const MAX_PADDING: f32 = 5.0;
+const SOLID_DEPTH: f32 = 0.3;
 const PROP_MARGIN: f32 = 0.4;
 const MIN_SLOPE: f32 = 1e-30;
 const MAX_INVERSE: f32 = 1e30;
@@ -51,25 +54,12 @@ pub(super) struct CollisionMap {
 struct Geometry {
     blocks: Vec<Block>,
     tree: Tree,
-    pages: Vec<OnceLock<Box<Page>>>,
-    capacity: usize,
-    loader: Mutex<Loader>,
+    pages: Pages<Storage>,
     answers: Vec<Mutex<HashMap<Sightline, bool>>>,
     reported_error: AtomicBool,
     padding: f32,
     layer: Option<Box<Geometry>>,
     props: Option<Props>,
-}
-
-struct Loader {
-    source: Storage,
-    loaded: Vec<usize>,
-    hand: usize,
-}
-
-struct Page {
-    used: AtomicBool,
-    mesh: Mesh,
 }
 
 #[derive(Default)]
@@ -153,15 +143,14 @@ impl CollisionMap {
         let tree = Tree::index(&mut blocks, |block| block.bounds);
         Ok(Self {
             geometry: Geometry {
-                pages: blocks.iter().map(|_| OnceLock::new()).collect(),
+                pages: Pages::new(
+                    source,
+                    blocks.len(),
+                    MAX_CACHED_TRIANGLES,
+                    2 * MAX_CACHED_TRIANGLES,
+                ),
                 blocks,
                 tree,
-                capacity: MAX_CACHED_TRIANGLES / source.block_size(),
-                loader: Mutex::new(Loader {
-                    source,
-                    loaded: Vec::new(),
-                    hand: 0,
-                }),
                 answers: (0..SHARDS).map(|_| Mutex::default()).collect(),
                 reported_error: AtomicBool::new(false),
                 padding: DEFAULT_PADDING,
@@ -287,6 +276,10 @@ impl CollisionMap {
 }
 
 impl MapView<'_> {
+    pub(super) fn is_complete(&self) -> bool {
+        !self.geometry.reported_error.load(Ordering::Relaxed)
+    }
+
     pub(super) fn clear_segment(&self, from: Point, to: Point) -> bool {
         let key = Sightline::Segment([from, to].map(|p| p.map(f32::to_bits)));
         self.cached(key, |_| {
@@ -302,11 +295,56 @@ impl MapView<'_> {
                 return Ok(true);
             };
             let scale = PROP_MARGIN / dx.hypot(dy).max(0.01);
-            Ok([0., -scale, scale].into_iter().any(|side| {
+            for side in [0., -scale, scale] {
                 let start = [from[0] + dy * side, from[1] - dx * side, from[2]];
-                props.blocker(Ray::new(start, direction)).is_none()
-            }))
+                if props.blocker(Ray::new(start, direction))?.is_none() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })
+    }
+
+    pub(super) fn world_clear(&self, from: Point, to: Point) -> bool {
+        match self
+            .geometry
+            .map_blocker(Ray::new(from, subtract(to, from)))
+        {
+            Ok(hit) => hit.is_none(),
+            Err(error) => self.geometry.read_failure(error),
+        }
+    }
+
+    pub(super) fn world_hides(&self, from: Point, points: impl IntoIterator<Item = Point>) -> bool {
+        points.into_iter().all(|point| {
+            let ray = Ray::new(from, subtract(point, from));
+            match self.geometry.map_blocker(ray) {
+                Ok(hit) => hit.is_some(),
+                Err(error) => self.geometry.read_failure(error),
+            }
+        })
+    }
+
+    pub(super) fn solid_wall_between(&self, from: Point, to: Point) -> bool {
+        self.crosses_solid_wall(from, to)
+            .unwrap_or_else(|error| self.geometry.read_failure(error))
+    }
+
+    fn crosses_solid_wall(&self, from: Point, to: Point) -> Result<bool> {
+        let direction = subtract(to, from);
+        let part = |start: f32, end: f32| {
+            let origin = std::array::from_fn(|axis| from[axis] + direction[axis] * start);
+            Ray::new(origin, direction.map(|d| d * (end - start)))
+        };
+        let ray = part(0., 1.);
+        let Some(face) = self.geometry.map_blocker(ray)? else {
+            return Ok(false);
+        };
+        let [near, far] = face.crossing(ray, SOLID_DEPTH);
+        Ok(
+            near > 0. && self.geometry.map_blocker(part(0., near))?.is_some()
+                || far < 1. && self.geometry.map_blocker(part(far, 1.))?.is_some(),
+        )
     }
 
     pub(super) fn player_visible(
@@ -482,8 +520,10 @@ impl MapView<'_> {
 
 impl Geometry {
     fn blocker(&self, ray: Ray) -> Result<Option<Face>> {
-        let hit = self.map_blocker(ray)?;
-        Ok(hit.or_else(|| self.props.as_ref()?.blocker(ray)))
+        match (self.map_blocker(ray)?, &self.props) {
+            (None, Some(props)) => props.blocker(ray),
+            (hit, _) => Ok(hit),
+        }
     }
 
     fn map_blocker(&self, ray: Ray) -> Result<Option<Face>> {
@@ -498,44 +538,18 @@ impl Geometry {
     }
 
     fn page_blocker(&self, key: usize, ray: Ray) -> Result<Option<Face>> {
-        if let Some(page) = self.pages[key].get() {
-            return Ok(page.blocker(ray));
-        }
-        let mut loader = locked(&self.loader);
-        if let Some(page) = self.pages[key].get() {
-            return Ok(page.blocker(ray));
-        }
-        loader.source.read(&self.blocks[key])?;
-        let mut mesh = Mesh::default();
-        mesh.rebuild(&loader.source.triangles);
-        let page = Page {
-            used: AtomicBool::new(true),
-            mesh,
-        };
-        let found = page.blocker(ray);
-        if loader.loaded.len() < 2 * self.capacity && self.pages[key].set(Box::new(page)).is_ok() {
-            loader.loaded.push(key);
-        }
-        Ok(found)
+        self.pages.blocker(key, ray, |source| {
+            source.read(&self.blocks[key])?;
+            let mut mesh = Mesh::default();
+            mesh.rebuild(&source.triangles);
+            Ok(mesh)
+        })
     }
 
     fn trim(&mut self) {
-        let loader = self
-            .loader
-            .get_mut()
-            .unwrap_or_else(|error| error.into_inner());
-        while loader.loaded.len() > self.capacity {
-            loader.hand %= loader.loaded.len();
-            let page = &mut self.pages[loader.loaded[loader.hand]];
-            if page
-                .get_mut()
-                .is_some_and(|page| std::mem::take(page.used.get_mut()))
-            {
-                loader.hand += 1;
-            } else {
-                page.take();
-                loader.loaded.swap_remove(loader.hand);
-            }
+        self.pages.trim();
+        if let Some(props) = &mut self.props {
+            props.trim();
         }
         if let Some(layer) = &mut self.layer {
             layer.trim();
@@ -543,12 +557,9 @@ impl Geometry {
     }
 
     fn clear_pages(&mut self) {
-        let loader = self
-            .loader
-            .get_mut()
-            .unwrap_or_else(|error| error.into_inner());
-        for key in std::mem::take(&mut loader.loaded) {
-            self.pages[key].take();
+        self.pages.clear();
+        if let Some(props) = &mut self.props {
+            props.clear_pages();
         }
         if let Some(layer) = &mut self.layer {
             layer.clear_pages();
@@ -560,15 +571,6 @@ impl Geometry {
             crate::console::error!("Fog of war could not read collision data: {error:#}");
         }
         false
-    }
-}
-
-impl Page {
-    fn blocker(&self, ray: Ray) -> Option<Face> {
-        if !self.used.load(Ordering::Relaxed) {
-            self.used.store(true, Ordering::Relaxed);
-        }
-        self.mesh.blocker(ray)
     }
 }
 

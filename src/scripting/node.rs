@@ -1060,6 +1060,10 @@ impl Host {
         self.worker.pipe.awake.load(Ordering::Acquire)
     }
 
+    pub(super) fn process(&self) -> u32 {
+        self.worker.child.id()
+    }
+
     pub(super) fn exited(&mut self) -> bool {
         self.worker.exited()
     }

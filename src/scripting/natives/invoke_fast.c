@@ -1,12 +1,14 @@
+#include "../lua_tables.h"
+
 #include <lauxlib.h>
-#include <lua.h>
-#include <stdint.h>
 #include <string.h>
 
 int fxserver_marker(const void *value);
 uint32_t fxserver_hash_string(const char *source);
 
 #define GET_HASH_KEY 0x98eff6f1LL
+
+enum { AS_INTEGER = 4 };
 
 enum result_mode {
     INTEGER_RESULT = 0,
@@ -156,38 +158,37 @@ static int returns_unchanged(const char *declared, int requested) {
                                       : 0;
 }
 
-static int dispatch_scalars(lua_State *state, int count, int parameters, int requested) {
-    if (!lua_isinteger(state, 1) || count > MAX_ARGUMENTS)
+static int is_scalar(const TValue *value) {
+    return ttype(value) <= LUA_TSTRING && ttype(value) != LUA_TLIGHTUSERDATA;
+}
+
+static int dispatch_scalars(lua_State *state, lua_Integer hash, int count, int parameters, int requested) {
+    if (count > MAX_ARGUMENTS)
         return 0;
-    lua_pushvalue(state, 1);
-    if (lua_rawget(state, lua_upvalueindex(3)) != LUA_TNUMBER) {
-        lua_settop(state, count);
+    const TValue *slot = luaH_getint(hvalue(upvalue(state, 3)), hash);
+    if (!ttisinteger(slot))
         return 0;
-    }
-    const uint64_t slot = (uint64_t)lua_tointeger(state, -1);
-    const lua_Integer signature = (lua_Integer)(slot >> 32);
-    lua_rawgeti(state, lua_upvalueindex(4), signature);
-    lua_rawgeti(state, lua_upvalueindex(4), signature + 1);
-    const char *types = lua_tostring(state, count + 2);
-    const char *declared = lua_tostring(state, count + 3);
+    Table *entries = hvalue(upvalue(state, 4));
+    const lua_Integer signature = ivalue(slot) >> 32;
+    const TString *types = tsvalue(array_value(entries, signature));
+    const char *declared = getstr(tsvalue(array_value(entries, signature + 1)));
     const int unchanged = returns_unchanged(declared, requested);
-    const int expected = (int)strlen(types);
-    int supported = expected <= MAX_ARGUMENTS &&
-        (unchanged || ((requested <= IMPLICIT_RESULT || requested == LONG_RESULT) && requested != STRING_RESULT &&
-            strcmp(declared, "vector") != 0));
-    for (int index = 1; supported && index <= parameters; index++)
-        supported = lua_type(state, index + 1) <= LUA_TSTRING &&
-            lua_type(state, index + 1) != LUA_TLIGHTUSERDATA;
-    if (supported) {
-        lua_rawgeti(state, lua_upvalueindex(4), (lua_Integer)(slot & 0xffffffffu));
-        for (int index = 0; supported && index < expected; index++) {
-            const int type = index < parameters ? lua_type(state, index + 2) : LUA_TNONE;
-            supported = push_argument(state, index + 2, type, types[index]);
-        }
-    }
-    if (!supported) {
-        lua_settop(state, count);
+    const int expected = (int)tsslen(types);
+    if (expected > MAX_ARGUMENTS ||
+        !(unchanged || ((requested <= IMPLICIT_RESULT || requested == LONG_RESULT) && requested != STRING_RESULT &&
+            strcmp(declared, "vector") != 0)))
         return 0;
+    for (int index = 2; index <= parameters + 1; index++) {
+        if (!is_scalar(s2v(state->ci->func.p + index)))
+            return 0;
+    }
+    push_value(state, array_value(entries, ivalue(slot) & 0xffffffff));
+    for (int index = 0; index < expected; index++) {
+        const int type = index < parameters ? lua_type(state, index + 2) : LUA_TNONE;
+        if (!push_argument(state, index + 2, type, getstr(types)[index])) {
+            lua_settop(state, count);
+            return 0;
+        }
     }
     lua_call(state, expected, 1);
     if (unchanged)
@@ -197,8 +198,19 @@ static int dispatch_scalars(lua_State *state, int count, int parameters, int req
     return 1;
 }
 
+static int is_hash_key_call(lua_State *state) {
+    const TValue *arguments = s2v(state->ci->func.p + 1);
+    return ttisinteger(&arguments[0]) && ivalue(&arguments[0]) == GET_HASH_KEY && ttisstring(&arguments[1]) &&
+           ttislightuserdata(&arguments[2]) && fxserver_marker(pvalue(&arguments[2])) == AS_INTEGER;
+}
+
 static int dispatch(lua_State *state) {
     const int count = lua_gettop(state);
+    if (count == 3 && is_hash_key_call(state)) {
+        const TString *name = tsvalue(s2v(state->ci->func.p + 2));
+        lua_pushinteger(state, (int32_t)fxserver_hash_string(getstr(name)));
+        return 1;
+    }
     if (count >= 1 && lua_isinteger(state, 1)) {
         const lua_Integer hash = lua_tointeger(state, 1);
         int result = IMPLICIT_RESULT;
@@ -213,10 +225,6 @@ static int dispatch(lua_State *state) {
             result = type < 0 ? -1 : modes[type];
         }
         const int parameters = count - 1 - marker;
-        if (hash == GET_HASH_KEY && result == INTEGER_RESULT && parameters == 1 && lua_type(state, 2) == LUA_TSTRING) {
-            lua_pushinteger(state, (int32_t)fxserver_hash_string(lua_tostring(state, 2)));
-            return 1;
-        }
         const int last_type = parameters == 2 ? lua_type(state, 3) : LUA_TNONE;
         const int scalar = last_type == LUA_TBOOLEAN || (last_type == LUA_TNUMBER && lua_isinteger(state, 3));
 
@@ -246,7 +254,7 @@ static int dispatch(lua_State *state) {
             }
             lua_pop(state, 1);
         }
-        if (result >= 0 && dispatch_scalars(state, count, parameters, result))
+        if (result >= 0 && dispatch_scalars(state, hash, count, parameters, result))
             return 1;
     }
     lua_pushvalue(state, lua_upvalueindex(1));

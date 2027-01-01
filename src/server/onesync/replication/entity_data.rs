@@ -9,6 +9,10 @@ const OWNED_BY_FRAGMENT: usize = 2;
 const PICKUP_TYPE: u8 = 7;
 const PARACHUTE_ATTACHMENT: usize = 0b1000_0010;
 
+const POSITION_BITS: usize = 3 * 12;
+const STANDING_BITS: usize = 38;
+const WIDE_STANDING_BITS: usize = 44;
+
 struct SectorPosition {
     sector: [Option<f32>; 3],
     offset: [Option<f32>; 3],
@@ -594,12 +598,18 @@ impl SyncTree {
         Some([axis()?, axis()?])
     }
 
-    fn sector_offset(&self, node: usize, player: bool) -> Option<Bits<'_>> {
+    pub(super) fn sector_offset(&self, node: usize, player: bool) -> Option<Bits<'_>> {
         let mut offset = self.nodes[node].as_ref()?.reader();
         if player && offset.read(1)? != 0 {
             offset.read(2)?;
             if offset.read(1)? != 0 {
-                offset.read(codec::id_width(self.extended_ids) + 38)?;
+                offset.skip(codec::id_width(self.extended_ids))?;
+                let wide = offset.remaining() >= WIDE_STANDING_BITS + POSITION_BITS;
+                offset.skip(if wide {
+                    WIDE_STANDING_BITS
+                } else {
+                    STANDING_BITS
+                })?;
             }
         }
         Some(offset)

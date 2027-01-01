@@ -1,13 +1,7 @@
-#include <lauxlib.h>
-#include <lua.h>
-#include <stddef.h>
-#include <stdint.h>
+#include "lua_tables.h"
 
-#ifdef _MSC_VER
-#define THREAD_LOCAL __declspec(thread)
-#else
-#define THREAD_LOCAL _Thread_local
-#endif
+#include <lauxlib.h>
+#include <stddef.h>
 
 enum marker {
     POINTER_INTEGER,
@@ -93,6 +87,16 @@ static int initialized_float(lua_State *state) {
 
 int fxserver_noop(lua_State *state) {
     (void)state;
+    return 0;
+}
+
+int fxserver_compact_table(lua_State *state) {
+    luaL_checktype(state, 1, LUA_TTABLE);
+    Table *table = hvalue(s2v(state->ci->func.p + 1));
+    unsigned int used = 0;
+    for (int index = 0; index < sizenode(table); index++)
+        used += !isempty(gval(gnode(table, index)));
+    luaH_resize(state, table, luaH_realasize(table), used);
     return 0;
 }
 

@@ -1132,6 +1132,7 @@ pub(crate) fn dashboard(
     if !edited.is_empty() {
         command.env("FXSERVER_MENU_EDITS", edited.join(", "));
     }
+    crate::release_free_memory();
     let status = command.status().context("Failed to start txAdmin")?;
     ensure!(status.success(), "txAdmin exited with {status}");
     Ok(())

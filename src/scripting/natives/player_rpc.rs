@@ -63,7 +63,7 @@ pub(super) fn register(
                 }
                 Ok(false)
             })?;
-        let invoke = wrap_query(lua, lookup, name, i64::from(hash))?;
+        let invoke = wrap_query(lua, lookup, i64::from(hash))?;
         let named = if name == "SetPlayerModel" {
             lua.load(
                 r#"

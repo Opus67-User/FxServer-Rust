@@ -33,8 +33,9 @@ const USER_AGENT: &str = concat!("FxServer-Rust/", env!("CARGO_PKG_VERSION"));
 
 pub(crate) use client_resources::{ChangedStreams, CustomResources, Prepared};
 pub(crate) use onesync::{
-    ClientStateBagWrite, ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection,
-    PlayerWanted, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent, pack_fog_of_war,
+    ClientStateBagWrite, DECOY_NEEDS_ONESYNC, DecoyResult, DecoyShot, ObjectIdCounts, OrphanMode,
+    PlayerModifiers, PlayerProtection, PlayerWanted, ScriptEntity, ScriptWorld, SpawnKind,
+    WorldEvent, pack_fog_of_war,
 };
 pub(crate) use script_events::{
     BLIP_HANDLE_BASE, BlipOperation, BlipRpc, ClientEvent, ConnectionNotice, ConnectionRequest,
@@ -321,6 +322,7 @@ async fn serve(config: ServerConfig, citizen: Option<&std::path::Path>) -> Resul
     let network_watchdog = Arc::clone(&watchdog);
     let started = started_resources.len();
     crate::scripting::txadmin::warn_about_edits(&state);
+    crate::portable::update::notify(&state);
     let mut game = JoinSet::new();
     if let Some(sessions) = sessions {
         game.spawn_blocking(move || {
@@ -373,6 +375,7 @@ async fn serve(config: ServerConfig, citizen: Option<&std::path::Path>) -> Resul
         });
     }
 
+    crate::release_free_memory();
     ServerTasks {
         shutdown,
         listeners,

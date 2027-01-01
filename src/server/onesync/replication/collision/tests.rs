@@ -64,14 +64,10 @@ fn packed_pages_keep_exact_opaque_vertices_including_the_partial_tail() {
 }
 
 fn pages(map: &CollisionMap) -> Vec<usize> {
-    let geometry = &map.geometry;
-    let loaded = locked(&geometry.loader).loaded.clone();
-    assert!(
-        loaded
-            .iter()
-            .all(|&key| geometry.pages[key].get().is_some())
-    );
-    let filled = geometry.pages.iter().filter(|page| page.get().is_some());
+    let pages = &map.geometry.pages;
+    let loaded = locked(&pages.loader).loaded.clone();
+    assert!(loaded.iter().all(|&key| pages.slots[key].get().is_some()));
+    let filled = pages.slots.iter().filter(|page| page.get().is_some());
     assert_eq!(filled.count(), loaded.len());
     loaded
 }
@@ -115,9 +111,10 @@ fn parallel_rays_include_both_faces_and_exclude_the_adjacent_gap() {
 #[test]
 fn eviction_and_small_movements_cannot_reuse_a_stale_visibility_answer() {
     let dir = fixture(8192, wall);
-    for root in [&dir, &compact(&dir)] {
+    for (root, packs) in [(&dir, 32), (&compact(&dir), 64)] {
         let mut map = CollisionMap::load(root.path()).unwrap();
-        map.geometry.capacity = 2;
+        map.geometry.pages.capacity = 2 * packs;
+        map.geometry.pages.limit = 4 * packs;
         for i in (0..4096).step_by(127).chain([0, 127, 4095]) {
             let x = i as f32 * 2.;
             let observer = [x - 0.25, 0., 0.];
@@ -216,7 +213,8 @@ fn malformed_page_hides_affected_targets_without_discarding_healthy_pages() {
     bytes[16..20].copy_from_slice(&digest.finalize().to_le_bytes());
     fs::write(file, bytes).unwrap();
     let mut map = CollisionMap::load(dir.path()).unwrap();
-    map.geometry.capacity = 1;
+    map.geometry.pages.capacity = 64;
+    map.geometry.pages.limit = 128;
     assert!(map.visible([512.25, 0., 0.], [513.75, 0., 0.]));
     for _ in 0..2 {
         assert!(!map.visible([0.25, 0., 0.], [1.75, 0., 0.]));
@@ -239,10 +237,11 @@ fn full_map_cache_sweep() {
             .unwrap();
         count += usize::from(block.triangles);
     }
-    let (blocks, capacity) = (geometry.blocks.len(), geometry.capacity);
-    assert_eq!(pages(&map).len(), (2 * capacity).min(blocks));
+    let (blocks, capacity) = (geometry.blocks.len(), geometry.pages.capacity);
+    let packs = |map: &CollisionMap| locked(&map.geometry.pages.loader).packs;
+    assert!((2 * capacity..2 * capacity + 64).contains(&packs(&map)));
     map.trim();
-    assert_eq!(pages(&map).len(), capacity.min(blocks));
+    assert!((capacity - 64..=capacity).contains(&packs(&map)));
     println!("FOG_SWEEP triangles={count} blocks={blocks} capacity={capacity}");
     map.clear_cache();
     assert!(pages(&map).is_empty());

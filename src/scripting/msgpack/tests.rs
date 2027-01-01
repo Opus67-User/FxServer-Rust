@@ -312,3 +312,43 @@ fn nested_vectors_functions_and_extensions_match_the_general_path() -> Result<()
     )
     .exec()
 }
+
+#[test]
+fn encoders_may_change_the_tables_around_them() -> Result<()> {
+    run(r#"
+        for round = 1, 50 do
+            local root = {list = {}, map = {}}
+            local hostile = setmetatable({}, {__pack = function()
+                for i = 1, #root.list do root.list[i] = nil end
+                for key in pairs(root.map) do root.map[key] = nil end
+                root.list, root.map = nil, nil
+                for i = 1, 200 do root['new' .. i] = {i} end
+                collectgarbage()
+                return msgpack.pack('changed'), true
+            end})
+            for i = 1, 40 do
+                root.list[i] = i == round % 40 + 1 and hostile or {tostring(i) .. 'value'}
+                root.map['key' .. i] = i == round % 7 + 1 and hostile or {tostring(i) .. 'value'}
+            end
+            assert(type(msgpack.pack(root)) == 'string')
+            assert(msgpack.unpack(msgpack.pack({a = 1})).a == 1)
+        end
+    "#)
+}
+
+#[test]
+fn a_packed_key_may_remove_its_own_value() -> Result<()> {
+    run(r#"
+        for round = 1, 200 do
+            local root, kept = {}, {}
+            local key = setmetatable({}, {__pack = function()
+                for name in pairs(root) do root[name] = nil end
+                collectgarbage()
+                for i = 1, 200 do kept[i] = {'other' .. i, round} end
+                return msgpack.pack('key'), true
+            end})
+            root[key] = {'value' .. round, round}
+            assert(msgpack.unpack(msgpack.pack(root)).key[1] == 'value' .. round)
+        end
+    "#)
+}

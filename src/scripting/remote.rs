@@ -83,6 +83,7 @@ const FLOATS: &[(&str, u32)] = &[
     ("SetPedHeadOverlay", 0x8),
     ("SetPedToRagdollWithFall", 0x3ff0),
     ("SetPlayerCullingRadius", 0x2),
+    ("SetPlayerDecoy", 0x1c),
     ("SetResourceKvpFloat", 0x2),
     ("SetResourceKvpFloatNoSync", 0x2),
     ("SetVehicleBodyHealth", 0x2),
@@ -311,6 +312,7 @@ pub(super) struct Host {
     released: RefCell<Vec<ForeignReference>>,
     generation: Cell<u64>,
     next_tick: Cell<Instant>,
+    worker: Cell<u32>,
 }
 
 impl Host {
@@ -337,6 +339,7 @@ impl Host {
             released: RefCell::default(),
             generation: Cell::default(),
             next_tick: Cell::new(Instant::now()),
+            worker: Cell::default(),
         })
     }
 
@@ -630,6 +633,7 @@ impl Host {
         natives.0.remove(4);
         self.write(natives)?;
         let worker = Reader(&self.wait(false)?).number()?;
+        self.worker.set(worker);
         if !cfg!(windows) {
             return Ok(());
         }
@@ -735,6 +739,10 @@ impl Host {
                 .bytes(source.as_bytes()),
         )
         .map(drop)
+    }
+
+    pub(super) fn process(&self) -> Option<u32> {
+        self.process.borrow().as_ref().map(|_| self.worker.get())
     }
 
     pub(super) fn lua(&self, resource: &str) -> Option<Lua> {

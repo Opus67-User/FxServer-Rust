@@ -22,6 +22,8 @@ Put them in the server data folder (the txAdmin profile data folder, or the TOML
 - A corrupt or unreadable file disables the filter. Repair or replace it.
 - For offline use, install both files before starting. If a download fails, check GitHub access, disk space and write permission.
 
+The [shot check](shot-check.md) uses the same files.
+
 **Publishing a new map:** replace the files in that one release. Beta 41 and older leave out the script-loaded interiors in the current props file.
 
 ```sh
@@ -97,7 +99,8 @@ Up to 20 million triangles. The console lists files that could not be used.
 - Models under 0.5 m high or 0.4 m wide are skipped. A prop must cover the whole player to hide them.
 - A pushed or broken prop stops blocking. A modified client could forge this for movable props only.
 - Props hidden by scripts still block. Props spawned by scripts do not.
-- The walls of the game's own interiors are in the same file, also of those that a script loads, such as yachts, offices, garages and bunkers. All interior walls together need about 200 MB of memory.
+- The walls of the game's own interiors are in the same file, also of those that a script loads, such as yachts, offices, garages and bunkers.
+- The server needs about 20 MB for all props and interior walls. It reads a shape from the file when a line of sight first reaches it and keeps the last used ones, up to about 20 MB more on a normal server. Do not overwrite the file while the server runs.
 - Some script-loaded interiors share one place, such as the styles of an office or apartment. Only the walls that every style has block sight there. If a resource replaces one of these styles, no interior walls block at that place.
 - A `.ybn` of an interior that no `.ymap` places, or that no map file mentions, is left out without a message, because the game cannot show it either. If a protected map may place it, put an open `.ybn` with world positions in `fog-of-war-maps`.
 - If a custom map puts its own interior where a script could load one of the game, such as a hospital or a car dealer, the walls of the game's interior are left out there.

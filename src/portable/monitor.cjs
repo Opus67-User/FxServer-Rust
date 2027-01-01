@@ -89,18 +89,32 @@ async function compressStaticFiles(state, limits, compress, LimitError) {
     await Promise.all(Array.from({ length: Math.min(4, state.files.length) }, worker));
 }
 
-function replaceTogether(source, replacements) {
-    const markers = Object.keys(replacements);
-    if (markers.some(marker => source.split(marker).length !== 2)) return source;
-    return markers.reduce((text, marker) => text.replace(marker, () => replacements[marker]), source);
+function replaceTogether(source, times, replacements) {
+    const edits = [];
+    for (const [marker, replacement] of Object.entries(replacements)) {
+        let found = 0;
+        for (let at = source.indexOf(marker); at >= 0; at = source.indexOf(marker, at + marker.length)) {
+            edits.push([at, marker.length, replacement]);
+            found++;
+        }
+        if (found !== times) return source;
+    }
+    let end = 0;
+    const parts = edits.sort((a, b) => a[0] - b[0]).flatMap(([at, length, replacement]) => {
+        const kept = source.subarray(end, at);
+        end = at + length;
+        return [kept, Buffer.from(replacement)];
+    });
+    return Buffer.concat([...parts, source.subarray(end)]);
 }
 
 function checkReadinessSooner(source) {
     const limit = 'const tickLimit=100;let counter=0;let interval;';
     const start = 'interval=setInterval(check,150)';
-    const count = marker => source.split(marker).length - 1;
-    if (count(limit) !== 3 || count(start) !== 3) return source;
-    return source.replaceAll(limit, limit.replace('100', '1000')).replaceAll(start, start.replace('150', '15'));
+    return replaceTogether(source, 3, {
+        [limit]: limit.replace('100', '1000'),
+        [start]: start.replace('150', '15'),
+    });
 }
 
 function privateStartup() {
@@ -114,10 +128,10 @@ function privateStartup() {
         load(url, context, nextLoad) {
             const result = nextLoad(url, context);
             if (url !== core) return result;
-            const direct = replaceTogether(checkReadinessSooner(result.source.toString()), {
+            const direct = replaceTogether(checkReadinessSooner(Buffer.from(result.source)), 1, {
                 [startup]: startup.replace('getPublicIp()', 'false'),
             });
-            const source = replaceTogether(direct, {
+            const source = replaceTogether(direct, 1, {
                 [read]: 'const fileData={raw:await require("node:fs/promises").readFile(entryPathAbs)};',
                 [size]: `await (${compressStaticFiles})(scanState,opts.limits,compressGzip,ScanLimitError);${size}`,
             });

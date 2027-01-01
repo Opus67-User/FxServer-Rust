@@ -926,3 +926,59 @@ fn game_props_close_the_sight_lines_the_exterior_map_leaves_open() {
     );
     assert!(hidden * 3 > before);
 }
+
+#[test]
+fn props_are_read_from_the_file_only_near_a_ray_and_dropped_again() {
+    let names: Vec<_> = (0..6).map(|i| format!("prop{i}")).collect();
+    let models: Vec<_> = names.iter().map(|name| (name.as_str(), false)).collect();
+    let place = |i: usize| [100. * i as f32, 0., 30.];
+    let groups: Vec<_> = (0..12)
+        .map(|i| ("street", "", names[i % 6].as_str(), place(i)))
+        .collect();
+    let mut server = Server::new();
+    server.write(FILE, &prop_library(&models, &groups));
+    let mut layers = server.layers(&[]).unwrap();
+    layers.props.as_mut().unwrap().keep_at_most(2);
+    let mut map = open_world();
+    map.set_layers(layers);
+    let loaded = |map: &CollisionMap| map.geometry.props.as_ref().unwrap().loaded();
+    assert_eq!(loaded(&map), 0);
+    for round in 0..3 {
+        for i in 0..12 {
+            assert!(blocked_along_x(&map, place(i)), "{round} {i}");
+            assert!(!blocked_along_x(&map, [100. * i as f32, 4., 30.]));
+        }
+        assert_eq!(loaded(&map), 6);
+        for _ in 0..12 {
+            map.trim();
+        }
+        assert_eq!(loaded(&map), 2);
+        map.forget_answers();
+    }
+    map.clear_cache();
+    assert_eq!(loaded(&map), 0);
+    assert!(blocked_along_x(&map, place(3)));
+}
+
+#[test]
+fn a_prop_that_cannot_be_read_again_hides_players_instead_of_showing_them() {
+    let mut server = Server::new();
+    server.write(
+        FILE,
+        &prop_library(
+            &[("container", false), ("dumpster", false)],
+            &[
+                ("street", "", "container", [100., 0., 30.]),
+                ("street", "", "dumpster", [200., 0., 30.]),
+            ],
+        ),
+    );
+    let mut layers = server.layers(&[]).unwrap();
+    layers.props.as_mut().unwrap().damage(0);
+    let mut map = open_world();
+    map.set_layers(layers);
+    let open = [100., 200.].map(|x| map.clear_segment([x - 2., 0.8, 30.], [x + 2., 0.8, 30.]));
+    assert_eq!(open.iter().filter(|&&open| open).count(), 1);
+    assert!(!map.view().is_complete());
+    assert!(map.visible([0., 0., 30.], [50., 0., 30.]));
+}

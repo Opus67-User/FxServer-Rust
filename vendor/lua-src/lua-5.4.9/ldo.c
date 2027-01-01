@@ -1026,7 +1026,8 @@ static void f_parser (lua_State *L, void *ud) {
   int c = zgetc(p->z);  /* read first character */
   if (c == LUA_SIGNATURE[0]) {
     checkmode(L, p->mode, "binary");
-    cl = luaU_undump(L, p->z, p->name);
+    const char *chunk = (p->mode == luaU_staticmode) ? p->z->p - 1 : NULL;
+    cl = luaU_undump(L, p->z, p->name, chunk);
   }
   else {
     checkmode(L, p->mode, "text");

@@ -92,6 +92,7 @@ local floatArguments = {
     SetPedHeadOverlay = {4},
     SetPedToRagdollWithFall = {5, 6, 7, 8, 9, 10, 11, 12, 13, 14},
     SetPlayerCullingRadius = {2},
+    SetPlayerDecoy = {3, 4, 5},
     SetVehicleBodyHealth = {2},
     SetVehicleDirtLevel = {2},
     TaskDriveBy = {4, 5, 6, 7},

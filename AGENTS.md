@@ -120,9 +120,9 @@ A network test can time out when several test groups run at once. Repeat it alon
 ## Release
 
 1. Push `dev` with all checks green.
-2. Build from a clean worktree with `CFX_ESCROW_BRIDGE` set: `tools/packaging/package-windows.ps1 -SingleFile -Destination <new folder>`. Do not redirect its output inside PowerShell, that stops the build.
+2. Build from a clean worktree with `CFX_ESCROW_BRIDGE` set: `tools/packaging/package-windows.ps1 -SingleFile -Destination <new folder>`. Do not redirect its output inside PowerShell, that stops the build. For a test build add `-Fast`: about 2 minutes instead of 12, but the server runs a little slower. Never publish such a build.
 3. Run the C# check and the comparisons with the release build, and start `FXServer.exe` on a copy of a server folder.
-4. Point the README links to the new tag, push `dev`, and create the pre-release `v0.1.0-beta.N` on that commit with `FXServer.exe`, its SHA-256 and what was not tested.
+4. Point the README links to the new tag, raise `src/portable/release.txt` to the version after it (users see an update notice based on this file), push `dev`, and create the pre-release `v0.1.0-beta.N` on that commit with `FXServer.exe`, its SHA-256 and what was not tested.
 5. Merge `dev` into `main` with a merge commit when the user asks for it.
 
 ## Docs

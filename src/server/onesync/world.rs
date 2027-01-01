@@ -1,4 +1,5 @@
 mod bags;
+mod decoys;
 mod entities;
 mod ownership;
 mod players;
@@ -21,6 +22,11 @@ use super::{
 };
 
 use crate::config::{EntityLockdown, SharedStartupState, StartupState};
+
+#[cfg(test)]
+pub(super) use decoys::DecoyReport;
+pub(crate) use decoys::{DecoyResult, DecoyShot, NEEDS_ONESYNC as DECOY_NEEDS_ONESYNC};
+pub(super) use decoys::{DecoySupport, in_world};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
@@ -78,6 +84,7 @@ struct SharedWorld {
     changed: Notify,
     objects: Arc<Mutex<ObjectIds>>,
     config: Option<SharedStartupState>,
+    decoys: Mutex<decoys::Decoys>,
 }
 
 pub(super) struct World {
@@ -710,6 +717,8 @@ pub(crate) enum WorldEvent {
         departing: Option<Arc<Entity>>,
     },
     StateBagWrite(ClientStateBagWrite),
+    DecoyFinished(DecoyResult),
+    DecoyShot(u16, DecoyShot),
 }
 
 pub(crate) struct PedHealthChange {
@@ -857,6 +866,12 @@ impl World {
         self.players
             .get(&observer)
             .is_some_and(|player| player.bypass_fow || player.script_bypass_fow)
+    }
+
+    pub(super) fn script_bypasses_fog(&self, observer: u16) -> bool {
+        self.players
+            .get(&observer)
+            .is_some_and(|player| player.script_bypass_fow)
     }
 
     pub(super) fn player_hidden(&self, id: u16) -> bool {

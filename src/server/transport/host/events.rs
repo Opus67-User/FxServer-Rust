@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use rusty_enet::PeerID;
 use tokio::sync::mpsc::error::TrySendError;
@@ -7,20 +10,22 @@ use crate::{
     config::StartupState,
     server::{
         latent_events::{Receive as LatentReceive, Version as LatentVersion, outgoing_payload},
-        onesync::{GAME_EVENT_MESSAGE, RpcTarget},
+        onesync::{GAME_EVENT_MESSAGE, RpcTarget, ShotThroughWall},
         script_events::{
             ClientEvent, EntityRpc, EventLimits, GameEventRelay, IncomingEvent,
             ResourceEventDecision, ServerEvent, split_client_event,
         },
+        sessions::PlayerSnapshot,
     },
 };
 
-use super::{GameHost, drop_reason};
+use super::{GameHost, GamePeer, drop_reason};
 use crate::server::transport::packets::{DATA_CHANNEL, GAME_CHANNEL, client_event, message};
 
 const MAX_DEFERRED_ENTITIES: usize = 1024;
 const MAX_DEFERRED_RPCS_PER_ENTITY: usize = 256;
 const MAX_DEFERRED_SCRIPT_EVENTS: usize = 4096;
+const MAX_SILENCE: Duration = Duration::from_millis(500);
 
 impl GameHost {
     pub(super) async fn next_server_event(&mut self) -> Option<ServerEvent> {
@@ -172,6 +177,12 @@ impl GameHost {
             }
             return;
         }
+        if name == b"rust_client:shot" {
+            if let Some(sync) = self.onesync.as_mut() {
+                sync.report_shot(source);
+            }
+            return;
+        }
         if name == b"rust_client:ready" {
             if let Some(sync) = &self.onesync {
                 let fog = super::replication::fog_status(sync.fog_enabled());
@@ -288,6 +299,9 @@ impl GameHost {
         let Some(event) = onesync.read_game_event(source, body) else {
             return;
         };
+        if onesync.takes_decoy_hit(source, &event) {
+            return;
+        }
         let config = self
             .script_events
             .as_ref()
@@ -299,15 +313,21 @@ impl GameHost {
             return;
         };
         let (mut targets, mut hits, mut takeovers) = (Vec::new(), Vec::new(), Vec::new());
+        let mut shots = Vec::new();
         for recipient in event.target_ids() {
-            if !self.player_peers.contains_key(&recipient)
-                || !onesync.can_route_game_event(source, recipient, &event, config.as_deref())
-            {
+            let Some(peer) = self.player_peers.get(&recipient) else {
+                continue;
+            };
+            if !onesync.can_route_game_event(source, recipient, &event, config.as_deref()) {
                 continue;
             }
             let Some(target) = self.sessions.connected_snapshot(recipient) else {
                 continue;
             };
+            let active = |peer: &GamePeer| peer.last_packet.elapsed() < MAX_SILENCE;
+            if self.peers.get(peer).is_some_and(active) {
+                shots.extend(onesync.shot_through_wall(source, recipient, &event));
+            }
             if let Some(vehicle) = onesync.unseen_takeover(source, recipient, &event) {
                 takeovers.push((target, vehicle));
             } else if let Some(hit) = onesync.unseen_hit(source, recipient, &event) {
@@ -317,6 +337,9 @@ impl GameHost {
             }
         }
         drop(config);
+        for shot in shots {
+            self.report_shot(sender.clone(), &shot);
+        }
         let relay = GameEventRelay {
             source: sender,
             targets,
@@ -336,6 +359,26 @@ impl GameHost {
         } else {
             self.relay_game_event(relay);
         }
+    }
+
+    fn report_shot(&mut self, shooter: PlayerSnapshot, shot: &ShotThroughWall) {
+        if shot.announce {
+            let name = |id| {
+                let name = self.sessions.player_name(u32::from(id)).unwrap_or_default();
+                format!("{} ({id})", name.escape_debug())
+            };
+            crate::console::info!(
+                "^3Shot check: {} hit {} through a wall from {} m, hit number {} this session.^7",
+                name(shot.shooter),
+                name(shot.victim),
+                shot.distance,
+                shot.count
+            );
+        }
+        self.queue_script_event(IncomingEvent::ShotThroughWall {
+            shooter,
+            arguments: shot.arguments(),
+        });
     }
 
     fn queue_script_event(&mut self, event: IncomingEvent) {

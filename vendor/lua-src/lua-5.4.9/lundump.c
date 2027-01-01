@@ -34,7 +34,11 @@ typedef struct {
   lua_State *L;
   ZIO *Z;
   const char *name;
+  const char *chunk;
 } LoadState;
+
+
+const char luaU_staticmode[] = "b";
 
 
 static l_noret error (LoadState *S, const char *why) {
@@ -141,8 +145,26 @@ static TString *loadString (LoadState *S, Proto *p) {
 }
 
 
+static const char *shareBlock (LoadState *S, size_t size) {
+  const char *block = S->Z->p;
+  if (S->Z->n < size)
+    error(S, "truncated chunk");
+  S->Z->p += size;
+  S->Z->n -= size;
+  return block;
+}
+
+
 static void loadCode (LoadState *S, Proto *f) {
   int n = loadInt(S);
+  if (S->chunk != NULL) {
+    while (cast_sizet(S->Z->p - S->chunk) % sizeof(Instruction) != 0)
+      loadByte(S);
+    f->isstatic = 1;
+    f->code = (Instruction *)shareBlock(S, cast_sizet(n) * sizeof(Instruction));
+    f->sizecode = n;
+    return;
+  }
   f->code = luaM_newvectorchecked(S->L, n, Instruction);
   f->sizecode = n;
   loadVector(S, f->code, n);
@@ -227,9 +249,15 @@ static void loadUpvalues (LoadState *S, Proto *f) {
 static void loadDebug (LoadState *S, Proto *f) {
   int i, n;
   n = loadInt(S);
-  f->lineinfo = luaM_newvectorchecked(S->L, n, ls_byte);
-  f->sizelineinfo = n;
-  loadVector(S, f->lineinfo, n);
+  if (f->isstatic) {
+    f->lineinfo = (ls_byte *)shareBlock(S, cast_sizet(n));
+    f->sizelineinfo = n;
+  }
+  else {
+    f->lineinfo = luaM_newvectorchecked(S->L, n, ls_byte);
+    f->sizelineinfo = n;
+    loadVector(S, f->lineinfo, n);
+  }
   n = loadInt(S);
   f->abslineinfo = luaM_newvectorchecked(S->L, n, AbsLineInfo);
   f->sizeabslineinfo = n;
@@ -310,7 +338,8 @@ static void checkHeader (LoadState *S) {
 /*
 ** Load precompiled chunk.
 */
-LClosure *luaU_undump(lua_State *L, ZIO *Z, const char *name) {
+LClosure *luaU_undump(lua_State *L, ZIO *Z, const char *name,
+                      const char *chunk) {
   LoadState S;
   LClosure *cl;
   if (*name == '@' || *name == '=')
@@ -321,6 +350,7 @@ LClosure *luaU_undump(lua_State *L, ZIO *Z, const char *name) {
     S.name = name;
   S.L = L;
   S.Z = Z;
+  S.chunk = chunk;
   checkHeader(&S);
   cl = luaF_newLclosure(L, loadByte(&S));
   setclLvalue2s(L, L->top.p, cl);
@@ -333,3 +363,26 @@ LClosure *luaU_undump(lua_State *L, ZIO *Z, const char *name) {
   return cl;
 }
 
+
+typedef struct StaticChunk {
+  const char *bytes;
+  size_t size;
+} StaticChunk;
+
+
+static const char *readstatic (lua_State *L, void *data, size_t *size) {
+  StaticChunk *chunk = (StaticChunk *)data;
+  UNUSED(L);
+  *size = chunk->size;
+  chunk->size = 0;
+  return chunk->bytes;
+}
+
+
+LUA_API int lua_loadstatic (lua_State *L, const char *chunk, size_t size,
+                            const char *chunkname) {
+  StaticChunk data;
+  data.bytes = chunk;
+  data.size = size;
+  return lua_load(L, readstatic, &data, chunkname, luaU_staticmode);
+}

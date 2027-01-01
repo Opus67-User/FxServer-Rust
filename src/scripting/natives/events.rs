@@ -12,7 +12,10 @@ use tokio::sync::mpsc;
 
 use crate::{
     config::{SharedStartupState, StartupState},
-    server::{ClientEvent, ConnectionRequest, MAX_EVENT_NAME, MAX_SENT_EVENT_PAYLOAD, ServerEvent},
+    server::{
+        ClientEvent, ConnectionRequest, DecoyResult, DecoyShot, MAX_EVENT_NAME,
+        MAX_SENT_EVENT_PAYLOAD, ServerEvent,
+    },
 };
 
 use super::{
@@ -21,7 +24,7 @@ use super::{
     references::References,
 };
 use crate::scripting::{
-    messagepack, remote,
+    messagepack, performance, remote,
     script_host::{self, Host},
 };
 
@@ -186,10 +189,35 @@ impl Events {
         self.trigger(name, &payload)
     }
 
+    pub(in crate::scripting) fn trigger_decoy_result(
+        &self,
+        result: &DecoyResult,
+    ) -> mlua::Result<bool> {
+        let payload = rmp_serde::to_vec_named(&(result.player.to_string(), &result.report))
+            .map_err(Error::external)?;
+        self.trigger(b"playerDecoyResult", &payload)
+    }
+
+    pub(in crate::scripting) fn trigger_decoy_shot(
+        &self,
+        player: u16,
+        shot: DecoyShot,
+    ) -> mlua::Result<bool> {
+        let payload =
+            rmp_serde::to_vec_named(&(player.to_string(), shot)).map_err(Error::external)?;
+        self.trigger(b"playerShotDecoy", &payload)
+    }
+
     pub(in crate::scripting) fn trigger_network(&self, event: &ClientEvent) {
         if matches!(
             event.name.as_slice(),
-            b"playerConnecting" | b"playerJoining" | b"playerDropped" | b"onPlayerNameChanged"
+            b"playerConnecting"
+                | b"playerJoining"
+                | b"playerDropped"
+                | b"onPlayerNameChanged"
+                | b"playerShotThroughWall"
+                | b"playerDecoyResult"
+                | b"playerShotDecoy"
         ) {
             return;
         }
@@ -362,6 +390,13 @@ impl Events {
         source: Option<u16>,
         owner: Option<&str>,
     ) -> mlua::Result<bool> {
+        if performance::collecting()
+            && source.is_some()
+            && let Some(routes) = self.routes.borrow().get(event)
+        {
+            let resources = routes.iter().map(|route| &route.resource);
+            performance::received(event, payload.len(), resources);
+        }
         self.dispatch_with(event, source.is_none(), owner, |route| {
             route.deliver(event, payload, source)
         })
@@ -387,6 +422,8 @@ impl Events {
                 [local.then_some(b"*".as_slice()), Some(event)]
                     .map(|name| name.and_then(|name| routes.get(name).cloned()))
             };
+            let _measured = (performance::collecting() && deliveries[1].is_some())
+                .then(|| performance::event(event));
             for entry in deliveries
                 .iter()
                 .flatten()
@@ -691,19 +728,17 @@ fn send_client_event(
         }
     };
     if let Some(transmit) = transmit {
-        let name = name.to_vec();
-        let payload = payload.to_vec();
         let event = match latent_bps {
             Some(bps) => ServerEvent::Latent {
                 target,
-                name,
-                payload,
+                name: name.to_vec(),
+                payload: payload.to_vec(),
                 bps,
             },
             None => ServerEvent::Resource {
                 target,
-                name,
-                payload,
+                name: name.to_vec(),
+                payload: payload.to_vec(),
             },
         };
         transmit.try_send(event).map_err(|error| {
@@ -712,6 +747,9 @@ fn send_client_event(
                 mpsc::error::TrySendError::Closed(_) => "client event transport stopped",
             })
         })?;
+        if performance::collecting() {
+            performance::sent(name, payload.len(), target.is_none());
+        }
     }
     Ok(())
 }

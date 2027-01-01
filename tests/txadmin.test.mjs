@@ -51,6 +51,7 @@ async function loadMonitor(spawnSync, execPath = 'C:\\Server Folder\\txRuntime\\
     }
     const children = { spawn, spawnSync };
     const host = {
+        Buffer,
         setTimeout,
         process: { cwd: () => cwd, execPath, platform: process.platform, env: { SystemRoot: process.env.SystemRoot, ...env } },
         require(name) {
@@ -131,7 +132,10 @@ async function privateLoader() {
     });
     assert.equal(deregistered, true);
     const core = win32.join(cwd, 'citizen', 'system_resources', 'monitor', 'core', 'index.js');
-    return (result, url = core) => load(url, {}, () => result);
+    return (result, url = core) => {
+        const loaded = load(url, {}, () => result);
+        return loaded === result ? result : { ...loaded, source: loaded.source.toString() };
+    };
 }
 
 test('private startup keeps all readiness checks and runs edited core code unchanged', async () => {

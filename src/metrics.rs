@@ -131,6 +131,7 @@ pub(crate) struct Metrics(Arc<Mutex<Samples>>);
 #[derive(Default)]
 struct Samples {
     counters: Counters,
+    recent: [(u64, f64, Duration); LOOPS.len()],
     peers: HashMap<IpAddr, Rate>,
 }
 
@@ -189,7 +190,7 @@ struct Rate {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Decision {
+pub(crate) enum Decision {
     Allow,
     Reject,
     Close,
@@ -274,7 +275,24 @@ impl Metrics {
     }
 
     pub(crate) fn observe_loop(&self, loop_name: Loop, duration: Duration) {
-        self.lock().counters.ticks[loop_name as usize].observe(duration);
+        let mut samples = self.lock();
+        samples.counters.ticks[loop_name as usize].observe(duration);
+        let (count, total, longest) = &mut samples.recent[loop_name as usize];
+        *count += 1;
+        *total += duration.as_secs_f64();
+        *longest = duration.max(*longest);
+    }
+
+    pub(crate) fn take_loops(&self) -> [(&'static str, u64, f64, Duration); LOOPS.len()] {
+        let recent = std::mem::take(&mut self.lock().recent);
+        std::array::from_fn(|index| {
+            let (count, total, longest) = recent[index];
+            (LOOPS[index], count, total, longest)
+        })
+    }
+
+    pub(crate) fn check_peer(&self, peer: IpAddr) -> Decision {
+        self.lock().check_peer(peer, Instant::now(), PUBLIC)
     }
 
     pub(crate) fn observe_resource(&self, resource: &str, duration: Duration) {

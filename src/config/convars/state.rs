@@ -30,6 +30,7 @@ pub(crate) struct StartupState {
     pub(crate) voice_admin_password: PlayersToken,
     pub(crate) perf_credentials: crate::metrics::Credentials,
     pub(crate) metrics: crate::metrics::Metrics,
+    pub(crate) performance: Arc<crate::performance::Page>,
     profile_token: PlayersToken,
     pub(crate) listing_private: bool,
     temporary_bans: HashMap<String, (std::time::Instant, String)>,
@@ -92,6 +93,7 @@ impl StartupState {
             voice_admin_password: config.voice_admin_password,
             perf_credentials: crate::metrics::Credentials::from_convars(&config.convars),
             metrics: crate::metrics::Metrics::default(),
+            performance: Arc::default(),
             profile_token: config.profile_token,
             listing_private: false,
             temporary_bans: HashMap::new(),
@@ -233,6 +235,9 @@ impl StartupState {
             | b"sv_enablenetworkedphoneexplosions"
             | b"sv_enablenetworkedscriptentitystates"
             | b"sv_enablefogofwar"
+            | b"sv_shotcheck"
+            | b"sv_decoylearning"
+            | b"sv_randomwhtest"
             | b"onesync_distanceculling"
             | b"onesync_distancecullvehicles"
             | b"onesync_radiusfrequency"

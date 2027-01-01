@@ -1,9 +1,9 @@
 use std::{
     cell::OnceCell,
     cmp::{Ordering, Reverse},
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{Arc, atomic, mpsc},
 };
 
 use anyhow::Result;
@@ -27,6 +27,7 @@ use super::world::{
 
 use bits::{BitOutput, Bits};
 pub(crate) use collision::pack_fog_of_war;
+use id_map::IdMap;
 use motion::{Footing, Motion, Sighting, Turn};
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
@@ -38,9 +39,11 @@ mod appearance;
 mod bits;
 mod clones;
 mod collision;
+mod decoy;
 mod entity_data;
 mod frames;
 mod health;
+mod id_map;
 mod motion;
 mod ownership;
 mod ped_state;
@@ -54,7 +57,10 @@ mod scope;
 mod spatial;
 pub(super) use spatial::SpatialIndex;
 mod server_spawns;
+mod shot_check;
+pub(super) use decoy::Outcome;
 pub(super) use server_spawns::spawn_rotation;
+pub(in crate::server) use shot_check::ShotThroughWall;
 mod sync_tree;
 mod train_state;
 mod vehicle_state;
@@ -87,6 +93,9 @@ pub(super) struct ReplicationSettings {
     distance_culling: bool,
     vehicle_culling: bool,
     pub(super) fog_of_war: bool,
+    pub(super) shot_check: bool,
+    decoy_learning: bool,
+    random_tests: bool,
     radius_frequency: bool,
     force_migration: bool,
     protect_server_entities: bool,
@@ -101,6 +110,9 @@ impl Default for ReplicationSettings {
             distance_culling: true,
             vehicle_culling: false,
             fog_of_war: false,
+            shot_check: false,
+            decoy_learning: false,
+            random_tests: false,
             radius_frequency: true,
             force_migration: true,
             protect_server_entities: false,
@@ -118,6 +130,9 @@ impl ReplicationSettings {
             distance_culling: enabled(b"onesync_distanceculling"),
             vehicle_culling: enabled(b"onesync_distancecullvehicles"),
             fog_of_war: enabled(b"sv_enablefogofwar"),
+            shot_check: enabled(b"sv_shotcheck"),
+            decoy_learning: enabled(b"sv_decoylearning"),
+            random_tests: enabled(b"sv_randomwhtest"),
             radius_frequency: enabled(b"onesync_radiusfrequency"),
             force_migration: enabled(b"onesync_forcemigration"),
             protect_server_entities: enabled(b"sv_protectserverentities"),
@@ -155,14 +170,21 @@ pub(super) struct Replication {
     pub(super) settings: ReplicationSettings,
     collision: Option<collision::CollisionMap>,
     map_collisions: Option<mpsc::Receiver<collision::MapLayers>>,
+    maps_loading: Arc<atomic::AtomicBool>,
+    maps_changed: bool,
     players: BTreeMap<u16, Player>,
     entities: BTreeMap<u16, Entity>,
+    decoys: BTreeMap<u16, decoy::Decoy>,
+    learner: decoy::Learner,
+    random_tests: decoy::RandomTests,
+    decoys_pause: u64,
     trace_enabled: bool,
     script_world: Option<ScriptWorld>,
     retired_server_ids: BTreeSet<u16>,
     extended_ids: bool,
     pub(super) redm: bool,
     frame_work: std::time::Duration,
+    shot_work: shot_check::ShotWork,
 }
 
 pub(in crate::server) struct SlotEvent {
@@ -178,6 +200,7 @@ struct Player {
     latency: u64,
     footing: Option<Footing>,
     turn: Option<Turn>,
+    shots: shot_check::ShotRecord,
     arq_frames: Option<BTreeMap<u64, Vec<SentEntity>>>,
     slot: u16,
     assigned_slots: u128,
@@ -191,7 +214,7 @@ struct Player {
     owned: BTreeSet<u16>,
     culled_owned: BTreeSet<u16>,
     removed_clones: BTreeMap<u16, (u32, u16)>,
-    visible: BTreeMap<u16, Visibility>,
+    visible: IdMap<Visibility>,
     pending_removals: BTreeMap<(u16, u16), PendingRemoval>,
     traced: BTreeSet<(u8, &'static str)>,
 }
@@ -321,18 +344,23 @@ struct Visibility {
     owner_notice: bool,
     slot: Option<u8>,
     uniqifier: u16,
-    sent_frame: u64,
-    sent_revision: u64,
-    base_frame: u64,
-    last_response: u64,
-    acknowledged_revision: Option<u64>,
-    last_sync_millis: Option<u64>,
-    create_frame: Option<u64>,
+    sent_frame: u32,
+    sent_revision: u32,
+    base_frame: u32,
+    last_response: u32,
+    acknowledged_revision: Option<u32>,
+    last_sync_millis: Option<u32>,
+    create_frame: Option<u32>,
     create_repeats: u8,
     sighting: Option<Sighting>,
 }
 
 impl Visibility {
+    fn synced_within(&self, millis: u64, now: u64) -> bool {
+        self.last_sync_millis
+            .is_some_and(|sent| u64::from((now as u32).wrapping_sub(sent)) < millis)
+    }
+
     fn stays_in_sight(
         &mut self,
         position: Option<[f32; 3]>,
@@ -361,11 +389,12 @@ impl Visibility {
         if self.sent_frame == 0 || self.sent_frame == self.create_frame? {
             return None;
         }
-        if arq {
-            Some((self.last_response, self.acknowledged_revision?))
+        let (frame, revision) = if arq {
+            (self.last_response, self.acknowledged_revision?)
         } else {
-            Some((self.sent_frame, self.sent_revision))
-        }
+            (self.sent_frame, self.sent_revision)
+        };
+        Some((frame.into(), revision.into()))
     }
 }
 
@@ -426,7 +455,12 @@ impl Player {
         let Some(known) = self.visible.remove(&object) else {
             return false;
         };
-        if let Some(slot) = known.slot {
+        self.release_slot(known.slot, owner, names);
+        true
+    }
+
+    fn release_slot(&mut self, slot: Option<u8>, owner: u16, names: &BTreeMap<u16, Arc<str>>) {
+        if let Some(slot) = slot {
             self.assigned_slots &= !(1_u128 << slot);
             self.slot_events.push(SlotEvent {
                 player: owner,
@@ -435,15 +469,24 @@ impl Player {
                 entered: false,
             });
         }
-        true
+    }
+
+    fn is_blocking(&self, removal: &PendingRemoval) -> bool {
+        self.arq_frames.is_some() || removal.blocks_creation(self.server_frame)
     }
 
     fn has_pending_removal(&self, id: u16) -> bool {
         self.pending_removals
             .range((id, 0)..=(id, u16::MAX))
-            .any(|(_, removal)| {
-                self.arq_frames.is_some() || removal.blocks_creation(self.server_frame)
-            })
+            .any(|(_, removal)| self.is_blocking(removal))
+    }
+
+    fn blocked_objects(&self) -> Vec<u16> {
+        self.pending_removals
+            .iter()
+            .filter(|(_, removal)| self.is_blocking(removal))
+            .map(|(&(id, _), _)| id)
+            .collect()
     }
 
     fn queue_removal(&mut self, object_id: u16, uniqifier: u16, culled_type: Option<u8>) {
@@ -477,12 +520,19 @@ impl Replication {
             state.set_convar(b"sv_enableFogOfWar", b"false");
             crate::console::error!("Fog of War needs the GTA V map and stays off for RedM.");
         }
-        if settings.fog_of_war {
+        if self.redm && settings.shot_check {
+            settings.shot_check = false;
+            state.set_convar(b"sv_shotCheck", b"false");
+            crate::console::error!("The shot check needs the GTA V map and stays off for RedM.");
+        }
+        if settings.fog_of_war || settings.shot_check {
             match collision::CollisionMap::load(&state.server_root) {
                 Ok(map) => self.collision = Some(map),
                 Err(error) => {
                     settings.fog_of_war = false;
+                    settings.shot_check = false;
                     state.set_convar(b"sv_enableFogOfWar", b"false");
+                    state.set_convar(b"sv_shotCheck", b"false");
                     self.update_settings(settings);
                     return Err(error);
                 }
@@ -499,17 +549,20 @@ impl Replication {
         self.collision.as_ref()?;
         let (resources, changes) = mpsc::channel::<Vec<PathBuf>>();
         let (loaded, updates) = mpsc::channel();
+        let loading = Arc::clone(&self.maps_loading);
         let worker = std::thread::Builder::new()
             .name("fog-maps".into())
             .spawn(move || {
                 let mut maps = collision::MapCollision::default();
                 while let Ok(change) = changes.recv() {
+                    loading.store(true, atomic::Ordering::Release);
                     let latest = changes.try_iter().last().unwrap_or(change);
                     if let Some(layers) = maps.update(&server_root, &latest)
                         && loaded.send(layers).is_err()
                     {
                         return;
                     }
+                    loading.store(false, atomic::Ordering::Release);
                 }
             });
         if let Err(error) = worker {
@@ -526,6 +579,7 @@ impl Replication {
             && let Some(map) = &mut self.collision
         {
             map.set_layers(layers);
+            self.maps_changed = true;
             for (&object_id, entity) in &self.entities {
                 if let Some(position) = entity.map_prop_position() {
                     map.displace_prop(object_id, position);
@@ -542,6 +596,13 @@ impl Replication {
             StartupState::write(state).set_convar(b"sv_enableFogOfWar", b"false");
             crate::console::error!(
                 "No collision map loaded. Start with sv_enableFogOfWar true before toggling it live."
+            );
+        }
+        if settings.shot_check && self.collision.is_none() {
+            settings.shot_check = false;
+            StartupState::write(state).set_convar(b"sv_shotCheck", b"false");
+            crate::console::error!(
+                "No collision map loaded. Start with sv_shotCheck true before toggling it live."
             );
         }
         self.update_settings(settings);
@@ -672,7 +733,7 @@ impl Replication {
             || !self.settings.distance_culling
             || scope.position_allows(
                 &recipient,
-                scope.position(object, entity),
+                &recipient.spot(scope.position(object, entity)),
                 scope.radius(&recipient, object),
                 true,
             )
@@ -800,6 +861,16 @@ impl Replication {
                 player.fog_camera = None;
                 player.footing = None;
                 player.turn = None;
+            }
+        }
+        if self.settings.shot_check && !settings.shot_check {
+            for player in self.players.values_mut() {
+                player.shots.forget_positions();
+            }
+            if !settings.fog_of_war
+                && let Some(map) = self.collision.as_mut()
+            {
+                map.clear_cache();
             }
         }
         if self.settings.arq != settings.arq {
@@ -945,21 +1016,22 @@ impl Replication {
         world: &World,
     ) -> Vec<BagId> {
         let bags = world.state_bags();
-        let mut scope: Vec<_> = [BagId::Global, BagId::Player(player)]
-            .into_iter()
-            .filter(|&id| bags.contains(id))
-            .collect();
+        let mut scope = Vec::new();
+        scope.extend(bags.contains(BagId::Global).then_some(BagId::Global));
         if bags.only_global() {
             return scope;
         }
+        let mut players = Vec::new();
+        players.extend(bags.contains(BagId::Player(player)).then_some(player));
         if !self.big && !self.settings.fog_of_war {
-            scope.extend(bags.players());
+            players.extend(bags.players());
         }
+        let mut entities = Vec::with_capacity(client.visible.len() + client.owned.len());
         let bucket = world.player_bucket(player).unwrap_or_default();
         let created = client
             .visible
             .iter()
-            .map(|(&object, record)| (object, record.create_frame.is_some()));
+            .map(|(object, record)| (object, record.create_frame.is_some()));
         let owned = client.owned.iter().map(|&object| (object, false));
         for (object, created) in created.chain(owned) {
             let Some(holder) = holders.get(object) else {
@@ -967,12 +1039,16 @@ impl Replication {
             };
             if holder.bucket == bucket && (created || holder.owner == player && !holder.server_slot)
             {
-                scope.extend(holder.player_bag.then_some(BagId::Player(holder.owner)));
-                scope.extend(holder.entity_bag.then_some(BagId::Entity(object)));
+                players.extend(holder.player_bag.then_some(holder.owner));
+                entities.extend(holder.entity_bag.then_some(object));
             }
         }
-        scope.sort();
-        scope.dedup();
+        for ids in [&mut players, &mut entities] {
+            ids.sort();
+            ids.dedup();
+        }
+        scope.extend(players.into_iter().map(BagId::Player));
+        scope.extend(entities.into_iter().map(BagId::Entity));
         scope
     }
 }
@@ -1016,7 +1092,7 @@ struct SyncTree {
     extended_ids: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct NodeData {
     bits: Vec<u8>,
     len: usize,

@@ -100,6 +100,7 @@ impl ScriptRuntime {
         let mut idle_tick = next_tick + Duration::from_millis(50);
         let mut hitch = crate::watchdog::Hitch::new("svMain");
         let wake = Arc::clone(&self.lifecycle.wake);
+        self.open_configured_performance_page();
         loop {
             crate::watchdog::check_in();
             if let Some(reason) = self.quit_reason.take() {
@@ -113,6 +114,7 @@ impl ScriptRuntime {
             {
                 self.dashboard();
             }
+            self.update_performance_page();
             let revision = self.lifecycle.resource_revision.get();
             let stream_revision = self.registry.client_packages.borrow().stream_revision();
             let status_revision = crate::config::StartupState::read(&self.state).status_revision();
@@ -166,6 +168,8 @@ impl ScriptRuntime {
                                 self.dashboard();
                                 self.lifecycle.monitor.set(None);
                             }
+                            "rustperf page" => self.open_performance_page(),
+                            "rustperf page off" => self.close_performance_page(),
                             _=>self.console_line(&line,true),
                         },
                         Some(CommandRequest::Rcon(line, reply)) => {
@@ -198,6 +202,11 @@ impl ScriptRuntime {
                             IncomingEvent::Resource(event) => self.registry.events.trigger_network(&event),
                             IncomingEvent::NucleusConnected(host) => self.nucleus_connected(&host),
                             IncomingEvent::ServerNotices(bytes) => self.server_notices(&bytes),
+                            IncomingEvent::ShotThroughWall { shooter, arguments } => {
+                                if shooter.id().is_some() {
+                                    self.registry.events.trigger_game(b"playerShotThroughWall", &arguments);
+                                }
+                            }
                             IncomingEvent::Game { name, arguments, relay } => {
                                 if relay.source.id().is_some()
                                     && self.registry.events.trigger_game(name, &arguments)
@@ -280,6 +289,7 @@ impl ScriptRuntime {
                     let started = Instant::now();
                     if let Some(warning) = hitch.tick(started) {
                         self.registry.admin.server_notice(&warning);
+                        self.record_hitch(&warning);
                     }
                     self.tick(&metrics);
                     self.registry.http.poll(Instant::now());
@@ -396,6 +406,19 @@ impl ScriptRuntime {
                                 "could not dispatch ped health event: {error:#}"
                             );
                         }
+                    }
+                }
+                WorldEvent::DecoyShot(player, shot) => {
+                    if let Err(error) = self.registry.events.trigger_decoy_shot(player, shot) {
+                        crate::console::error!("could not dispatch playerShotDecoy: {error:#}");
+                    }
+                }
+                WorldEvent::DecoyFinished(result) => {
+                    if result.worth_telling() {
+                        crate::console::info!("{}", result.describe());
+                    }
+                    if let Err(error) = self.registry.events.trigger_decoy_result(&result) {
+                        crate::console::error!("could not dispatch playerDecoyResult: {error:#}");
                     }
                 }
                 WorldEvent::StateBagWrite(update) => {

@@ -71,6 +71,10 @@ impl Motion {
         self.lead = (REACTION_MILLIS + latency).min(MAX_LEAD_MILLIS);
     }
 
+    pub(super) fn speed(&self) -> f32 {
+        length_squared(self.velocity).sqrt()
+    }
+
     pub(super) fn offset(&self, now: u64) -> Option<[f32; 3]> {
         let speed = length_squared(self.velocity).sqrt();
         let slowest = if now.saturating_sub(self.started) < START_MILLIS {
@@ -179,14 +183,14 @@ impl Footing {
 
 pub(super) struct Sighting {
     position: [f32; 3],
-    seen: u64,
+    seen: u32,
 }
 
 impl Sighting {
     pub(super) fn new(position: [f32; 3], now: u64) -> Self {
         Self {
             position,
-            seen: now,
+            seen: now as u32,
         }
     }
 
@@ -196,7 +200,7 @@ impl Sighting {
         now: u64,
         in_sight: impl FnOnce() -> bool,
     ) -> bool {
-        let elapsed = now.saturating_sub(self.seen);
+        let elapsed = u64::from((now as u32).wrapping_sub(self.seen));
         let held = elapsed < HOLD_MILLIS && within_reach(self.position, position, elapsed);
         if held && elapsed < RECHECK_MILLIS {
             return true;

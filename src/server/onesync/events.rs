@@ -313,6 +313,13 @@ impl<'a> GameEvent<'a> {
         }
     }
 
+    pub(super) fn bullet_hit(&self, ped: u16) -> Option<u32> {
+        match &self.extra {
+            Some(ExtraEvent::Gameplay(event)) => event.bullet_hit(ped),
+            _ => None,
+        }
+    }
+
     pub(super) fn targets(&self, player: u16) -> bool {
         self.targets.contains(&player.to_le_bytes())
     }

@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BinaryHeap},
+    iter::Peekable,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -10,12 +11,14 @@ use std::{
 
 use super::{
     ARQ_HISTORY_FRAMES, ARQ_RETRY_MILLIS, CREATE, CREATE_REPEAT_FRAMES, CREATE_REPEATS, Entity,
-    Entry, MAX_FRAME_PAYLOAD, MAX_PENDING_REMOVALS, MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE,
-    PLAYER_TYPE, Player, Population, RECENT_LOSS_FRAMES, REMOVAL_RETRY_FRAMES, RETRY_FRAMES,
-    Recipient, Replication, ReplicationSettings, Reverse, ScriptWorld, SentEntity, ServerClone,
-    Sighting, SlotEvent, StreamScope, UPDATE, Visibility, codec,
+    MAX_FRAME_PAYLOAD, MAX_PENDING_REMOVALS, MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE, PLAYER_TYPE,
+    Player, Population, RECENT_LOSS_FRAMES, REMOVAL_RETRY_FRAMES, RETRY_FRAMES, Recipient,
+    Replication, ReplicationSettings, Reverse, ScriptWorld, SentEntity, ServerClone, Sighting,
+    SlotEvent, StreamScope, UPDATE, Visibility, codec,
     collision::{CollisionMap, MapView, WorkerMap},
-    control, is_vehicle,
+    control,
+    decoy::Decoy,
+    is_vehicle,
 };
 
 use crate::server::onesync::event_log::{self, event_log};
@@ -93,9 +96,14 @@ impl Replication {
                         kind: entity.entity_type,
                         owner_update: entity.needs_owner_update(),
                         revision: entity.revision,
+                        tracks_nodes: entity.node_revisions.is_some(),
                         entity,
                         bucket,
                         radius,
+                        position: index.map_or_else(
+                            || entity.stream_position(&self.entities, self.settings.fog_of_war),
+                            |index| index.position(id),
+                        ),
                         occupied: occupied.contains(&id),
                     }
                 })
@@ -104,6 +112,7 @@ impl Replication {
         };
         let builder = FrameBuilder {
             entities: &self.entities,
+            decoys: &self.decoys,
             table,
             names: &self.names,
             big: self.big,
@@ -128,13 +137,14 @@ impl Replication {
         let mut scope_events = Vec::new();
         if workers < 2 {
             let collision = self.collision.as_ref().map(CollisionMap::view);
+            let mut candidates = Vec::new();
             for (position, (&id, recipient)) in order.iter().zip(&mut recipients).enumerate() {
                 if expired(position) {
                     break;
                 }
                 let frame = recipient.take().and_then(|recipient| {
                     let player = self.players.get_mut(&id)?;
-                    builder.build(id, player, &recipient, collision)
+                    builder.build(id, player, &recipient, collision, &mut candidates)
                 });
                 frames.push(frame.map(|(fragments, events)| {
                     scope_events.push((id, events));
@@ -156,6 +166,7 @@ impl Replication {
             };
             let work = |map: Option<WorkerMap>| {
                 let collision = map.as_ref().map(WorkerMap::view);
+                let mut candidates = Vec::new();
                 while !stopped.load(Ordering::Relaxed) {
                     let position = next.fetch_add(1, Ordering::Relaxed);
                     let (Some(&id), Some(job)) = (order.get(position), jobs.get(position)) else {
@@ -164,7 +175,9 @@ impl Replication {
                     let mut job = job.lock().expect("replica job");
                     let (player, recipient, frame) = &mut *job;
                     *frame = Some(player.as_deref_mut().zip(recipient.as_ref()).and_then(
-                        |(player, recipient)| builder.build(id, player, recipient, collision),
+                        |(player, recipient)| {
+                            builder.build(id, player, recipient, collision, &mut candidates)
+                        },
                     ));
                     if expired(position + 1) {
                         stopped.store(true, Ordering::Relaxed);
@@ -212,15 +225,28 @@ impl Replication {
 const WORK_PER_THREAD: Duration = Duration::from_millis(2);
 
 type Frame = (Vec<Vec<u8>>, Vec<(u16, bool)>);
+type Candidate = Reverse<(u64, Reverse<u64>, bool, u16, u16)>;
+
+const DECOY_SLOT: u16 = u16::MAX;
 
 const REDM_RESERVED_SLOT: u8 = 16;
 
-fn usable_slots(redm: bool) -> u128 {
+pub(super) fn usable_slots(redm: bool) -> u128 {
     if redm {
         0x7fff_ffff & !(1 << REDM_RESERVED_SLOT)
     } else {
         !(1 << control::RESERVED_SLOT)
     }
+}
+
+fn next_known<'a>(
+    visible: &mut Peekable<impl Iterator<Item = (u16, &'a mut Visibility)>>,
+    object: u16,
+) -> Option<&'a mut Visibility> {
+    while visible.next_if(|&(id, _)| id < object).is_some() {}
+    visible
+        .next_if(|&(id, _)| id == object)
+        .map(|(_, known)| known)
 }
 
 struct Tracked<'a> {
@@ -229,14 +255,17 @@ struct Tracked<'a> {
     kind: u8,
     owner_update: bool,
     revision: u64,
+    tracks_nodes: bool,
     entity: &'a Entity,
     bucket: Option<i32>,
     radius: Option<f32>,
+    position: Option<[f32; 3]>,
     occupied: bool,
 }
 
 struct FrameBuilder<'a> {
     entities: &'a BTreeMap<u16, Entity>,
+    decoys: &'a BTreeMap<u16, Decoy>,
     table: Vec<Tracked<'a>>,
     names: &'a BTreeMap<u16, Arc<str>>,
     big: bool,
@@ -257,6 +286,7 @@ impl FrameBuilder<'_> {
         player: &mut Player,
         recipient: &Recipient,
         collision: Option<MapView>,
+        spare: &mut Vec<Candidate>,
     ) -> Option<Frame> {
         let now_millis = self.now_millis;
         let world = self.script_world.map(ScriptWorld::shared);
@@ -283,7 +313,8 @@ impl FrameBuilder<'_> {
                 .last_loss
                 .is_some_and(|loss| frame - loss < RECENT_LOSS_FRAMES);
         let slots = usable_slots(self.redm);
-        let mut candidates = Vec::new();
+        let mut candidates = std::mem::take(spare);
+        candidates.clear();
         let mut slot_distances = Vec::new();
         let mut scope_events = Vec::new();
         let selected = scope
@@ -294,6 +325,10 @@ impl FrameBuilder<'_> {
             Some(slots) => slots.len(),
             None => self.table.len(),
         };
+        let pending = player.pending_removals.len();
+        let blocked = player.blocked_objects();
+        let mut left = Vec::new();
+        let mut visible = player.visible.iter_mut().peekable();
         for position in 0..count {
             let slot = selected
                 .as_ref()
@@ -304,12 +339,14 @@ impl FrameBuilder<'_> {
                 kind,
                 owner_update,
                 revision,
+                tracks_nodes,
                 entity,
                 bucket,
                 radius,
+                position,
                 occupied,
             } = &self.table[slot];
-            if player.has_pending_removal(object_id) {
+            if blocked.binary_search(&object_id).is_ok() {
                 continue;
             }
             if owner == net_id
@@ -320,15 +357,15 @@ impl FrameBuilder<'_> {
                         .is_some_and(|state| state.bucket != recipient.bucket)
                 })
             {
-                if player.pending_removals.len() < MAX_PENDING_REMOVALS
+                if pending + left.len() < MAX_PENDING_REMOVALS
                     && player.culled_owned.insert(object_id)
                 {
-                    player.leave_scope(object_id, entity.owner, self.names);
-                    player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
+                    let known = next_known(&mut visible, object_id);
+                    left.push((object_id, entity, known.and_then(|known| known.slot)));
                 }
                 continue;
             }
-            let mut known = player.visible.get_mut(&object_id);
+            let mut known = next_known(&mut visible, object_id);
             let owner_notice = owner == net_id
                 && (player.culled_owned.contains(&object_id)
                     || known.as_ref().is_some_and(|entry| entry.owner_notice));
@@ -339,18 +376,15 @@ impl FrameBuilder<'_> {
             if !in_bucket && known.is_none() {
                 continue;
             }
-            let position = if in_bucket {
-                scope.position(object_id, entity)
-            } else {
-                None
-            };
+            let position = position.filter(|_| in_bucket);
+            let spot = recipient.spot(position);
             let relevant = if in_bucket && owner != 0 {
                 scope
                     .in_range(
                         recipient,
                         object_id,
                         (owner, kind),
-                        position,
+                        &spot,
                         radius.or(recipient.radius),
                         known.is_some(),
                     )
@@ -371,13 +405,14 @@ impl FrameBuilder<'_> {
                 Some(player_or_vehicle) => player_or_vehicle,
                 None if (owner_notice || owner_update) && owner == net_id && in_bucket => false,
                 None => {
-                    if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
+                    if let Some(known) = known
+                        && pending + left.len() < MAX_PENDING_REMOVALS
+                    {
                         event_log!(
                             "destroying entity {object_id}:{} for client {net_id} due to scope exit",
                             entity.uniqifier
                         );
-                        player.leave_scope(object_id, entity.owner, self.names);
-                        player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
+                        left.push((object_id, entity, known.slot));
                         if self.big && entity.entity_type == PLAYER_TYPE {
                             scope_events.push((entity.owner, false));
                         }
@@ -385,8 +420,7 @@ impl FrameBuilder<'_> {
                     continue;
                 }
             };
-            let distance_squared =
-                position.and_then(|position| recipient.distance_squared(position, 2));
+            let distance_squared = spot.flat_distance;
             if self.big
                 && self.names.len() > slots.count_ones() as usize + 1
                 && kind == PLAYER_TYPE
@@ -407,7 +441,7 @@ impl FrameBuilder<'_> {
                     && known.create_repeats < CREATE_REPEATS
                     && known
                         .create_frame
-                        .is_some_and(|created| frame - created >= CREATE_REPEAT_FRAMES)
+                        .is_some_and(|created| frame - u64::from(created) >= CREATE_REPEAT_FRAMES)
                 {
                     known.create_repeats += 1;
                     known.create_frame = None;
@@ -415,34 +449,30 @@ impl FrameBuilder<'_> {
                 }
                 let creating = known.create_frame.is_none();
                 if known.sent_frame != 0 {
-                    let delay = scope.sync_delay(recipient, kind, position, player_or_vehicle);
-                    let unchanged = known.sent_revision == revision;
-                    if !creating
-                        && known
-                            .last_sync_millis
-                            .is_some_and(|sent| now_millis.saturating_sub(sent) < delay)
-                    {
+                    let delay = scope.sync_delay(recipient, kind, &spot, player_or_vehicle);
+                    let unchanged = known.sent_revision == revision as u32;
+                    if !creating && known.synced_within(delay, now_millis) {
                         continue;
                     }
-                    if !self.settings.arq && entity.node_revisions.is_some() {
+                    if !self.settings.arq && tracks_nodes {
                         if unchanged && known.create_frame != Some(known.sent_frame) {
-                            known.last_sync_millis = Some(now_millis);
+                            known.last_sync_millis = Some(now_millis as u32);
                             continue;
                         }
                     } else if self.settings.arq {
-                        if known.acknowledged_revision == Some(revision)
+                        if known.acknowledged_revision == Some(revision as u32)
                             || ((creating || unchanged)
-                                && known.last_sync_millis.is_some_and(|sent| {
-                                    now_millis.saturating_sub(sent) < ARQ_RETRY_MILLIS
-                                }))
+                                && known.synced_within(ARQ_RETRY_MILLIS, now_millis))
                         {
                             continue;
                         }
-                    } else if frame - known.sent_frame < RETRY_FRAMES && (creating || unchanged) {
+                    } else if frame - u64::from(known.sent_frame) < RETRY_FRAMES
+                        && (creating || unchanged)
+                    {
                         continue;
                     }
                 }
-                (known.sent_frame, creating)
+                (u64::from(known.sent_frame), creating)
             } else {
                 (0, true)
             };
@@ -460,13 +490,19 @@ impl FrameBuilder<'_> {
             } + u64::from(
                 distance_squared.is_some_and(|distance| distance <= NEAR_DISTANCE.powi(2)),
             ) * 3;
-            candidates.push((
+            candidates.push(Reverse((
                 last_frame.saturating_sub(priority),
                 Reverse(priority),
+                !creating,
                 object_id,
-                entity,
-                creating,
-            ));
+                slot as u16,
+            )));
+        }
+        let gone: Vec<_> = left.iter().map(|&(object_id, ..)| object_id).collect();
+        player.visible.remove_sorted(&gone);
+        for (object_id, entity, slot) in left {
+            player.release_slot(slot, entity.owner, self.names);
+            player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
         }
         #[cfg(test)]
         WORLD_HOLD_NS.fetch_add(
@@ -489,14 +525,39 @@ impl FrameBuilder<'_> {
                     scope_events.push((entity.owner, false));
                 }
             }
-            candidates.retain(|&(_, _, id, entity, _)| {
-                entity.entity_type != PLAYER_TYPE
-                    || entity.owner == net_id
+            candidates.retain(|&Reverse((.., id, slot))| {
+                let tracked = &self.table[usize::from(slot)];
+                tracked.kind != PLAYER_TYPE
+                    || tracked.owner == net_id
                     || near
                         .binary_search_by_key(&id, |&(_, _, object)| object)
                         .is_ok()
             });
         }
+        let decoy = self
+            .decoys
+            .get(&net_id)
+            .and_then(|test| Some((test.object, test.entity.as_ref()?)))
+            .filter(|&(id, _)| player.entity_id.is_some() && !player.has_pending_removal(id));
+        if let Some((id, entity)) = decoy {
+            let known = player.visible.get(&id);
+            if known.is_none_or(|known| {
+                known.sent_frame == 0 || known.sent_revision != entity.revision as u32
+            }) {
+                candidates.push(Reverse((
+                    known.map_or(0, |known| known.sent_frame.into()),
+                    Reverse(0),
+                    known.is_some_and(|known| known.create_frame.is_some()),
+                    id,
+                    DECOY_SLOT,
+                )));
+            }
+        }
+        let is_decoy = |id: u16| decoy.is_some_and(|(object, _)| object == id);
+        let candidate = |slot: u16| match decoy {
+            Some((_, entity)) if slot == DECOY_SLOT => entity,
+            _ => self.table[usize::from(slot)].entity,
+        };
         let mut removals: Vec<_> = player
             .pending_removals
             .iter()
@@ -511,7 +572,7 @@ impl FrameBuilder<'_> {
                                 frame - sent >= REMOVAL_RETRY_FRAMES
                             }
                         })
-                        && !candidates.iter().any(|&(_, _, id, ..)| id == key.0)))
+                        && !candidates.iter().any(|&Reverse((.., id, _))| id == key.0)))
                 .then_some((pending.last_sent, key, pending.culled_type.is_some()))
             })
             .collect();
@@ -530,16 +591,16 @@ impl FrameBuilder<'_> {
         }
         let mut free_slots = !player.assigned_slots & slots;
         if self.big && free_slots == 0 {
-            candidates.retain(|&(_, _, id, entity, _)| {
-                entity.entity_type != PLAYER_TYPE || player.visible.contains_key(&id)
+            candidates.retain(|&Reverse((.., id, slot))| {
+                candidate(slot).entity_type != PLAYER_TYPE || player.visible.contains_key(&id)
             });
         }
-        candidates.sort_unstable_by_key(|&(last_frame, priority, id, _, creating)| {
-            (last_frame, priority, !creating, id)
-        });
+        let mut queue = BinaryHeap::from(candidates);
         let mut written = Vec::new();
         let mut payload_size = 0;
-        for (_, _, object_id, entity, creating) in candidates {
+        while let Some(Reverse((.., created, object_id, slot))) = queue.pop() {
+            let entity = candidate(slot);
+            let creating = !created;
             let needs_slot = self.big
                 && entity.entity_type == PLAYER_TYPE
                 && !player.visible.contains_key(&object_id);
@@ -565,13 +626,21 @@ impl FrameBuilder<'_> {
                         selected |= 1_u64 << index;
                     }
                 }
-                match self.index {
+                match self.index.filter(|_| !is_decoy(object_id)) {
                     Some(index) => index.delta(object_id, entity, selected),
                     None => entity
                         .tree
                         .encode_nodes(UPDATE, false, selected)
                         .map(Cow::Owned),
                 }
+            } else if let (None, false, Some(index)) = (
+                &entity.node_revisions,
+                creating || is_decoy(object_id),
+                self.index,
+            ) {
+                index
+                    .delta(object_id, entity, u64::MAX)
+                    .or_else(|| entity.awaiting_owner.then(Cow::default))
             } else {
                 entity
                     .tree
@@ -610,6 +679,7 @@ impl FrameBuilder<'_> {
                 break;
             }
         }
+        *spare = queue.into_vec();
         for (object_id, entity, create, update, _, dependent_frame) in &written {
             if let Some(payload) = create {
                 event_log!("creating entity {object_id} for client {net_id}");
@@ -679,20 +749,15 @@ impl FrameBuilder<'_> {
                     entered: true,
                 });
             }
-            let (known, entered_scope) = match player.visible.entry(object_id) {
-                Entry::Occupied(entry) => (entry.into_mut(), false),
-                Entry::Vacant(entry) => (
-                    entry.insert(Visibility {
-                        slot,
-                        uniqifier: entity.uniqifier,
-                        sighting: entity
-                            .stream_position(self.entities, self.settings.fog_of_war)
-                            .map(|position| Sighting::new(position, now_millis)),
-                        ..Visibility::default()
-                    }),
-                    true,
-                ),
-            };
+            let (known, entered_scope) =
+                player.visible.get_or_insert_with(object_id, || Visibility {
+                    slot,
+                    uniqifier: entity.uniqifier,
+                    sighting: entity
+                        .stream_position(self.entities, self.settings.fog_of_war)
+                        .map(|position| Sighting::new(position, now_millis)),
+                    ..Visibility::default()
+                });
             if create.is_some() {
                 if player.culled_owned.remove(&object_id) {
                     known.owner_notice = true;
@@ -705,22 +770,27 @@ impl FrameBuilder<'_> {
                 for key in prior {
                     player.pending_removals.remove(&key);
                 }
-                if self.big && entity.entity_type == PLAYER_TYPE && entered_scope {
+                if self.big
+                    && entity.entity_type == PLAYER_TYPE
+                    && entered_scope
+                    && !is_decoy(object_id)
+                {
                     scope_events.push((entity.owner, true));
                 }
                 if !self.settings.arq {
-                    known.create_frame = Some(frame);
+                    known.create_frame = Some(frame as u32);
                 }
             }
             if dependency == 0 {
-                known.base_frame = frame;
+                known.base_frame = frame as u32;
             }
             if !self.settings.arq {
                 known.owner_notice = false;
             }
-            known.sent_frame = frame;
-            known.sent_revision = entity.revision;
-            known.last_sync_millis = (self.settings.arq || create.is_none()).then_some(now_millis);
+            known.sent_frame = frame as u32;
+            known.sent_revision = entity.revision as u32;
+            known.last_sync_millis =
+                (self.settings.arq || create.is_none()).then_some(now_millis as u32);
         }
         Some((fragments, scope_events))
     }

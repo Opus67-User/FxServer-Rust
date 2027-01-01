@@ -128,17 +128,17 @@ fn heading_components(heading: f32) -> [(usize, usize); 4] {
     [(2, largest), (11, 1023), (11, 1023), (11, component)]
 }
 
-fn sector_axis(value: f32, origin: f32, width: f32) -> (usize, f32) {
+pub(super) fn sector_axis(value: f32, origin: f32, width: f32) -> (usize, f32) {
     let index = (f64::from(value) / f64::from(width) + f64::from(origin)) as usize;
     let relative = value - (index as f32 - origin) * width;
     (index, relative / width)
 }
 
-fn offset(ratio: f32, resolution: usize) -> usize {
+pub(super) fn offset(ratio: f32, resolution: usize) -> usize {
     (ratio * ((1 << resolution) - 1) as f32) as usize
 }
 
-fn node(fields: &[(usize, usize)]) -> NodeData {
+pub(super) fn node(fields: &[(usize, usize)]) -> NodeData {
     let mut bits = BitOutput::default();
     for &(width, value) in fields {
         bits.write(width, value);
