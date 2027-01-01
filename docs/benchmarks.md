@@ -13,9 +13,9 @@ Time until all resources run and the server answers. Median of 5 starts, and of 
 | 4 resources with 2,000 stream files and 1 GB, first start | 4.56 s | **0.33 s** |
 | The same, second start | 1,428 ms | **160 ms** |
 | Memory with 128 Lua resources | 133 MB | **61 MB** |
-| Memory with 8 JavaScript resources | 106 MB | **84 MB** |
+| Memory with 8 JavaScript resources | 106 MB | **86 MB** |
 
-The JavaScript memory was measured again after Beta 52, when these resources began to share one Node.js process. Each still has its own thread and memory. With Beta 52 they needed 114 MB.
+The JavaScript memory was measured again with Beta 53, in which these resources share one Node.js process. Each still has its own thread and memory. With Beta 52 they needed 114 MB.
 
 FXServer also checks its license online during the start. Rust ran in Local mode without that check.
 
