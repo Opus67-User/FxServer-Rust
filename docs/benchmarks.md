@@ -62,6 +62,33 @@ Median of both launch orders, in ms. Lower is better. JSON, MessagePack, events 
 
 Other programs were open during the runs. Rust was faster in both launch orders, except for `GetHashKey` and `LoadResourceFile`, which changed sides, and `VerifyPasswordHash`. A second math loop of only 0.15 ms is too short to compare.
 
+## Single calls
+
+Nanoseconds for one call, measured after Beta 54 on the same PC against FXServer 38781: best of 3 starts, OneSync on, 101 server vehicles, no players. Differences below 20% can be noise.
+
+| Call | FXServer | Beta 54 | Now |
+| --- | ---: | ---: | ---: |
+| `GetEntityCoords` | 94 | 426 | **93** |
+| `GetEntityRotation` | 130 | 350 | **93** |
+| `GetEntityHealth` | 87 | 139 | 92 |
+| `GetVehicleColours` | 111 | 2,373 | 141 |
+| `GetPedInVehicleSeat` | 105 | 304 | **101** |
+| Distance between an entity and a point | 138 | 1,101 | 154 |
+| `IsPointInsideColshape` | 65 | 475 | 147 |
+| `GlobalState` read, number | 446 | 318 | **235** |
+| `Entity(x).state` read, number | 978 | 1,016 | **771** |
+| `TriggerEvent` with a number | 4,005 | 6,150 | **3,498** |
+| Export with two numbers | 4,631 | 4,604 | **3,769** |
+| `json.decode` of a player | 7,031 | 7,104 | **4,721** |
+| `GetResourceMetadata` | 240 | 670 | 443 |
+| `LoadResourceFile` | 80,828 | 70,031 | **59,250** |
+| `SaveResourceFile` | 76,000 | 181,125 | 103,562 |
+| `io.open` and read | 47,266 | 218,156 | 111,594 |
+
+Of 93 calls 61 are faster than on FXServer, 38 were with Beta 54.
+
+Time for one server tick with 200 players and 3,000 entities, without sending, on one core: 9.4 ms instead of 11.5 ms, and 22.9 ms instead of 30.2 ms when all stand together. Eight JavaScript resources with `setTick` need about 45% less CPU time.
+
 ## How to repeat
 
 You need Python with `psutil`, the original server in a folder of its own, and a license key in `CFX_BENCH_LICENSE_KEY`. Cfx refuses license checks after many starts in a short time (HTTP 429), so leave about a minute between the commands.
