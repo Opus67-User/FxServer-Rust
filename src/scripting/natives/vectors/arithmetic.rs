@@ -47,15 +47,7 @@ pub(super) fn register(lua: &Lua, metatable: &Table) -> mlua::Result<()> {
             .call::<Function>(dispatch)?;
         metatable.raw_set(operation.name(), function)?;
     }
-    metatable.raw_set(
-        MetaMethod::BNot.name(),
-        lua.create_function(|lua, ()| {
-            Err::<(), _>(Error::runtime(format!(
-                "{}attempt to perform bitwise operation on a vector value",
-                location(lua, 1)
-            )))
-        })?,
-    )
+    Ok(())
 }
 
 fn operand_error(
@@ -64,32 +56,22 @@ fn operand_error(
     left: Value,
     right: Value,
 ) -> mlua::Result<Error> {
-    let bitwise = is_bitwise(operation);
     let string_left = left.is_string();
-    let message = if !bitwise && (string_left || right.is_string()) {
-        let other = if string_left && lua.coerce_number(left)?.is_none() {
-            "vector"
-        } else {
-            "string"
-        };
-        let name = operation.name().trim_start_matches('_');
-        format!("attempt to {name} a 'string' with a '{other}'")
+    if is_bitwise(operation) || !(string_left || right.is_string()) {
+        return Ok(Error::runtime(
+            "attempt to perform arithmetic on a vector value",
+        ));
+    }
+    let other = if string_left && lua.coerce_number(left)?.is_none() {
+        "vector"
     } else {
-        let vector_left = vector(&left).is_some();
-        let kind = match (bitwise, vector_left) {
-            (true, _) => "bitwise operation",
-            (false, true) => "unsupported operation",
-            (false, false) => "arithmetic",
-        };
-        let operand = if vector_left || number(&left).is_some() {
-            "vector"
-        } else {
-            left.type_name()
-        };
-        format!("attempt to perform {kind} on a {operand} value")
+        "string"
     };
-    let level = if string_left && !bitwise { 3 } else { 2 };
-    Ok(Error::runtime(format!("{}{message}", location(lua, level))))
+    let name = operation.name().trim_start_matches('_');
+    let location = location(lua, if string_left { 3 } else { 2 });
+    Ok(Error::runtime(format!(
+        "{location}attempt to {name} a 'string' with a '{other}'"
+    )))
 }
 
 fn concat(lua: &Lua, left: Value, right: Value) -> mlua::Result<Value> {

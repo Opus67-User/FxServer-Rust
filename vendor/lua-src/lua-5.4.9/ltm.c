@@ -161,14 +161,58 @@ static int vectoroperand (const TValue *o, int kind, float *components) {
 }
 
 
-static int unsupportedoperand (lua_State *L, const TValue *o, TMS event) {
-  switch (ttype(o)) {
-    case LUA_TNIL: case LUA_TBOOLEAN: return 1;
-    case LUA_TTABLE: return notm(luaT_gettmbyobj(L, o, event));
-    case LUA_TUSERDATA:
-      return ttisvector(o) && vectorvalue(o)->kind != LUA_QUATERNION;
-    default: return 0;
-  }
+static int combineswithvector (const TValue *o) {
+  return ttisvector(o) || ttisnumber(o);
+}
+
+
+static int isbitwise (TMS event) {
+  return event == TM_BNOT || (event >= TM_BAND && event <= TM_SHR);
+}
+
+
+static int hasownoperation (lua_State *L, const TValue *o, TMS event) {
+  if (ttisvector(o) || ttisnumber(o))
+    return 0;
+  return (ttisstring(o) && !isbitwise(event)) ||
+         !notm(luaT_gettmbyobj(L, o, event));
+}
+
+
+static int validvectors (int left, int right, TMS event) {
+  if (left != LUA_QUATERNION && right != LUA_QUATERNION)
+    return left == right;
+  if (left == right)
+    return event == TM_ADD || event == TM_SUB || event == TM_MUL;
+  return event == TM_MUL && left != LUA_VECTOR2 && right != LUA_VECTOR2;
+}
+
+
+static int validoperation (const TValue *p1, const TValue *p2, TMS event) {
+  if (event == TM_BNOT || !combineswithvector(p1) || !combineswithvector(p2))
+    return 0;
+  if (ttisvector(p1) && ttisvector(p2))
+    return validvectors(vectorvalue(p1)->kind, vectorvalue(p2)->kind, event);
+  if (ttisvector(p2))
+    return event == TM_ADD || event == TM_SUB || event == TM_MUL ||
+           event == TM_DIV;
+  if (vectorvalue(p1)->kind == LUA_QUATERNION)
+    return event == TM_MUL || event == TM_DIV || event == TM_POW;
+  return !isbitwise(event) || ttisinteger(p2);
+}
+
+
+static void checkvectors (lua_State *L, const TValue *p1, const TValue *p2,
+                          TMS event) {
+  if (event == TM_UNM || hasownoperation(L, p1, event) ||
+      hasownoperation(L, p2, event) || validoperation(p1, p2, event))
+    return;
+  if (ttisnumber(p1))
+    p1 = p2;
+  else if (ttisvector(p1) && !isbitwise(event))
+    luaG_typeerror(L, p1, "perform unsupported operation on");
+  luaG_typeerror(L, p1, isbitwise(event) ? "perform bitwise operation on"
+                                         : "perform arithmetic on");
 }
 
 
@@ -179,11 +223,9 @@ static int vectorarith (lua_State *L, const TValue *p1, const TValue *p2,
   if (!ttisvector(p1) && !ttisvector(p2))
     return 0;
   kind = vectorvalue(ttisvector(p1) ? p1 : p2)->kind;
-  if (kind == LUA_QUATERNION)
-    return 0;
-  if (!vectoroperand(p1, kind, a) || !vectoroperand(p2, kind, b)) {
-    if (ttisvector(p1) && event <= TM_IDIV && unsupportedoperand(L, p2, event))
-      luaG_typeerror(L, p1, "perform unsupported operation on");
+  if (kind == LUA_QUATERNION || !vectoroperand(p1, kind, a) ||
+      !vectoroperand(p2, kind, b)) {
+    checkvectors(L, p1, p2, event);
     return 0;
   }
   for (i = 0; i < vectorsize(kind); i++) {
@@ -193,7 +235,7 @@ static int vectorarith (lua_State *L, const TValue *p1, const TValue *p2,
       case TM_MUL: a[i] *= b[i]; break;
       case TM_DIV: a[i] /= b[i]; break;
       case TM_UNM: a[i] = -a[i]; break;
-      default: return 0;
+      default: checkvectors(L, p1, p2, event); return 0;
     }
   }
   setuvalue(L, s2v(res), luaS_newvector(L, a, kind));
@@ -223,8 +265,25 @@ void luaT_trybinTM (lua_State *L, const TValue *p1, const TValue *p2,
 }
 
 
+static void checkconcat (lua_State *L, const TValue *p1, const TValue *p2) {
+  if (!ttisvector(p1) && !ttisvector(p2))
+    return;
+  if (ttisvector(p1) && ttisboolean(p2) &&
+      vectorsize(vectorvalue(p1)->kind) < 4)
+    return;
+  if ((!ttisstring(p1) && hasownoperation(L, p1, TM_CONCAT)) ||
+      (!ttisstring(p2) && hasownoperation(L, p2, TM_CONCAT)))
+    return;
+  if (!ttisstring(p1) && !combineswithvector(p1))
+    luaG_typeerror(L, p1, "concatenate");
+  if (!ttisstring(p2) && !combineswithvector(p2))
+    luaG_typeerror(L, p2, "concatenate");
+}
+
+
 void luaT_tryconcatTM (lua_State *L) {
   StkId top = L->top.p;
+  checkconcat(L, s2v(top - 2), s2v(top - 1));
   if (l_unlikely(!callbinTM(L, s2v(top - 2), s2v(top - 1), top - 2,
                                TM_CONCAT)))
     luaG_concaterror(L, s2v(top - 2), s2v(top - 1));

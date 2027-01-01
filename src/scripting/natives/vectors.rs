@@ -441,7 +441,25 @@ mod tests {
             end
             same({4.0, 1.0, 2.0, 3.0}, table.unpack(turn))
             same({4.0, 1.0, 2.0, 3.0}, turn())
+            local nothing, two = nil, vector2(1, 2)
             for message, action in pairs({
+                ["attempt to perform arithmetic on a nil value (upvalue 'nothing')"] =
+                    function() return nothing + place end,
+                ["attempt to perform arithmetic on a vector value (upvalue 'place')"] =
+                    function() return 2 ^ place end,
+                ["attempt to perform arithmetic on a function value (global 'assert')"] =
+                    function() return assert * place end,
+                ["attempt to perform unsupported operation on a vector value (upvalue 'turn')"] =
+                    function() return turn * two end,
+                ["attempt to perform bitwise operation on a vector value (upvalue 'place')"] =
+                    function() return ~place end,
+                ["attempt to perform bitwise operation on a vector value (upvalue 'two')"] =
+                    function() return two & 2.0 end,
+                ["attempt to perform bitwise operation on a nil value (upvalue 'nothing')"] =
+                    function() return nothing & place end,
+                ["attempt to concatenate a nil value (upvalue 'nothing')"] =
+                    function() return place .. nothing end,
+                ["attempt to add a 'string' with a 'string'"] = function() return place + '1' end,
                 ["attempt to index a vector value (upvalue 'place')"] = function() return place[4] end,
                 ["attempt to mutate a vector value (upvalue 'place')"] = function() place.x = 1 end,
                 ["attempt to perform unsupported operation on a vector value (upvalue 'place')"] =
