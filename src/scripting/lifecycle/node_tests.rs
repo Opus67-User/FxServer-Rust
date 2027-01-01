@@ -329,6 +329,8 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
         assert.throws(() => fs.readFileSync('../secret'), {code: 'ERR_ACCESS_DENIED'});
         assert.equal(typeof require('net').connect, 'function');
         assert.equal(require('node:fs/promises'), fs.promises);
+        assert.equal(process.allowedNodeEnvironmentFlags, process.allowedNodeEnvironmentFlags);
+        assert.ok(process.allowedNodeEnvironmentFlags.has('--max-old-space-size'));
         const dir = require('node:path').join(GetResourcePath(GetCurrentResourceName()), 'node_modules');
         assert.throws(() => fs.readFileSync(0), {code: 'ERR_ACCESS_DENIED'});
         assert.throws(() => fs.writeFileSync(require('path').join(dir, '..', '..', 'other.txt'), 'x'), {code: 'ERR_ACCESS_DENIED'});
