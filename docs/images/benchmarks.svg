@@ -4,60 +4,60 @@
   <text x="42" y="70" font-size="54" font-weight="700" letter-spacing="-2">Lua benchmarks</text>
   <g text-anchor="end">
     <text x="1156" y="45" font-size="23" font-weight="700">FXServer 38790 → Rust</text>
-    <text x="1156" y="76" font-size="20" fill="#bcbcbc">Windows · Median of 18 batches</text>
+    <text x="1156" y="76" font-size="20" fill="#bcbcbc">Windows · Median of both launch orders</text>
   </g>
   <path d="M44 106H1156 M44 298H1156 M44 490H1156" stroke="#393939"/>
   <g transform="translate(44 134)">
-    <text y="15" font-size="25" fill="#ddd">KVP reads</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−57.6%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">10.629 → 4.502 ms</text>
+    <text y="15" font-size="25" fill="#ddd">msgpack.pack</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−68.7%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">5.658 → 1.770 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="108.42" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="80.10" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
   <g transform="translate(427 134)">
-    <text y="15" font-size="25" fill="#ddd">GetConvarInt</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−47.3%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">12.840 → 6.761 ms</text>
+    <text y="15" font-size="25" fill="#ddd">TriggerClientEvent</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−61.5%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">6.793 → 2.615 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="134.79" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="98.57" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
   <g transform="translate(810 134)">
-    <text y="15" font-size="25" fill="#ddd">KVP changes</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−46.8%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">18.478 → 9.835 ms</text>
+    <text y="15" font-size="25" fill="#ddd">KVP reads</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−59.5%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">9.489 → 3.840 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="136.26" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="103.58" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
   <g transform="translate(44 326)">
-    <text y="15" font-size="25" fill="#ddd">Named natives</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−22.4%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">1.182 → 0.917 ms</text>
+    <text y="15" font-size="25" fill="#ddd">TriggerEvent</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−53.5%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">18.277 → 8.500 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="198.56" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="119.05" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
   <g transform="translate(427 326)">
-    <text y="15" font-size="25" fill="#ddd">Resource files</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−27.5%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">190.959 → 138.436 ms</text>
+    <text y="15" font-size="25" fill="#ddd">json.encode</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−50.1%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">4.093 → 2.044 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="185.59" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="127.87" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
   <g transform="translate(810 326)">
-    <text y="15" font-size="25" fill="#ddd">Resource registry</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−24.2%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">40.850 → 30.953 ms</text>
+    <text y="15" font-size="25" fill="#ddd">GetConvarInt</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−47.8%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">10.623 → 5.546 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="193.98" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="133.66" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>

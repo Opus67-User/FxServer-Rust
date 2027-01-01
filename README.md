@@ -10,7 +10,7 @@
 ![Windows x64](https://img.shields.io/badge/Windows%2010%20%2F%2011-x64-black)
 [![License](https://img.shields.io/badge/license-Apache--2.0-black)](LICENSE)
 
-[**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.51/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Custom commands](docs/custom-commands.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
+[**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.52/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Custom commands](docs/custom-commands.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
 
 </div>
 
@@ -19,7 +19,7 @@
 
 ## Quick start
 
-1. Put [FXServer.exe](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.51/FXServer.exe) in an empty, writable folder and start it. The first start needs internet.
+1. Put [FXServer.exe](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.52/FXServer.exe) in an empty, writable folder and start it. The first start needs internet.
 2. Enter `n` for a local server, then finish the txAdmin setup at `http://127.0.0.1:40120`.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
@@ -68,21 +68,19 @@ Started from txAdmin or with `--escrow`, a server with a license key takes its n
 
 ## Benchmarks
 
-Beta 49 against the original FXServer 38790 on Windows 11 with an i7-13700H.
+Beta 52 against the original FXServer 38790 on Windows 11 with an i7-13700H.
 
 | | FXServer | Rust |
 | --- | ---: | ---: |
-| Startup with 128 Lua resources | 1.31 s | **0.47 s** |
-| First start with 1 GB of stream files | 18.0 s | **3.4 s** |
-| Memory with 128 Lua resources | 133 MB | **81 MB** |
-| HTTP requests, 8 open connections | 12,141/s | **15,780/s** |
-| HTTP requests, 8 workers opening new connections | 5,042/s | **6,323/s** |
+| Startup with 128 Lua resources | 1.54 s | **0.57 s** |
+| First start with 1 GB of stream files | 4.56 s | **0.33 s** |
+| Memory with 128 Lua resources | 133 MB | **61 MB** |
+| HTTP requests, 8 open connections | 9,102/s | **14,509/s** |
+| HTTP requests, 8 workers opening new connections | 3,680/s | **4,118/s** |
 
 ![Lua batch times against FXServer 38790](docs/images/benchmarks.svg)
 
-In Beta 49, `json.encode` was slower than on FXServer and JavaScript resources needed more memory. FXServer also checked its license during startup and Rust did not.
-
-**Beta 51** was compared only with the build before it: it encodes JSON 2.8 times as fast, sends client events 2.6 times as fast and needs 61 instead of 81 MB with 128 Lua resources. [All results and how to repeat them](docs/benchmarks.md)
+JavaScript resources need a little more memory than on FXServer. FXServer also checked its license during startup and Rust did not. [All results and how to repeat them](docs/benchmarks.md)
 
 ## Build from source
 
