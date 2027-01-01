@@ -378,7 +378,8 @@ mod tests {
                 vector3(huge, nan, 0), vector4(1, 2, 3, 4), vector4(-0.0, 0.1, 16777217, -7),
                 quat(1, 2, 3, 4), quat(0.5, 0.1, 0, -0.0), 0, -0.0, 3, 0.1, 9007199254740993, 1e300,
                 'x', 'y', 'z', 'w', 'r', 'a', '1', '4', 'n', 'xy', 'zzzz', 'q', '', 1, 2, 4, 5, 2.0,
-                2^32 + 1, 0x100000001, true, {},
+                2^32 + 1, 0x100000001, 0x80000000, 0xffffffff, 0x100000000, 0x80000001, 2^31, 2^32 - 1, 2^32,
+                math.mininteger, math.maxinteger, -2^63, 2^63, math.mininteger + 1, -1, -1.0, 0.5, true, {},
             }
             local checked = 0
             for name, operator in pairs(operators) do

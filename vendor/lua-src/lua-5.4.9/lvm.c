@@ -283,13 +283,13 @@ static int floatforloop (StkId ra) {
 
 
 static int vectorindex (const Vector *v, const TValue *key) {
-  int index = -1;
+  unsigned int place = UINT_MAX;
   if (ttisshrstring(key) && tsvalue(key)->shrlen == 1) {
     switch (getshrstr(tsvalue(key))[0]) {
-      case 'x': case 'r': case '1': index = 0; break;
-      case 'y': case 'g': case '2': index = 1; break;
-      case 'z': case 'b': case '3': index = 2; break;
-      case 'w': case 'a': case '4': index = 3; break;
+      case 'x': case 'r': case '1': place = 0; break;
+      case 'y': case 'g': case '2': place = 1; break;
+      case 'z': case 'b': case '3': place = 2; break;
+      case 'w': case 'a': case '4': place = 3; break;
       default: break;
     }
   }
@@ -299,9 +299,9 @@ static int vectorindex (const Vector *v, const TValue *key) {
       position = ivalue(key);
     else if (ttisfloat(key))
       luaV_flttointeger(fltvalue(key), &position, F2Ifloor);
-    index = (int)(unsigned int)l_castS2U(position) - 1;
+    place = (unsigned int)l_castS2U(position) - 1u;
   }
-  return index < vectorsize(v->kind) ? index : -1;
+  return place < (unsigned int)vectorsize(v->kind) ? (int)place : -1;
 }
 
 
