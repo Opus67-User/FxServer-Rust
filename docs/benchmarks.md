@@ -2,6 +2,8 @@
 
 Beta 49 against the original Windows FXServer 38790, measured on December 31, 2026 on one PC: Windows 11, i7-13700H, 32 GB. Both servers got the same resources and ran on localhost. The numbers do not predict gameplay latency or how many players fit on a server.
 
+Beta 51 was compared only with the build before it, see [below](#beta-51).
+
 ## Startup and memory
 
 Time until all resources run and the server answers. Median of 5 starts. The two rows with stream files come from only one start of FXServer and two of Rust.
@@ -61,6 +63,30 @@ Median of 18 batches in both launch orders, in ms. Lower is better. The table in
 | 1,000 `json.encode` | **4.39** | 5.90 | 35% slower |
 
 A game and other programs were open during the runs, and the two launch orders differed by up to 28%. Differences below about 10% mean nothing.
+
+## Beta 51
+
+Measured on January 1, 2027 on the same PC against the last build before the speed and memory work. These numbers come from another day than the tables above, so do not mix them.
+
+| Memory | Before | Beta 51 |
+| --- | ---: | ---: |
+| 128 Lua resources | 81 MB | **61 MB** |
+| 8 JavaScript resources | 136 MB | **115 MB** |
+| Server with txAdmin, Fog of War and oxmysql, no players | 536 MB | **140 MB** |
+
+| Lua, in ms | Before | Beta 51 | |
+| --- | ---: | ---: | --- |
+| 1,000 `msgpack.pack` | 4.89 | **1.56** | 3.1 times as fast |
+| 1,000 `json.encode` | 5.29 | **1.88** | 2.8 times |
+| 1,000 `TriggerClientEvent` | 5.77 | **2.24** | 2.6 times |
+| 1,000 `json.decode` | 8.38 | **4.58** | 1.8 times |
+| 1,000 `TriggerEvent` | 13.83 | **8.03** | 1.7 times |
+| 300 KVP searches | 2.98 | **2.17** | 1.4 times |
+| 1,000 `GlobalState` reads | 4.58 | **3.47** | 1.3 times |
+| 1,000 `msgpack.unpack` | 3.59 | **2.78** | 1.3 times |
+| 25,000 `GetHashKey` | 2.48 | **1.95** | 1.3 times |
+
+The other Lua rows, the startup times and HTTP changed too little to count: by about 10% or less, or by less than two runs of the same build.
 
 ## How to repeat
 
