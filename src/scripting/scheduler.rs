@@ -133,6 +133,7 @@ fn resume_with(lua: &Lua, thread: &Thread, argument: Function) -> mlua::Result<(
             let mut results = 0;
             ffi::luaL_checkstack(thread, 1, std::ptr::null());
             ffi::lua_xmove(state, thread, 1);
+            crate::profiler::functions::fxserver_profile_routine(thread);
             let status = ffi::lua_resume(thread, state, 1, &mut results);
             if status <= ffi::LUA_YIELD {
                 ffi::lua_pop(thread, results);

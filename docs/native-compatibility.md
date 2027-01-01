@@ -48,7 +48,7 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `RemoveBlip` | Removes the blip. Stock leaves it visible, so `rust_client` keeps its own handles. |
 | `import()` and ES modules | Work in server scripts. Stock rejects `import()`. |
 | Native add-ons, `vm` | Need a permission. Stock needs none. |
-| JavaScript files of other resources | `fs` reads every resource folder that was there when the resource started, and writes where `add_filesystem_permission` allows it. `require` loads files only from the own resource. Links are not followed. |
+| JavaScript files of other resources | `fs` reads every resource folder that was there when the resource started, and writes where `add_filesystem_permission` allows it. `require` loads files from the same folders. Links are not followed. |
 | Workers and forked scripts | Cannot read outside the resource folders. Stock can. |
 | Host environment | Not passed to scripts. Stock passes it. |
 | `toggle`, `vstr` | Refuse credentials such as `sv_licenseKey`. A self-running variable stops after 1,024 rounds in RCON. |
@@ -65,12 +65,13 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | `os.microtime`, `os.nanotime` on Linux | Count from the server start. On Windows they count from the computer start, as in stock. |
 | `rawequal` of two equal matrices | False. Stock compares the values. |
 | JavaScript `print`, `read`, `readbuffer` | Missing. On stock `print` ends the server. |
-| `Citizen.startProfiling`, `stopProfiling`, `snap` in JavaScript | `snap` writes `snap.heapsnapshot` into the resource, stock writes it into the server folder. The two profiling functions do nothing. |
+| `Citizen.snap`, `stopProfiling` in JavaScript | `snap` writes `snap.heapsnapshot` into the resource, stock writes it into the server folder. `stopProfiling` returns the same profile as stock but writes no `.cpuprofile` file. |
+| `profiler resource NAME FRAMES` | Records each Lua function of the resource, as in stock, but no memory use. Functions that the server itself runs, such as the parts of `coroutine.wrap`, are listed too. |
 | `Citizen` in JavaScript with a worker permission alone, or with a Node.js version without `process.permission.drop` | The functions are ordinary JavaScript and not native. |
 | `Citizen.LoadNative` | Returns the wrapper on the same lines with the same calls, but with empty lines in place of the documentation and `p0`, `p1` as argument names. |
 | State bag limits | 4,096 keys per bag and 256 MiB in total for keys, local values and replicated values. A full bag is reported once in the console. No limit was found in the source of stock. |
 | Large state bag values | A value of 200 KB from the server reaches a client, one of 256 KB does not. Stock sends from a buffer of 128 KB. |
-| Script HTTP bodies | Up to 8 MiB for a request and for a response. |
+| Script HTTP bodies | `PerformHttpRequest` takes and returns up to 63 MiB, a resource answers with up to 256 MiB, in JavaScript 64 MiB at once. Bodies sent to a resource: up to 8 MiB, in the test stock took 4 MB and closed the connection at 8 MB. |
 | Voice channels | Scripts can create any number. Clients can create up to 256 temporary ones. |
 | Empty `SetStateBagValue` payload | Ignored. Stock does the same while a resource has a state bag change handler. Without one it stores a key that reads as `nil`. |
 | Whole numbers as JavaScript coordinates | Exact. Stock adds 0.0000001. |
@@ -87,7 +88,7 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | A script that stops or restarts its own resource with `ExecuteCommand` | Happens after the call returns. Stock crashes. |
 | `PerformHttpRequestInternal` with invalid JSON | Raises an error with other words. |
 | Outgoing HTTPS with a bad certificate | Fails. Stock accepts expired certificates and wrong host names. |
-| RCON over UDP | Answered only on loopback. Stock answers any address that knows `rcon_password`. |
+| RCON over UDP | Answered only on loopback, or everywhere with [`sv_remoteRcon`](custom-commands.md#servercfg). Stock answers any address that knows `rcon_password`. |
 | Resource advisories | Downloaded only in Online mode. In Local mode the saved list is used, and `resource_advisories refresh` downloads it. Stock always downloads it. |
 | Outgoing HTTP limits | A silent connection ends after five minutes and a redirect loop after ten steps. `HEAD` answers at once. Stock waited at least 48 seconds in the test, stops a loop after 12 seconds and never answered `HEAD`. |
 
@@ -113,6 +114,9 @@ Each row ran the same resources on Windows 38781 and on this server.
 | `debug` functions | 102 of 102 records: every option of `debug.getinfo`, its default fields, coroutines, levels, `debug.traceback`, `debug.getupvalue` and their errors |
 | Natives outside the public list (stock 38790) | 40 of 40 records with `Citizen.InvokeNative`: `CREATE_AUTOMOBILE`, `SET_ENTITY_AS_NO_LONGER_NEEDED`, `SET_SYNC_ENTITY_LOCKDOWN_MODE` and the four KVP readers |
 | Console channel filters and `force_enet_disconnect` (stock 38790) | Same answers for valid and wrong arguments |
+| `file_set` and `file_set_extra` | Same packages, byte for byte |
+| `require` of files of other resources, `startProfiling` and `stopProfiling` | 15 of 15 lines |
+| `profiler` commands | Same answers. Stock lists `resource` and `view` twice in `profiler help`. |
 | JavaScript files of other resources (stock 38790) | Same 11 allowed and refused operations |
 | Scripts in the separate Cfx process (stock 38790) | [75 of 75 lines](asset-escrow.md#server-scripts) |
 | Native functions in Lua | 1,368 of 1,368 records. Every function that `debug.getinfo` reports as `C` is one: `string.dump` rejects it, in both native modes. The `Citizen` markers are light userdata. |

@@ -633,7 +633,11 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<Vec<&'static str>> {
         "chat/html/vendor/fonts/LatoRegular.woff2",
         "chat/html/vendor/fonts/LatoRegular2.woff2",
     ];
-    const SHA256: &str = "764d90ad2ce7268b10364c303158ae3f377e25f598368f8a80a281d792f8f6dc";
+    const SHA256: &str = if cfg!(target_os = "linux") {
+        "d361cc23400b35d95e06c09235f930c754014ed69b1ae1d87905011dfc10af83"
+    } else {
+        "764d90ad2ce7268b10364c303158ae3f377e25f598368f8a80a281d792f8f6dc"
+    };
     let target = runtime.join("rust-resources");
     let existing = target.try_exists()?;
     let source = if existing {

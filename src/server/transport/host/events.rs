@@ -306,7 +306,10 @@ impl GameHost {
             .script_events
             .as_ref()
             .map(|events| StartupState::read(&events.state));
-        if !event.enabled(config.as_deref()) || !onesync.allows_scene_event(source, &event) {
+        if !event.enabled(config.as_deref())
+            || onesync.blocks_weapon(source, &event, config.as_deref())
+            || !onesync.allows_scene_event(source, &event)
+        {
             return;
         }
         let Some(sender) = self.sessions.connected_snapshot(source) else {

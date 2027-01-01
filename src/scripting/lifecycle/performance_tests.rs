@@ -169,3 +169,79 @@ fn node_resources_show_their_own_process() -> Result<()> {
     assert_eq!(snapshot.events[0].name.as_deref(), Some("work"));
     Ok(())
 }
+
+#[test]
+fn profiler_records_the_functions_of_one_resource() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    for name in ["watched", "other"] {
+        std::fs::create_dir(directory.path().join(name))?;
+        std::fs::write(
+            directory.path().join(name).join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.lua'",
+        )?;
+        std::fs::write(
+            directory.path().join(name).join("test.lua"),
+            "local function inner() return 1 end
+local function tail() return inner() end
+local function failing() inner() error('expected', 0) end
+function outer() tail() pcall(failing) inner() end
+CreateThread(function() while true do outer() Wait(0) end end)",
+        )?;
+    }
+    let catalog = ResourceCatalog::discover(directory.path())?;
+    let mut config = ServerConfig::default();
+    config.start_resources = vec!["watched".into(), "other".into()];
+    let mut runtime = ScriptRuntime::start(&catalog, &config)?;
+    let command = |runtime: &ScriptRuntime, arguments: &[&str]| {
+        let mut state = crate::config::StartupState::write(&runtime.state);
+        state.profiler.command(arguments, directory.path())
+    };
+    let metrics = crate::metrics::Metrics::default();
+    runtime.tick(&metrics);
+    assert_eq!(
+        command(&runtime, &["resource", "watched", "2"]),
+        "Started recording\n"
+    );
+    for _ in 0..4 {
+        runtime.tick(&metrics);
+    }
+    assert!(command(&runtime, &["status"]).starts_with("Recording: No\n"));
+    command(&runtime, &["saveJSON", "trace.json"]);
+    let trace: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.path().join("trace.json"))?)?;
+    let mut open = Vec::new();
+    let mut lines = Vec::new();
+    for event in trace["traceEvents"].as_array().unwrap() {
+        let name = event["name"].as_str().unwrap();
+        match (event["tid"].as_u64(), event["ph"].as_str()) {
+            (Some(3), Some("M")) => assert_eq!(event["args"]["name"], "watched"),
+            (Some(3), Some("B")) => {
+                if name.contains("@watched") || name.starts_with("pcall") {
+                    lines.push(name.to_owned());
+                }
+                open.push(name);
+            }
+            (Some(3), Some("E")) => assert_eq!(open.pop(), Some(name)),
+            (Some(thread), _) => assert!(thread < 3),
+            _ => unreachable!(),
+        }
+    }
+    assert!(open.is_empty());
+    let calls = [
+        "fn (@watched/test.lua:5)",
+        "outer (@watched/test.lua:4)",
+        "tail (@watched/test.lua:2)",
+        "? (@watched/test.lua:1)",
+        "pcall [C]",
+        "? (@watched/test.lua:3)",
+        "inner (@watched/test.lua:1)",
+        "inner (@watched/test.lua:1)",
+    ];
+    assert_eq!(lines, [calls, calls].concat());
+    command(&runtime, &["save", "trace.bin"]);
+    assert_eq!(
+        command(&runtime, &["view", "trace.bin"]),
+        "Building profile results\n"
+    );
+    Ok(())
+}

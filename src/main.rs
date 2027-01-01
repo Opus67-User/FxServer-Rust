@@ -101,7 +101,10 @@ fn start() -> Result<()> {
         };
         return server::pack_fog_of_war(input.as_ref(), output.as_ref());
     }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[cfg(any(
+        target_os = "linux",
+        all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+    ))]
     if matches!(args.as_slice(), [flag] if flag == "--txadmin-password") {
         return scripting::txadmin::password_request();
     }

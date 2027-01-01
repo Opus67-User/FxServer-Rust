@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 
 #ifdef _WIN32
@@ -276,7 +277,8 @@ class Host {
     std::condition_variable finished;
     std::deque<std::shared_ptr<ForeignCall>> queued;
     fwRefContainer<fx::ResourceManager> manager;
-    std::map<std::string, int32_t> remotes;
+    std::map<std::string, std::set<int32_t>> remotes;
+    std::set<int32_t> announced;
     std::string starting;
     std::deque<std::string> results;
     bool delivering = false;
@@ -336,21 +338,19 @@ class Host {
         }
     }
 
-    void attach(const fwRefContainer<fx::Resource>& resource) {
-        const auto found = remotes.find(resource->GetName());
-        if (found == remotes.end()) return;
+    void attach(const fwRefContainer<fx::Resource>& resource, int32_t instance) {
         fx::OMPtr<IScriptRuntime> runtime;
-        fx::MakeNew<RemoteRuntime>(found->first, found->second).As(&runtime);
+        fx::MakeNew<RemoteRuntime>(resource->GetName(), instance).As(&runtime);
         runtime->SetParentObject(resource.GetRef());
         resource->GetComponent<fx::ResourceScriptingComponent>()->AddRuntime(runtime);
     }
 
     void remote(Input& message) {
         const auto name = message.bytes();
-        remotes[name] = message.number<int32_t>();
+        const auto instance = message.number<int32_t>();
         auto resource = manager->GetResource(name, false);
         if (!resource.GetRef()) resource = manager->CreateResource(name, {});
-        attach(resource);
+        if (remotes[name].insert(instance).second) attach(resource, instance);
     }
 
     void library(Input& message) {
@@ -378,7 +378,7 @@ class Host {
         resource->GetComponent<fx::ResourceMetaDataComponent>()->SetMetaDataLoader(new Manifest(std::move(entries)));
         resource->GetComponent<fx::ResourceEventComponent>()->OnTriggerEvent.Connect(
             [this](const std::string&, const std::string&, const std::string&, bool*) { return delivering; }, INT32_MIN);
-        attach(resource);
+        for (const auto instance : remotes[name]) attach(resource, instance);
         std::string error;
         const auto previous = std::exchange(starting, name);
         const bool nested = std::exchange(delivering, false);
@@ -509,6 +509,7 @@ class Host {
 
     Results native(uint64_t hash, const std::string& types, char result, const std::string& resource,
         const uintptr_t* args) {
+        announce();
         Output call('N');
         call.bytes(resource).number(hash);
         for (size_t index = 0; index < types.size(); index++) {
@@ -610,6 +611,16 @@ public:
         if (manager.GetRef()) manager->MakeCurrent();
     }
 
+    void announce() {
+        if (std::this_thread::get_id() != owner) return;
+        fx::OMPtr<IScriptRuntime> runtime;
+        if (FX_FAILED(fx::GetCurrentScriptRuntime(&runtime)) || !runtime.GetRef()) return;
+        const auto resource = static_cast<fx::Resource*>(runtime->GetParentObject());
+        const auto instance = runtime->GetInstanceId();
+        if (!resource || !announced.insert(instance).second) return;
+        send(Output('i').bytes(resource->GetName()).number(instance));
+    }
+
     std::string caller() const {
         if (std::this_thread::get_id() != owner) return {};
         fx::OMPtr<IScriptRuntime> runtime;
@@ -677,6 +688,7 @@ result_t RemoteRuntime::CallRef(int32_t id, char* args, uint32_t size, IScriptBu
     auto value = std::make_shared<std::optional<std::string>>();
     try {
         host->synchronize([=]() {
+            host->announce();
             host->send(call);
             *value = host->wait().nullable();
         });

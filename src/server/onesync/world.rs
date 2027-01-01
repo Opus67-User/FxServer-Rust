@@ -85,6 +85,12 @@ struct SharedWorld {
     objects: Arc<Mutex<ObjectIds>>,
     config: Option<SharedStartupState>,
     decoys: Mutex<decoys::Decoys>,
+    map: Mutex<Option<Box<dyn MapAnswers>>>,
+}
+
+pub(super) trait MapAnswers: Send + Sync {
+    fn line_of_sight(&self, from: [f32; 3], to: [f32; 3]) -> bool;
+    fn ground(&self, point: [f32; 3]) -> Option<f32>;
 }
 
 pub(super) struct World {
@@ -190,6 +196,7 @@ impl RequestControlFilter {
 pub(super) enum EntityAdmissionError {
     Unavailable,
     Lockdown,
+    BlockedModel,
 }
 
 #[derive(Default)]

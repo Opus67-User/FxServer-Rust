@@ -47,6 +47,36 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "snnnn",
         "int32",
     ),
+    (
+        super::nearby::PLAYERS_IN_RADIUS as i64,
+        "GetPlayersInRadius",
+        "nnnn",
+        "object",
+    ),
+    (
+        super::nearby::PLAYERS_IN_BUCKET as i64,
+        "GetPlayersInBucket",
+        "n",
+        "object",
+    ),
+    (
+        super::nearby::GROUND_Z as i64,
+        "GetGroundZ",
+        "nnn",
+        "object",
+    ),
+    (
+        super::nearby::LINE_OF_SIGHT as i64,
+        "HasLineOfSight",
+        "nnnnnn",
+        "int32",
+    ),
+    (
+        super::nearby::EVENT_IN_RADIUS as i64,
+        super::nearby::EVENT_IN_RADIUS_NAME,
+        "snnnnsn",
+        "int32",
+    ),
     binding!(DeleteTrain, "n", "void"),
     binding!(GetTrainBackwardCarriage, "n", "int32"),
     binding!(GetTrainCarriageEngine, "n", "int32"),
@@ -900,6 +930,16 @@ mod tests {
 
     use super::{FloatWordBindings, bindings, dispatch_tables};
 
+    const CUSTOM: [&str; 7] = [
+        "GetGroundZ",
+        "GetPlayersInBucket",
+        "GetPlayersInRadius",
+        "HasLineOfSight",
+        "SetCanSeePlayer",
+        "SetPlayerDecoy",
+        "TriggerClientEventInRadiusInternal",
+    ];
+
     #[test]
     fn dispatch_tables_preserve_all_signatures_and_vm_local_handlers() -> Result<()> {
         use mlua::{Function, Lua, Table};
@@ -944,7 +984,7 @@ mod tests {
         }
         assert_eq!(
             bindings().count(),
-            387 + super::super::unlisted::BINDINGS.len()
+            392 + super::super::unlisted::BINDINGS.len()
         );
         assert_eq!(layouts.len(), super::LAYOUT.signatures.len());
         assert_eq!(entries.raw_len(), bindings().count() + 2 * layouts.len());
@@ -969,9 +1009,7 @@ mod tests {
                 hashes.insert(hash),
                 "duplicate hash 0x{hash:08X} for {name}"
             );
-            if matches!(name, "SetCanSeePlayer" | "SetPlayerDecoy")
-                || result == super::super::unlisted::RESULT
-            {
+            if CUSTOM.contains(&name) || result == super::super::unlisted::RESULT {
                 continue;
             }
             let row = format!("{name},0x{hash:08X},");
@@ -999,7 +1037,7 @@ mod tests {
         lua.load(
             r#"
 local invoke = Citizen.InvokeNative
-for _, unknown in ipairs({1, 386, 387, 388, 0x100000001, -1}) do
+for _, unknown in ipairs({1, 391, 392, 393, 0x100000001, -1}) do
     assert(invoke(unknown) == false)
     assert(invoke(unknown, Citizen.ResultAsInteger()) == 0)
 end

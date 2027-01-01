@@ -440,3 +440,80 @@ assert(Citizen.InvokeNative(0xd3a183a3, entity, -120.0) == 0x7fedcafe)
     assert!(sync.players[&20].visible.contains_key(&25));
     Ok(())
 }
+
+#[test]
+fn clients_cannot_create_blocked_models_but_server_scripts_can() {
+    use crate::config::StartupState;
+
+    let mut onesync = OneSync::for_test(4);
+    let world = onesync.create_script_world();
+    let model = |name: &str| crate::hash::rage_hash(name.bytes()) as usize;
+    StartupState::write(&onesync.state)
+        .set_convar(b"sv_blockedModels", b"rhino, Hydra;-2096818938 0x64");
+    let sync = &mut onesync.replication;
+    sync.add_peer(10);
+    sync.handle(10, ClientPacket::Clones(vec![create(10)]), |_| true)
+        .unwrap();
+    let (token, _, _) = world.reserve_vehicle([0.0; 3]).unwrap();
+    for (object, model, token, admitted) in [
+        (11, model("rhino"), 0, false),
+        (12, model("hydra"), 0, false),
+        (13, model("technical"), 0, false),
+        (14, 100, 0, false),
+        (15, model("blista"), 0, true),
+        (16, model("rhino"), token, true),
+    ] {
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![automobile(object, model, 7, token)]),
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(world.entity_for_object(object).is_some(), admitted);
+        let refused = sync.players[&10]
+            .pending_removals
+            .contains_key(&(object, 14));
+        assert_eq!(refused, !admitted, "{object}");
+    }
+    let blista = world.entity_for_object(15).unwrap();
+    let changed = crate::server::onesync::world::EntityData {
+        model: model("rhino") as u32,
+        ..Default::default()
+    };
+    world.update_entity(15, changed);
+    assert!(
+        world
+            .entity_for_object(15)
+            .is_none_or(|entity| entity.handle == blista.handle)
+    );
+    assert!(world.take_script_removals().contains(&15));
+}
+
+#[test]
+fn a_player_who_holds_a_blocked_weapon_cannot_send_explosions() {
+    use crate::config::StartupState;
+    use crate::server::onesync::{GameEvent, world::EntityData};
+
+    let mut onesync = OneSync::for_test(4);
+    let world = onesync.create_script_world();
+    world.test_player(1, [0.; 3]);
+    let hash = |name: &str| crate::hash::rage_hash(name.bytes());
+    let mut wire = vec![0];
+    wire.extend(hash("EXPLOSION_EVENT").to_le_bytes());
+    wire.extend([0; 3]);
+    let event = GameEvent::read(&wire, 13, 3889).unwrap();
+    let state = onesync.state.clone();
+    for (list, weapon, blocked) in [
+        ("weapon_rpg", "weapon_rpg", true),
+        ("weapon_rpg", "weapon_grenade", false),
+        ("", "weapon_rpg", false),
+    ] {
+        let mut data = EntityData::default();
+        data.flags.current_weapon = hash(weapon);
+        world.update_entity(101, data);
+        StartupState::write(&state).set_convar(b"sv_blockedWeapons", list.as_bytes());
+        let config = StartupState::read(&state);
+        assert_eq!(onesync.blocks_weapon(1, &event, Some(&config)), blocked);
+        assert!(!onesync.blocks_weapon(2, &event, Some(&config)));
+    }
+}

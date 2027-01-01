@@ -359,6 +359,8 @@ request = function(input)
         MumbleSetPlayerMuted(key, value)
     elseif op == "client" then
         TriggerClientEvent(key, value, incoming(args[4]))
+    elseif op == "near" then
+        return encode(TriggerClientEventInRadius(key, value, args[4], args[5], args[6], incoming(args[7])))
     elseif op == "latent" then
         TriggerLatentClientEvent(key, value, args[4], incoming(args[5]))
     elseif op == "ace" then

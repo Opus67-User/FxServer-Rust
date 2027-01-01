@@ -189,14 +189,12 @@ pub(super) fn stage(
     for (key, values) in metadata.all_entries() {
         let key = std::str::from_utf8(key)?;
         ensure!(
-            !matches!(
-                key.to_ascii_lowercase().as_str(),
-                "file_set" | "clr_disable_task_scheduler"
-            ) && (lua
-                || !matches!(
-                    key,
-                    "server_script" | "shared_script" | "server_only" | "server_export"
-                )),
+            !key.eq_ignore_ascii_case("clr_disable_task_scheduler")
+                && (lua
+                    || !matches!(
+                        key,
+                        "server_script" | "shared_script" | "server_only" | "server_export"
+                    )),
             "unsupported server-side protected resource"
         );
         let mut strings = values
@@ -227,6 +225,26 @@ pub(super) fn stage(
     let mut count = 0usize;
     let mut scripts = 0usize;
     let mut public_files = BTreeSet::new();
+    let sets = manifest::file_sets(name, &root, &metadata)?;
+    for file in sets.values().flatten().collect::<BTreeSet<_>>() {
+        if !root.join(file).try_exists()? {
+            continue;
+        }
+        count += 1;
+        ensure!(count <= 4096, "too many package files");
+        ensure!(
+            !file
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(".fxap")),
+            "private metadata in file set"
+        );
+        public_files.insert(
+            file.to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase(),
+        );
+        package.copy(&root, file)?;
+    }
     for key in ["file", "client_script", "shared_script", "server_script"] {
         let server = matches!(key, "shared_script" | "server_script");
         for glob in serialized.get_mut(key).into_iter().flatten() {
@@ -307,16 +325,13 @@ pub(super) fn stage(
     if root.join("stream").try_exists()? {
         package.streams(&root, Path::new("stream"), 0)?;
     }
-    ensure!(
-        package
-            .files
-            .insert(
-                "resource.rpf".into(),
-                Path::new("cache/files").join(name).join("resource.rpf")
-            )
-            .is_none(),
-        "stream file conflicts with archive"
-    );
+    for set in sets.into_keys().chain(["resource.rpf".into()]) {
+        let archive = Path::new("cache/files").join(name).join(&set);
+        ensure!(
+            package.files.insert(set, archive).is_none(),
+            "stream file conflicts with archive"
+        );
+    }
     Ok((package, serde_json::to_value(serialized)?))
 }
 
@@ -375,6 +390,29 @@ mod tests {
             fs::read(package.root.path().join("server/main.lua"))?,
             b"\xffbinary fixture"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn licensed_file_sets_are_copied_and_offered_without_server_code() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let scratch = tempfile::tempdir()?;
+        let root = source.path();
+        let sets = "file_set 'extra' { 'a.txt', 'missing.txt' }\nserver_script 'main.lua'";
+        fixture(root, sets)?;
+        fs::write(root.join("a.txt"), "a")?;
+        fs::write(root.join("main.lua"), "private")?;
+        let staged = |kinds| stage_as(root, "unit", scratch.path(), kinds, &BTreeMap::new());
+        let (package, metadata) = staged([true, true])?;
+        assert_eq!(metadata["file_set"][0], "extra");
+        assert_eq!(metadata["file_set_extra"][0], r#"["a.txt","missing.txt"]"#);
+        assert!(package.files["extra.rpf"].ends_with("cache/files/unit/extra.rpf"));
+        assert!(package.root.path().join("a.txt").is_file());
+        fixture(
+            root,
+            "file_set 'extra' { 'main.lua' }\nserver_script 'main.lua'",
+        )?;
+        assert!(staged([true, true]).is_err());
         Ok(())
     }
 

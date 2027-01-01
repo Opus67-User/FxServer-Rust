@@ -4,6 +4,7 @@
 
 void fxserver_submit_start(int present, lua_Integer boundary);
 void fxserver_submit_end(lua_Integer boundary);
+void fxserver_profile_routine(lua_State *state);
 int fxserver_library_upvalues(lua_State *state, int index);
 
 static void convert_error(lua_State *state, int converter) {
@@ -22,6 +23,10 @@ static int finish_protected(lua_State *state, int status, lua_KContext extra) {
         return 2;
     }
     return lua_gettop(state) - (int)extra;
+}
+
+size_t fxserver_frame(const lua_Debug *call) {
+    return (size_t)call->i_ci;
 }
 
 int fxserver_pcall(lua_State *state) {
@@ -58,6 +63,7 @@ int fxserver_xpcall(lua_State *state) {
 
 int fxserver_resume(lua_State *state) {
     luaL_checktype(state, 1, LUA_TTHREAD);
+    fxserver_profile_routine(lua_tothread(state, 1));
     const int count = lua_tocfunction(state, lua_upvalueindex(2))(state);
     if (!lua_toboolean(state, -count))
         convert_error(state, 1);
@@ -81,6 +87,7 @@ static int run_thread(lua_State *state, int index, lua_Integer boundary, int sch
     fxserver_submit_start(1, boundary);
 
     int results = 0;
+    fxserver_profile_routine(thread);
     const int status = lua_resume(thread, state, 0, &results);
     const int delay = scheduled && status == LUA_YIELD && results > 0 ? lua_type(thread, -1) : LUA_TNONE;
     if (status == LUA_OK) {

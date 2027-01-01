@@ -32,6 +32,7 @@ const EARLY_CONVARS: &[&str] = &[
     "sv_filterrequestcontrolsettletimer",
     "sv_enablefogofwar",
     "sv_shotcheck",
+    "sv_mapnatives",
     "onesync",
     "onesync_enabled",
     "onesync_population",

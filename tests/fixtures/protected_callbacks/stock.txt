@@ -1,0 +1,10 @@
+CB|lua|ask at load|true|40
+CB|lua|give|true|105
+CB|lua|nested|true|40
+CB|cs|twice|21
+CB|cs|keep|kept
+CB|lua|ask later|true|7.5
+CB|lua|kept|true|got 8
+CB|cs|event|event 4
+CB|lua|kept again|true|got 9
+CB|end

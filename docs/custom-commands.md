@@ -19,14 +19,39 @@ ensure vMenu.Enhanced
 | `set sv_enableFogOfWar true` | Turns on [Fog of War](fog-of-war.md). Needs OneSync. The first start downloads the map files, then restart once. | `false` |
 | `set sv_fogOfWarPadding 1.2` | How far behind a corner, in meters, Fog of War already shows a player. A higher value shows players earlier when they step out, but also shows more to a cheater. `0` turns the margin off. Can be changed while the server runs. | `1.2`, from `0` to `5` |
 | `set sv_shotCheck true` | Reports hits through solid walls in the console and with the server event `playerShotThroughWall`. Needs OneSync and the map files of Fog of War. [Details](shot-check.md). | `false` |
+| `set sv_mapNatives true` | Loads the map files of Fog of War for [`HasLineOfSight`](#players-walls-and-ground) and `GetGroundZ`, also when Fog of War is off. Needs OneSync. A missing file is downloaded at the start, then restart once. | `false` |
 | `set sv_randomWhTest true` | Tests random players for seeing through walls with a [decoy player](decoy.md#test-random-players) and turns its learning on. Needs OneSync `on` and Fog of War. Can be changed while the server runs. | `false` |
 | `set sv_decoyLearning true` | The [decoy player](decoy.md#how-it-moves) learns from the movement of all players on foot all the time, not only during a test. Needs OneSync `on` and Fog of War. Can be changed while the server runs. | `false` |
 | `set sv_syncThreads 4` | The most processor cores that prepare player updates. A small server uses one, more join only when the work needs them. Can be changed while the server runs. | `4`, at most the number of cores |
 | `set sv_monitorEditWarning false` | Hides the warning that the [bundled txAdmin files](txadmin.md#edit-the-bundled-txadmin) were edited. | `true` |
 | `set sv_performancePage true` | Turns on the [performance page](performance.md) at start and prints its secret link. | `false` |
+| `set sv_remoteRcon true` | Lets other computers use RCON with `rcon_password`, as on FXServer. The password is sent unencrypted, so use a long one and a firewall rule. Without it only programs on the same computer can. Can be changed while the server runs. | `false` |
 | `set sv_updateNotice false` | Hides the message at every start that a newer FxServer-Rust is out. The server asks GitHub in the background and never updates itself. | `true` |
 | `add_ace group.admin bypassFOW allow` | The group sees players through cover. | Nobody |
 | `add_unsafe_csharp_permission RESOURCE` | Lets a [C# resource](csharp.md) run. | Not allowed |
+
+### Block things
+
+Nothing is blocked by default. All four can be changed while the server runs.
+
+```cfg
+set sv_allowExplosions false
+set sv_allowParticles false
+set sv_blockedWeapons "weapon_rpg, weapon_grenadelauncher"
+set sv_blockedModels "rhino, hydra"
+```
+
+| Setting | What it blocks |
+| --- | --- |
+| `sv_allowExplosions false` | Explosions that a player sends to the others, also when a car blows up. |
+| `sv_allowParticles false` | Particle effects that a player sends to the others. Looped effects can still arrive, because the game sends them in another way. |
+| `sv_blockedWeapons "NAMES"` | Hits, projectiles and fire of these weapons, and giving them to another player. Explosions are blocked while the player holds such a weapon and for 30 seconds after a blocked projectile. |
+| `sv_blockedModels "NAMES"` | Vehicles, peds and objects with these models when a client creates them. They are removed at once. Player models are not checked. |
+
+- Separate names with commas or spaces. Hashes such as `0xB1CA77B1` work too.
+- Blocked things do not reach scripts either, so `explosionEvent`, `ptFxEvent`, `weaponDamageEvent` and `entityCreating` do not run for them.
+- The player who did it still sees it on their own screen. Nobody is kicked and nothing is printed.
+- `sv_blockedModels` also stops client scripts, such as a garage that spawns the vehicle on the client. Vehicles from server scripts are allowed.
 
 > C# code has full access to the computer. Allow only resources you trust.
 
@@ -49,6 +74,40 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | --- | --- |
 | `SetCanSeePlayer(player, visible, bypassFOW)` | Hides a player from everyone, or lets that player see through cover. [Details](fog-of-war.md#control-who-is-visible). |
 | `SetPlayerDecoy(player, duration, x, y, z)` | [Tests](decoy.md) whether `player` sees through walls, with a made-up player that only exists for them while a wall hides it. It starts at the given place, or the server picks places. `duration` is in milliseconds, `0` stops it. Needs OneSync `on` and Fog of War. |
+| `GetPlayersInRadius(x, y, z, radius)` | List of the players within `radius` meters, the nearest first. [Details](#players-walls-and-ground). |
+| `GetPlayersInBucket(bucket)` | List of the players in a routing bucket. |
+| `TriggerClientEventInRadius(event, x, y, z, radius, ...)` | Sends an event only to the players within `radius` meters. Returns how many got it. |
+| `HasLineOfSight(x1, y1, z1, x2, y2, z2)` | True when no wall is between two points. Needs `sv_mapNatives`, Fog of War or the shot check. |
+| `GetGroundZ(x, y, z)` | Height of the first surface below the point, or `nil` when there is none. Needs the same settings. |
+
+### Players, walls and ground
+
+```lua
+local coords = GetEntityCoords(GetPlayerPed(source))
+
+for _, player in ipairs(GetPlayersInRadius(coords, 20.0)) do
+    print(GetPlayerName(player))
+end
+
+TriggerClientEventInRadius('alarm:start', coords, 50.0, 'bank')
+
+if HasLineOfSight(coords, vector3(150.0, -1040.0, 29.4)) then
+    print('The player can see the counter')
+end
+
+local ground = GetGroundZ(195.0, -934.0, 1000.0)
+if ground then
+    SetEntityCoords(GetPlayerPed(source), 195.0, -934.0, ground, false, false, false, false)
+end
+```
+
+- In Lua a `vector3` can stand in for three numbers. In JavaScript write `...coords`.
+- A player in a vehicle counts at the place of the vehicle. Players without a ped and, without OneSync, all players are left out.
+- Routing buckets are not checked. If a place exists in several buckets, compare `GetPlayerRoutingBucket(player)` or use `GetPlayersInBucket`, and send with `TriggerClientEvent`.
+- `HasLineOfSight` uses the walls of the game, its props and the maps of started resources, with the same [limits](fog-of-war.md#coverage-and-limits) as Fog of War. Glass and fences let the view through. Doors, vehicles and players never block it.
+- The points count exactly as given. A ped has its coordinates at the hip, so add about `0.6` to `z` for the eyes.
+- `GetGroundZ` finds roofs, bridges and props too. From a high `z`, such as `1000.0`, it returns the topmost surface.
+- **Inside the buildings of the game `GetGroundZ` finds no floor**, because the map files only have their walls. It then returns `nil` or something below the building. Floors of maps in started resources are found. Water does not count.
 
 ## Server events
 

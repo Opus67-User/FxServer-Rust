@@ -3,12 +3,12 @@ mod globs;
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use mlua::{Error, Function, Lua, LuaString, StdLib, Table, Value};
 use serde_json::Value as JsonValue;
 
@@ -17,6 +17,7 @@ use super::{
     read_source,
 };
 
+const MAX_FILE_SETS: usize = 256;
 const MAX_SCRIPTS: usize = 128;
 const MAX_METADATA_ENTRIES: usize = 4096;
 const MAX_METADATA_BYTES: usize = 1024 * 1024;
@@ -294,7 +295,7 @@ fn json_table(table: Table, depth: usize, budget: &mut usize) -> mlua::Result<Js
     let is_array = match shape.as_ref().map(LuaString::as_bytes).as_deref() {
         Some(b"array") => true,
         Some(b"object") => false,
-        _ => count != 0,
+        _ => count != 0 || table.is_empty(),
     };
     if is_array {
         let mut values = Vec::new();
@@ -367,6 +368,41 @@ pub(crate) fn file_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
     } else {
         Ok(vec![path])
     }
+}
+
+pub(crate) fn file_sets(
+    resource: &str,
+    root: &Path,
+    metadata: &Manifest,
+) -> Result<BTreeMap<String, BTreeSet<PathBuf>>> {
+    let names = metadata.entries(b"file_set");
+    let contents = metadata.entries(b"file_set_extra");
+    let mut sets = BTreeMap::new();
+    if names.len() != contents.len() {
+        crate::console::info!(
+            "Warning: {resource} has a file_set without a list of files, so its file sets are skipped"
+        );
+        return Ok(sets);
+    }
+    ensure!(names.len() <= MAX_FILE_SETS, "too many file sets");
+    for (name, patterns) in names.iter().zip(contents) {
+        let Ok(JsonValue::Array(patterns)) = serde_json::from_slice(patterns) else {
+            continue;
+        };
+        let name = std::str::from_utf8(name).context("invalid file set name")?;
+        ensure!(
+            !name.is_empty() && !name.contains(['/', '\\']),
+            "file set {name:?} needs a name without slashes"
+        );
+        let mut paths = BTreeSet::new();
+        for pattern in patterns.iter().filter_map(JsonValue::as_str) {
+            if !pattern.starts_with('@') {
+                paths.extend(file_paths(root, pattern)?);
+            }
+        }
+        sets.insert(format!("{name}.rpf"), paths);
+    }
+    Ok(sets)
 }
 
 pub(crate) fn relative_path(name: &str) -> mlua::Result<PathBuf> {

@@ -110,6 +110,24 @@ function findGarbageCollector() {
     setFlagsFromString('--no-expose-gc');
     return collect;
 }
+function describeProfile(text, title) {
+    const profile = JSON.parse(text.replace(/("url":")(.*?)(?="})/g, (_, key, url) => key + url.replaceAll('\\', '/')));
+    const nodes = new Map(profile.nodes.map(node => [node.id, node]));
+    const describe = ({ id, hitCount, callFrame, deoptReason, children, positionTicks }) => ({
+        functionName: callFrame.functionName, url: callFrame.url, lineNumber: callFrame.lineNumber + 1,
+        bailoutReason: deoptReason ?? '', id, scriptId: Number(callFrame.scriptId), hitCount,
+        children: (children ?? []).map(child => describe(nodes.get(child))),
+        lineTicks: positionTicks?.map(({ line, ticks }) => ({ line, hitCount: ticks })) ?? null
+    });
+    let time = profile.startTime;
+    const now = Math.round(performance.now());
+    return JSON.stringify({
+        typeId: 'CPU', uid: now, title: title || 'Profiling at tick count ' + now,
+        head: describe(profile.nodes[0]),
+        startTime: Math.trunc(profile.startTime / 1e6), endTime: Math.trunc(profile.endTime / 1e6),
+        samples: profile.samples, timestamps: profile.timeDeltas.map(delta => time += delta)
+    });
+}
 async function main() {
     const [mode, version] = link.options;
     const ahead = mode === 'ahead';
@@ -137,6 +155,14 @@ async function main() {
     context.takeSnapshot = () => {
         require('node:v8').writeHeapSnapshot(path.join(resourceRoot, 'snap.heapsnapshot'));
     };
+    let recording;
+    context.startProfile = () => { recording ??= require('node:v8').startCpuProfile(); };
+    context.stopProfile = title => {
+        if (!recording) return;
+        const profile = recording.stop();
+        recording = undefined;
+        return describeProfile(profile, title);
+    };
     const host = run(`
         ((invoke) => {
             delete globalThis.bridge;
@@ -150,6 +176,9 @@ async function main() {
             delete globalThis.makeNative;
             const takeSnapshot = globalThis.takeSnapshot;
             delete globalThis.takeSnapshot;
+            const { startProfile, stopProfile } = globalThis;
+            delete globalThis.startProfile;
+            delete globalThis.stopProfile;
             const hostBuffer = globalThis.hostBuffer;
             delete globalThis.hostBuffer;
             const commands = [];
@@ -513,8 +542,11 @@ async function main() {
                     return invokeNative((BigInt(high >>> 0) << 32n) | BigInt(low >>> 0), args.slice(2));
                 },
                 snap() { takeSnapshot(); },
-                startProfiling: nothing,
-                stopProfiling: nothing,
+                startProfiling() { startProfile(); },
+                stopProfiling(title) {
+                    const profile = stopProfile(title === undefined ? '' : String(title));
+                    return profile && JSON.parse(profile);
+                },
                 submitBoundaryStart: nothing,
                 submitBoundaryEnd: nothing
             };
@@ -743,6 +775,8 @@ async function main() {
                 RemoveEventHandler: removeEventListener, RegisterNetEvent: registerNetwork,
                 RegisterServerEvent: registerNetwork, addNetEventListener: onNet, onNet,
                 emitNet, TriggerClientEvent: emitNet,
+                TriggerClientEventInRadius: (event, x, y, z, radius, ...args) =>
+                    call('near', event, x, y, z, radius, outgoing(args, false)),
                 TriggerLatentClientEvent(event, target, bps, ...args) { call('latent', event, target, bps, outgoing(args, false)); },
                 IsPlayerAceAllowed: (...args) => call('ace', ...args),
                 setImmediate: (fn, ...args) => schedule(fn, 0, false, args),
@@ -903,6 +937,11 @@ async function main() {
     const loader = createLoader(key => {
         if (typeof key !== 'string') return false;
         if (Object.hasOwn(sources, key)) return sources[key];
+        if (key.startsWith('/')) {
+            const source = builtins.host.read(key);
+            if (source !== null) sources[key] = source;
+            return source;
+        }
         if (!discover) return null;
         const response = bridge(JSON.stringify(['module', key]));
         if (!response || response.startsWith('!')) return false;

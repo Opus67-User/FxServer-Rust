@@ -113,8 +113,10 @@ fn eviction_and_small_movements_cannot_reuse_a_stale_visibility_answer() {
     let dir = fixture(8192, wall);
     for (root, packs) in [(&dir, 32), (&compact(&dir), 64)] {
         let mut map = CollisionMap::load(root.path()).unwrap();
-        map.geometry.pages.capacity = 2 * packs;
-        map.geometry.pages.limit = 4 * packs;
+        map.change(|geometry| {
+            geometry.pages.capacity = 2 * packs;
+            geometry.pages.limit = 4 * packs;
+        });
         for i in (0..4096).step_by(127).chain([0, 127, 4095]) {
             let x = i as f32 * 2.;
             let observer = [x - 0.25, 0., 0.];
@@ -213,8 +215,10 @@ fn malformed_page_hides_affected_targets_without_discarding_healthy_pages() {
     bytes[16..20].copy_from_slice(&digest.finalize().to_le_bytes());
     fs::write(file, bytes).unwrap();
     let mut map = CollisionMap::load(dir.path()).unwrap();
-    map.geometry.pages.capacity = 64;
-    map.geometry.pages.limit = 128;
+    map.change(|geometry| {
+        geometry.pages.capacity = 64;
+        geometry.pages.limit = 128;
+    });
     assert!(map.visible([512.25, 0., 0.], [513.75, 0., 0.]));
     for _ in 0..2 {
         assert!(!map.visible([0.25, 0., 0.], [1.75, 0., 0.]));

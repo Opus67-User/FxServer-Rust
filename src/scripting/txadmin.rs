@@ -20,7 +20,10 @@ use crate::config::{SharedStartupState, StartupState, console_bool};
 
 mod menu;
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(any(
+    target_os = "linux",
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
 pub(crate) fn password_request() -> Result<()> {
     use super::natives::passwords::{hash_password, verify_password};
     use std::io::{self, Read};
@@ -68,7 +71,8 @@ fn edit_warning(panel_edited: bool, menu_edits: Option<&str>) -> Option<String> 
     let changed: Vec<_> = panel.into_iter().chain(menu).collect();
     (!changed.is_empty()).then(|| {
         format!(
-            "Warning: Monitor resource was edited! Changed in txRuntime: {}",
+            "Warning: Monitor resource was edited! Changed in {}: {}",
+            crate::portable::RUNTIME,
             changed.join(", ")
         )
     })
@@ -375,7 +379,10 @@ mod tests {
         assert_eq!(edit_warning(false, Some("")), None);
         assert_eq!(
             edit_warning(true, None).unwrap(),
-            "Warning: Monitor resource was edited! Changed in txRuntime: citizen/system_resources/monitor"
+            format!(
+                "Warning: Monitor resource was edited! Changed in {}: citizen/system_resources/monitor",
+                crate::portable::RUNTIME
+            )
         );
         assert!(
             edit_warning(true, Some("menu files"))

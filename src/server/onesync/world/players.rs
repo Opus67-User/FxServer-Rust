@@ -124,6 +124,11 @@ impl ScriptWorld {
         Some(entity.player_sync.protection)
     }
 
+    pub(in crate::server::onesync) fn player_weapon(&self, player: u16) -> Option<u32> {
+        let world = self.shared();
+        Some(world.player_entity(player)?.flags.current_weapon)
+    }
+
     pub(crate) fn player_modifiers(&self, player: u16) -> Option<PlayerModifiers> {
         let world = self.shared();
         let entity = world.entity(world.players.get(&player)?.ped?)?;

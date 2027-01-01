@@ -15,6 +15,8 @@ pub(in crate::server) const MESSAGE: &str = "msgNetGameEventV2";
 
 const VEHICLE_COMPONENT_CONTROL: &str = "VEHICLE_COMPONENT_CONTROL_EVENT";
 const PED_TASK: &str = "GIVE_PED_SCRIPTED_TASK_EVENT";
+const EXPLOSION: &str = "EXPLOSION_EVENT";
+const PROJECTILE: &str = "START_PROJECTILE_EVENT";
 const PARTICLES: &str = "NETWORK_PTFX_EVENT";
 const RESPAWN: &str = "RESPAWN_PLAYER_PED_EVENT";
 const CLEAR_PED_TASKS: &str = "NETWORK_CLEAR_PED_TASKS_EVENT";
@@ -320,6 +322,21 @@ impl<'a> GameEvent<'a> {
         }
     }
 
+    pub(super) fn weapons(&self) -> Vec<u32> {
+        match &self.extra {
+            Some(ExtraEvent::Gameplay(event)) => event.weapons(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn is_explosion(&self) -> bool {
+        self.name == EXPLOSION
+    }
+
+    pub(super) fn is_projectile(&self) -> bool {
+        self.name == PROJECTILE
+    }
+
     pub(super) fn targets(&self, player: u16) -> bool {
         self.targets.contains(&player.to_le_bytes())
     }
@@ -333,6 +350,10 @@ impl<'a> GameEvent<'a> {
             return false;
         }
         let (convar, default) = match self.name {
+            EXPLOSION => (b"sv_allowexplosions".as_slice(), true),
+            PARTICLES | "MODIFY_PTFX_WORD_STATE_DATA_SCRIPTED_EVOLVE_EVENT" => {
+                (b"sv_allowparticles".as_slice(), true)
+            }
             "NETWORK_PLAY_SOUND_EVENT" | "NETWORK_PLAY_SCRIPT_SOUND_EVENT" => {
                 (b"sv_enablenetworkedsounds".as_slice(), true)
             }
@@ -771,6 +792,8 @@ mod tests {
 
         let config = StartupState::new(&ServerConfig::default());
         for (name, convar, default) in [
+            ("EXPLOSION_EVENT", b"sv_allowExplosions".as_slice(), true),
+            ("NETWORK_PTFX_EVENT", b"sv_allowParticles".as_slice(), true),
             (
                 "NETWORK_PLAY_SOUND_EVENT",
                 b"sv_enableNetworkedSounds".as_slice(),

@@ -81,7 +81,11 @@ setup
 case "${1-}" in
     --setup) exit 0 ;;
     --cfx|--csharp) cfx; exit 0 ;;
-    --online|--local) echo "${1#--}" > network-mode.txt; echo "Network mode: ${1#--}"; exit 0 ;;
+    --online|--online-txadmin|--local) echo "${1#--}" > network-mode.txt; echo "Network mode: ${1#--}"; exit 0 ;;
+    --txadmin)
+        cfx
+        exec ./fxserver-rust "$@"
+        ;;
     --escrow)
         cfx
         shift

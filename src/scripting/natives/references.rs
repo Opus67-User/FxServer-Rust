@@ -24,7 +24,15 @@ pub(in crate::scripting) struct References {
     hosts: RefCell<HashMap<Rc<str>, Rc<Host>>>,
     next_generation: Cell<u64>,
     pub(in crate::scripting) remote: Hosts,
+    foreign: RefCell<Vec<ForeignRuntime>>,
     build_tasks: BuildTasks,
+}
+
+struct ForeignRuntime {
+    host: &'static str,
+    resource: Rc<str>,
+    instance: i32,
+    generation: u64,
 }
 
 pub(in crate::scripting) struct ForeignReference {
@@ -154,6 +162,9 @@ impl References {
                 }
             }
         }
+        self.foreign
+            .borrow_mut()
+            .retain(|runtime| *runtime.resource != *name);
         self.build_tasks.stop(name);
     }
 
@@ -226,13 +237,43 @@ impl References {
         self.next_generation.get()
     }
 
-    pub(in crate::scripting) fn runtimes_since(&self, generation: u64) -> Vec<(Rc<str>, i32)> {
-        self.hosts
-            .borrow()
+    fn next_generation(&self) -> u64 {
+        let generation = self.next_generation.get();
+        self.next_generation.set(generation + 1);
+        generation
+    }
+
+    pub(in crate::scripting) fn add_foreign(
+        &self,
+        host: &'static str,
+        resource: Rc<str>,
+        instance: i32,
+    ) {
+        let generation = self.next_generation();
+        self.foreign.borrow_mut().push(ForeignRuntime {
+            host,
+            resource,
+            instance,
+            generation,
+        });
+    }
+
+    pub(in crate::scripting) fn runtimes_since(
+        &self,
+        generation: u64,
+        asking: &str,
+    ) -> Vec<(Rc<str>, i32)> {
+        let hosts = self.hosts.borrow();
+        let foreign = self.foreign.borrow();
+        let own = hosts
             .values()
             .filter(|host| host.generation >= generation)
-            .map(|host| (Rc::clone(&host.name), host.instance))
-            .collect()
+            .map(|host| (Rc::clone(&host.name), host.instance));
+        let others = foreign
+            .iter()
+            .filter(|runtime| runtime.host != asking && runtime.generation >= generation)
+            .map(|runtime| (Rc::clone(&runtime.resource), runtime.instance));
+        own.chain(others).collect()
     }
 
     pub(in crate::scripting) fn retain_raw(&self, reference: &[u8]) -> mlua::Result<()> {
@@ -289,8 +330,7 @@ pub(super) fn register(
     name: &str,
     references: &Rc<References>,
 ) -> mlua::Result<Function> {
-    let generation = references.next_generation.get();
-    references.next_generation.set(generation + 1);
+    let generation = references.next_generation();
     let instance = globals.raw_get::<Function>("GetInstanceId")?.call(())?;
     let host = script_host::register(lua, name, instance, generation)?;
     globals.raw_set(

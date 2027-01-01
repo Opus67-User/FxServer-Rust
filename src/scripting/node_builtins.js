@@ -200,10 +200,12 @@ function createSqlite(root) {
     };
 }
 
+const stripPrefix = value => value.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, '');
+
 function installBuiltins(context, resourceRoot, permissions, folders) {
     const path = require('node:path');
     const { fileURLToPath } = require('node:url');
-    const root = path.resolve(resourceRoot.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, ''));
+    const root = path.resolve(stripPrefix(resourceRoot));
     const native = new Set([
         '_http_agent', '_http_client', '_http_common', '_http_incoming', '_http_outgoing', '_http_server', '_tls_common', '_tls_wrap',
         'perf_hooks', 'readline', 'readline/promises', 'sys', 'timers/promises', 'diagnostics_channel', 'constants', 'punycode', 'dgram', 'dns', 'dns/promises', 'http', 'http2', 'https', 'net', 'tls',
@@ -213,7 +215,7 @@ function installBuiltins(context, resourceRoot, permissions, folders) {
     ]);
     const system = createProcess(context, root, permissions);
     const builtin = context.require;
-    const files = resourceFilesystem(resourceRoot, context, folders);
+    const { files, locate } = resourceFilesystem(resourceRoot, context, folders);
     const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = context;
     const local = new Map(Object.entries({
         process: system,
@@ -292,12 +294,27 @@ function installBuiltins(context, resourceRoot, permissions, folders) {
     for (const name of names) {
         if (/^[a-z]\w*$/.test(name) && name !== 'module') provide(name, () => context.require(name));
     }
+    const foreign = [];
+    function place(key) {
+        const found = /^\/(\d+)(.*)$/s.exec(key);
+        return found ? path.join(foreign[found[1]], found[2]) : path.join(root, key);
+    }
     const host = {
-        filename: key => path.join(root, key).replace(/[\\/]$/, ''),
-        exists: key => fs.existsSync(path.join(root, key)),
-        real(key) {
+        filename: key => place(key).replace(/[\\/]$/, ''),
+        exists: key => fs.existsSync(place(key)),
+        outside: (dir, id) => host.local(path.resolve(place(dir), id)),
+        read(key) {
             try {
-                return host.local(fs.realpathSync(path.join(root, key))) || key;
+                return files.readFileSync(place(key), 'utf8');
+            } catch (error) {
+                if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code) || place(key) === foreign[key.slice(1)]) return null;
+                throw error;
+            }
+        },
+        real(key) {
+            if (key.startsWith('/')) return key;
+            try {
+                return host.local(fs.realpathSync(place(key))) || key;
             } catch {
                 return key;
             }
@@ -305,9 +322,13 @@ function installBuiltins(context, resourceRoot, permissions, folders) {
         local(id) {
             if (id.startsWith('file:')) id = fileURLToPath(id);
             if (!path.isAbsolute(id)) return;
+            id = stripPrefix(id);
             const relative = path.relative(root, id);
-            if (path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return;
-            return relative.split(path.sep).join('/');
+            if (!path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..') return relative.split(path.sep).join('/');
+            const other = locate(path.resolve(id));
+            let index = foreign.indexOf(other.place);
+            if (index < 0) index = foreign.push(other.place) - 1;
+            return ['/' + index, ...other.relative.split(path.sep)].filter(Boolean).join('/');
         },
         isModule(source) {
             if (!/\b(?:import|export|await)\b/.test(source)) return false;
@@ -344,7 +365,6 @@ function resourceFilesystem(resourceRoot, context, folders) {
     const path = require('node:path');
     const { isUtf8 } = require('node:buffer');
     const { fileURLToPath } = require('node:url');
-    const stripPrefix = value => value.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, '');
     const root = path.resolve(stripPrefix(resourceRoot));
     const getResourcePath = context.GetResourcePath;
     const displayPath = getResourcePath(context.GetCurrentResourceName());
@@ -536,5 +556,5 @@ function resourceFilesystem(resourceRoot, context, folders) {
         created.open = async (file, ...args) => original.open(checked(file, false), ...args);
         return created;
     }
-    return files;
+    return { files, locate };
 }

@@ -91,6 +91,7 @@ GetGameBuildNumber 31 0 0x804b9f7b _ri
 GetGameName 10 0 0xe8eaa18b _s
 GetGamePool 14 1 0x2b9d4f50 _ts(p0),_ro
 GetGameTimer 3 0 0xa4ea0691 _rl
+GetGroundZ 5 3 0x744f6f52 p0,p1,p2,_ro
 GetHashKey 2 1 0x98eff6f1 _ts(p0),_ri
 GetHeliBodyHealth 4 1 0xa886495d p0,_ri
 GetHeliDisableExplodeFromBodyDamage 4 1 0x82afc0a3 p0,_r
@@ -163,6 +164,8 @@ GetPlayerWantedLevel 4 1 0xbdcdd163 _ts(p0),_ri
 GetPlayerWeaponDamageModifier 4 1 0x2a3d7cda _ts(p0),_rf
 GetPlayerWeaponDefenseModifier 4 1 0xf1543251 _ts(p0),_rf
 GetPlayerWeaponDefenseModifier_2 4 1 0x986b65ff _ts(p0),_rf
+GetPlayersInBucket 5 1 0x95a96d6f p0,_ro
+GetPlayersInRadius 5 4 0x9af09e1f p0,p1,p2,p3,_ro
 GetRegisteredCommands 18 0 0xd4bef069 _ro
 GetResourceByFindIndex 4 1 0x387246b7 p0,_s
 GetResourceCommands 18 1 0x97628584 _ts(p0),_ro
@@ -223,6 +226,7 @@ GetVehicleWindowTint 2 1 0x13d53892 p0,_ri
 GiveWeaponComponentToPed 2 3 0x3e1e286d p0,_ch(p1),_ch(p2)
 GiveWeaponToPed 2 5 0xc4d88a85 p0,_ch(p1),p2,p3,p4
 HasEntityBeenMarkedAsNoLongerNeeded 2 1 0x9c9a3be0 p0,_r
+HasLineOfSight 5 6 0x853295b7 p0,p1,p2,p3,p4,p5,_r
 HasVehicleBeenDamagedByBullets 4 1 0xb8af3137 p0,_r
 HasVehicleBeenOwnedByPlayer 2 1 0xe4e83a5b p0,_r
 IsAceAllowed 2 1 0x7ebb9929 _ts(p0),_r
@@ -384,6 +388,7 @@ TaskShootAtCoord 2 6 0x601c22e3 p0,p1,p2,p3,p4,_ch(p5)
 TaskShootAtEntity 9 4 0xac0631c9 p0,p1,p2,_ch(p3)
 TaskWarpPedIntoVehicle 9 3 0x65d4a35d p0,p1,p2
 TempBanPlayer 2 2 0x1e35dbba _ts(p0),_ts(p1)
+TriggerClientEventInRadiusInternal 5 7 0xbfed2e10 _ts(p0),p1,p2,p3,p4,_ts(p5),p6,_ri
 TriggerClientEventInternal 2 4 0x2f7a49e6 _ts(p0),_ts(p1),_ts(p2),p3
 TriggerEventInternal 2 3 0x91310870 _ts(p0),_ts(p1),p2
 TriggerLatentClientEventInternal 2 5 0x70b35890 _ts(p0),_ts(p1),_ts(p2),p3,p4

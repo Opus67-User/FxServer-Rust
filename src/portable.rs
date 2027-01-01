@@ -4,12 +4,21 @@ use anyhow::{Context, Result, ensure};
 #[cfg(not(fxserver_bundle))]
 use std::path::Path;
 pub(crate) mod fog;
-#[cfg(fxserver_bundle)]
+#[cfg(all(target_os = "linux", not(fxserver_bundle)))]
+mod linux;
+#[cfg(any(fxserver_bundle, target_os = "linux"))]
+#[cfg_attr(not(fxserver_bundle), allow(dead_code))]
 mod setup;
 #[cfg(fxserver_bundle)]
 mod single;
 mod transfer;
 pub(crate) mod update;
+
+pub(crate) const RUNTIME: &str = if cfg!(target_os = "linux") {
+    "cfx"
+} else {
+    "txRuntime"
+};
 
 pub(crate) fn download_file(url: &str, path: &std::path::Path, name: &str) -> Result<()> {
     transfer::transfer(url, path, name, None, |_| {})
@@ -95,12 +104,23 @@ pub(crate) fn launch(args: &[OsString]) -> Result<Launch> {
 
 #[cfg(not(fxserver_bundle))]
 fn legacy(exe: &Path, args: &[OsString], child: bool) -> Result<Launch> {
-    if cfg!(target_os = "linux")
-        && let Some(directory) = exe.parent()
+    #[cfg(target_os = "linux")]
+    if let Some(directory) = exe.parent()
         && directory.join("start.sh").is_file()
         && directory.join("node").is_file()
     {
-        return Ok(Launch::Game(Some(directory.to_owned())));
+        if let [flag, options @ ..] = args
+            && flag == "--txadmin"
+        {
+            let port = dashboard_port(options)?.context("Expected +set txAdminPort PORT")?;
+            linux::dashboard(directory, port)?;
+            return Ok(Launch::Dashboard);
+        }
+        return Ok(if child {
+            Launch::Managed(directory.to_owned())
+        } else {
+            Launch::Game(Some(directory.to_owned()))
+        });
     }
     let Some(package) = package_root(exe, child) else {
         return Ok(Launch::Game(None));
