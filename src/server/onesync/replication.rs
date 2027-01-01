@@ -994,16 +994,17 @@ impl Replication {
         world: &World,
     ) -> Vec<BagId> {
         let bags = world.state_bags();
-        let mut scope: Vec<_> = [BagId::Global, BagId::Player(player)]
-            .into_iter()
-            .filter(|&id| bags.contains(id))
-            .collect();
+        let mut scope = Vec::new();
+        scope.extend(bags.contains(BagId::Global).then_some(BagId::Global));
         if bags.only_global() {
             return scope;
         }
+        let mut players = Vec::new();
+        players.extend(bags.contains(BagId::Player(player)).then_some(player));
         if !self.big && !self.settings.fog_of_war {
-            scope.extend(bags.players());
+            players.extend(bags.players());
         }
+        let mut entities = Vec::with_capacity(client.visible.len() + client.owned.len());
         let bucket = world.player_bucket(player).unwrap_or_default();
         let created = client
             .visible
@@ -1016,12 +1017,16 @@ impl Replication {
             };
             if holder.bucket == bucket && (created || holder.owner == player && !holder.server_slot)
             {
-                scope.extend(holder.player_bag.then_some(BagId::Player(holder.owner)));
-                scope.extend(holder.entity_bag.then_some(BagId::Entity(object)));
+                players.extend(holder.player_bag.then_some(holder.owner));
+                entities.extend(holder.entity_bag.then_some(object));
             }
         }
-        scope.sort();
-        scope.dedup();
+        for ids in [&mut players, &mut entities] {
+            ids.sort();
+            ids.dedup();
+        }
+        scope.extend(players.into_iter().map(BagId::Player));
+        scope.extend(entities.into_iter().map(BagId::Entity));
         scope
     }
 }
