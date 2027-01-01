@@ -50,7 +50,10 @@ pub(super) fn install(lua: &Lua, module: &Table) -> Result<()> {
         let general = module.raw_get::<Function>(name)?;
         let direct: Function = unsafe {
             lua.exec_raw((general, flag, array, &nested), |state| {
-                ffi::lua_pushcclosure(state, function, 4);
+                for key in [c"__pack", c"__ext", c"__cfx_functionReference"] {
+                    ffi::lua_pushstring(state, key.as_ptr());
+                }
+                ffi::lua_pushcclosure(state, function, 7);
             })?
         };
         if name == "unpack" {

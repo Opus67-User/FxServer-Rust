@@ -1,6 +1,6 @@
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{borrow::Cow, collections::BTreeMap, ffi::c_int};
 
-use mlua::{Error, Lua, Result, Table, Value, Variadic};
+use mlua::{Error, Function, LightUserData, Lua, Result, Table, Value, Variadic, ffi};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value as Json, value::RawValue};
 
@@ -55,11 +55,7 @@ pub(super) fn decode(
         b"NaN" => Value::Number(f64::NAN),
         b"Infinity" | b"Inf" => Value::Number(f64::INFINITY),
         b"-Infinity" | b"-Inf" => Value::Number(f64::NEG_INFINITY),
-        _ if !extended
-            && let Ok(document) = serde_json::from_slice::<compact::Document>(&input) =>
-        {
-            document.into_lua(lua, &null, metas)?
-        }
+        _ if !extended && let Some(value) = push_value(lua, &input, &null, metas)? => value,
         _ => {
             let parsed = (!extended).then(|| parse_json(&input));
             let extensions = if parsed.as_ref().is_none_or(|value| value.is_err()) {
@@ -93,6 +89,63 @@ pub(super) fn decode(
         value,
         Value::Integer(input.len() as i64 + 1),
     ]))
+}
+
+fn push_value(
+    lua: &Lua,
+    input: &[u8],
+    null: &Value,
+    metas: (&Table, &Table),
+) -> Result<Option<Value>> {
+    let mut complete = false;
+    let value = unsafe {
+        lua.exec_raw((null, metas.0, metas.1), |state| {
+            complete = compact::push_document(state, input, 1);
+            ffi::lua_replace(state, 1);
+            ffi::lua_settop(state, 1);
+        })
+    }?;
+    Ok(complete.then_some(value))
+}
+
+unsafe extern "C-unwind" fn decode_plain(state: *mut ffi::lua_State) -> c_int {
+    unsafe {
+        let count = ffi::lua_gettop(state);
+        let plain = *ffi::lua_touserdata(state, ffi::lua_upvalueindex(2)).cast::<bool>();
+        if plain && count == 1 && ffi::lua_type(state, 1) == ffi::LUA_TSTRING {
+            let mut length = 0;
+            let text = ffi::lua_tolstring(state, 1, &mut length).cast::<u8>();
+            ffi::lua_pushnil(state);
+            ffi::lua_pushvalue(state, ffi::lua_upvalueindex(3));
+            ffi::lua_pushvalue(state, ffi::lua_upvalueindex(4));
+            if length <= MAX_BYTES
+                && crate::watchdog::work("json.decode", || {
+                    compact::push_document(state, std::slice::from_raw_parts(text, length), 2)
+                })
+            {
+                ffi::lua_pushinteger(state, length as ffi::lua_Integer + 1);
+                return 2;
+            }
+            ffi::lua_settop(state, 1);
+        }
+        ffi::lua_pushvalue(state, ffi::lua_upvalueindex(1));
+        ffi::lua_insert(state, 1);
+        ffi::lua_call(state, count, ffi::LUA_MULTRET);
+        ffi::lua_gettop(state)
+    }
+}
+
+pub(super) fn with_plain_path(
+    lua: &Lua,
+    general: Function,
+    plain: LightUserData,
+    metas: (&Table, &Table),
+) -> Result<Function> {
+    unsafe {
+        lua.exec_raw((general, plain, metas.0, metas.1), |state| {
+            ffi::lua_pushcclosure(state, decode_plain, 4);
+        })
+    }
 }
 
 struct Validated;

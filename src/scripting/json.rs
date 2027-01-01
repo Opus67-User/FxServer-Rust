@@ -1,14 +1,33 @@
 mod decode;
 mod encode;
 
-use mlua::{Error, Function, Lua, LuaString, Result, Table, Value, Variadic};
+use std::{cell::Cell, ffi::c_int};
+
+use mlua::{Error, Function, LightUserData, Lua, LuaString, Result, Table, Value, Variadic};
 
 use super::natives::vectors::location;
 use decode::decode;
+use encode::Style;
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 const NULL: &str = "json.null";
+
+struct PlainPaths {
+    encode_flags: Cell<c_int>,
+    decode: Cell<bool>,
+}
+
+fn update_plain_paths(lua: &Lua, settings: &Table) -> Result<()> {
+    let paths = lua
+        .app_data_ref::<Box<PlainPaths>>()
+        .expect("JSON options registered");
+    paths.encode_flags.set(Style::read(settings, None)?.flags());
+    paths.decode.set(
+        settings.raw_get("null")? && settings.raw_get::<String>("decoder_preset")? == "default",
+    );
+    Ok(())
+}
 
 pub(super) fn register(lua: &Lua) -> Result<()> {
     let json = lua.create_table()?;
@@ -24,6 +43,14 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         ("null", true),
     ])?;
     settings.raw_set("decoder_preset", "default")?;
+    let paths = Box::new(PlainPaths {
+        encode_flags: Cell::new(0),
+        decode: Cell::new(false),
+    });
+    let encode_flags = LightUserData(paths.encode_flags.as_ptr().cast());
+    let plain_decode = LightUserData(paths.decode.as_ptr().cast());
+    lua.set_app_data(paths);
+    update_plain_paths(lua, &settings)?;
     let get_settings = settings.clone();
     json.raw_set(
         "getoption",
@@ -34,7 +61,7 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
     let set_settings = settings.clone();
     json.raw_set(
         "setoption",
-        lua.create_function(move |_, (name, value): (LuaString, Value)| {
+        lua.create_function(move |lua, (name, value): (LuaString, Value)| {
             let key = option_key(&name, "setoption")?;
             if key == "decoder_preset" {
                 let preset = match &value {
@@ -49,7 +76,8 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
                         ));
                     }
                 };
-                return set_settings.raw_set(key, preset);
+                set_settings.raw_set(key, preset)?;
+                return update_plain_paths(lua, &set_settings);
             }
             let Value::Boolean(value) = value else {
                 let kind = match value {
@@ -60,7 +88,8 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
                     "bad argument #2 to 'setoption' (boolean expected, got {kind})"
                 )));
             };
-            set_settings.raw_set(key, value)
+            set_settings.raw_set(key, value)?;
+            update_plain_paths(lua, &set_settings)
         })?,
     )?;
 
@@ -97,35 +126,37 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
     json.raw_set("null", return_null.clone())?;
     let decode_settings = settings.clone();
     let null_sentinel = return_null.clone();
+    let metas = (object_meta.clone(), array_meta.clone());
+    let general = lua.create_function(
+        move |lua, (input, position, args): (Value, Option<i64>, Variadic<Value>)| {
+            let null = match args.first() {
+                Some(value) => value.clone(),
+                None if decode_settings.raw_get::<bool>("null")? => Value::Nil,
+                None => Value::Function(null_sentinel.clone()),
+            };
+            let extended = decode_settings
+                .raw_get::<LuaString>("decoder_preset")?
+                .as_bytes()
+                .as_ref()
+                == b"extended";
+            crate::watchdog::work("json.decode", || {
+                decode(
+                    lua,
+                    input,
+                    position,
+                    null,
+                    (args.get(1), args.get(2)),
+                    (&object_meta, &array_meta),
+                    extended,
+                )
+            })
+        },
+    )?;
     json.raw_set(
         "decode",
-        lua.create_function(
-            move |lua, (input, position, args): (Value, Option<i64>, Variadic<Value>)| {
-                let null = match args.first() {
-                    Some(value) => value.clone(),
-                    None if decode_settings.raw_get::<bool>("null")? => Value::Nil,
-                    None => Value::Function(null_sentinel.clone()),
-                };
-                let extended = decode_settings
-                    .raw_get::<LuaString>("decoder_preset")?
-                    .as_bytes()
-                    .as_ref()
-                    == b"extended";
-                crate::watchdog::work("json.decode", || {
-                    decode(
-                        lua,
-                        input,
-                        position,
-                        null,
-                        (args.get(1), args.get(2)),
-                        (&object_meta, &array_meta),
-                        extended,
-                    )
-                })
-            },
-        )?,
+        decode::with_plain_path(lua, general, plain_decode, (&metas.0, &metas.1))?,
     )?;
-    encode::register(lua, &json, settings, return_null)?;
+    encode::register(lua, &json, settings, return_null, encode_flags)?;
     for (name, value) in [
         ("_NAME", "lua-rapidjson"),
         ("_VERSION", "lua-rapidjson 1.2.0"),

@@ -129,6 +129,7 @@ fn main() {
         println!("cargo:rustc-cfg=fxserver_bundle");
     }
     let sources = [
+        "src/scripting/json/fast.c",
         "src/scripting/msgpack/fast.c",
         "src/scripting/native_functions.c",
         "src/scripting/natives/invoke_fast.c",
@@ -140,9 +141,10 @@ fn main() {
     for source in sources {
         println!("cargo:rerun-if-changed={source}");
     }
+    println!("cargo:rerun-if-changed=src/scripting/codec.h");
     cc::Build::new()
         .files(sources)
-        .include(std::env::var_os("DEP_LUA_INCLUDE").expect("vendored Lua headers"))
+        .include("vendor/lua-src/lua-5.4.9")
         .compile("fxserver_native_dispatch");
     if std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:67108864");

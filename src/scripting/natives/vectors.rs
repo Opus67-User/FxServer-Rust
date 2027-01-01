@@ -7,7 +7,7 @@ mod matrix;
 
 use mlua::{
     AnyUserData, Function, IntoLua, Lua, MetaMethod, Table, UserDataFields, UserDataMethods,
-    UserDataRegistry, Value,
+    UserDataRegistry, Value, ffi,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -133,6 +133,12 @@ impl IntoLua for Vector {
             return Ok(existing);
         }
         let value = lua.create_any_userdata(self)?;
+        unsafe {
+            lua.exec_raw::<()>((&value, &key), |state| {
+                ffi::lua_setiuservalue(state, 1, 1);
+                ffi::lua_settop(state, 0);
+            })?;
+        }
         cache.raw_set(key, &value)?;
         Ok(Value::UserData(value))
     }
