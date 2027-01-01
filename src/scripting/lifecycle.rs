@@ -88,6 +88,7 @@ pub(super) struct ResourceLifecycle {
     online: bool,
     prepared: RefCell<waiting::Packages>,
     booted_nodes: RefCell<BTreeMap<String, super::node::Boot>>,
+    several_nodes: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,6 +172,7 @@ impl ScriptRuntime {
             online: config.online,
             prepared: RefCell::default(),
             booted_nodes: RefCell::default(),
+            several_nodes: Cell::default(),
             sources: ResourceSources::new(config),
         });
         registry.lifecycle.replace(Rc::downgrade(&lifecycle));
@@ -734,6 +736,13 @@ impl ResourceLifecycle {
         Ok(assemblies)
     }
 
+    fn runs_other_node(&self, name: &str) -> bool {
+        self.resources
+            .borrow()
+            .iter()
+            .any(|resource| *resource.name != *name && resource.node.borrow().is_some())
+    }
+
     fn boot_node(
         &self,
         name: &str,
@@ -752,6 +761,7 @@ impl ResourceLifecycle {
                     files: self.registry.node_files(name),
                     wake: &self.wake,
                     ahead,
+                    alone: !self.several_nodes.get() && !self.runs_other_node(name),
                 }),
             self.node_module_sha256.get(name).map(String::as_str),
             name,

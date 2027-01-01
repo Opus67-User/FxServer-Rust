@@ -5,12 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path').win32;
 const buffer = Buffer.alloc(65536);
 const freeRunning = ['win32', 'linux'].includes(process.platform);
-const blockingInput = process.platform === 'linux' ? fs.openSync('/proc/self/fd/0') : 0;
 function read() {
     const chunks = [];
     let length;
     do {
-        length = fs.readSync(blockingInput, buffer);
+        length = fs.readSync(link.input, buffer);
         if (!length) return null;
         chunks.push(Buffer.from(buffer.subarray(0, length)));
     } while (buffer[length - 1] !== 10);
@@ -18,7 +17,7 @@ function read() {
 }
 function write(line) {
     const data = Buffer.from('\x01' + line + '\n');
-    for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
+    for (let offset = 0; offset < data.length;) offset += fs.writeSync(link.output, data, offset);
 }
 let nested, input, resume, channel;
 function send(line) {
@@ -51,11 +50,12 @@ async function receive() {
     if (!freeRunning) return read();
     if (!listening) {
         listening = true;
-        process.stdin.on('data', chunk => {
+        const incoming = link.incoming();
+        incoming.on('data', chunk => {
             const text = chunk.toString();
             grant(chunk[chunk.length - 1] === 10 ? text : Buffer.concat([chunk, Buffer.from(read() ?? '')]).toString());
         });
-        process.stdin.on('end', () => grant(null));
+        incoming.on('end', () => grant(null));
     }
     asked = false;
     const granted = new Promise(resolve => { resume = resolve; });
@@ -111,18 +111,19 @@ function findGarbageCollector() {
     return collect;
 }
 async function main() {
-    const ahead = process.argv.splice(1, 1)[0] === 'ahead';
+    const [mode, version] = link.options;
+    const ahead = mode === 'ahead';
     Object.defineProperty(process, 'stdout', { configurable: true, get: () => process.stderr });
-    if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
-        throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
+    if (version && process.versions.node.split('.')[0] !== version) {
+        throw Error('Configured Node executable does not match node_version ' + version);
     }
     const [name, scripts, sources, discover, resourceRoot, permissions, folders, known, names] = JSON.parse(read());
     answers = known;
     if (names) answers['["names"]'] = names;
     const nativeFunctions = loadNativeFunctions(permissions.child_process);
-    const context = vm.createContext(vm.constants?.DONT_CONTEXTIFY ?? {});
+    const [context, collectGarbage] = link.exclusive(() =>
+        [vm.createContext(vm.constants?.DONT_CONTEXTIFY ?? {}), findGarbageCollector()]);
     context.resourceName = name;
-    const collectGarbage = findGarbageCollector();
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename });
     }
@@ -980,9 +981,9 @@ for (const event of ['unhandledRejection', 'uncaughtException'])
 main().then(async () => {
     while (process.getActiveResourcesInfo().some(name => /Req|Write/.test(name))) await new Promise(setImmediate);
     process.emit('exit', process.exitCode ?? 0);
-    process.kill(process.pid, 'SIGKILL');
+    link.exit(process.exitCode ?? 0);
 }, error => {
-    console.error(error);
+    if (error?.code !== 'ERR_SERVER_CLOSED') console.error(error);
     process.exit(1);
 });
 

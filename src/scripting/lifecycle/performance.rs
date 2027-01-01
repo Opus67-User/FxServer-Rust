@@ -135,6 +135,7 @@ impl ScriptRuntime {
         ];
         let mut shared = hosts.map(|(name, _)| (name, Vec::new()));
         let mut rows = Vec::new();
+        let mut javascript = HashMap::new();
         for resource in resources.iter() {
             let Some(lua) = &resource.lua else {
                 continue;
@@ -144,7 +145,12 @@ impl ScriptRuntime {
             row.kind = "Lua";
             if let Some(node) = resource.node.borrow().as_ref() {
                 row.kind = "JavaScript";
-                row.process = Some(report.usage(node.process(), seconds, &mut processes));
+                if node.shares_process() {
+                    let names = javascript.entry(node.process()).or_insert_with(Vec::new);
+                    names.push(row.name.clone());
+                } else {
+                    row.process = Some(report.usage(node.process(), seconds, &mut processes));
+                }
             }
             for ((_, host), (kind, names)) in hosts.iter().zip(&mut shared) {
                 if host.lua(&resource.name).is_some() {
@@ -154,18 +160,22 @@ impl ScriptRuntime {
             }
             rows.push(row);
         }
-        let shared = hosts
-            .iter()
-            .zip(shared)
-            .filter_map(|((_, host), (name, resources))| {
+        let javascript = javascript.into_iter().map(|(id, resources)| ProcessRow {
+            name: "JavaScript",
+            resources,
+            usage: report.usage(id, seconds, &mut processes),
+        });
+        let mut processes_shared: Vec<_> = javascript.collect();
+        processes_shared.extend(hosts.iter().zip(shared).filter_map(
+            |((_, host), (name, resources))| {
                 let id = host.process()?;
                 Some(ProcessRow {
                     name,
                     resources,
                     usage: report.usage(id, seconds, &mut processes),
                 })
-            })
-            .collect();
+            },
+        ));
         let loops = StartupState::read(&self.state).metrics.take_loops().map(
             |(name, count, total, longest)| LoopRow {
                 name,
@@ -184,7 +194,7 @@ impl ScriptRuntime {
             hitches: report.hitches,
             last_hitch: report.last_hitch.clone(),
             resources: rows,
-            processes: shared,
+            processes: processes_shared,
             events: collector::event_rows(seconds),
         };
         report.processes = processes;

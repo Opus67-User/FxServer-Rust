@@ -1777,3 +1777,108 @@ for (const broken of ['', '93', 'a3ff', 'dc', 'dd7fffffff', 'df7fffffff', 'db7ff
         .exec()?;
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resources_share_one_process_but_fail_alone() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let manifest = "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'main.js'";
+    let script = r#"
+const fs = require('fs');
+const free = run => fs.stat(GetResourcePath(GetCurrentResourceName()), run);
+const attempt = run => { try { return run() ?? 'done'; } catch (error) { return error.code; } };
+exports('ping', () => GetCurrentResourceName());
+exports('write', name => attempt(() => fs.writeFileSync(GetResourcePath(name) + '/note.txt', 'x')));
+exports('relative', () => require('path').resolve('x') === require('path').resolve(GetResourcePath(GetCurrentResourceName()), 'x'));
+exports('spin', () => free(() => { for (;;); }));
+exports('fill', () => free(() => { const kept = []; for (;;) kept.push(new Array(100000).fill(1.5)); }));
+exports('fail', () => free(() => { throw Error('outside of a callback'); }));
+"#;
+    for name in ["first", "second", "third", "trusted"] {
+        let root = directory.path().join(name);
+        std::fs::create_dir(&root)?;
+        std::fs::write(root.join("fxmanifest.lua"), manifest)?;
+        std::fs::write(root.join("main.js"), script)?;
+    }
+    let root = directory.path().join("probe");
+    std::fs::create_dir(&root)?;
+    std::fs::write(
+        root.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'main.lua'",
+    )?;
+    std::fs::write(root.join("main.lua"), "")?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    for command in [
+        "add_unsafe_worker_permission trusted",
+        "ensure first",
+        "ensure second",
+        "ensure third",
+        "ensure trusted",
+        "ensure probe",
+    ] {
+        let input = ConsoleInput::single(command).context("missing command")?;
+        config.startup_commands.push(if command.starts_with("add") {
+            StartupCommand::Assign(input)
+        } else {
+            StartupCommand::Console(input)
+        });
+    }
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    let process = |runtime: &ScriptRuntime, wanted: &str| {
+        let resources = runtime.lifecycle.resources.borrow();
+        let resource = resources.iter().find(|one| *one.name == *wanted)?;
+        let node = resource.node.borrow();
+        let node = node.as_ref()?;
+        Some((node.process(), node.shares_process()))
+    };
+    let call = |runtime: &ScriptRuntime, code: &str| -> Result<String> {
+        let resources = runtime.lifecycle.resources.borrow().clone();
+        let probe = resources.iter().find(|one| &*one.name == "probe");
+        let lua = probe.context("missing probe")?.test_lua().clone();
+        let _entered = crate::scripting::script_host::enter(&lua);
+        Ok(lua.load(format!("return tostring(({code}))")).eval()?)
+    };
+    let shared = process(&runtime, "first").context("first is not running")?;
+    assert!(shared.1);
+    assert_eq!(process(&runtime, "second"), Some(shared));
+    assert_eq!(process(&runtime, "third"), Some(shared));
+    let trusted = process(&runtime, "trusted").context("trusted is not running")?;
+    assert!(!trusted.1 && trusted.0 != shared.0);
+
+    assert_eq!(call(&runtime, "exports.first:write('first')")?, "done");
+    assert_eq!(
+        call(&runtime, "exports.first:write('second')")?,
+        "ERR_ACCESS_DENIED"
+    );
+    assert_eq!(call(&runtime, "exports.first:relative()")?, "true");
+    call(&runtime, "exports.second:fail()")?;
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(call(&runtime, "exports.second:ping()")?, "second");
+
+    call(&runtime, "exports.first:spin()")?;
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(call(&runtime, "exports.second:ping()")?, "second");
+    let started = Instant::now();
+    runtime.lifecycle.stop_one("first")?;
+    assert!(started.elapsed() < Duration::from_secs(3));
+    runtime.lifecycle.start_one("first", 0)?;
+    assert_eq!(process(&runtime, "first"), Some(shared));
+    assert_eq!(call(&runtime, "exports.first:ping()")?, "first");
+
+    call(&runtime, "exports.third:fill()")?;
+    let metrics = crate::metrics::Metrics::default();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while process(&runtime, "third").is_some() {
+        ensure!(Instant::now() < deadline, "the full resource still runs");
+        runtime.tick(&metrics);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(process(&runtime, "second"), Some(shared));
+    assert_eq!(call(&runtime, "exports.second:ping()")?, "second");
+    runtime.lifecycle.start_one("third", 0)?;
+    assert_eq!(call(&runtime, "exports.third:ping()")?, "third");
+    assert!(BROKEN_SCRIPTS.take().is_empty());
+    Ok(())
+}

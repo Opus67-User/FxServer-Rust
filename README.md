@@ -80,7 +80,7 @@ Beta 52 against the original FXServer 38790 on Windows 11 with an i7-13700H.
 
 ![Lua batch times against FXServer 38790](docs/images/benchmarks.svg)
 
-JavaScript resources need a little more memory than on FXServer. FXServer also checked its license during startup and Rust did not. [All results and how to repeat them](docs/benchmarks.md)
+FXServer also checked its license during startup and Rust did not. [All results and how to repeat them](docs/benchmarks.md)
 
 ## Build from source
 

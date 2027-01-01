@@ -31,15 +31,17 @@ pub(super) fn allow(
     command: &mut Command,
     drops_permissions: bool,
     permissions: super::Permissions,
-) {
+) -> bool {
     static INSTALLED: OnceLock<Option<PathBuf>> = OnceLock::new();
     let workers_could_load_libraries = permissions.worker && !permissions.child_process;
     if workers_could_load_libraries || !drops_permissions {
-        return;
+        return false;
     }
-    if let Some(path) = INSTALLED.get_or_init(install) {
+    let installed = INSTALLED.get_or_init(install);
+    if let Some(path) = installed {
         command
             .args(["--addons", "--allow-addons", "--disable-warning=PERM0001"])
             .env(PATH_VARIABLE, path);
     }
+    installed.is_some()
 }

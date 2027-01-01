@@ -31,7 +31,7 @@ fn stamp(path: &Path) -> Option<Stamp> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Support {
-    network: bool,
+    pub(super) network: bool,
     pub(super) drops_permissions: bool,
 }
 

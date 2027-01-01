@@ -187,13 +187,26 @@ function createOs(root) {
     });
 }
 
+function createSqlite(root) {
+    const { resolve } = require('node:path');
+    const sqlite = require('node:sqlite');
+    const place = file => typeof file === 'string' && file && !/^(?::memory:$|file:)/.test(file) ? resolve(root, file) : file;
+    return {
+        ...sqlite,
+        DatabaseSync: class DatabaseSync extends sqlite.DatabaseSync {
+            constructor(file, ...options) { super(place(file), ...options); }
+        },
+        backup: (database, file, ...options) => sqlite.backup(database, place(file), ...options)
+    };
+}
+
 function installBuiltins(context, resourceRoot, permissions, folders) {
     const path = require('node:path');
     const { fileURLToPath } = require('node:url');
     const root = path.resolve(resourceRoot.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, ''));
     const native = new Set([
         '_http_agent', '_http_client', '_http_common', '_http_incoming', '_http_outgoing', '_http_server', '_tls_common', '_tls_wrap',
-        'perf_hooks', 'sqlite', 'readline', 'readline/promises', 'sys', 'timers/promises', 'diagnostics_channel', 'constants', 'punycode', 'dgram', 'dns', 'dns/promises', 'http', 'http2', 'https', 'net', 'tls',
+        'perf_hooks', 'readline', 'readline/promises', 'sys', 'timers/promises', 'diagnostics_channel', 'constants', 'punycode', 'dgram', 'dns', 'dns/promises', 'http', 'http2', 'https', 'net', 'tls',
         'assert', 'assert/strict', 'async_hooks', 'buffer', 'crypto', 'domain', 'events',
         'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/consumers',
         'stream/promises', 'stream/web', 'string_decoder', 'url', 'util', 'util/types', 'zlib'
@@ -213,6 +226,7 @@ function installBuiltins(context, resourceRoot, permissions, folders) {
     lazily(local.get('timers'), 'promises', () => require('node:timers/promises'));
     const created = {
         os: () => createOs(root),
+        sqlite: () => createSqlite(root),
         v8: () => Object.fromEntries(['serialize', 'deserialize', 'Serializer', 'Deserializer', 'DefaultSerializer',
             'DefaultDeserializer', 'getHeapStatistics', 'getHeapSpaceStatistics'].map(key => [key, require('node:v8')[key]]))
     };

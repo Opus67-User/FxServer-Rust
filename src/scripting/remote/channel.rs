@@ -1,5 +1,5 @@
 #[cfg(windows)]
-pub(in crate::scripting) use windows::Channel;
+pub(in crate::scripting) use windows::{Channel, Ended};
 
 #[cfg(not(windows))]
 pub(in crate::scripting) use other::Channel;
@@ -175,6 +175,22 @@ mod windows {
         owned(unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) })
     }
 
+    pub(in crate::scripting) struct Ended(OwnedHandle);
+
+    impl Ended {
+        pub(in crate::scripting) fn new() -> Result<Self> {
+            owned(unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) }).map(Self)
+        }
+
+        pub(in crate::scripting) fn set(&self) {
+            unsafe { SetEvent(self.0.as_raw_handle()) };
+        }
+
+        pub(in crate::scripting) fn is_set(&self) -> bool {
+            unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+        }
+    }
+
     fn checked(size: u64) -> Result<usize> {
         match usize::try_from(size) {
             Ok(size) if size <= CAPACITY => Ok(size),
@@ -188,6 +204,21 @@ mod windows {
     }
 
     impl Channel {
+        pub(in crate::scripting) fn open_until(
+            process: u32,
+            ended: &Ended,
+        ) -> Result<(Self, [u64; 3])> {
+            let (mut channel, handles) = Self::open(process)?;
+            channel.process = ended.0.try_clone()?;
+            Ok((channel, handles))
+        }
+
+        pub(in crate::scripting) fn close(&self) {
+            self.outgoing.written().store(u64::MAX, Ordering::SeqCst);
+            self.incoming.read().store(u64::MAX, Ordering::SeqCst);
+            unsafe { SetEvent(self.wake_peer.as_raw_handle()) };
+        }
+
         pub(in crate::scripting) fn open(process: u32) -> Result<(Self, [u64; 3])> {
             let access = PROCESS_DUP_HANDLE | PROCESS_SYNCHRONIZE;
             let process = owned(unsafe { OpenProcess(access, 0, process) })?;
