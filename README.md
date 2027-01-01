@@ -10,7 +10,7 @@
 ![Windows x64](https://img.shields.io/badge/Windows%2010%20%2F%2011-x64-black)
 [![License](https://img.shields.io/badge/license-Apache--2.0-black)](LICENSE)
 
-[**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.53/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Custom commands](docs/custom-commands.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
+[**Download**](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.54/FXServer.exe) · [Setup guide](docs/guide.md) · [txAdmin](docs/txadmin.md) · [Custom commands](docs/custom-commands.md) · [Compatibility](docs/native-compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Roadmap](TODO.md)
 
 </div>
 
@@ -19,13 +19,13 @@
 
 ## Quick start
 
-1. Put [FXServer.exe](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.53/FXServer.exe) in an empty, writable folder and start it. The first start needs internet.
+1. Put [FXServer.exe](https://github.com/Opus67-User/FxServer-Rust/releases/download/v0.1.0-beta.54/FXServer.exe) in an empty, writable folder and start it. The first start needs internet.
 2. Enter `n` for a local server, then finish the txAdmin setup at `http://127.0.0.1:40120`.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
 **Upgrade:** stop the server, back up your data and replace only `FXServer.exe`.<br>
 **Without txAdmin:** `.\FXServer.exe +exec server.cfg`<br>
-**Linux:** for development only, see [Linux](docs/linux.md).
+**Linux:** with txAdmin, but for development only, see [Linux](docs/linux.md).
 
 ## Features
 
@@ -36,6 +36,8 @@
 | **Frameworks** | Tested with [ESX](docs/guide.md#esx-startup) and [Qbox](docs/guide.md#qbox-startup), including [MySQL](docs/local-mysql.md) |
 | **Fog of War** | Hides players behind walls and props from cheaters ([details](docs/fog-of-war.md)) |
 | **Cheater checks** | Reports [hits through walls](docs/shot-check.md) and tests a suspect with a [decoy player](docs/decoy.md) |
+| **Extra natives** | Players nearby, line of sight, ground height and events by distance ([list](docs/custom-commands.md#server-natives)) |
+| **Block list** | Blocks explosions, particles, weapons and models that clients send ([settings](docs/custom-commands.md#block-things)) |
 | **Performance page** | Shows live in the browser what each resource and event costs ([details](docs/performance.md)) |
 | **Asset Escrow** | Runs protected resources with your own license key ([details](docs/asset-escrow.md)) |
 | **Voice** | Built-in Mumble server |
