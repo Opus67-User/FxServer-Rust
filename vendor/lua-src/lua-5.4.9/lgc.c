@@ -184,7 +184,7 @@ static void clearkey (Node *n) {
 */
 static int iscleared (global_State *g, const GCObject *o) {
   if (o == NULL) return 0;  /* non-collectable value */
-  else if (novariant(o->tt) == LUA_TSTRING) {
+  else if (novariant(o->tt) == LUA_TSTRING || o->tt == LUA_VVECTOR) {
     markobject(g, o);  /* strings are 'values', so are never weak */
     return 0;
   }

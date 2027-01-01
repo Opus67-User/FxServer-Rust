@@ -11,6 +11,9 @@
 
 
 #include <string.h>
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#endif
 
 #include "lua.h"
 
@@ -330,16 +333,32 @@ void luaS_removevector (lua_State *L, Udata *u) {
 }
 
 
-static unsigned int hashvector (const float *components, int kind) {
-  unsigned int words[4];
-  unsigned int h = cast_uint(kind);
-  int i;
+static lua_Unsigned foldedproduct (lua_Unsigned a, lua_Unsigned b) {
+#if defined(__SIZEOF_INT128__)
+  unsigned __int128 product = (unsigned __int128)a * b;
+  return (lua_Unsigned)product ^ (lua_Unsigned)(product >> 64);
+#elif defined(_MSC_VER) && defined(_M_X64)
+  unsigned __int64 high;
+  unsigned __int64 low = _umul128(a, b, &high);
+  return low ^ high;
+#else
+  lua_Unsigned low = (a & 0xffffffffu) * (b & 0xffffffffu);
+  lua_Unsigned first = (a >> 32) * (b & 0xffffffffu) + (low >> 32);
+  lua_Unsigned second = (a & 0xffffffffu) * (b >> 32) + (first & 0xffffffffu);
+  lua_Unsigned high = (a >> 32) * (b >> 32) + (first >> 32) + (second >> 32);
+  return ((second << 32) | (low & 0xffffffffu)) ^ high;
+#endif
+}
+
+
+static unsigned int hashvector (const vectortable *tb,
+                                const float *components, int kind) {
+  lua_Unsigned words[2];
+  lua_Unsigned h;
   memcpy(words, components, sizeof(words));
-  for (i = 0; i < 4; i++) {
-    h = (h ^ words[i]) * 0x9E3779B1u;
-    h ^= h >> 15;
-  }
-  return h;
+  h = foldedproduct(words[0] ^ tb->secret[0], words[1] ^ tb->secret[1]);
+  h = foldedproduct(h ^ tb->secret[0], cast(lua_Unsigned, kind) ^ tb->secret[1]);
+  return cast_uint(h ^ (h >> 32));
 }
 
 
@@ -358,7 +377,7 @@ Udata *luaS_newvector (lua_State *L, const float *components, int kind) {
     if (values[i] != values[i])
       shared = 0;
   }
-  h = hashvector(values, kind);
+  h = hashvector(tb, values, kind);
   if (shared && tb->size > 0) {
     for (u = tb->hash[lmod(h, tb->size)]; u != NULL; u = v->next) {
       v = getvector(u);

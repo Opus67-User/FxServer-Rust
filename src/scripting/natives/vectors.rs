@@ -11,7 +11,7 @@ use mlua::{AnyUserData, Error, Function, IntoLua, Lua, MetaMethod, Table, Value,
 
 unsafe extern "C-unwind" {
     fn lua_pushvector(state: *mut ffi::lua_State, components: *const f32, kind: c_int);
-    fn lua_setvectormetatable(state: *mut ffi::lua_State);
+    fn lua_setvectormetatable(state: *mut ffi::lua_State, secret: *const u64);
     fn lua_tovector(state: *mut ffi::lua_State, index: c_int, kind: *mut c_int) -> *const f32;
     fn lua_vectoraddress(pointer: *const c_void, kind: *mut c_int) -> *const f32;
 }
@@ -237,8 +237,14 @@ fn metafield(value: &Value, name: &str) -> mlua::Result<Value> {
 pub(in crate::scripting) fn register(lua: &Lua) -> mlua::Result<()> {
     let metatable = metatable(lua)?;
     lua.set_named_registry_value(METATABLE, &metatable)?;
+    let mut secret = [0; 2];
+    for word in &mut secret {
+        *word = getrandom::u64().map_err(Error::external)?;
+    }
     unsafe {
-        lua.exec_raw::<()>(metatable, |state| lua_setvectormetatable(state))?;
+        lua.exec_raw::<()>(metatable, |state| {
+            lua_setvectormetatable(state, secret.as_ptr());
+        })?;
     }
     math::register(lua)?;
     index::register(lua)?;
@@ -274,6 +280,55 @@ mod tests {
             .eval::<usize>()
             .unwrap();
         assert_eq!(checked, 65);
+    }
+
+    #[test]
+    fn made_up_coordinates_do_not_share_one_chain() -> mlua::Result<()> {
+        let lua = crate::scripting::new_vm().unwrap();
+        super::register(&lua)?;
+        lua.load_std_libs(mlua::StdLib::OS)?;
+        lua.load(
+            r#"
+            local mask, factor, inverse = 0xffffffff, 0x9E3779B1, 1
+            for _ = 1, 5 do inverse = inverse * (2 - factor * inverse) & mask end
+            assert(factor * inverse & mask == 1)
+            local function step(hash, word)
+                hash = (hash ~ word) * factor & mask
+                return hash ~ (hash >> 15)
+            end
+            local function back(hash)
+                hash = hash ~ (hash >> 15) ~ (hash >> 30)
+                return hash * inverse & mask
+            end
+            local function float(word) return (string.unpack('<f', string.pack('<I4', word))) end
+            local function word(number) return (string.unpack('<I4', string.pack('<f', number))) end
+            local target = back(back(0x12345678))
+            local colliding, ordinary, count = {}, {}, 40000
+            local index = 0
+            while #colliding < count do
+                index = index + 1
+                local before = step(step(21, word(index + 0.5)), word(3.25))
+                local last = target ~ before
+                if last & 0x7f800000 ~= 0x7f800000 then
+                    assert(back(back(step(step(before, last), 0))) == back(back(0x12345678)))
+                    colliding[#colliding + 1] = float(last)
+                    ordinary[#ordinary + 1] = index + 0.5
+                end
+            end
+            local function build(values, third)
+                collectgarbage()
+                local start, kept = os.clock(), {}
+                for i = 1, count do
+                    kept[i] = third and vector3(ordinary[i], 3.25, values[i]) or vector3(values[i], 3.25, 1.0)
+                end
+                return os.clock() - start
+            end
+            local usual = math.min(build(ordinary), build(ordinary), build(ordinary))
+            local crafted = math.min(build(colliding, true), build(colliding, true), build(colliding, true))
+            assert(crafted < 10 * usual + 0.02, crafted .. ' against ' .. usual)
+            "#,
+        )
+        .exec()
     }
 
     #[test]
@@ -339,6 +394,12 @@ mod tests {
             end
             assert(not rawequal(vector2(1, 2), vector3(1, 2, 0)) and vector2(1, 2) ~= vector3(1, 2, 0))
             assert(not rawequal(vector2(0, 0), vector2(-0.0, 0)) and vector2(0, 0) == vector2(-0.0, 0))
+            local weak = setmetatable({}, {__mode = 'kv'})
+            weak[vector3(9, 9, 9)] = vector3(8, 8, 8)
+            weak[1] = vector3(7, 7, 7)
+            collectgarbage()
+            collectgarbage()
+            assert(weak[vector3(9, 9, 9)] == vector3(8, 8, 8) and weak[1] == vector3(7, 7, 7))
             local broken = vector2(nan, 0)
             assert(broken == broken and broken ~= vector2(nan, 0))
             keys[broken] = 1

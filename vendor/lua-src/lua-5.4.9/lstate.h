@@ -164,6 +164,7 @@ typedef struct vectortable {
   int nuse;
   int size;
   struct Table *metatable;
+  lua_Unsigned secret[2];
 } vectortable;
 
 

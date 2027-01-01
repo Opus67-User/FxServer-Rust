@@ -393,6 +393,8 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
   g->vectors.size = g->vectors.nuse = 0;
   g->vectors.hash = NULL;
   g->vectors.metatable = NULL;
+  g->vectors.secret[0] = g->seed * 0x9E3779B97F4A7C15u;
+  g->vectors.secret[1] = ~g->seed * 0xA0761D6478BD642Fu;
   setnilvalue(&g->l_registry);
   g->panic = NULL;
   g->gcstate = GCSpause;

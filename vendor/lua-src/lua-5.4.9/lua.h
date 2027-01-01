@@ -468,7 +468,8 @@ LUA_API void (lua_finalizabletables) (lua_State *L);
 LUA_API int (lua_isplainstring) (lua_State *L, int idx);
 LUA_API int (lua_writeinteger) (lua_Integer value, char *buff);
 
-LUA_API void (lua_setvectormetatable) (lua_State *L);
+LUA_API void (lua_setvectormetatable) (lua_State *L,
+                                       const lua_Unsigned *secret);
 LUA_API void (lua_pushvector) (lua_State *L, const float *components, int kind);
 LUA_API const float *(lua_tovector) (lua_State *L, int idx, int *kind);
 LUA_API const float *(lua_vectoraddress) (const void *pointer, int *kind);

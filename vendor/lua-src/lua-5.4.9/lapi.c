@@ -1389,8 +1389,12 @@ LUA_API void *lua_newuserdatauv (lua_State *L, size_t size, int nuvalue) {
 
 
 
-LUA_API void lua_setvectormetatable (lua_State *L) {
+LUA_API void lua_setvectormetatable (lua_State *L, const lua_Unsigned *secret) {
   lua_lock(L);
+  if (G(L)->vectors.nuse == 0) {
+    G(L)->vectors.secret[0] = secret[0];
+    G(L)->vectors.secret[1] = secret[1];
+  }
   api_check(L, ttistable(s2v(L->top.p - 1)), "table expected");
   G(L)->vectors.metatable = hvalue(s2v(L->top.p - 1));
   L->top.p--;
