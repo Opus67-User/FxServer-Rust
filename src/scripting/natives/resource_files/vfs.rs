@@ -10,7 +10,7 @@ use mlua::{
     UserDataRef, Value,
 };
 
-use super::{open_regular_file, writable_file};
+use super::{open_contained, resource_path, writable_file};
 use crate::scripting::{
     MAX_BUFFER_BYTES, MAX_SOURCE_BYTES, ResourceStatus, ScriptResource, ScriptResources, builtin,
 };
@@ -58,19 +58,24 @@ impl Drop for MountedFile {
 impl UserData for MountedFile {}
 
 impl MountedFile {
-    fn path(&self, resources: &ScriptResources) -> Option<PathBuf> {
+    fn open(&self, resources: &ScriptResources, options: &OpenOptions) -> Option<File> {
         let registry = resources.registry.borrow();
         let entry = registry.entries.get(&self.name)?;
         if !self.status.ptr_eq(&Rc::downgrade(&entry.status)) {
             return None;
         }
-        let path = self.path.canonicalize().ok()?;
-        (path == self.path && path.starts_with(&entry.definition.root) && path.is_file())
-            .then_some(path)
+        let (file, path) = crate::contained_file::open_resolved(options, &self.path).ok()?;
+        (path == self.path
+            && path.starts_with(&entry.definition.root)
+            && file.metadata().ok()?.is_file())
+        .then_some(file)
     }
 
     fn open_read(&self, resources: &ScriptResources) -> Option<File> {
-        let (file, _) = open_regular_file(&self.path(resources)?)?;
+        let file = self.open(resources, OpenOptions::new().read(true))?;
+        if file.metadata().ok()?.len() > MAX_BUFFER_BYTES as u64 {
+            return None;
+        }
         #[cfg(test)]
         tests::record_open();
         Some(file)
@@ -84,10 +89,7 @@ impl MountedFile {
     ) -> Option<u64> {
         self.writer.as_ref()?;
         crate::contained_file::changed();
-        let mut file = OpenOptions::new()
-            .write(true)
-            .open(self.path(resources)?)
-            .ok()?;
+        let mut file = self.open(resources, OpenOptions::new().write(true))?;
         let size = file.metadata().ok()?.len();
         let offset = position.map(u64::from).unwrap_or(size);
         let end = offset.checked_add(bytes.len() as u64)?;
@@ -125,12 +127,7 @@ fn resolve(resources: &ScriptResources, input: &str, directory: bool) -> Option<
             .entries
             .iter()
             .filter_map(|(name, entry)| {
-                let display = entry
-                    .definition
-                    .display_path
-                    .replace('\\', "/")
-                    .replace("//", "/");
-                let suffix = normalized.strip_prefix(&display)?;
+                let suffix = strip_display_path(&normalized, &entry.definition.display_path)?;
                 let relative = if suffix.is_empty() {
                     ""
                 } else {
@@ -162,6 +159,14 @@ fn resolve(resources: &ScriptResources, input: &str, directory: bool) -> Option<
         name: Rc::clone(name),
         entry: Rc::clone(entry),
         relative: parts.join("/"),
+    })
+}
+
+fn strip_display_path<'a>(normalized: &'a str, display: &str) -> Option<&'a str> {
+    let mut pieces = display.split("//");
+    let first = normalized.strip_prefix(pieces.next()?)?;
+    pieces.try_fold(first, |rest, piece| {
+        rest.strip_prefix('/')?.strip_prefix(piece)
     })
 }
 
@@ -202,19 +207,21 @@ fn open_file(
     let mount = resolve(resources, path, false)?;
     let root = &mount.entry.definition.root;
     let writable = write && resources.write_granted(caller, &mount.name);
-    let (path, create) = writable_file(root, &mount.relative)?;
-    if create {
-        if !writable {
-            return None;
+    let path = match open_contained(root, &resource_path(root, &mount.relative)?) {
+        Some((_, path, _)) => path,
+        None => {
+            let (path, create) = writable_file(root, &mount.relative)?;
+            if !create || !writable {
+                return None;
+            }
+            crate::contained_file::changed();
+            File::create_new(&path).ok()?;
+            open_contained(root, &path)?.1
         }
-        crate::contained_file::changed();
-        File::create_new(&path).ok()?;
-    }
-    let path = path.canonicalize().ok()?;
-    if !path.starts_with(root) || path.file_name()?.eq_ignore_ascii_case(".fxap") {
+    };
+    if path.file_name()?.eq_ignore_ascii_case(".fxap") {
         return None;
     }
-    let _file = open_regular_file(&path)?;
     #[cfg(test)]
     tests::record_open();
     if writable && !resources.open_writers.borrow_mut().insert(path.clone()) {
@@ -406,6 +413,30 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_paths_match_like_their_normalized_form() {
+        for display in [
+            "C:/server//resources/[x]/a",
+            "//host///share//b",
+            "a////b",
+            "/plain",
+        ] {
+            let normalized = display.replace("//", "/");
+            for input in [
+                normalized.clone(),
+                format!("{normalized}/file"),
+                format!("{display}/file"),
+                normalized[..normalized.len() - 1].to_owned(),
+            ] {
+                assert_eq!(
+                    super::strip_display_path(&input, display),
+                    input.strip_prefix(&normalized),
+                    "{display} {input}"
+                );
+            }
+        }
+    }
+
     use anyhow::Result;
     use std::{cell::Cell, fs, io::Read};
 
