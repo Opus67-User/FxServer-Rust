@@ -385,9 +385,12 @@ pub(super) fn register(
     citizen.raw_set(
         "InvokeFunctionReference",
         lua.create_function(move |lua, arguments: MultiValue| {
-            let name = library::called_name(lua);
-            let body = library::string(lua, &name, 2, &arguments)?;
-            let reference = library::string(lua, &name, 1, &arguments)?;
+            let string = |position: usize| match arguments.get(position - 1) {
+                Some(Value::String(text)) => Ok(text.clone()),
+                _ => library::string(lua, &library::called_name(lua), position, &arguments),
+            };
+            let body = string(2)?;
+            let reference = string(1)?;
             if let Some(Target::Script(host, id)) = registry.target(&reference.as_bytes()) {
                 return host
                     .call_reference(id, &body.as_bytes())?

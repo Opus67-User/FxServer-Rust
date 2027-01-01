@@ -32,8 +32,24 @@ has no `__tostring`.
 Errors name a function with several names like CfxLua does, and not by
 the random order of the table.
 
+Whole numbers below 1e14 become text without `snprintf`, which takes a
+lock and reads the locale on Windows. `string.format` handles a plain `%s`
+and `%d` without copying the format first.
+
 The string library has the `blob` functions of CfxLua. A blob is a long
 string with contents that can change. It never equals a normal string.
+
+The build helper compiles the library functions and the C interface as
+one source file, so the compiler can put the small interface functions
+into their callers. The machine, the tables and the collector stay files
+of their own, because they got slower when they were part of it.
+
+A vector is a second kind of full userdata (`LUA_VVECTOR`). Equal vectors
+are one object, which the state finds in a table next to the one for short
+strings, so a new vector needs one small allocation. Vectors that differ
+only in the sign of a zero are two objects, but one table key. The virtual machine reads `v.x`, `#v`, `v == w` and does
+`+ - * /` itself. Everything else calls the metamethods of the table given
+to `lua_setvectormetatable`, which the caller has to keep alive.
 
 The math library reads an already-numeric first argument from its stack
 slot. All other inputs use Lua's original conversion and argument errors.

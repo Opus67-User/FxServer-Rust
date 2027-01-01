@@ -460,6 +460,24 @@ LUA_API int (lua_getstack) (lua_State *L, int level, lua_Debug *ar);
 LUA_API int (lua_getcaller) (lua_State *L, lua_Debug *ar);
 LUA_API void (lua_finalizabletables) (lua_State *L);
 
+#define LUA_VECTOR2	20
+#define LUA_VECTOR3	21
+#define LUA_VECTOR4	22
+#define LUA_QUATERNION	23
+
+#define lua_vectorsize(kind) \
+	((kind) == LUA_VECTOR2 ? 2 : (kind) == LUA_VECTOR3 ? 3 : 4)
+
+LUA_API int (lua_isplainstring) (lua_State *L, int idx);
+LUA_API int (lua_writeinteger) (lua_Integer value, char *buff);
+
+LUA_API void (lua_setvectormetatable) (lua_State *L,
+                                       const lua_Unsigned *secret);
+LUA_API void (lua_pushvector) (lua_State *L, const float *components, int kind);
+LUA_API int (lua_unpackvector) (lua_State *L, int idx);
+LUA_API const float *(lua_tovector) (lua_State *L, int idx, int *kind);
+LUA_API const float *(lua_vectoraddress) (const void *pointer, int *kind);
+
 #define LUA_DUMPSTATIC	2
 
 LUA_API int (lua_loadstatic) (lua_State *L, const char *chunk, size_t size,

@@ -589,8 +589,8 @@ impl Host {
             b'3' => {
                 let vector = result
                     .as_userdata()
-                    .ok_or_else(|| Error::runtime("expected a vector result"))?
-                    .borrow::<Vector>()?;
+                    .and_then(Vector::read)
+                    .ok_or_else(|| Error::runtime("expected a vector result"))?;
                 vector
                     .components()
                     .take(3)

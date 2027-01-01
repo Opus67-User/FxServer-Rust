@@ -10,7 +10,12 @@ const link = {
     input: data.input,
     output: data.output,
     options: data.options,
-    incoming: () => new (require('node:net').Socket)({ fd: data.asynchronous, readable: true, writable: false }),
+    incoming(received, end) {
+        const chunk = Buffer.alloc(65536);
+        const onread = { buffer: chunk, callback: length => { received(chunk.subarray(0, length)); } };
+        const options = { fd: data.asynchronous, readable: true, writable: false, onread };
+        new (require('node:net').Socket)(options).on('end', end).resume();
+    },
     exclusive(run) {
         while (Atomics.compareExchange(data.lock, 0, 0, 1)) Atomics.wait(data.lock, 0, 1);
         try {

@@ -428,12 +428,15 @@ typedef struct TString {
 #define LUA_VLIGHTUSERDATA	makevariant(LUA_TLIGHTUSERDATA, 0)
 
 #define LUA_VUSERDATA		makevariant(LUA_TUSERDATA, 0)
+#define LUA_VVECTOR		makevariant(LUA_TUSERDATA, 1)
 
 #define ttislightuserdata(o)	checktag((o), LUA_VLIGHTUSERDATA)
-#define ttisfulluserdata(o)	checktag((o), ctb(LUA_VUSERDATA))
+#define ttisfulluserdata(o)	checktype((o), LUA_TUSERDATA)
+#define ttisvector(o)		checktag((o), ctb(LUA_VVECTOR))
 
 #define pvalue(o)	check_exp(ttislightuserdata(o), val_(o).p)
 #define uvalue(o)	check_exp(ttisfulluserdata(o), gco2u(val_(o).gc))
+#define vectorvalue(o)	check_exp(ttisvector(o), getvector(uvalue(o)))
 
 #define pvalueraw(v)	((v).p)
 
@@ -442,7 +445,7 @@ typedef struct TString {
 
 #define setuvalue(L,obj,x) \
   { TValue *io = (obj); Udata *x_ = (x); \
-    val_(io).gc = obj2gco(x_); settt_(io, ctb(LUA_VUSERDATA)); \
+    val_(io).gc = obj2gco(x_); settt_(io, ctb(x_->tt)); \
     checkliveness(L,io); }
 
 
@@ -495,6 +498,25 @@ typedef struct Udata0 {
 
 /* compute the size of a userdata */
 #define sizeudata(nuv,nb)	(udatamemoffset(nuv) + (nb))
+
+
+typedef struct Vector {
+  float components[4];
+  struct Udata *next;
+  unsigned int hash;
+  lu_byte kind;
+  lu_byte shared;
+} Vector;
+
+#define getvector(u)	cast(Vector *, getudatamem(u))
+#define vectorsize(kind)	lua_vectorsize(kind)
+
+#define eqvector(v1,v2) \
+	((v1)->kind == (v2)->kind && \
+	 (v1)->components[0] == (v2)->components[0] && \
+	 (v1)->components[1] == (v2)->components[1] && \
+	 (v1)->components[2] == (v2)->components[2] && \
+	 (v1)->components[3] == (v2)->components[3])
 
 /* }================================================================== */
 

@@ -731,7 +731,7 @@ pub(super) fn words(
             break;
         }
         if let Value::UserData(data) = &argument
-            && let Ok(vector) = data.borrow::<Vector>()
+            && let Some(vector) = Vector::read(data)
         {
             for (component, slot) in vector.components().zip(slots.by_ref()) {
                 *slot = component.to_bits() as i32;

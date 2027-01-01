@@ -69,7 +69,7 @@ impl Writer<'_> {
             if matches!(
                 value,
                 Value::Table(_) | Value::Function(_) | Value::Thread(_) | Value::LightUserData(_)
-            ) || matches!(&value, Value::UserData(data) if !data.is::<Vector>())
+            ) || matches!(&value, Value::UserData(data) if Vector::read(data).is_none())
             {
                 if let Some(encoded) = extensions::encode(lua, &value)? {
                     let bytes = encoded.bytes.as_bytes();
@@ -124,8 +124,7 @@ impl Writer<'_> {
                 }
                 self.table(value, depth + 1)
             }
-            Value::UserData(data) if data.is::<Vector>() => {
-                let vector = *data.borrow::<Vector>()?;
+            Value::UserData(data) if let Some(vector) = Vector::read(&data) => {
                 self.extension(vector.tag(), &vector.bytes())
             }
             other if self.resource.is_some() => Err(Error::runtime(format!(

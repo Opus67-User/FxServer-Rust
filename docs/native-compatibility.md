@@ -77,7 +77,7 @@ The plain average is 98%. It is a rough guide: the areas are not equally importa
 | Whole numbers as JavaScript coordinates | Exact. Stock adds 0.0000001. |
 | `GetEntityCoords` of a missing entity | Zeros. Stock returns arbitrary numbers. |
 | An empty `POST /client` | Answers with `missing method`. Stock never answers. |
-| Error text | An operation with a vector on one side omits the constant or variable name of the other side. The `msgpack` option and packer functions omit the file, the line or the expected type. A stack trace inside `__gc` at a resource stop shows the function in place of `metamethod '__gc'`. |
+| Error text | The `msgpack` option and packer functions omit the file, the line or the expected type. A stack trace inside `__gc` at a resource stop shows the function in place of `metamethod '__gc'`. |
 | Function references sent by a client | Arrive as in stock, but calling one always fails. Stock would call a server function if the client guessed its number. |
 | Node listener order | Runs the promise continuation before the immediate callback, as Node.js does. Stock does the reverse. |
 | Commerce natives with `use_experimental_fxv2_oal` for a player who is not there | Return `false`. Stock returns `true` for any text. |

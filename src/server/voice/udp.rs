@@ -79,19 +79,31 @@ impl Media {
         self.route.as_mut().unwrap().last_received -= UDP_TIMEOUT;
     }
 
-    fn send(&mut self, payload: &[u8]) -> bool {
-        let Some(route) = &self.route else {
-            return false;
-        };
+    fn seal(&mut self, payload: &[u8]) -> Option<Datagram> {
+        let route = self.route.as_ref()?;
         if route.last_received.elapsed() > UDP_TIMEOUT || payload.len() + 4 > MAX_DATAGRAM {
-            return false;
+            return None;
         }
-        let Some(sockets) = route.sockets.upgrade() else {
-            return false;
-        };
-        let encrypted = self.crypt.seal(payload);
-        sockets[route.endpoint]
-            .try_send_to(&encrypted, route.remote)
+        Some(Datagram {
+            sockets: route.sockets.upgrade()?,
+            endpoint: route.endpoint,
+            remote: route.remote,
+            encrypted: self.crypt.seal(payload),
+        })
+    }
+}
+
+struct Datagram {
+    sockets: Arc<[UdpSocket]>,
+    endpoint: usize,
+    remote: SocketAddr,
+    encrypted: Vec<u8>,
+}
+
+impl Datagram {
+    fn send(&self) -> bool {
+        self.sockets[self.endpoint]
+            .try_send_to(&self.encrypted, self.remote)
             .is_ok()
     }
 }
@@ -143,7 +155,9 @@ impl Voice {
             let session = member.session;
             let audio = match payload[0] >> 5 {
                 1 => {
-                    media.send(&payload);
+                    if let Some(reply) = media.seal(&payload) {
+                        reply.send();
+                    }
                     false
                 }
                 4 => media.allow_audio(payload.len()),
@@ -195,8 +209,9 @@ impl Lease {
     }
 
     pub(super) fn send_udp(&self, payload: &[u8]) -> bool {
-        self.with_media(|media| media.send(payload))
-            .unwrap_or(false)
+        self.with_media(|media| media.seal(payload))
+            .flatten()
+            .is_some_and(|datagram| datagram.send())
     }
 
     pub(super) fn resync(&self, setup: CryptSetup) -> Option<Packet> {

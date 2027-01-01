@@ -276,36 +276,150 @@ fn order_blocks(triangles: &mut [Triangle]) {
     order_blocks(right);
 }
 
+struct Entry {
+    center: Point,
+    index: u32,
+}
+
+type Extent = [[f32; 4]; 2];
+
 pub(super) fn order_triangles(triangles: &mut [Triangle]) {
-    let packs = triangles.len().div_ceil(LANES);
+    if triangles.len() <= LANES {
+        return;
+    }
+    let extents: Vec<Extent> = triangles
+        .iter()
+        .map(|triangle| {
+            let Bounds { min, max } = Bounds::around(triangle);
+            [min, max].map(|[x, y, z]| [x, y, z, 0.])
+        })
+        .collect();
+    let mut entries: Vec<_> = (0..)
+        .zip(triangles.iter())
+        .map(|(index, triangle)| Entry {
+            center: std::array::from_fn(|axis| center(triangle, axis)),
+            index,
+        })
+        .collect();
+    order_entries(&mut entries, &extents);
+    let unordered = triangles.to_vec();
+    for (triangle, entry) in triangles.iter_mut().zip(entries) {
+        *triangle = unordered[entry.index as usize];
+    }
+}
+
+fn order_entries(entries: &mut [Entry], extents: &[Extent]) {
+    let packs = entries.len().div_ceil(LANES);
     if packs < 2 {
         return;
     }
     let middle = packs.next_power_of_two() / 2 * LANES;
-    let cost = |triangles: &[Triangle]| {
-        let (left, right) = triangles.split_at(middle);
-        [left, right]
-            .map(|half| half.len() as f32 * Bounds::around(half.as_flattened()).half_area())
-            .iter()
-            .sum::<f32>()
+    let separate = |entries: &mut [Entry], axis: usize| {
+        entries.select_nth_unstable_by(middle, |a, b| a.center[axis].total_cmp(&b.center[axis]));
     };
     let mut best = (f32::INFINITY, 0);
     for axis in 0..3 {
-        separate(triangles, middle, axis);
-        let found = cost(triangles);
+        separate(entries, axis);
+        let (left, right) = entries.split_at(middle);
+        let found = [left, right]
+            .map(|half| half.len() as f32 * bounds_of(half, extents).half_area())
+            .iter()
+            .sum::<f32>();
         if found < best.0 {
             best = (found, axis);
         }
     }
     if best.1 != 2 {
-        separate(triangles, middle, best.1);
+        separate(entries, best.1);
     }
-    let (left, right) = triangles.split_at_mut(middle);
-    order_triangles(left);
-    order_triangles(right);
+    let (left, right) = entries.split_at_mut(middle);
+    order_entries(left, extents);
+    order_entries(right, extents);
+}
+
+fn bounds_of(entries: &[Entry], extents: &[Extent]) -> Bounds {
+    let mut low = [f32::INFINITY; 4];
+    let mut high = [f32::NEG_INFINITY; 4];
+    for entry in entries {
+        let [min, max] = &extents[entry.index as usize];
+        for axis in 0..4 {
+            low[axis] = if min[axis] < low[axis] {
+                min[axis]
+            } else {
+                low[axis]
+            };
+            high[axis] = if max[axis] > high[axis] {
+                max[axis]
+            } else {
+                high[axis]
+            };
+        }
+    }
+    let [min, max] = [low, high].map(|[x, y, z, _]| [x, y, z]);
+    Bounds { min, max }
+}
+
+fn center([a, b, c]: &Triangle, axis: usize) -> f32 {
+    a[axis] + b[axis] + c[axis]
 }
 
 fn separate(triangles: &mut [Triangle], middle: usize, axis: usize) {
-    let center = |[a, b, c]: &[Point; 3]| a[axis] + b[axis] + c[axis];
-    triangles.select_nth_unstable_by(middle, |a, b| center(a).total_cmp(&center(b)));
+    triangles.select_nth_unstable_by(middle, |a, b| center(a, axis).total_cmp(&center(b, axis)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn order_whole_triangles(triangles: &mut [Triangle]) {
+        let packs = triangles.len().div_ceil(LANES);
+        if packs < 2 {
+            return;
+        }
+        let middle = packs.next_power_of_two() / 2 * LANES;
+        let costs = [0, 1, 2].map(|axis| {
+            separate(triangles, middle, axis);
+            let (left, right) = triangles.split_at(middle);
+            [left, right]
+                .map(|half| half.len() as f32 * Bounds::around(half.as_flattened()).half_area())
+                .iter()
+                .sum::<f32>()
+        });
+        let best = (0..3).fold(0, |best, axis| {
+            if costs[axis] < costs[best] {
+                axis
+            } else {
+                best
+            }
+        });
+        if best != 2 {
+            separate(triangles, middle, best);
+        }
+        let (left, right) = triangles.split_at_mut(middle);
+        order_whole_triangles(left);
+        order_whole_triangles(right);
+    }
+
+    #[test]
+    fn ordering_by_index_gives_the_order_of_moving_whole_triangles() {
+        let mut state = 0x1234_5678_u32;
+        let mut random = |steps: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state % steps) as f32 - steps as f32 / 2.
+        };
+        for count in [0, 1, 8, 9, 16, 17, 100, 777, 5000] {
+            let mut expected: Vec<Triangle> = (0..count)
+                .map(|_| {
+                    let [x, y, z] = [random(40), random(20), random(5000) / 100.];
+                    [(); 3].map(|()| [x + random(9) / 4., y + random(9) / 4., z + random(9) / 4.])
+                })
+                .collect();
+            let mut found = expected.clone();
+            order_whole_triangles(&mut expected);
+            order_triangles(&mut found);
+            assert!(found == expected, "{count} triangles");
+        }
+    }
 }

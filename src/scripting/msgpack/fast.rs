@@ -64,8 +64,32 @@ pub(super) fn install(lua: &Lua, module: &Table) -> Result<()> {
     Ok(())
 }
 
+fn holds_table(bytes: &[u8]) -> bool {
+    matches!(bytes, [0x80..=0x9f | 0xdc..=0xdf, ..])
+}
+
+pub(in crate::scripting) unsafe fn push_table(state: *mut ffi::lua_State, bytes: Vec<u8>) -> bool {
+    if !holds_table(&bytes) {
+        return false;
+    }
+    unsafe {
+        ffi::lua_pushlstring(state, UNPACK.as_ptr().cast(), UNPACK.len());
+        if ffi::lua_rawget(state, ffi::LUA_REGISTRYINDEX) != ffi::LUA_TFUNCTION {
+            ffi::lua_pop(state, 1);
+            return false;
+        }
+        ffi::lua_pushlstring(state, bytes.as_ptr().cast(), bytes.len());
+        drop(bytes);
+        if ffi::lua_pcall(state, 1, 1, 0) == ffi::LUA_OK {
+            return true;
+        }
+        ffi::lua_pop(state, 1);
+    }
+    false
+}
+
 pub(in crate::scripting) fn unpack_table(lua: &Lua, bytes: &[u8]) -> Result<Option<Value>> {
-    if !matches!(bytes, [0x80..=0x9f | 0xdc..=0xdf, ..]) {
+    if !holds_table(bytes) {
         return Ok(None);
     }
     let Some(unpack) = lua.named_registry_value::<Option<Function>>(UNPACK)? else {

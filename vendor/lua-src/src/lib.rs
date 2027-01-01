@@ -226,7 +226,8 @@ impl Build {
             .include(&source_dir)
             .warnings(false) // Suppress all warnings
             .flag_if_supported("-fno-common") // Compile common globals like normal definitions
-            .add_files_by_ext(&source_dir, "c")?
+            .file(version.joined_source(&source_dir, &out_dir)?)
+            .files(SEPARATE_SOURCES.map(|name| source_dir.join(name)))
             .out_dir(&lib_dir)
             .try_compile(&lua_lib)?;
 
@@ -246,7 +247,31 @@ impl Build {
     }
 }
 
+const SEPARATE_SOURCES: [&str; 3] = ["lgc.c", "ltable.c", "lvm.c"];
+
 impl Version {
+    fn joined_source(&self, source_dir: &Path, out_dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
+        let first = ["lprefix.h", "lctype.c", "lopcodes.c", "lmem.c"];
+        let mut names: Vec<_> = first.iter().map(|name| name.to_string()).collect();
+        let mut others: Vec<_> = fs::read_dir(source_dir)?
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| {
+                name.ends_with(".c")
+                    && !names.contains(name)
+                    && !SEPARATE_SOURCES.contains(&name.as_str())
+            })
+            .collect();
+        others.sort();
+        names.extend(others);
+        let source: String = names
+            .iter()
+            .map(|name| format!("#include \"{name}\"\n"))
+            .collect();
+        let path = out_dir.join("lua.c");
+        fs::write(&path, source)?;
+        Ok(path)
+    }
+
     fn source_dir(&self) -> &'static str {
         match self {
             Lua51 => "lua-5.1.5",
@@ -306,32 +331,5 @@ trait ErrorContext<T> {
 impl<T, E: Error> ErrorContext<T> for Result<T, E> {
     fn context(self, f: impl FnOnce() -> String) -> Result<T, Box<dyn Error>> {
         self.map_err(|e| format!("{}: {e}", f()).into())
-    }
-}
-
-trait AddFilesByExt {
-    fn add_files_by_ext(&mut self, dir: &Path, ext: &str) -> Result<&mut Self, Box<dyn Error>>;
-}
-
-impl AddFilesByExt for cc::Build {
-    // It's important to keep the order of the files to get consistent builds between machines
-    // if the order is not always the same, the final binary produces a different SHA256 which
-    // might cause issues if one needs to verify which binary is being executed
-    fn add_files_by_ext(&mut self, dir: &Path, ext: &str) -> Result<&mut Self, Box<dyn Error>> {
-        let mut sources: Vec<_> = fs::read_dir(dir)
-            .context(|| format!("Cannot read '{}'", dir.display()))?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|e| e.extension() == Some(ext.as_ref()))
-            .collect();
-
-        // Sort for determinism
-        sources.sort();
-
-        for source in sources {
-            self.file(source);
-        }
-
-        Ok(self)
     }
 }

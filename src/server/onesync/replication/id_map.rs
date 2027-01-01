@@ -11,6 +11,22 @@ pub(super) struct IdMap<V> {
     values: Vec<V>,
 }
 
+pub(super) struct Cursor<'a, V> {
+    ids: &'a [u16],
+    values: slice::IterMut<'a, V>,
+}
+
+impl<'a, V> Cursor<'a, V> {
+    pub(super) fn seek(&mut self, id: u16) -> Option<&'a mut V> {
+        let skipped = self.ids.iter().take_while(|&&known| known < id).count();
+        let found = self.ids.get(skipped) == Some(&id);
+        let passed = skipped + usize::from(found);
+        self.ids = &self.ids[passed..];
+        let last = self.values.nth(passed.checked_sub(1)?);
+        last.filter(|_| found)
+    }
+}
+
 impl<V> Default for IdMap<V> {
     fn default() -> Self {
         Self {
@@ -97,6 +113,13 @@ impl<V> IdMap<V> {
         self.values.iter_mut()
     }
 
+    pub(super) fn cursor(&mut self) -> Cursor<'_, V> {
+        Cursor {
+            ids: &self.ids,
+            values: self.values.iter_mut(),
+        }
+    }
+
     pub(super) fn iter(&self) -> Zip<Copied<slice::Iter<'_, u16>>, slice::Iter<'_, V>> {
         self.ids.iter().copied().zip(&self.values)
     }
@@ -149,6 +172,10 @@ mod tests {
             map.iter()
                 .eq(expected.iter().map(|(&id, value)| (id, value)))
         );
+        let mut cursor = map.cursor();
+        for id in (0..3000).filter(|id| id % 7 != 3) {
+            assert_eq!(cursor.seek(id).copied(), expected.get(&id).copied());
+        }
         let gone: Vec<_> = (0..3000).filter(|id| id % 100 != 7).collect();
         map.remove_sorted(&gone);
         expected.retain(|id, _| id % 100 == 7);

@@ -166,6 +166,8 @@ static Node *mainpositionTV (const Table *t, const TValue *key) {
       TString *ts = tsvalue(key);
       return hashpow2(t, luaS_hashlongstr(ts));
     }
+    case LUA_VVECTOR:
+      return hashpow2(t, vectorvalue(key)->hash);
     case LUA_VFALSE:
       return hashboolean(t, 0);
     case LUA_VTRUE:
@@ -230,6 +232,11 @@ static int equalkey (const TValue *k1, const Node *n2, int deadok) {
       return fvalue(k1) == fvalueraw(keyval(n2));
     case ctb(LUA_VLNGSTR):
       return luaS_eqlngstr(tsvalue(k1), keystrval(n2));
+    case ctb(LUA_VVECTOR): {
+      const Vector *v1 = vectorvalue(k1);
+      const Vector *v2 = getvector(gco2u(gcvalueraw(keyval(n2))));
+      return v1 == v2 || eqvector(v1, v2);
+    }
     default:
       return gcvalue(k1) == gcvalueraw(keyval(n2));
   }
@@ -678,6 +685,8 @@ static void luaH_newkey (lua_State *L, Table *t, const TValue *key,
     else if (l_unlikely(luai_numisnan(f)))
       luaG_runerror(L, "table index is NaN");
   }
+  else if (l_unlikely(ttisvector(key) && !vectorvalue(key)->shared))
+    luaG_runerror(L, "vector index has NaN component");
   if (ttisnil(value))
     return;  /* do not insert nil values */
   mp = mainpositionTV(t, key);

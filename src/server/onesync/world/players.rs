@@ -96,7 +96,7 @@ impl ScriptWorld {
         let Some(object) = player.ped else {
             return player.last_ped.clone();
         };
-        Some(Arc::new(world.freeze_ped(world.entity(object)?)))
+        Some(Arc::new(world.freeze_ped(*world.entity(object)?)))
     }
 
     pub(crate) fn last_removed_player_ped(&self, id: u16) -> Option<Arc<Entity>> {

@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
+    cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
-    iter::Peekable,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -10,11 +10,11 @@ use std::{
 };
 
 use super::{
-    ARQ_HISTORY_FRAMES, ARQ_RETRY_MILLIS, CREATE, CREATE_REPEAT_FRAMES, CREATE_REPEATS, Entity,
+    ARQ_HISTORY_FRAMES, ARQ_RETRY_MILLIS, CREATE_REPEAT_FRAMES, CREATE_REPEATS, Entity,
     MAX_FRAME_PAYLOAD, MAX_PENDING_REMOVALS, MAX_REMOVALS_PER_FRAME, NEAR_DISTANCE, PLAYER_TYPE,
     Player, Population, RECENT_LOSS_FRAMES, REMOVAL_RETRY_FRAMES, RETRY_FRAMES, Recipient,
-    Replication, ReplicationSettings, Reverse, ScriptWorld, SentEntity, ServerClone, Sighting,
-    SlotEvent, StreamScope, UPDATE, Visibility, codec,
+    Replication, ReplicationSettings, ScriptWorld, SentEntity, ServerClone, Sighting, SlotEvent,
+    StreamScope, UPDATE, Visibility, World, codec,
     collision::{CollisionMap, MapView, WorkerMap},
     control,
     decoy::Decoy,
@@ -83,21 +83,23 @@ impl Replication {
                         .then(|| self.recipient(*id, world.as_deref(), now_millis))
                 })
                 .collect();
+            let mut states = world.as_deref().map(World::entities_in_order);
             let table = self
                 .entities
                 .iter()
                 .map(|(&id, entity)| {
-                    let (bucket, radius) = world
-                        .as_ref()
-                        .map_or((None, None), |world| world.entity_scope(id));
+                    let state = states.as_mut().and_then(|states| states(id));
+                    let (bucket, radius) = state.map_or((None, None), super::ScriptEntity::scope);
                     Tracked {
                         id,
                         owner: entity.owner,
                         kind: entity.entity_type,
+                        named: self.names.contains_key(&entity.owner),
                         owner_update: entity.needs_owner_update(),
                         revision: entity.revision,
                         tracks_nodes: entity.node_revisions.is_some(),
                         entity,
+                        home: state.map(|state| state.bucket),
                         bucket,
                         radius,
                         position: index.map_or_else(
@@ -225,9 +227,41 @@ impl Replication {
 const WORK_PER_THREAD: Duration = Duration::from_millis(2);
 
 type Frame = (Vec<Vec<u8>>, Vec<(u16, bool)>);
-type Candidate = Reverse<(u64, Reverse<u64>, bool, u16, u16)>;
 
-const DECOY_SLOT: u16 = u16::MAX;
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Candidate(u64);
+
+impl Candidate {
+    const OTHER_PLAYER: u64 = 1;
+    const UNKNOWN: u64 = 2;
+    const MAX_PRIORITY: u8 = 31;
+
+    fn new(last_frame: u32, priority: u8, creating: bool, id: u16, marks: u64) -> Self {
+        Self(
+            u64::from(last_frame.saturating_sub(priority.into())) << 32
+                | u64::from(Self::MAX_PRIORITY - priority) << 24
+                | u64::from(!creating) << 23
+                | u64::from(id) << 2
+                | marks,
+        )
+    }
+
+    fn id(self) -> u16 {
+        (self.0 >> 2) as u16
+    }
+
+    fn creating(self) -> bool {
+        self.0 & 1 << 23 == 0
+    }
+
+    fn is_other_player(self) -> bool {
+        self.0 & Self::OTHER_PLAYER != 0
+    }
+
+    fn is_unknown(self) -> bool {
+        self.0 & Self::UNKNOWN != 0
+    }
+}
 
 const REDM_RESERVED_SLOT: u8 = 16;
 
@@ -239,24 +273,16 @@ pub(super) fn usable_slots(redm: bool) -> u128 {
     }
 }
 
-fn next_known<'a>(
-    visible: &mut Peekable<impl Iterator<Item = (u16, &'a mut Visibility)>>,
-    object: u16,
-) -> Option<&'a mut Visibility> {
-    while visible.next_if(|&(id, _)| id < object).is_some() {}
-    visible
-        .next_if(|&(id, _)| id == object)
-        .map(|(_, known)| known)
-}
-
 struct Tracked<'a> {
     id: u16,
     owner: u16,
     kind: u8,
+    named: bool,
     owner_update: bool,
     revision: u64,
     tracks_nodes: bool,
     entity: &'a Entity,
+    home: Option<i32>,
     bucket: Option<i32>,
     radius: Option<f32>,
     position: Option<[f32; 3]>,
@@ -286,7 +312,7 @@ impl FrameBuilder<'_> {
         player: &mut Player,
         recipient: &Recipient,
         collision: Option<MapView>,
-        spare: &mut Vec<Candidate>,
+        spare: &mut Vec<Reverse<Candidate>>,
     ) -> Option<Frame> {
         let now_millis = self.now_millis;
         let world = self.script_world.map(ScriptWorld::shared);
@@ -328,7 +354,7 @@ impl FrameBuilder<'_> {
         let pending = player.pending_removals.len();
         let blocked = player.blocked_objects();
         let mut left = Vec::new();
-        let mut visible = player.visible.iter_mut().peekable();
+        let mut visible = player.visible.cursor();
         for position in 0..count {
             let slot = selected
                 .as_ref()
@@ -337,10 +363,12 @@ impl FrameBuilder<'_> {
                 id: object_id,
                 owner,
                 kind,
+                named,
                 owner_update,
                 revision,
                 tracks_nodes,
                 entity,
+                home,
                 bucket,
                 radius,
                 position,
@@ -351,21 +379,17 @@ impl FrameBuilder<'_> {
             }
             if owner == net_id
                 && kind != PLAYER_TYPE
-                && scope.world.is_some_and(|world| {
-                    world
-                        .entity(object_id)
-                        .is_some_and(|state| state.bucket != recipient.bucket)
-                })
+                && home.is_some_and(|home| home != recipient.bucket)
             {
                 if pending + left.len() < MAX_PENDING_REMOVALS
                     && player.culled_owned.insert(object_id)
                 {
-                    let known = next_known(&mut visible, object_id);
+                    let known = visible.seek(object_id);
                     left.push((object_id, entity, known.and_then(|known| known.slot)));
                 }
                 continue;
             }
-            let mut known = next_known(&mut visible, object_id);
+            let mut known = visible.seek(object_id);
             let owner_notice = owner == net_id
                 && (player.culled_owned.contains(&object_id)
                     || known.as_ref().is_some_and(|entry| entry.owner_notice));
@@ -425,7 +449,7 @@ impl FrameBuilder<'_> {
                 && self.names.len() > slots.count_ones() as usize + 1
                 && kind == PLAYER_TYPE
                 && owner != net_id
-                && self.names.contains_key(&owner)
+                && named
             {
                 let distance = distance_squared.unwrap_or(f32::INFINITY);
                 let rank = if known.is_some() {
@@ -435,6 +459,9 @@ impl FrameBuilder<'_> {
                 };
                 slot_distances.push((rank.to_bits(), known.is_none(), object_id));
             }
+            let other_player = kind == PLAYER_TYPE && owner != net_id;
+            let marks = (u64::from(other_player) * Candidate::OTHER_PLAYER)
+                | (u64::from(known.is_none()) * Candidate::UNKNOWN);
             let (last_frame, creating) = if let Some(known) = known {
                 if loses_packets
                     && owner != net_id
@@ -472,7 +499,7 @@ impl FrameBuilder<'_> {
                         continue;
                     }
                 }
-                (u64::from(known.sent_frame), creating)
+                (known.sent_frame, creating)
             } else {
                 (0, true)
             };
@@ -487,15 +514,11 @@ impl FrameBuilder<'_> {
                     }
                 }
                 _ => 0,
-            } + u64::from(
+            } + u8::from(
                 distance_squared.is_some_and(|distance| distance <= NEAR_DISTANCE.powi(2)),
             ) * 3;
-            candidates.push(Reverse((
-                last_frame.saturating_sub(priority),
-                Reverse(priority),
-                !creating,
-                object_id,
-                slot as u16,
+            candidates.push(Reverse(Candidate::new(
+                last_frame, priority, creating, object_id, marks,
             )));
         }
         let gone: Vec<_> = left.iter().map(|&(object_id, ..)| object_id).collect();
@@ -525,12 +548,10 @@ impl FrameBuilder<'_> {
                     scope_events.push((entity.owner, false));
                 }
             }
-            candidates.retain(|&Reverse((.., id, slot))| {
-                let tracked = &self.table[usize::from(slot)];
-                tracked.kind != PLAYER_TYPE
-                    || tracked.owner == net_id
+            candidates.retain(|&Reverse(candidate)| {
+                !candidate.is_other_player()
                     || near
-                        .binary_search_by_key(&id, |&(_, _, object)| object)
+                        .binary_search_by_key(&candidate.id(), |&(_, _, object)| object)
                         .is_ok()
             });
         }
@@ -544,19 +565,19 @@ impl FrameBuilder<'_> {
             if known.is_none_or(|known| {
                 known.sent_frame == 0 || known.sent_revision != entity.revision as u32
             }) {
-                candidates.push(Reverse((
-                    known.map_or(0, |known| known.sent_frame.into()),
-                    Reverse(0),
-                    known.is_some_and(|known| known.create_frame.is_some()),
+                candidates.push(Reverse(Candidate::new(
+                    known.map_or(0, |known| known.sent_frame),
+                    0,
+                    known.is_none_or(|known| known.create_frame.is_none()),
                     id,
-                    DECOY_SLOT,
+                    0,
                 )));
             }
         }
         let is_decoy = |id: u16| decoy.is_some_and(|(object, _)| object == id);
-        let candidate = |slot: u16| match decoy {
-            Some((_, entity)) if slot == DECOY_SLOT => entity,
-            _ => self.table[usize::from(slot)].entity,
+        let entity_of = |id: u16| match decoy {
+            Some((object, entity)) if object == id => entity,
+            _ => &self.entities[&id],
         };
         let mut removals: Vec<_> = player
             .pending_removals
@@ -572,7 +593,9 @@ impl FrameBuilder<'_> {
                                 frame - sent >= REMOVAL_RETRY_FRAMES
                             }
                         })
-                        && !candidates.iter().any(|&Reverse((.., id, _))| id == key.0)))
+                        && !candidates
+                            .iter()
+                            .any(|&Reverse(candidate)| candidate.id() == key.0)))
                 .then_some((pending.last_sent, key, pending.culled_type.is_some()))
             })
             .collect();
@@ -591,31 +614,39 @@ impl FrameBuilder<'_> {
         }
         let mut free_slots = !player.assigned_slots & slots;
         if self.big && free_slots == 0 {
-            candidates.retain(|&Reverse((.., id, slot))| {
-                candidate(slot).entity_type != PLAYER_TYPE || player.visible.contains_key(&id)
+            candidates.retain(|&Reverse(candidate)| {
+                !(candidate.is_other_player() && candidate.is_unknown())
             });
         }
         let mut queue = BinaryHeap::from(candidates);
         let mut written = Vec::new();
         let mut payload_size = 0;
-        while let Some(Reverse((.., created, object_id, slot))) = queue.pop() {
-            let entity = candidate(slot);
-            let creating = !created;
+        while let Some(Reverse(candidate)) = queue.pop() {
+            let object_id = candidate.id();
+            let entity = entity_of(object_id);
+            let creating = candidate.creating();
             let needs_slot = self.big
                 && entity.entity_type == PLAYER_TYPE
                 && !player.visible.contains_key(&object_id);
             if needs_slot && (free_slots == 0 || !self.names.contains_key(&entity.owner)) {
                 continue;
             }
-            let create = creating
-                .then(|| entity.tree.encode(CREATE, false))
-                .flatten();
+            let [create, creation_update] = match self.index.filter(|_| !is_decoy(object_id)) {
+                _ if !creating => [None, None],
+                Some(index) => index.creation(object_id, entity),
+                None => entity
+                    .tree
+                    .encode_creation()
+                    .map(|payload| payload.map(Cow::Owned)),
+            };
             let baseline = player
                 .visible
                 .get(&object_id)
                 .filter(|_| entity.node_revisions.is_some() && !entity.awaiting_owner)
                 .and_then(|known| known.baseline(self.settings.arq));
-            let update = if entity.owner == net_id && !creating {
+            let update = if creating {
+                creation_update
+            } else if entity.owner == net_id {
                 Some(Cow::default())
             } else if let (Some((_, acknowledged)), Some(nodes)) =
                 (baseline, &entity.node_revisions)
@@ -633,22 +664,20 @@ impl FrameBuilder<'_> {
                         .encode_nodes(UPDATE, false, selected)
                         .map(Cow::Owned),
                 }
-            } else if let (None, false, Some(index)) = (
-                &entity.node_revisions,
-                creating || is_decoy(object_id),
-                self.index,
-            ) {
+            } else if let (None, false, Some(index)) =
+                (&entity.node_revisions, is_decoy(object_id), self.index)
+            {
                 index
                     .delta(object_id, entity, u64::MAX)
                     .or_else(|| entity.awaiting_owner.then(Cow::default))
             } else {
                 entity
                     .tree
-                    .encode(UPDATE, creating)
-                    .or_else(|| (!creating && entity.awaiting_owner).then(Vec::new))
+                    .encode(UPDATE, false)
+                    .or_else(|| entity.awaiting_owner.then(Vec::new))
                     .map(Cow::Owned)
             };
-            let size = create.as_ref().map_or(0, Vec::len)
+            let size = create.as_ref().map_or(0, |payload| payload.len())
                 + update.as_ref().map_or(0, |payload| payload.len());
             if payload_size + size > MAX_FRAME_PAYLOAD {
                 continue;

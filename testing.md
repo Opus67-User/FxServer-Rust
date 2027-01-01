@@ -29,6 +29,14 @@ December 31, 2026, build 3889, both clients on the server's computer:
 | Disconnect | `playerDropped` reports the last position, orphan modes work for cars and peds |
 | 100 ms ping, 10 ms jitter, 2% packet loss | Hidden driver and shots as without it |
 
+January 1, 2027, build 3889, after the speed work on top of Beta 54:
+
+| Check | Result |
+| --- | --- |
+| Positions, health, heading, clothes, weapon, voice connection, state bags, latent events, JavaScript events and exports, routing buckets | Same on the server and on both clients |
+| Server vehicle with plate and colours, driven by A, then by B | Both clients within 5 cm of each other |
+| `SetPedIntoVehicle` in the same moment in which the last driver leaves | Can fail, because the other client still sees the seat as taken: 11 of 20 with Beta 54, 3 of 20 now. Never after a wait of 1.5 s |
+
 ## Single-client checks
 
 - [ ] Connection metrics: `player-sync-positions`, temporary and assigned ID values.

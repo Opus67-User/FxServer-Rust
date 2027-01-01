@@ -4,6 +4,7 @@ use super::super::population::sector_coordinate;
 use super::scope::Sight;
 use super::{
     Entity, Player, Recipient, Replication, STREAM_IN_DISTANCE, ScriptWorld, StreamScope, UPDATE,
+    World,
 };
 
 type Cell = (u8, u8);
@@ -14,6 +15,7 @@ struct FrameEntity {
     position: Option<[f32; 3]>,
     sight: OnceLock<Option<Sight>>,
     delta: OnceLock<(u64, Option<Vec<u8>>)>,
+    creation: OnceLock<[Option<Vec<u8>>; 2]>,
 }
 
 pub(in crate::server) struct SpatialIndex {
@@ -47,6 +49,7 @@ impl Replication {
             selective,
             radius_revision: world.as_ref().map_or(0, |world| world.radius_revision),
         };
+        let mut states = world.as_deref().map(World::entities_in_order);
         for (&id, entity) in &self.entities {
             let position = entity.stream_position(&self.entities, self.settings.fog_of_war);
             index.slots[usize::from(id)] = index.entities.len() as u16;
@@ -54,13 +57,15 @@ impl Replication {
                 position,
                 sight: OnceLock::new(),
                 delta: OnceLock::new(),
+                creation: OnceLock::new(),
             });
             if !selective {
                 continue;
             }
+            let state = states.as_mut().and_then(|states| states(id));
             if let Some(pos) = position
                 && pos.iter().all(|n| n.is_finite())
-                && !world.as_ref().is_some_and(|w| w.custom_entity_radius(id))
+                && !state.is_some_and(|state| state.scope().1.is_some())
             {
                 index.cells.entry(cell(pos)).or_default().push(id);
             } else {
@@ -92,6 +97,14 @@ impl SpatialIndex {
         } else {
             encode().map(Cow::Owned)
         }
+    }
+
+    pub(super) fn creation(&self, id: u16, entity: &Entity) -> [Option<Cow<'_, [u8]>>; 2] {
+        self.entity(id)
+            .creation
+            .get_or_init(|| entity.tree.encode_creation())
+            .each_ref()
+            .map(|payload| payload.as_deref().map(Cow::Borrowed))
     }
 
     pub(super) fn select(

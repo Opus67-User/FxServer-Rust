@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MAX_BYTES = 64 * 1024 * 1024, KEPT_BYTES = 256 * 1024, VECTOR_KEY_BYTES = 17 };
+enum { MAX_BYTES = 64 * 1024 * 1024, KEPT_BYTES = 256 * 1024, MAX_VECTOR_BYTES = 16 };
 
 struct buffer {
     uint8_t *bytes;
@@ -56,19 +56,6 @@ static int grow_buffer(struct buffer *buffer, size_t extra) {
 
 static inline int reserve(struct buffer *buffer, size_t extra) {
     return buffer->capacity - buffer->size >= extra || grow_buffer(buffer, extra);
-}
-
-static inline const char *vector_key(const TValue *value) {
-    const Udata *data = uvalue(value);
-    if (data->nuvalue == 0 || !ttisshrstring(&data->uv[0].uv))
-        return NULL;
-    const TString *key = tsvalue(&data->uv[0].uv);
-    const char *text = getshrstr(key);
-    return key->shrlen == VECTOR_KEY_BYTES && text[0] >= 20 && text[0] <= 23 ? text : NULL;
-}
-
-static inline int vector_dimensions(const char *key) {
-    return key[0] == 20 ? 2 : key[0] == 21 ? 3 : 4;
 }
 
 #endif

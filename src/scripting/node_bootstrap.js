@@ -14,7 +14,12 @@ const link = {
     input: process.platform === 'linux' ? require('node:fs').openSync('/proc/self/fd/0') : 0,
     output: 1,
     options: process.argv.splice(1),
-    incoming: () => process.stdin,
+    incoming(data, end) {
+        if (process.platform !== 'win32') return process.stdin.on('data', data).on('end', end);
+        const chunk = Buffer.alloc(65536);
+        const onread = { buffer: chunk, callback: length => { data(chunk.subarray(0, length)); } };
+        new (require('node:net').Socket)({ fd: 0, readable: true, writable: false, onread }).on('end', end).resume();
+    },
     exclusive: run => run(),
     exit() { process.kill(process.pid, 'SIGKILL'); }
 };

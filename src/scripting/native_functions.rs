@@ -1,6 +1,10 @@
-use std::ffi::{CStr, c_int};
+use std::{
+    any::Any,
+    ffi::{CStr, c_int},
+    rc::Rc,
+};
 
-use mlua::{Function, Lua, Result, Table, Value, ffi};
+use mlua::{Function, LightUserData, Lua, Result, Table, Value, ffi};
 
 unsafe extern "C-unwind" {
     fn fxserver_compact_table(state: *mut ffi::lua_State) -> c_int;
@@ -64,6 +68,54 @@ fn is_script_builtin(lua: &Lua, function: &Function) -> Result<bool> {
         })?;
     }
     Ok(builtin)
+}
+
+const GENERAL_SLOT: c_int = 3;
+
+#[derive(Default)]
+struct KeptForVm(Vec<Rc<dyn Any>>);
+
+fn keep_for_vm(lua: &Lua, data: Rc<dyn Any>) {
+    let kept = lua.app_data_mut::<KeptForVm>();
+    if let Some(mut kept) = kept {
+        kept.0.push(data);
+        return;
+    }
+    lua.set_app_data(KeptForVm(vec![data]));
+}
+
+pub(super) fn with_fast_path<T: 'static>(
+    lua: &Lua,
+    function: &Function,
+    data: &Rc<T>,
+    fast: ffi::lua_CFunction,
+) -> Result<Function> {
+    keep_for_vm(lua, Rc::<T>::clone(data));
+    let data = LightUserData(Rc::as_ptr(data).cast_mut().cast());
+    unsafe {
+        lua.exec_raw((function, data), |state| {
+            let general = ffi::lua_tocfunction(state, 1);
+            let captured = ffi::lua_getupvalue(state, 1, 1);
+            let (Some(general), false) = (general, captured.is_null()) else {
+                ffi::luaL_error(state, c"a fast path needs a Rust function".as_ptr());
+                return;
+            };
+            ffi::lua_rotate(state, 2, 1);
+            ffi::lua_pushcfunction(state, general);
+            ffi::lua_pushcclosure(state, fast, GENERAL_SLOT);
+            ffi::lua_rotate(state, 1, 1);
+            ffi::lua_settop(state, 1);
+        })
+    }
+}
+
+pub(super) unsafe fn general(state: *mut ffi::lua_State) -> c_int {
+    unsafe {
+        match ffi::lua_tocfunction(state, ffi::lua_upvalueindex(GENERAL_SLOT)) {
+            Some(function) => function(state),
+            None => 0,
+        }
+    }
 }
 
 fn wrap(lua: &Lua, function: &Function, wrapper: ffi::lua_CFunction) -> Result<Function> {

@@ -2,9 +2,12 @@ use std::ffi::c_int;
 
 use mlua::{Function, Lua, Result, ffi};
 
+use super::entities::queries;
+
 unsafe extern "C-unwind" {
     fn fxserver_oal_boolean(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_oal_void(state: *mut ffi::lua_State) -> c_int;
+    fn fxserver_typed_hash_key(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_typed_native(state: *mut ffi::lua_State) -> c_int;
 }
 
@@ -85,12 +88,23 @@ const WITHOUT_RESULT: &str = "
 
 pub(in crate::scripting) fn install(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
+    let mut direct = Vec::new();
     for row in ARGUMENT_TYPES.lines() {
         let (name, types) = row.split_once(' ').unwrap_or((row, ""));
         let native: Function = globals.raw_get(name)?;
+        if types.bytes().all(|kind| matches!(kind, b'i' | b'b'))
+            && let Some(query) = queries::query(lua, &native)?
+        {
+            direct.push((name, query));
+        }
+        let wrapper = if name == "GetHashKey" {
+            fxserver_typed_hash_key
+        } else {
+            fxserver_typed_native
+        };
         let typed: Function = unsafe {
             lua.exec_raw((native, types), |state| {
-                ffi::lua_pushcclosure(state, fxserver_typed_native, 2);
+                ffi::lua_pushcclosure(state, wrapper, 2);
             })?
         };
         globals.raw_set(name, typed)?;
@@ -110,6 +124,18 @@ pub(in crate::scripting) fn install(lua: &Lua) -> Result<()> {
             };
             globals.raw_set(name, typed)?;
         }
+    }
+    for (name, query) in direct {
+        let typed: Function = globals.raw_get(name)?;
+        let listed = |names: &str| names.split_whitespace().any(|listed| listed == name);
+        let result = if listed(BOOLEANS) {
+            queries::BOOLEAN
+        } else if listed(WITHOUT_RESULT) {
+            queries::WITHOUT_RESULT
+        } else {
+            queries::UNCHANGED
+        };
+        globals.raw_set(name, queries::typed_query(lua, &typed, query, result)?)?;
     }
     Ok(())
 }

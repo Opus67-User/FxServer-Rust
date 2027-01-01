@@ -275,8 +275,7 @@ impl Encoder<'_> {
             Value::String(value) => self.string(&value.as_bytes()),
             Value::Function(value) if &value == self.null => self.push("null"),
             Value::Table(table) => self.table(table, depth),
-            Value::UserData(data) if data.is::<Vector>() => {
-                let vector = *data.borrow::<Vector>()?;
+            Value::UserData(data) if let Some(vector) = Vector::read(&data) => {
                 self.vector(vector, depth)
             }
             value => Err(Error::runtime(format!(

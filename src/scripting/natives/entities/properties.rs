@@ -1,22 +1,14 @@
 use std::sync::Once;
 
-use mlua::{Lua, Table, Value};
+use super::queries::{Queries, Reply};
+use crate::server::ScriptEntity;
 
-use super::super::arguments::ScalarArgument;
-use super::super::vectors::Vector;
-use super::entity;
-use crate::server::{ScriptEntity, ScriptWorld};
-
-pub(super) fn register_integers(
-    lua: &Lua,
-    globals: &Table,
-    world: &Option<ScriptWorld>,
-) -> mlua::Result<()> {
+pub(super) fn register_integers(queries: &Queries) -> mlua::Result<()> {
     for (name, hash, query) in [
         (
             "GetEntityType",
             0x0b1b_d08d,
-            (|entity: ScriptEntity| i32::from(entity.kind)) as fn(ScriptEntity) -> i32,
+            (|entity: &ScriptEntity| i32::from(entity.kind)) as fn(&ScriptEntity) -> i32,
         ),
         ("GetEntityOrphanMode", 0xd16e_a02f, |entity| {
             entity.orphan_mode as i32
@@ -144,29 +136,19 @@ pub(super) fn register_integers(
             i32::from(entity.object_id)
         }),
     ] {
-        let world = world.clone();
-        let handle_slot = ScalarArgument::new(lua, hash)?;
-        globals.raw_set(
-            name,
-            lua.create_function(move |_, handle: Value| {
-                let handle = handle_slot.word(handle)?;
-                Ok(entity(world.as_ref(), handle, &handle_slot)?.map_or(0, query))
-            })?,
-        )?;
+        queries.entity(name, hash, Reply::Integer(0), move |entity| {
+            Reply::Integer(query(entity))
+        })?;
     }
     Ok(())
 }
 
-pub(super) fn register_flags(
-    lua: &Lua,
-    globals: &Table,
-    world: &Option<ScriptWorld>,
-) -> mlua::Result<()> {
+pub(super) fn register_flags(queries: &Queries) -> mlua::Result<()> {
     for (name, hash, query) in [
         (
             "IsEntityVisible",
             0x120b_4ed5,
-            (|entity: ScriptEntity| entity.flags.visible) as fn(ScriptEntity) -> bool,
+            (|entity: &ScriptEntity| entity.flags.visible) as fn(&ScriptEntity) -> bool,
         ),
         ("GetEntityCollisionDisabled", 0xe8c0_c629, |entity| {
             !entity.flags.uses_collision
@@ -253,60 +235,38 @@ pub(super) fn register_flags(
             entity.appearance.secondary_rgb.is_some()
         }),
     ] {
-        let read = world.clone();
-        let slot = ScalarArgument::new(lua, hash)?;
-        globals.raw_set(
-            name,
-            lua.create_function(move |_, handle: Value| {
-                let handle = slot.word(handle)?;
-                let result = entity(read.as_ref(), handle, &slot)?.is_some_and(query);
-                Ok(if result {
-                    Value::Integer(1)
-                } else {
-                    Value::Boolean(false)
-                })
-            })?,
-        )?;
+        queries.entity(name, hash, Reply::Flag(false), move |entity| {
+            Reply::Flag(query(entity))
+        })?;
     }
     Ok(())
 }
 
-pub(super) fn register_vectors_and_floats(
-    lua: &Lua,
-    globals: &Table,
-    world: &Option<ScriptWorld>,
-) -> mlua::Result<()> {
+pub(super) fn register_vectors_and_floats(queries: &Queries) -> mlua::Result<()> {
     for (name, hash, query) in [
         (
             "GetEntityVelocity",
             0xc14c_9b6b,
-            (|entity: ScriptEntity| entity.velocity) as fn(ScriptEntity) -> [f32; 3],
+            (|entity: &ScriptEntity| entity.velocity) as fn(&ScriptEntity) -> [f32; 3],
         ),
         ("GetEntityRotationVelocity", 0x9bf8_a73f, |entity| {
             entity.angular_velocity
         }),
         ("GetEntityRotation", 0x8ff4_5b04, |entity| entity.rotation),
     ] {
-        let read = world.clone();
-        let slot = ScalarArgument::new(lua, hash)?;
-        globals.raw_set(
-            name,
-            lua.create_function(move |_, handle: Value| {
-                let handle = slot.word(handle)?;
-                let components = entity(read.as_ref(), handle, &slot)?.map_or([0.0; 3], query);
-                Ok(Vector::xyz(components))
-            })?,
-        )?;
+        queries.entity(name, hash, Reply::Vector([0.0; 3]), move |entity| {
+            Reply::Vector(query(entity))
+        })?;
     }
 
     for (name, hash, query) in [
         (
             "GetEntitySpeed",
             0x9e1e_4798,
-            (|entity: ScriptEntity| {
+            (|entity: &ScriptEntity| {
                 let [x, y, z] = entity.velocity.map(f64::from);
                 (x * x + y * y + z * z).sqrt() as f32
-            }) as fn(ScriptEntity) -> f32,
+            }) as fn(&ScriptEntity) -> f32,
         ),
         ("GetEntityHeading", 0x972c_c383, |entity| {
             heading(entity.rotation[2])
@@ -374,20 +334,14 @@ pub(super) fn register_vectors_and_floats(
             entity.flags.steering_angle
         }),
     ] {
-        let read = world.clone();
-        let slot = ScalarArgument::new(lua, hash)?;
-        globals.raw_set(
-            name,
-            lua.create_function(move |_, handle: Value| {
-                let handle = slot.word(handle)?;
-                Ok(entity(read.as_ref(), handle, &slot)?.map_or(0.0, query))
-            })?,
-        )?;
+        queries.entity(name, hash, Reply::Float(0.0), move |entity| {
+            Reply::Float(query(entity))
+        })?;
     }
     Ok(())
 }
 
-fn deprecated_tail_rotor_health(entity: ScriptEntity) -> f32 {
+fn deprecated_tail_rotor_health(entity: &ScriptEntity) -> f32 {
     static WARNING: Once = Once::new();
     WARNING.call_once(|| {
         crate::console::error!("Warning: [natives] GET_HELI_TAIL_ROTOR_HEALTH is deprecated because there is no tail motor. Use GET_HELI_REAR_ROTOR_HEALTH instead.");

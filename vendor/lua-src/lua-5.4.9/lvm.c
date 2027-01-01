@@ -282,6 +282,29 @@ static int floatforloop (StkId ra) {
 }
 
 
+static int vectorindex (const Vector *v, const TValue *key) {
+  unsigned int place = UINT_MAX;
+  if (ttisshrstring(key) && tsvalue(key)->shrlen == 1) {
+    switch (getshrstr(tsvalue(key))[0]) {
+      case 'x': case 'r': case '1': place = 0; break;
+      case 'y': case 'g': case '2': place = 1; break;
+      case 'z': case 'b': case '3': place = 2; break;
+      case 'w': case 'a': case '4': place = 3; break;
+      default: break;
+    }
+  }
+  else if (!ttisstring(key)) {
+    lua_Integer position = 0;
+    if (ttisinteger(key))
+      position = ivalue(key);
+    else if (ttisfloat(key))
+      luaV_flttointeger(fltvalue(key), &position, F2Ifloor);
+    place = (unsigned int)l_castS2U(position) - 1u;
+  }
+  return place < (unsigned int)vectorsize(v->kind) ? (int)place : -1;
+}
+
+
 /*
 ** Finish the table access 'val = t[key]'.
 ** if 'slot' is NULL, 't' is not a table; otherwise, 'slot' points to
@@ -291,6 +314,15 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
                       const TValue *slot) {
   int loop;  /* counter to avoid infinite loops */
   const TValue *tm;  /* metamethod */
+  if (ttisvector(t)) {
+    int index = vectorindex(vectorvalue(t), key);
+    if (index >= 0) {
+      setfltvalue(s2v(val), cast_num(vectorvalue(t)->components[index]));
+      return;
+    }
+    if (!ttisstring(key))
+      luaG_typeerror(L, t, "index");
+  }
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
     if (slot == NULL) {  /* 't' is not a table? */
       lua_assert(!ttistable(t));
@@ -333,6 +365,8 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
 void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
                      TValue *val, const TValue *slot) {
   int loop;  /* counter to avoid infinite loops */
+  if (l_unlikely(ttisvector(t)))
+    luaG_typeerror(L, t, "mutate");
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
     const TValue *tm;  /* '__newindex' metamethod */
     if (slot != NULL) {  /* is 't' a table? */
@@ -607,6 +641,11 @@ int luaV_equalobj (lua_State *L, const TValue *t1, const TValue *t2) {
         tm = fasttm(L, uvalue(t2)->metatable, TM_EQ);
       break;  /* will try TM */
     }
+    case LUA_VVECTOR: {
+      const Vector *v1 = vectorvalue(t1);
+      const Vector *v2 = vectorvalue(t2);
+      return (v1 == v2 && v1->shared) || eqvector(v1, v2);
+    }
     case LUA_VTABLE: {
       if (hvalue(t1) == hvalue(t2)) return 1;
       else if (L == NULL) return 0;
@@ -704,6 +743,14 @@ void luaV_objlen (lua_State *L, StkId ra, const TValue *rb) {
       tm = fasttm(L, h->metatable, TM_LEN);
       if (tm) break;  /* metamethod? break switch to call it */
       setivalue(s2v(ra), luaH_getn(h));  /* else primitive len */
+      return;
+    }
+    case LUA_VVECTOR: {
+      const float *v = vectorvalue(rb)->components;
+      float square = v[0] * v[0] + v[1] * v[1];
+      square += v[2] * v[2];
+      square += v[3] * v[3];
+      setfltvalue(s2v(ra), cast_num(sqrtf(square)));
       return;
     }
     case LUA_VSHRSTR: {

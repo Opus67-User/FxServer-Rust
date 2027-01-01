@@ -141,8 +141,8 @@ return named, raw
             let bytes = path.as_bytes();
             let output = std::str::from_utf8(c_string(&bytes))
                 .ok()
-                .and_then(|path| writable_file(&resource.root, path));
-            let Some((output, create)) = output else {
+                .and_then(|path| save_target(&resource.root, path));
+            let Some((output, create, existing)) = output else {
                 return Ok(Value::Boolean(false));
             };
             if resources.open_writers.borrow().contains(&output) {
@@ -168,8 +168,11 @@ return named, raw
                     options.truncate(true);
                 }
                 crate::watchdog::work("SaveResourceFile", || {
-                    options
-                        .open(&output)
+                    existing
+                        .map_or_else(
+                            || options.open(&output),
+                            |file| file.set_len(0).map(|()| file),
+                        )
                         .and_then(|mut file| file.write_all(bytes))
                         .is_ok()
                 })
@@ -298,11 +301,7 @@ fn resource_path(root: &Path, requested: &str) -> Option<PathBuf> {
 }
 
 pub(in crate::scripting) fn read_file(root: &Path, requested: &str) -> Option<Vec<u8>> {
-    let path = resource_path(root, requested)?.canonicalize().ok()?;
-    if !path.starts_with(root) {
-        return None;
-    }
-    let (file, size) = open_regular_file(&path)?;
+    let (file, _, size) = open_contained(root, &resource_path(root, requested)?)?;
     let mut bytes = Vec::with_capacity(size as usize + 1);
     file.take(MAX_BUFFER_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -311,15 +310,28 @@ pub(in crate::scripting) fn read_file(root: &Path, requested: &str) -> Option<Ve
 }
 
 #[cfg_attr(windows, inline(never))]
-fn open_regular_file(path: &Path) -> Option<(File, u64)> {
-    #[cfg(not(windows))]
-    if !path.is_file() {
+fn open_contained(root: &Path, path: &Path) -> Option<(File, PathBuf, u64)> {
+    let (file, resolved) =
+        crate::contained_file::open_resolved(OpenOptions::new().read(true), path).ok()?;
+    if !resolved.starts_with(root) {
         return None;
     }
-    let file = File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
-    (metadata.is_file() && metadata.len() <= MAX_BUFFER_BYTES as u64)
-        .then_some((file, metadata.len()))
+    (metadata.is_file() && metadata.len() <= MAX_BUFFER_BYTES as u64).then_some((
+        file,
+        resolved,
+        metadata.len(),
+    ))
+}
+
+fn save_target(root: &Path, requested: &str) -> Option<(PathBuf, bool, Option<File>)> {
+    let path = resource_path(root, requested)?;
+    let opened = crate::contained_file::open_resolved(OpenOptions::new().write(true), &path);
+    let Ok((file, resolved)) = opened else {
+        return writable_file(root, requested).map(|(path, create)| (path, create, None));
+    };
+    let contained = resolved.starts_with(root) && file.metadata().ok()?.is_file();
+    contained.then_some((resolved, false, Some(file)))
 }
 
 fn writable_file(root: &Path, requested: &str) -> Option<(PathBuf, bool)> {
@@ -356,6 +368,36 @@ mod tests {
             std::fs::write(&path, &bytes)?;
             assert_eq!(read_file(&root, "asset.bin"), Some(bytes));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn links_that_leave_the_resource_are_neither_read_nor_written() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().canonicalize()?;
+        let root = base.join("resource");
+        let outside = base.join("outside");
+        fs::create_dir(&root)?;
+        fs::create_dir(&outside)?;
+        fs::write(outside.join("secret.txt"), "secret")?;
+        let link = root.join("linked");
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &outside])
+            .output()?
+            .status
+            .success();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        assert!(linked);
+        for name in ["linked/secret.txt", "linked/new.txt"] {
+            assert_eq!(read_file(&root, name), None);
+            assert!(save_target(&root, name).is_none());
+        }
+        assert_eq!(fs::read(outside.join("secret.txt"))?, b"secret");
+        #[cfg(windows)]
+        fs::remove_dir(&link)?;
         Ok(())
     }
 

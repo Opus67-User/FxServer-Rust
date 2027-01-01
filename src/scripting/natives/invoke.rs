@@ -891,7 +891,7 @@ pub(super) fn register(
         dispatch_tables(lua, globals, direct_bindings, float_word, raw_bindings)?;
     let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
     let vector_components = lua.create_function(|_, data: mlua::AnyUserData| {
-        let Ok(vector) = data.borrow::<super::vectors::Vector>() else {
+        let Some(vector) = super::vectors::Vector::read(&data) else {
             return Ok(mlua::MultiValue::new());
         };
         Ok(vector
@@ -1345,6 +1345,22 @@ assert(GetEntityCoords(other).x == 10.0 and GetEntityCoords(other).y == 2.0)
 assert(invoke(0xfaa3d236, other, int) == 0)
 assert(invoke(0x58040420, 1, 1e99, 0, 0, int) == 0)
 assert(invoke(0xfaa3d236, 0) == false)
+local slow = {__data = car}
+for _, name in ipairs({'GetEntityCoords', 'GetEntityRotation', 'GetEntityHeading', 'GetEntityModel',
+    'DoesEntityExist', 'GetVehicleNumberPlateText', 'IsEntityVisible', 'GetVehicleColours',
+    'GetVehicleCustomPrimaryColour', 'GetVehicleLightsState', 'GetPedInVehicleSeat'}) do
+    local quick, general = table.pack(_G[name](car, -1)), table.pack(_G[name](slow, -1))
+    assert(quick.n == general.n, name)
+    for index = 1, quick.n do
+        assert(rawequal(quick[index], general[index]) and math.type(quick[index]) == math.type(general[index]), name)
+    end
+end
+SetVehicleColours(car, 5, 7)
+assert(invoke(0x40d82d88, car) == 0x7fedcafe and invoke(0x40d82d88, car, int) == 0x7fedcafe)
+assert(select('#', invoke(0x40d82d88, car, Citizen.PointerValueInt(), Citizen.PointerValueInt(), int)) == 3)
+assert(select('#', invoke(0x40d82d88, car, Citizen.PointerValueFloat(), Citizen.PointerValueInt())) == 2)
+local placed = invoke(0x58040420, 5, vector3(10.0, 2.0, 0.5), false, false, false, int)
+assert(GetEntityCoords(placed) == vector3(10.0, 2.0, 0.5))
 "#,
         )
         .exec()?;
@@ -1375,6 +1391,56 @@ assert(invoke(0xfaa3d236, 0) == false)
         }
         process_world();
         lua.load("local car, object = verify_hash_entities(); assert(not DoesEntityExist(car) and not DoesEntityExist(object))").exec()?;
+        Ok(())
+    }
+
+    #[test]
+    fn finalizers_of_a_stopping_resource_can_read_entities() -> Result<()> {
+        for manifest in ["", "lua54 'yes'\nuse_experimental_fxv2_oal 'yes'\n"] {
+            let directory = tempfile::tempdir()?;
+            let root = directory.path().join("finalizers");
+            fs::create_dir(&root)?;
+            fs::write(
+                root.join("fxmanifest.lua"),
+                format!(
+                    "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n{manifest}"
+                ),
+            )?;
+            fs::write(
+                root.join("probe.lua"),
+                r#"
+local car = CreateVehicleServerSetter(`blista`, 'automobile', 1.5, 2.5, 3.5, 0.0)
+local shape = CreateColshapeSphere(1.5, 2.5, 3.5, 2.0)
+GlobalState.word = 'kept'
+local function read()
+    local first, second = GetVehicleColours(car)
+    return table.concat({tostring(GetEntityCoords(car)), tostring(first), tostring(second),
+        tostring(IsPointInsideColshape(shape, 1.5, 2.5, 3.5) ~= nil),
+        tostring(GetPlayerName('1')), GlobalState.word}, ' ')
+end
+SaveResourceFile('finalizers', 'before.txt', read(), -1)
+kept = setmetatable({}, {__gc = function() SaveResourceFile('finalizers', 'after.txt', read(), -1) end})
+"#,
+            )?;
+            let mut config = ServerConfig::default();
+            config.start_resources.push("finalizers".into());
+            let (world, _process_world) = crate::server::test_onesync_world();
+            let mut runtime = ScriptRuntime::start_with_state(
+                &ResourceCatalog::discover(directory.path())?,
+                &config,
+                crate::config::StartupState::new(&config),
+                None,
+                None,
+                Some(world),
+            )?;
+            runtime.stop_all();
+            drop(runtime);
+            let before = fs::read_to_string(root.join("before.txt"))?;
+            assert!(before.starts_with("vec3(1.500000, 2.500000, 3.500000) "));
+            assert!(before.ends_with(" kept"));
+            let after = fs::read_to_string(root.join("after.txt"))?;
+            assert_eq!(after, before);
+        }
         Ok(())
     }
 

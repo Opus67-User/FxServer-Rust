@@ -148,18 +148,16 @@ static int put_number(struct encoder *encoder, double value) {
     return 1;
 }
 
-static int put_vector(struct encoder *encoder, const char *key, int depth) {
+static int put_vector(struct encoder *encoder, const Vector *vector, int depth) {
     const int array = encoder->flags & VECTOR_ARRAYS;
     const char start = array ? '[' : '{';
-    for (int index = 0; index < vector_dimensions(key); index++) {
-        float component;
+    for (int index = 0; index < vectorsize(vector->kind); index++) {
         const char separator = index ? ',' : start;
         const char name[] = {'"', "xyzw"[index], '"'};
-        memcpy(&component, key + 1 + 4 * index, sizeof(component));
         if (!(array ? start_element(encoder, separator, depth)
                     : start_item(encoder, separator, depth) && put_literal(encoder, name, sizeof(name)) &&
                           put_colon(encoder)) ||
-            !put_number(encoder, component))
+            !put_number(encoder, vector->components[index]))
             return 0;
     }
     return finish_items(encoder, ',', start, array ? ']' : '}', depth);
@@ -185,10 +183,8 @@ static int put_value(struct encoder *encoder, const TValue *value, int depth) {
     case LUA_VCCL:
     case LUA_VLCL:
         return gcvalue(value) == gcvalue(encoder->null) && put_literal(encoder, "null", 4);
-    case LUA_VUSERDATA: {
-        const char *key = vector_key(value);
-        return key && put_vector(encoder, key, depth);
-    }
+    case LUA_VVECTOR:
+        return vectorvalue(value)->shared && put_vector(encoder, vectorvalue(value), depth);
     }
     return ttisnil(value) && put_literal(encoder, "null", 4);
 }

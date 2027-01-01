@@ -7,6 +7,7 @@ use super::{
         ScalarArgument, argument_factory, c_string, convert_string, null_argument_message,
         scalar_argument, string_argument,
     },
+    text_queries::{Answer, NullError, indexed_text_query, text_query},
     vectors::Vector,
 };
 use crate::{
@@ -157,35 +158,23 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     )?;
 
     let roster = Rc::clone(players);
-    let stringify = string_argument(lua)?;
-    globals.raw_set(
-        "DoesPlayerExist",
-        lua.create_function(move |_, id: Value| {
-            let text = convert_string(&stringify, id, 0x1203_8599, 0)?;
-            let exists = script_player_id(&text.as_bytes()).is_some_and(|id| {
-                roster
-                    .sessions
-                    .as_ref()
-                    .is_some_and(|sessions| sessions.has_player(id))
-            });
-            Ok(if exists {
-                Value::Integer(1)
-            } else {
-                Value::Boolean(false)
-            })
-        })?,
-    )?;
+    let exists = text_query(lua, 0x1203_8599, NullError::RustError, move |text| {
+        Answer::Flag(script_player_id(text).is_some_and(|id| {
+            roster
+                .sessions
+                .as_ref()
+                .is_some_and(|sessions| sessions.has_player(id))
+        }))
+    })?;
+    globals.raw_set("DoesPlayerExist", exists)?;
 
     let roster = Rc::clone(players);
-    let stringify = string_argument(lua)?;
-    globals.raw_set(
-        "GetPlayerName",
-        lua.create_function(move |_, id: Value| {
-            let text = convert_string(&stringify, id, 0x406b_4b20, 0)?;
-            Ok(script_player_id(&text.as_bytes())
-                .and_then(|id| roster.sessions.as_ref()?.player_name(id)))
-        })?,
-    )?;
+    let name = text_query(lua, 0x406b_4b20, NullError::RustError, move |text| {
+        Answer::text(
+            script_player_id(text).and_then(|id| roster.sessions.as_ref()?.player_name(id)),
+        )
+    })?;
+    globals.raw_set("GetPlayerName", name)?;
 
     register_query(
         lua,
@@ -193,7 +182,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
         players,
         "GetPlayerGuid",
         GUID_HASH,
-        |sessions, id| sessions?.player_guid(id),
+        |sessions, id| Answer::text(sessions.and_then(|sessions| sessions.player_guid(id))),
     )?;
     register_query(
         lua,
@@ -201,7 +190,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
         players,
         "GetPlayerEndpoint",
         ENDPOINT_HASH,
-        |sessions, id| sessions?.player_endpoint(id),
+        |sessions, id| Answer::text(sessions.and_then(|sessions| sessions.player_endpoint(id))),
     )?;
     for (name, hash, query, missing) in [
         (
@@ -224,9 +213,8 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
         ),
     ] {
         register_query(lua, globals, players, name, hash, move |sessions, id| {
-            sessions
-                .and_then(|sessions| query(sessions, u16::try_from(id).ok()?))
-                .unwrap_or(missing)
+            let value = sessions.and_then(|sessions| query(sessions, u16::try_from(id).ok()?));
+            Answer::Integer(value.unwrap_or(missing))
         })?;
     }
     register_peer_statistics(lua, globals, players)?;
@@ -235,21 +223,24 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     register_voice(lua, globals, players.sessions.as_ref())?;
 
     let roster = Rc::clone(players);
-    let lookup = lua.create_function(move |_, bag: LuaString| {
-        let player = bag
-            .as_bytes()
-            .strip_prefix(b"player:")
-            .and_then(player_id)
-            .filter(|&id| {
-                roster
-                    .sessions
-                    .as_ref()
-                    .is_some_and(|sessions| sessions.has_player(u32::from(id)))
-            });
-        Ok(player.unwrap_or_default())
-    })?;
-    let name = "GetPlayerFromStateBagName";
-    globals.raw_set(name, wrap_query(lua, lookup, PLAYER_FROM_BAG_HASH)?)
+    let player = text_query(
+        lua,
+        PLAYER_FROM_BAG_HASH as u32,
+        NullError::LuaText,
+        move |bag| {
+            let player = bag
+                .strip_prefix(b"player:")
+                .and_then(player_id)
+                .filter(|&id| {
+                    roster
+                        .sessions
+                        .as_ref()
+                        .is_some_and(|sessions| sessions.has_player(u32::from(id)))
+                });
+            Answer::Integer(player.unwrap_or_default().into())
+        },
+    )?;
+    globals.raw_set("GetPlayerFromStateBagName", player)
 }
 
 pub(super) fn register_decoy(
@@ -738,21 +729,20 @@ fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> ml
     )
 }
 
-fn register_query<R: IntoLua>(
+fn register_query(
     lua: &Lua,
     globals: &Table,
     players: &Rc<Players>,
     name: &'static str,
     hash: i64,
-    query: impl Fn(Option<&Sessions>, u32) -> R + 'static,
+    query: impl Fn(Option<&Sessions>, u32) -> Answer + 'static,
 ) -> mlua::Result<()> {
     let roster = Rc::clone(players);
-    let lookup = lua.create_function(move |_, id: LuaString| {
-        let id = script_player_id(&id.as_bytes()).unwrap_or_default();
-        Ok(query(roster.sessions.as_ref(), id))
+    let query = text_query(lua, hash as u32, NullError::LuaText, move |id| {
+        let id = script_player_id(id).unwrap_or_default();
+        query(roster.sessions.as_ref(), id)
     })?;
-    let wrapped = wrap_query(lua, lookup, hash)?;
-    globals.raw_set(name, wrapped)
+    globals.raw_set(name, query)
 }
 
 pub(super) fn wrap_query(lua: &Lua, lookup: Function, hash: i64) -> mlua::Result<Function> {
@@ -783,21 +773,18 @@ fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> ml
         "GetNumPlayerIdentifiers",
         NUM_IDENTIFIERS_HASH,
         |sessions, id| {
-            sessions
-                .and_then(|sessions| sessions.player_identifiers(id))
-                .map_or(0, |ids| ids.len() as i32)
+            let ids = sessions.and_then(|sessions| sessions.player_identifiers(id));
+            Answer::Integer(ids.map_or(0, |ids| ids.len() as i32))
         },
     )?;
 
     let roster = Rc::clone(players);
-    let index_slot = ScalarArgument::new(lua, TOKEN_HASH as u32)?;
-    let token = lua.create_function(move |_, (id, index): (LuaString, Value)| {
-        let index = index_slot.word(index)? as usize;
-        Ok(script_player_id(&id.as_bytes())
+    let token = indexed_text_query(lua, TOKEN_HASH as u32, move |id, index| {
+        script_player_id(id)
             .and_then(|id| roster.sessions.as_ref()?.player_tokens(id))
-            .and_then(|tokens| tokens.get(index).cloned()))
+            .map_or(Answer::Nothing, |tokens| Answer::Listed(tokens, index))
     })?;
-    globals.raw_set("GetPlayerToken", wrap_query(lua, token, TOKEN_HASH)?)?;
+    globals.raw_set("GetPlayerToken", token)?;
     register_query(
         lua,
         globals,
@@ -805,21 +792,17 @@ fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> ml
         "GetNumPlayerTokens",
         NUM_TOKENS_HASH,
         |sessions, id| {
-            sessions
-                .and_then(|sessions| sessions.player_tokens(id))
-                .map_or(0, |tokens| tokens.len() as i32)
+            let tokens = sessions.and_then(|sessions| sessions.player_tokens(id));
+            Answer::Integer(tokens.map_or(0, |tokens| tokens.len() as i32))
         },
     )?;
 
     let roster = Rc::clone(players);
-    let index_slot = ScalarArgument::new(lua, IDENTIFIER_HASH as u32)?;
-    let by_index = lua.create_function(move |_, (id, index): (LuaString, Value)| {
-        let index = index_slot.word(index)? as usize;
-        Ok(roster
-            .identifiers(&id)
-            .and_then(|ids| ids.get(index).cloned()))
+    let by_index = indexed_text_query(lua, IDENTIFIER_HASH as u32, move |id, index| {
+        script_player_id(id)
+            .and_then(|id| roster.sessions.as_ref()?.player_identifiers(id))
+            .map_or(Answer::Nothing, |ids| Answer::Listed(ids, index))
     })?;
-    let by_index = wrap_query(lua, by_index, IDENTIFIER_HASH)?;
     globals.raw_set("GetPlayerIdentifier", by_index)?;
 
     let roster = Rc::clone(players);
@@ -879,7 +862,7 @@ fn register_commerce(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua:
         players,
         "LoadPlayerCommerceDataExt",
         LOAD_COMMERCE,
-        |sessions, id| result(sessions.is_some_and(|sessions| sessions.load_commerce(id))),
+        |sessions, id| Answer::Flag(sessions.is_some_and(|sessions| sessions.load_commerce(id))),
     )?;
     register_query(
         lua,
@@ -887,7 +870,7 @@ fn register_commerce(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua:
         players,
         "IsPlayerCommerceInfoLoadedExt",
         COMMERCE_LOADED,
-        |sessions, id| result(sessions.is_some_and(|sessions| sessions.commerce_loaded(id))),
+        |sessions, id| Answer::Flag(sessions.is_some_and(|sessions| sessions.commerce_loaded(id))),
     )?;
     let roster = Rc::clone(players);
     let scalar = scalar_argument(lua, OWNS_SKU as u32)?;

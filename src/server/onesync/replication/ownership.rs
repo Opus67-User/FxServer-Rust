@@ -4,7 +4,7 @@ use super::{
     BTreeMap, BTreeSet, CREATE_REPEATS, Entity, MAX_OWNED_ENTITIES, NodeData, OwnerFrame,
     PLAYER_TYPE, Population, PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT,
     STALE_OWNER_MILLIS, STREAM_OUT_DISTANCE, ScriptWorld, StreamScope, SyncTree, TRAIN_TYPE,
-    Visibility, codec, control, is_vehicle, ped_state,
+    Visibility, World, codec, control, is_vehicle, ped_state,
 };
 
 use crate::server::onesync::event_log::event_log;
@@ -594,7 +594,12 @@ impl Replication {
         let nearby = OnceCell::new();
         let mut assignments = Vec::new();
         let mut stale_clones = Vec::new();
-        for (&id, entity) in &self.entities {
+        let mut states = world.as_deref().map(World::entities_in_order);
+        let tracked = self.entities.iter().map(move |(&id, entity)| {
+            let state = states.as_mut().and_then(|states| states(id));
+            (id, entity, state)
+        });
+        for (id, entity, state) in tracked {
             if entity.entity_type == PLAYER_TYPE
                 || entity.entity_type == TRAIN_TYPE && !entity.server_slot && entity.owner != 0
             {
@@ -602,7 +607,9 @@ impl Replication {
             }
             let position = entity.stream_position(&self.entities, false);
             let relevant = |peer: &Recipient, known: bool| {
-                scope.relevant(peer, id, entity, position, known).is_some()
+                scope
+                    .relevant(peer, id, entity, position, state, known)
+                    .is_some()
             };
             let owner_relevant = peers
                 .get(&entity.owner)
@@ -622,9 +629,7 @@ impl Replication {
             let culled_position = position.filter(|_| {
                 self.settings.distance_culling
                     && !scope.occupied.contains(&id)
-                    && !world
-                        .as_ref()
-                        .is_some_and(|world| world.custom_entity_radius(id))
+                    && !state.is_some_and(|state| state.scope().1.is_some())
             });
             let near = match culled_position.filter(|[x, y, _]| (x + y).is_finite()) {
                 Some(position) => nearby

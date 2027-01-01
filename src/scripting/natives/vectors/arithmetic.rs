@@ -1,9 +1,9 @@
 use super::{Vector, location, vector};
-use mlua::{Error, Function, IntoLua, Lua, MetaMethod, UserDataFields, UserDataMethods, Value};
+use mlua::{Error, Function, IntoLua, Lua, MetaMethod, Table, Value};
 
 const QUATERNION: i8 = 23;
 
-pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
+pub(super) fn register(lua: &Lua, metatable: &Table) -> mlua::Result<()> {
     for operation in [
         MetaMethod::Add,
         MetaMethod::Sub,
@@ -19,21 +19,21 @@ pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
         MetaMethod::Shr,
         MetaMethod::Concat,
     ] {
-        fields.add_meta_field_with(operation, move |lua| {
-            let dispatch = lua.create_function(move |lua, (left, right): (Value, Value)| {
-                let handler = super::metafield(&right, operation.name())?;
-                if !handler.is_nil() {
-                    return Ok((true, handler));
-                }
-                if operation == MetaMethod::Concat {
-                    return concat(lua, left, right).map(|result| (false, result));
-                }
-                match evaluate(operation, &left, &right) {
-                    Some(result) => Ok((false, result.into_lua(lua)?)),
-                    None => Err(operand_error(lua, operation, left, right)?),
-                }
-            })?;
-            lua.load(
+        let dispatch = lua.create_function(move |lua, (left, right): (Value, Value)| {
+            let handler = super::metafield(&right, operation.name())?;
+            if !handler.is_nil() {
+                return Ok((true, handler));
+            }
+            if operation == MetaMethod::Concat {
+                return concat(lua, left, right).map(|result| (false, result));
+            }
+            match evaluate(operation, &left, &right) {
+                Some(result) => Ok((false, result.into_lua(lua)?)),
+                None => Err(operand_error(lua, operation, left, right)?),
+            }
+        })?;
+        let function = lua
+            .load(
                 r#"
                 local dispatch = ...
                 return function(left, right)
@@ -44,9 +44,10 @@ pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
             "#,
             )
             .set_name("Vector operation")
-            .call::<Function>(dispatch)
-        });
+            .call::<Function>(dispatch)?;
+        metatable.raw_set(operation.name(), function)?;
     }
+    Ok(())
 }
 
 fn operand_error(
@@ -55,32 +56,22 @@ fn operand_error(
     left: Value,
     right: Value,
 ) -> mlua::Result<Error> {
-    let bitwise = is_bitwise(operation);
     let string_left = left.is_string();
-    let message = if !bitwise && (string_left || right.is_string()) {
-        let other = if string_left && lua.coerce_number(left)?.is_none() {
-            "vector"
-        } else {
-            "string"
-        };
-        let name = operation.name().trim_start_matches('_');
-        format!("attempt to {name} a 'string' with a '{other}'")
+    if is_bitwise(operation) || !(string_left || right.is_string()) {
+        return Ok(Error::runtime(
+            "attempt to perform arithmetic on a vector value",
+        ));
+    }
+    let other = if string_left && lua.coerce_number(left)?.is_none() {
+        "vector"
     } else {
-        let vector_left = vector(&left).is_some();
-        let kind = match (bitwise, vector_left) {
-            (true, _) => "bitwise operation",
-            (false, true) => "unsupported operation",
-            (false, false) => "arithmetic",
-        };
-        let operand = if vector_left || number(&left).is_some() {
-            "vector"
-        } else {
-            left.type_name()
-        };
-        format!("attempt to perform {kind} on a {operand} value")
+        "string"
     };
-    let level = if string_left && !bitwise { 3 } else { 2 };
-    Ok(Error::runtime(format!("{}{message}", location(lua, level))))
+    let name = operation.name().trim_start_matches('_');
+    let location = location(lua, if string_left { 3 } else { 2 });
+    Ok(Error::runtime(format!(
+        "{location}attempt to {name} a 'string' with a '{other}'"
+    )))
 }
 
 fn concat(lua: &Lua, left: Value, right: Value) -> mlua::Result<Value> {
@@ -103,15 +94,6 @@ fn concat(lua: &Lua, left: Value, right: Value) -> mlua::Result<Value> {
     let b = string(right)?;
     lua.create_string([a.as_bytes().as_ref(), b.as_bytes().as_ref()].concat())
         .map(Value::String)
-}
-
-pub(super) fn register<M: UserDataMethods<Vector>>(methods: &mut M) {
-    methods.add_meta_method(MetaMethod::BNot, |lua, _, ()| -> mlua::Result<()> {
-        Err(Error::runtime(format!(
-            "{}attempt to perform bitwise operation on a vector value",
-            location(lua, 1)
-        )))
-    });
 }
 
 fn evaluate(operation: MetaMethod, left: &Value, right: &Value) -> Option<Vector> {

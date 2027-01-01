@@ -175,7 +175,7 @@ fn append(lua: &Lua, data: &AnyUserData, name: &str, args: MultiValue) -> Result
                         }
                     }
                     "vector" => {
-                        if !matches!(&arg, Value::UserData(data) if data.is::<Vector>()) {
+                        if !matches!(&arg, Value::UserData(data) if Vector::read(data).is_some()) {
                             return Err(Error::runtime("invalid vector type"));
                         }
                         writer.value(arg, 1)?;

@@ -485,6 +485,46 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn numbers_become_the_same_text_as_with_the_c_library() -> mlua::Result<()> {
+        let lua = crate::scripting::new_vm().unwrap();
+        lua.load(
+            r#"
+            local function integer(n)
+                local text = (('%+d'):format(n):gsub('^+', ''))
+                assert(tostring(n) == text and ('%d'):format(n) == text and '' .. n == text, text)
+                assert(('<%d|%s>'):format(n, n) == '<' .. text .. '|' .. text .. '>')
+            end
+            local function float(n)
+                local text = ('%.14g'):format(n)
+                if not text:find('[^-0-9]') then text = text .. '.0' end
+                assert(tostring(n) == text and '' .. n == text and ('%s'):format(n) == text, text)
+            end
+            local n = 1
+            for _ = 1, 70 do
+                for offset = -2, 2 do
+                    integer(n + offset)
+                    integer(-n + offset)
+                    float(n + offset + 0.0)
+                    float(-n - offset + 0.0)
+                    float((n + offset) / 7)
+                end
+                n = n * 3
+            end
+            for _, value in ipairs({0, math.mininteger, math.maxinteger}) do integer(value) end
+            for _, value in ipairs({0.0, -0.0, 1e14, -1e14, 1e14 - 1, 1e15, 2^53, 2^63, -2^63, 1e300, 0.1, 1 / 0, -1 / 0, 0 / 0}) do
+                float(value)
+            end
+            assert(('%d'):format(3.0) == '3' and ('%d'):format('10') == '10' and ('%5d|%-3s|%%s'):format(7, 'a') == '    7|a  |%s')
+            assert(('%s'):format(('x'):rep(5000)) == ('x'):rep(5000) and ('%s%s'):format('a\0b', 'c') == 'a\0bc')
+            for _, call in ipairs({{'%d', 1.5}, {'%d', 'x'}, {'%d'}, {'%s'}, {'%d %s', 1}}) do
+                assert(not pcall(string.format, table.unpack(call)))
+            end
+            "#,
+        )
+        .exec()
+    }
+
+    #[test]
     fn matches_the_measured_original_results() -> mlua::Result<()> {
         let lua = crate::scripting::test_vm().unwrap();
         crate::scripting::natives::vectors::register(&lua)?;

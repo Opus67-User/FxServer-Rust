@@ -1,7 +1,7 @@
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -34,8 +34,25 @@ pub(crate) fn open(root: &Path, path: &Path) -> io::Result<Option<File>> {
     Ok(contained.then_some(file))
 }
 
+pub(crate) fn open_resolved(options: &OpenOptions, path: &Path) -> io::Result<(File, PathBuf)> {
+    #[cfg(windows)]
+    {
+        let file = options.open(path)?;
+        let resolved = final_path(&file)?;
+        Ok((file, resolved))
+    }
+    #[cfg(not(windows))]
+    {
+        let resolved = path.canonicalize()?;
+        if !resolved.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok((options.open(&resolved)?, resolved))
+    }
+}
+
 #[cfg(windows)]
-fn final_path(file: &File) -> io::Result<std::path::PathBuf> {
+fn final_path(file: &File) -> io::Result<PathBuf> {
     use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
 

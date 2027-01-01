@@ -237,3 +237,81 @@ async fn game_packets_skip_voice_players_at_other_addresses() -> Result<()> {
     eprintln!("{:?} per packet", started.elapsed() / (200 * 512));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measures game packets while many players talk in one channel, run it with --release"]
+async fn voice_relay_profile() -> Result<()> {
+    for listeners in [10_u16, 50, 100] {
+        let sessions = Sessions::new(listeners);
+        let voice = Voice::default();
+        let sockets: Arc<[UdpSocket]> =
+            vec![UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?].into();
+        let mut speakers = Vec::new();
+        let mut relays = Vec::new();
+        for index in 0..listeners {
+            let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let address = udp.local_addr()?;
+            let name = format!("Player {index}");
+            let id = admit(&sessions, address, u64::from(index) + 1, &name)?;
+            let identity = sessions
+                .voice_snapshot(id, address.ip(), &name)
+                .context("snapshot")?;
+            let connection = voice
+                .connect(Identity::Player(identity), name, address.ip(), false)
+                .ok()
+                .context("voice")?;
+            let keys = CryptSetup::decode(&connection.welcome[0][6..])?;
+            let mut crypt = Crypt::new(
+                keys.key.try_into().unwrap(),
+                keys.client_nonce.try_into().unwrap(),
+                keys.server_nonce.try_into().unwrap(),
+            );
+            assert!(voice.datagram(&sockets, 0, address, &crypt.seal(&[0x20, 1])));
+            speakers.push((address, crypt, udp));
+            let Connection {
+                lease,
+                mut outgoing,
+                ..
+            } = connection;
+            relays.push(tokio::spawn(async move {
+                let mut sent = 0_usize;
+                while let Ok(Some((packet, _))) =
+                    timeout(Duration::from_millis(500), outgoing.recv()).await
+                {
+                    let relayed =
+                        tunneled_audio(&packet).is_some_and(|audio| lease.send_udp(audio));
+                    sent += usize::from(relayed);
+                }
+                sent
+            }));
+        }
+        let mut audio = vec![0x80, 5, 60];
+        audio.extend([0x5a; 60]);
+        let game = SocketAddr::from((Ipv4Addr::new(127, 9, 9, 9), 30_000));
+        let mut waits = Vec::new();
+        for _ in 0..10 {
+            for (address, crypt, _) in &mut speakers {
+                assert!(voice.datagram(&sockets, 0, *address, &crypt.seal(&audio)));
+                for _ in 0..8 {
+                    let started = std::time::Instant::now();
+                    assert!(!voice.datagram(&sockets, 0, game, &[0x5a; 200]));
+                    waits.push(started.elapsed().as_nanos());
+                }
+                tokio::time::sleep(Duration::from_micros(200)).await;
+            }
+        }
+        let mut sent = 0;
+        for relay in relays {
+            sent += relay.await?;
+        }
+        waits.sort_unstable();
+        println!(
+            "VOICE listeners={listeners} sent={sent} mean_ns={} p50_ns={} p99_ns={} worst_ns={}",
+            waits.iter().sum::<u128>() / waits.len() as u128,
+            waits[waits.len() / 2],
+            waits[waits.len() * 99 / 100],
+            waits[waits.len() - 1],
+        );
+    }
+    Ok(())
+}

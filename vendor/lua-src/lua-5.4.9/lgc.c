@@ -184,7 +184,7 @@ static void clearkey (Node *n) {
 */
 static int iscleared (global_State *g, const GCObject *o) {
   if (o == NULL) return 0;  /* non-collectable value */
-  else if (novariant(o->tt) == LUA_TSTRING) {
+  else if (novariant(o->tt) == LUA_TSTRING || o->tt == LUA_VVECTOR) {
     markobject(g, o);  /* strings are 'values', so are never weak */
     return 0;
   }
@@ -308,6 +308,12 @@ static void reallymarkobject (global_State *g, GCObject *o) {
       else
         set2black(uv);  /* closed upvalues are visited here */
       markvalue(g, uv->v.p);  /* mark its content */
+      break;
+    }
+    case LUA_VVECTOR: {
+      Udata *u = gco2u(o);
+      markobjectN(g, u->metatable);
+      set2black(u);
       break;
     }
     case LUA_VUSERDATA: {
@@ -797,6 +803,10 @@ static void freeobj (lua_State *L, GCObject *o) {
     case LUA_VTHREAD:
       luaE_freethread(L, gco2th(o));
       break;
+    case LUA_VVECTOR:
+      luaS_removevector(L, gco2u(o));
+      luaM_freemem(L, o, sizeudata(0, sizeof(Vector)));
+      break;
     case LUA_VUSERDATA: {
       Udata *u = gco2u(o);
       luaM_freemem(L, o, sizeudata(u->nuvalue, u->len));
@@ -878,6 +888,11 @@ static void checkSizes (lua_State *L, global_State *g) {
       l_mem olddebt = g->GCdebt;
       luaS_resize(L, g->strt.size / 2);
       g->GCestimate += g->GCdebt - olddebt;  /* correct estimate */
+    }
+    if (g->vectors.size > 128 && g->vectors.nuse < g->vectors.size / 4) {
+      l_mem olddebt = g->GCdebt;
+      luaS_resizevectors(L, g->vectors.size / 2);
+      g->GCestimate += g->GCdebt - olddebt;
     }
   }
 }

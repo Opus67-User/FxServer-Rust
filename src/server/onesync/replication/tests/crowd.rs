@@ -7,7 +7,9 @@ use std::{
 
 const TICK: u64 = 20;
 const VEHICLES: u16 = 8;
+const PEDS: u16 = 2;
 const PROPS: u16 = 4;
+const OWNED: u16 = VEHICLES + PEDS + PROPS;
 
 fn random(state: &mut u32) -> u32 {
     *state ^= *state << 13;
@@ -67,6 +69,7 @@ fn full_tree(object: u16, kind: u8, position: [f32; 2], seed: &mut u32) -> Clien
     let (skipped, sector, offset): (&[usize], _, _) = match kind {
         PLAYER_TYPE => (&[0, 4, 5, 8, 12, 30], 28, 29),
         0 => (&[0, 10, 13], 16, 17),
+        6 => (&[0, 5, 11], 27, 28),
         _ => (&[0, 10], 11, 12),
     };
     for index in (0..tree.nodes.len()).filter(|index| !skipped.contains(index)) {
@@ -93,39 +96,46 @@ struct Crowd {
 }
 
 fn object(player: u16, count: u16, index: u16) -> u16 {
-    count + (player - 1) * (VEHICLES + PROPS) + index + 1
+    count + (player - 1) * OWNED + index + 1
+}
+
+fn kind(index: u16) -> u8 {
+    match index {
+        0..VEHICLES => 0,
+        _ if index < VEHICLES + PEDS => 6,
+        _ => 5,
+    }
 }
 
 impl Crowd {
-    fn new(count: u16) -> Self {
+    fn new(count: u16, spreads: [f32; 2]) -> Self {
         let (mut sync, world) = big_world(count);
         let mut seed = 0x1234_5678;
         let mut places = Vec::new();
         for player in 1..=count {
-            let spread = if player % 2 == 0 { 300.0 } else { 3000.0 };
+            let spread = spreads[usize::from(player) % 2];
             let mut axis =
                 || (random(&mut seed) % 10_000) as f32 / 10_000.0 * spread - spread / 2.0;
             let position = [axis(), axis()];
             places.push(position);
             let mut records = vec![ClientClone::Timestamp(1)];
-            for index in 0..VEHICLES + PROPS {
+            for index in 0..OWNED {
                 let id = object(player, count, index);
                 records.push(if index < VEHICLES {
                     automobile(id, 0x1234, 7, 0)
                 } else {
-                    land_entity(id, 5, 1)
+                    land_entity(id, kind(index), 1)
                 });
             }
             sync.handle_clones(player, records, |_| true, 1_000_000);
             let mut records = vec![full_tree(player, PLAYER_TYPE, position, &mut seed)];
-            for index in 0..VEHICLES + PROPS {
+            for index in 0..OWNED {
                 let id = object(player, count, index);
                 let handle = world.entity_for_object(id).unwrap().handle;
                 world.resolve_creation(handle, true);
                 let mut axis = |value| value + (random(&mut seed) % 400) as f32 - 200.0;
                 let position = [axis(position[0]), axis(position[1])];
-                let kind = if index < VEHICLES { 0 } else { 5 };
-                records.push(full_tree(id, kind, position, &mut seed));
+                records.push(full_tree(id, kind(index), position, &mut seed));
                 for key in ["fuel", "plate", "owner"] {
                     let name = format!("entity:{id}");
                     world.set_state_bag(name.as_bytes(), key.as_bytes(), &[0xa2, 65, 66], true);
@@ -173,14 +183,13 @@ impl Crowd {
                 ClientClone::Frame(tick as u32),
                 update(player, &tree),
             ];
-            for index in 0..VEHICLES + PROPS {
+            for index in 0..OWNED {
                 let id = object(player, count, index);
                 let moving = index == 0;
                 if !moving && !(tick / 3 + u64::from(id)).is_multiple_of(20) {
                     continue;
                 }
-                let kind = if index < VEHICLES { 0 } else { 5 };
-                let mut tree = SyncTree::empty(entity_schema(kind, false).unwrap());
+                let mut tree = SyncTree::empty(entity_schema(kind(index), false).unwrap());
                 if moving {
                     place(&mut tree, 16, 17, false, *position);
                 }
@@ -263,8 +272,15 @@ impl Crowd {
 #[test]
 #[ignore = "measures one server tick with many players, run it with --release"]
 fn crowd_profile() {
-    for count in [32, 64, 200] {
-        let mut crowd = Crowd::new(count);
+    for (count, (scene, spreads)) in [50, 100, 200].into_iter().flat_map(|count| {
+        [
+            ("together", [300.0, 300.0]),
+            ("mixed", [300.0, 3000.0]),
+            ("spread", [6000.0, 6000.0]),
+        ]
+        .map(|scene| (count, scene))
+    }) {
+        let mut crowd = Crowd::new(count, spreads);
         let mut samples = vec![Vec::new(); 5];
         for tick in 1..=300 {
             let times = crowd.tick(tick);
@@ -284,7 +300,7 @@ fn crowd_profile() {
             .collect();
         let known: usize = crowd.sync.players.values().map(|p| p.visible.len()).sum();
         println!(
-            "CROWD players={count} entities={} known={known} receive_us={} world_us={} frames_us={} bags_us={} total_us={} worst_us={} bytes={} hash={:016x}",
+            "CROWD scene={scene} players={count} entities={} known={known} receive_us={} world_us={} frames_us={} bags_us={} total_us={} worst_us={} bytes={} hash={:016x}",
             crowd.sync.entities.len(),
             medians[0],
             medians[1],

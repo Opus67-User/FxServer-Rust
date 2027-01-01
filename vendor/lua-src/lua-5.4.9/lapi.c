@@ -428,7 +428,7 @@ LUA_API lua_Unsigned lua_rawlen (lua_State *L, int idx) {
   switch (ttypetag(o)) {
     case LUA_VSHRSTR: return tsvalue(o)->shrlen;
     case LUA_VLNGSTR: return tsvalue(o)->u.lnglen;
-    case LUA_VUSERDATA: return uvalue(o)->len;
+    case LUA_VVECTOR: case LUA_VUSERDATA: return uvalue(o)->len;
     case LUA_VTABLE: return luaH_getn(hvalue(o));
     default: return 0;
   }
@@ -478,6 +478,8 @@ LUA_API const void *lua_topointer (lua_State *L, int idx) {
     case LUA_VLCF: return cast_voidp(cast_sizet(fvalue(o)));
     case LUA_VUSERDATA: case LUA_VLIGHTUSERDATA:
       return touserdata(o);
+    case LUA_VVECTOR:
+      return cast_charp(vectorvalue(o)) + 1;
     default: {
       if (iscollectable(o))
         return gcvalue(o);
@@ -1385,6 +1387,64 @@ LUA_API void *lua_newuserdatauv (lua_State *L, size_t size, int nuvalue) {
   return getudatamem(u);
 }
 
+
+
+LUA_API void lua_setvectormetatable (lua_State *L, const lua_Unsigned *secret) {
+  lua_lock(L);
+  if (G(L)->vectors.nuse == 0) {
+    G(L)->vectors.secret[0] = secret[0];
+    G(L)->vectors.secret[1] = secret[1];
+  }
+  api_check(L, ttistable(s2v(L->top.p - 1)), "table expected");
+  G(L)->vectors.metatable = hvalue(s2v(L->top.p - 1));
+  L->top.p--;
+  lua_unlock(L);
+}
+
+
+LUA_API void lua_pushvector (lua_State *L, const float *components, int kind) {
+  Udata *u;
+  lua_lock(L);
+  u = luaS_newvector(L, components, kind);
+  setuvalue(L, s2v(L->top.p), u);
+  api_incr_top(L);
+  luaC_checkGC(L);
+  lua_unlock(L);
+}
+
+
+static const float *vectorcomponents (const Vector *v, int *kind) {
+  *kind = v->kind;
+  return v->components;
+}
+
+
+LUA_API const float *lua_tovector (lua_State *L, int idx, int *kind) {
+  const TValue *o = index2value(L, idx);
+  return ttisvector(o) ? vectorcomponents(vectorvalue(o), kind) : NULL;
+}
+
+
+LUA_API int lua_unpackvector (lua_State *L, int idx) {
+  int kind, size, i;
+  const float *components = lua_tovector(L, idx, &kind);
+  if (components == NULL || !lua_checkstack(L, 4))
+    return 0;
+  size = lua_vectorsize(kind);
+  if (kind == LUA_QUATERNION)
+    lua_pushnumber(L, cast_num(components[3]));
+  for (i = 0; i < size - (kind == LUA_QUATERNION); i++)
+    lua_pushnumber(L, cast_num(components[i]));
+  return size;
+}
+
+
+LUA_API const float *lua_vectoraddress (const void *pointer, int *kind) {
+  const char *address = cast(const char *, pointer);
+  if ((cast_sizet(address) & 1) == 0)
+    return NULL;
+  return vectorcomponents(cast(const Vector *, address - 1), kind);
+}
 
 
 static const char *aux_upvalue (TValue *fi, int n, TValue **val,

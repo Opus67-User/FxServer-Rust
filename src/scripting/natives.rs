@@ -33,6 +33,7 @@ mod server_access;
 pub(super) mod stack_trace;
 pub(super) mod state_bags;
 mod structured_trace;
+mod text_queries;
 mod unlisted;
 pub(super) mod vectors;
 

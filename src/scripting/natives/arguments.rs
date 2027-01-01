@@ -1,9 +1,34 @@
-use std::rc::Rc;
+use std::{ffi::c_int, rc::Rc};
 
 use mlua::{Error, Function, Lua, LuaString, Table, Value, ffi};
 
 unsafe extern "C-unwind" {
-    fn fxserver_new_string_getter(state: *mut ffi::lua_State) -> std::ffi::c_int;
+    fn fxserver_new_string_getter(state: *mut ffi::lua_State) -> c_int;
+    fn lua_isplainstring(state: *mut ffi::lua_State, index: c_int) -> c_int;
+}
+
+pub(super) unsafe fn plain_word(state: *mut ffi::lua_State, index: c_int) -> Option<i32> {
+    unsafe {
+        match ffi::lua_type(state, index) {
+            ffi::LUA_TNONE | ffi::LUA_TNIL => Some(0),
+            ffi::LUA_TBOOLEAN => Some(ffi::lua_toboolean(state, index)),
+            ffi::LUA_TNUMBER if ffi::lua_isinteger(state, index) != 0 => {
+                Some(ffi::lua_tointeger(state, index) as i32)
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(super) unsafe fn plain_text<'a>(state: *mut ffi::lua_State, index: c_int) -> Option<&'a [u8]> {
+    unsafe {
+        if lua_isplainstring(state, index) == 0 {
+            return None;
+        }
+        let mut size = 0;
+        let text = ffi::lua_tolstring(state, index, &mut size);
+        Some(std::slice::from_raw_parts(text.cast(), size))
+    }
 }
 
 pub(super) fn string_getter(lua: &Lua) -> mlua::Result<Function> {
