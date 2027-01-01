@@ -112,7 +112,12 @@ impl Discovery {
     pub(super) fn handle_rcon(&self, packet: &[u8], peer: SocketAddr, sockets: &Arc<[UdpSocket]>) {
         let address = peer.ip().to_canonical();
         let Some(console) = &self.console else { return };
-        if !address.is_loopback() || packet.len() > 4096 {
+        let remote = || {
+            StartupState::read(&console.state)
+                .convar(b"sv_remotercon")
+                .is_some_and(|value| console_bool(&String::from_utf8_lossy(value)))
+        };
+        if packet.len() > 4096 || !(address.is_loopback() || remote()) {
             return;
         }
         let Some(data) = packet.strip_prefix(OOB_PREFIX) else {
@@ -411,6 +416,29 @@ fn info_field(value: &str) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn other_computers_reach_the_console_only_when_the_server_allows_it() -> Result<()> {
+        let config = crate::config::ServerConfig::default();
+        let state = StartupState::new(&config);
+        StartupState::write(&state).rcon_password = crate::config::PlayersToken::new("secret");
+        let (commands, mut received) = tokio::sync::mpsc::channel(4);
+        let discovery = Discovery::new("Server", "game", "map", "32".into(), 1)
+            .with_console(commands, state.clone());
+        let sockets: Arc<[UdpSocket]> = Arc::from([UdpSocket::bind("127.0.0.1:0").await?]);
+        let mut send = |peer: &str, password: &str| {
+            let packet = format!("rcon {password} status");
+            let packet = [OOB_PREFIX, packet.as_bytes()].concat();
+            discovery.handle_rcon(&packet, peer.parse().unwrap(), &sockets);
+            received.try_recv().is_ok()
+        };
+        assert!(send("127.0.0.1:5000", "secret"));
+        assert!(!send("192.0.2.1:5000", "secret"));
+        StartupState::write(&state).set_convar(b"sv_remoteRcon", b"true");
+        assert!(send("192.0.2.1:5000", "secret"));
+        assert!(!send("192.0.2.1:5000", "wrong"));
+        Ok(())
+    }
 
     #[test]
     fn discovery_preserves_wire_bytes_and_status_payload_limit() {

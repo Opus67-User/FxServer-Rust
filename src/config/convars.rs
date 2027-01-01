@@ -139,6 +139,7 @@ const CONVAR_NAMES: &[&str] = &[
     "sv_performancePage",
     "sv_proxyIPRanges",
     "sv_registerMulticastDns",
+    "sv_remoteRcon",
     "sv_requestParanoia",
     "sv_shotCheck",
     "sv_stateBagStrictMode",
