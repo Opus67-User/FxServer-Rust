@@ -7,6 +7,8 @@ use anyhow::{Context, Result, ensure};
 use mlua::{Function, Lua};
 use sha2::{Digest, Sha256};
 
+use super::builtin::StaticChunk;
+
 const SOURCE: &str = "https://raw.githubusercontent.com/citizenfx/fivem/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea/data/shared/citizen/scripting/lua";
 const FOLDER: &str = "citizen/scripting/lua";
 
@@ -30,7 +32,7 @@ static GRAPH: SystemFile = SystemFile::new(
 pub(super) struct SystemFile {
     name: &'static str,
     hash: &'static str,
-    bytecode: OnceLock<std::result::Result<Box<[u8]>, String>>,
+    chunk: OnceLock<std::result::Result<StaticChunk, String>>,
 }
 
 fn verified(file: &SystemFile, bytes: Vec<u8>) -> Option<Vec<u8>> {
@@ -78,7 +80,7 @@ impl SystemFile {
         Self {
             name,
             hash,
-            bytecode: OnceLock::new(),
+            chunk: OnceLock::new(),
         }
     }
 
@@ -112,20 +114,18 @@ impl SystemFile {
         bytes.context("missing file")
     }
 
-    pub(super) fn load(&self, lua: &Lua) -> Result<Function> {
+    pub(super) fn load(&'static self, lua: &Lua) -> Result<Function> {
         let name = format!("@citizen:/scripting/lua/{}", self.name);
-        let bytecode = self.bytecode.get_or_init(|| {
+        let chunk = self.chunk.get_or_init(|| {
             self.read()
-                .and_then(|source| Ok(super::builtin::compile(&source, &name)?))
+                .and_then(|source| Ok(StaticChunk::compile(&source, &name)?))
                 .map_err(|error| format!("{error:#}"))
         });
-        let bytecode = bytecode
-            .as_deref()
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-        Ok(super::builtin::load_bytecode(lua, bytecode, &name)?)
+        let chunk = chunk.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
+        Ok(chunk.load(lua, &name)?)
     }
 
-    pub(super) fn run(&self, lua: &Lua) -> Result<()> {
+    pub(super) fn run(&'static self, lua: &Lua) -> Result<()> {
         self.load(lua)?
             .call::<()>(())
             .with_context(|| format!("could not run {}", self.name))
