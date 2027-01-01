@@ -3,7 +3,7 @@ use std::{
     ffi::c_int,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     rc::Rc,
     sync::{
         Arc, Mutex, PoisonError,
@@ -25,6 +25,22 @@ use tokio::sync::Notify;
 
 mod functions;
 mod network;
+#[cfg(windows)]
+mod shared;
+#[cfg(not(windows))]
+mod shared {
+    use super::{Input, Process};
+
+    pub(super) fn start(
+        _executable: &std::path::Path,
+        _server_root: &std::path::Path,
+        _folder: &str,
+        _files: &[String],
+        _options: &[&str],
+    ) -> anyhow::Result<Option<(Process, Input, std::io::Empty)>> {
+        Ok(None)
+    }
+}
 
 pub(super) struct Host {
     worker: Worker,
@@ -74,20 +90,57 @@ impl Boot {
     }
 
     pub(super) fn discard(mut self) {
-        let _ = self.host.worker.child.kill();
+        self.host.worker.process.kill();
+    }
+}
+
+type Input = Box<dyn Write + Send>;
+
+enum Process {
+    Own(Child),
+    #[cfg(windows)]
+    Shared(shared::Thread),
+}
+
+impl Process {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Own(child) => child.id(),
+            #[cfg(windows)]
+            Self::Shared(thread) => thread.process(),
+        }
+    }
+
+    fn exited(&mut self) -> bool {
+        match self {
+            Self::Own(child) => !matches!(child.try_wait(), Ok(None)),
+            #[cfg(windows)]
+            Self::Shared(thread) => thread.exited(),
+        }
+    }
+
+    fn kill(&mut self) {
+        match self {
+            Self::Own(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            #[cfg(windows)]
+            Self::Shared(thread) => thread.stop(),
+        }
     }
 }
 
 struct Worker {
-    child: Child,
+    process: Process,
     printed: Arc<HostOutput>,
     pipe: Rc<Pipe>,
     callbacks: Option<(Function, Function)>,
 }
 
 struct Pipe {
-    started: mpsc::Receiver<ChildStdin>,
-    input: RefCell<Option<ChildStdin>>,
+    started: mpsc::Receiver<Input>,
+    input: RefCell<Option<Input>>,
     channel: RefCell<Option<Channel>>,
     output: mpsc::Receiver<Vec<u8>>,
     booted: Arc<AtomicBool>,
@@ -221,6 +274,7 @@ pub(super) struct Runtime<'a> {
     pub(super) files: FileAccess,
     pub(super) wake: &'a Arc<Notify>,
     pub(super) ahead: bool,
+    pub(super) alone: bool,
 }
 
 #[derive(Default)]
@@ -411,66 +465,71 @@ pub(super) fn start(
         .and_then(|value| std::str::from_utf8(value).ok())
         .and_then(|version| runtime.versions.get_key_value(version));
     let executable = selected.map_or(runtime.default, |(_, path)| path.as_path());
-    let mut command = node_command(executable)?;
-    let path = root.to_str().context("non-UTF-8 Node resource path")?;
-    command.current_dir(path.strip_prefix(r"\\?\").unwrap_or(path));
-    command.args(&files);
-    #[cfg(target_os = "linux")]
-    command.arg("--allow-fs-read=/proc/self/fd/0");
-    let support = network::allow(&mut command, runtime.server_root)?;
-    functions::allow(&mut command, support.drops_permissions, permissions);
-    if permissions.worker {
-        command.arg("--allow-worker");
-    }
-    if permissions.child_process {
-        command.args(["--addons", "--allow-addons", "--allow-child-process"]);
-        #[cfg(windows)]
-        {
-            let system = PathBuf::from(
-                std::env::var_os("SystemRoot").context("missing Windows system root")?,
-            )
-            .join("System32");
-            command.env("ComSpec", system.join("cmd.exe"));
-            command.env("PATH", system);
-        }
-    }
-    if permissions.worker || permissions.child_process {
-        command.env(
-            "NODE_OPTIONS",
-            "--disable-warning=PERM0001 --disable-warning=PERM0002 --disable-warning=PERM0006 --disable-warning=ExperimentalWarning",
-        );
-    } else {
-        command.arg("--disallow-code-generation-from-strings");
-    }
-    command.args([
-        "--max-old-space-size=512",
-        "--zero-fill-buffers",
-        "--experimental-vm-modules",
-        "--disable-warning=ExperimentalWarning",
-    ]);
-    let runner = concat!(
-        include_str!("node_builtins.js"),
-        include_str!("node_commonjs.js"),
-        include_str!("node_modules.js"),
-        "function loadEventEmitter2() {",
-        include_str!("node/eventemitter2.js"),
-        "\n}\nfunction loadMsgpack() {",
-        include_str!("node/msgpack.js"),
-        "\n}\n",
-        include_str!("node/codec.js"),
-        include_str!("node.js")
-    );
     let mut options = vec![if runtime.ahead { "ahead" } else { "now" }];
     options.extend(selected.map(|(version, _)| version.as_str()));
-    let worker = launch(
-        command,
-        name,
-        Arc::clone(&input),
-        module_tree,
-        &options,
-        runner,
-        Arc::clone(runtime.wake),
-    )?;
+    let path = root.to_str().context("non-UTF-8 Node resource path")?;
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let shared = if runtime.alone || permissions.worker || permissions.child_process {
+        None
+    } else {
+        shared::start(executable, runtime.server_root, path, &files, &options)?
+    };
+    let worker = if let Some((process, stdin, stdout)) = shared {
+        connect(
+            process,
+            stdin,
+            stdout,
+            name,
+            Arc::clone(&input),
+            module_tree,
+            Arc::clone(runtime.wake),
+        )?
+    } else {
+        let mut command = node_command(executable)?;
+        command.current_dir(path);
+        command.args(&files);
+        #[cfg(target_os = "linux")]
+        command.arg("--allow-fs-read=/proc/self/fd/0");
+        let support = network::allow(&mut command, runtime.server_root)?;
+        functions::allow(&mut command, support.drops_permissions, permissions);
+        if permissions.worker {
+            command.arg("--allow-worker");
+        }
+        if permissions.child_process {
+            command.args(["--addons", "--allow-addons", "--allow-child-process"]);
+            #[cfg(windows)]
+            {
+                let system = PathBuf::from(
+                    std::env::var_os("SystemRoot").context("missing Windows system root")?,
+                )
+                .join("System32");
+                command.env("ComSpec", system.join("cmd.exe"));
+                command.env("PATH", system);
+            }
+        }
+        if permissions.worker || permissions.child_process {
+            command.env(
+                "NODE_OPTIONS",
+                "--disable-warning=PERM0001 --disable-warning=PERM0002 --disable-warning=PERM0006 --disable-warning=ExperimentalWarning",
+            );
+        } else {
+            command.arg("--disallow-code-generation-from-strings");
+        }
+        command.args([
+            "--max-old-space-size=512",
+            "--zero-fill-buffers",
+            "--experimental-vm-modules",
+            "--disable-warning=ExperimentalWarning",
+        ]);
+        launch(
+            command,
+            name,
+            Arc::clone(&input),
+            module_tree,
+            &options,
+            Arc::clone(runtime.wake),
+        )?
+    };
     Ok(Some(Boot {
         host: Host {
             worker,
@@ -482,6 +541,19 @@ pub(super) fn start(
         started: Instant::now(),
     }))
 }
+
+const RUNNER: &str = concat!(
+    include_str!("node_builtins.js"),
+    include_str!("node_commonjs.js"),
+    include_str!("node_modules.js"),
+    "function loadEventEmitter2() {",
+    include_str!("node/eventemitter2.js"),
+    "\n}\nfunction loadMsgpack() {",
+    include_str!("node/msgpack.js"),
+    "\n}\n",
+    include_str!("node/codec.js"),
+    include_str!("node.js")
+);
 
 fn node_command(executable: &Path) -> Result<Command> {
     ensure!(executable.is_absolute(), "node_executable must be absolute");
@@ -534,13 +606,12 @@ fn launch(
     input: Arc<Vec<u8>>,
     module_tree: Option<ModuleTree>,
     options: &[&str],
-    runner: &'static str,
     wake: Arc<Notify>,
 ) -> Result<Worker> {
     command.args(["-e", include_str!("node_bootstrap.js")]);
-    command.arg(runner.len().to_string());
+    command.arg(RUNNER.len().to_string());
     command.args(options);
-    let child = command
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -548,6 +619,32 @@ fn launch(
         .context("could not launch Node")?;
     #[cfg(windows)]
     stop_with_server(&child)?;
+    let stdin: Input = Box::new(child.stdin.take().context("missing Node input")?);
+    let stdout = child.stdout.take().context("missing Node output")?;
+    let stderr = child.stderr.take().context("missing Node errors")?;
+    let worker = connect(
+        Process::Own(child),
+        stdin,
+        stdout,
+        name,
+        input,
+        module_tree,
+        wake,
+    )?;
+    let errors = Arc::clone(&worker.printed);
+    thread::Builder::new().spawn(move || print_output(BufReader::new(stderr), &errors))?;
+    Ok(worker)
+}
+
+fn connect(
+    process: Process,
+    mut stdin: Input,
+    stdout: impl Read + Send + 'static,
+    name: &str,
+    input: Arc<Vec<u8>>,
+    module_tree: Option<ModuleTree>,
+    wake: Arc<Notify>,
+) -> Result<Worker> {
     let (started_tx, started) = mpsc::sync_channel(1);
     let (output_tx, output) = mpsc::sync_channel(1);
     let awake = Arc::new(AtomicBool::new(false));
@@ -556,8 +653,14 @@ fn launch(
         channel: format!("script:{name}"),
         held: Mutex::new(Some(Vec::new())),
     });
-    let mut host = Worker {
-        child,
+    let own = matches!(process, Process::Own(_));
+    #[cfg(windows)]
+    let ended = match &process {
+        Process::Own(_) => None,
+        Process::Shared(thread) => Some(Arc::clone(thread.ended())),
+    };
+    let host = Worker {
+        process,
         printed: Arc::clone(&printed),
         pipe: Rc::new(Pipe {
             started,
@@ -576,30 +679,30 @@ fn launch(
         }),
         callbacks: None,
     };
-    let mut stdin = host.child.stdin.take().context("missing Node input")?;
-    let mut stdout = BufReader::new(host.child.stdout.take().context("missing Node output")?);
-    let stderr = host.child.stderr.take().context("missing Node errors")?;
-    let errors = Arc::clone(&printed);
-    thread::Builder::new().spawn(move || print_output(BufReader::new(stderr), &errors))?;
+    let mut stdout = BufReader::new(stdout);
     thread::Builder::new().spawn(move || {
+        let runner = if own { RUNNER } else { "" };
         let sent = stdin
             .write_all(runner.as_bytes())
             .and_then(|()| stdin.write_all(&input));
         drop(input);
-        if sent.is_err() || started_tx.send(stdin).is_err() {
-            return;
+        if sent.is_ok() && started_tx.send(stdin).is_ok() {
+            while let Some(line) = read_reply(&mut stdout, &printed) {
+                let asked = line == WAKE;
+                awake.store(asked, Ordering::Release);
+                if asked {
+                    wake.notify_one();
+                    continue;
+                }
+                booted.store(true, Ordering::Release);
+                if output_tx.send(line).is_err() {
+                    break;
+                }
+            }
         }
-        while let Some(line) = read_reply(&mut stdout, &printed) {
-            let asked = line == WAKE;
-            awake.store(asked, Ordering::Release);
-            if asked {
-                wake.notify_one();
-                continue;
-            }
-            booted.store(true, Ordering::Release);
-            if output_tx.send(line).is_err() {
-                break;
-            }
+        #[cfg(windows)]
+        if let Some(ended) = ended {
+            ended.set();
         }
     })?;
     Ok(host)
@@ -856,8 +959,13 @@ impl Pipe {
         Ok(self.output.recv()?)
     }
 
-    fn share_memory(&self, process: u32) -> Result<()> {
-        let Ok((channel, handles)) = Channel::open(process) else {
+    fn share_memory(&self, process: &Process) -> Result<()> {
+        let opened = match process {
+            Process::Own(child) => Channel::open(child.id()),
+            #[cfg(windows)]
+            Process::Shared(thread) => Channel::open_until(thread.process(), thread.ended()),
+        };
+        let Ok((channel, handles)) = opened else {
             return Ok(());
         };
         self.send(format!("{{\"channel\":{handles:?}}}\n").as_bytes())?;
@@ -1061,7 +1169,11 @@ impl Host {
     }
 
     pub(super) fn process(&self) -> u32 {
-        self.worker.child.id()
+        self.worker.process.id()
+    }
+
+    pub(super) fn shares_process(&self) -> bool {
+        !matches!(self.worker.process, Process::Own(_))
     }
 
     pub(super) fn exited(&mut self) -> bool {
@@ -1335,7 +1447,7 @@ impl Worker {
                     take_released,
                 ))?,
         );
-        self.pipe.share_memory(self.child.id())
+        self.pipe.share_memory(&self.process)
     }
 
     fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {
@@ -1359,7 +1471,7 @@ impl Worker {
     }
 
     fn exited(&mut self) -> bool {
-        self.pipe.failed.get() || !matches!(self.child.try_wait(), Ok(None))
+        self.pipe.failed.get() || self.process.exited()
     }
 }
 
@@ -1378,12 +1490,15 @@ impl Drop for Worker {
         drop(self.pipe.started.try_recv());
         let deadline = Instant::now() + Duration::from_millis(250);
         while Instant::now() < deadline {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if self.process.exited() {
                 return;
             }
             thread::sleep(Duration::from_millis(1));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        #[cfg(windows)]
+        if let (Process::Shared(_), Some(channel)) = (&self.process, &*self.pipe.channel.borrow()) {
+            channel.close();
+        }
+        self.process.kill();
     }
 }

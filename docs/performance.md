@@ -33,7 +33,7 @@ ssh -L 30120:127.0.0.1:30120 user@server
 | Memory | The Lua memory. |
 | Data and events, in and out | Events between clients and the server, during the last second. An event that several resources handle counts for each of them. An event to all players counts its size once per player. |
 
-A **JavaScript** resource has its own process. Its CPU and memory are added and also shown as `own process`.
+**JavaScript** resources share one process, which is listed once with all of them. A resource with [a process of its own](guide.md#nodejs-verification) shows its CPU and memory as `own process`.
 
 All **C#** resources share one process, and so do protected scripts. That process has its own row, because its use cannot be split between the resources.
 

@@ -242,33 +242,39 @@ def compile_bridge(artifact, root, work, output):
     os.replace(work / "cfx-escrow.dll", output)
 
 
-def compile_csharp_host(artifact, root, work, output):
+def compile_linux_hosts(artifact, root, work, hosts):
     environment = {**os.environ}
     script_header(root, work, environment)
     defines = """
         IS_FXSERVER _GNU_SOURCE EASTL_OPENSOURCE=1 EASTL_USER_DEFINED_ALLOCATOR=1 FMT_HEADER_ONLY
         MSGPACK_NO_BOOST BOOST_ALL_NO_LIB
     """.split()
-    libraries = """
-        CoreRT citizen-resources-core citizen-scripting-core scripting-server vfs-core net-base
-    """.split()
-    compiler = ["clang++", "-std=c++17", "-O2", "-w", "-fPIC", "-march=x86-64-v2"]
-    library = work / "tbb"
-    library.mkdir()
-    subprocess.run([
-        *compiler, "-c", "-fvisibility=hidden", "-mrtm", "-mwaitpkg", "-DUSE_PTHREAD", "-D__TBB_BUILD",
-        "-D__TBB_RESUMABLE_TASKS_USE_THREADS",
+    compiler = ["clang++", "-std=c++17", "-O2", "-w", "-fPIC", "-march=x86-64-v2", "-fvisibility=hidden"]
+
+    def library(name, paths, flags):
+        folder = work / name
+        folder.mkdir()
+        subprocess.run([*compiler, "-c", *flags, *paths], check=True, cwd=folder, env=environment)
+        return list(folder.glob("*.o"))
+
+    common = library("common", [
+        PROJECT / "src/components/script_host.cpp", *((work / unit).resolve() for unit in UNITS),
+    ], [*(f"-D{flag}" for flag in defines), f"-I{work}", *(f"-I{root / name}" for name in INCLUDES)])
+    common += library("tbb", [root / name for name in tbb_units(root)], [
+        "-mrtm", "-mwaitpkg", "-DUSE_PTHREAD", "-D__TBB_BUILD", "-D__TBB_RESUMABLE_TASKS_USE_THREADS",
         "-D__TBB_DYNAMIC_LOAD_ENABLED=0", *(f"-I{root / 'vendor/tbb' / name}" for name in ("include", "src")),
-        *(root / name for name in tbb_units(root)),
-    ], check=True, cwd=library, env=environment)
-    subprocess.run([
-        *compiler, "-fvisibility=hidden",
-        *(f"-D{flag}" for flag in defines), "-I.", *(f"-I../src/{name}" for name in INCLUDES),
-        PROJECT / "src/components/csharp_host.cpp", PROJECT / "src/components/script_host.cpp",
-        *UNITS, *library.glob("*.o"), "-o", "csharp-host", f"-L{artifact}", *(f"-l{name}" for name in libraries),
-        "-Wl,--allow-shlib-undefined", "-s",
-    ], check=True, cwd=work, env=environment)
-    shutil.move(work / "csharp-host", output)
+    ])
+    metrics = (root / "code/vendor/prometheus-cpp.lua").read_text(encoding="utf-8")
+    common += library("metrics", [
+        root / "vendor/prometheus-cpp/core" / name for name in re.findall(r"(?m)^\s*'([^']+\.cc)'", metrics)
+    ], [f"-I{root / name}" for name in ("code/vendor/prometheus-cpp/include", "vendor/prometheus-cpp/core/include")])
+    for output, (sources, libraries) in hosts.items():
+        subprocess.run([
+            *compiler, *(f"-D{flag}" for flag in defines), "-I.", *(f"-I../src/{name}" for name in INCLUDES),
+            *(PROJECT / "src/components" / name for name in sources), *common, "-o", "host", f"-L{artifact}",
+            *(f"-l{name}" for name in libraries.split()), "-Wl,--allow-shlib-undefined", "-Wl,--gc-sections", "-s",
+        ], check=True, cwd=work, env=environment)
+        shutil.move(work / "host", output)
 
 
 def main():
@@ -277,12 +283,19 @@ def main():
     parser.add_argument("--cache", type=Path, help="Private build cache outside the resource tree")
     parser.add_argument("--bridge-only", action="store_true", help="Skip the Rust release build")
     parser.add_argument("--csharp-host", type=Path, help="Write the C# host for Linux to this file")
+    parser.add_argument("--escrow-host", type=Path, help="Write the Asset Escrow host for Linux to this file")
     args = parser.parse_args()
-    if args.csharp_host:
+    if args.csharp_host or args.escrow_host:
         root = sources(args.cache.resolve())
         with tempfile.TemporaryDirectory(dir=root.parent) as scratch:
-            compile_csharp_host(args.artifact.resolve(strict=True), root, Path(scratch),
-                                args.csharp_host.resolve())
+            shared = "CoreRT citizen-resources-core citizen-scripting-core scripting-server vfs-core net-base"
+            hosts = {
+                args.csharp_host: (["csharp_host.cpp"], shared),
+                args.escrow_host: (["escrow_host.cpp", "escrow.cpp"], f"{shared} net-tcp-server net-http-server "
+                                   "citizen-server-instance citizen-server-impl citizen-server-net uv"),
+            }
+            compile_linux_hosts(args.artifact.resolve(strict=True), root, Path(scratch),
+                                {path.resolve(): parts for path, parts in hosts.items() if path})
         return
     if sys.platform != "win32" or sys.maxsize < 2**32:
         parser.error("Use 64-bit Windows Python and the x86_64-pc-windows-msvc Rust target")

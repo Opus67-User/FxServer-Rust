@@ -212,6 +212,8 @@ add_unsafe_child_process_permission my-resource
 
 The first allows `worker_threads`. The second allows `child_process`, `cluster` and `.node` add-ons. Either allows `vm`. Set them before the server has started.
 
+On Windows, JavaScript resources share one Node.js process to save memory. Each runs in its own thread with its own file permissions and up to 512 MB of memory, so a resource that crashes, hangs in a loop or runs out of memory stops alone. Only a fault in Node.js itself stops all of them. A resource with one of these two permissions, one with another `node_version`, and a resource that is the only one get a process of their own.
+
 > A resource with child process permission has the full rights of the server account.
 
 - On Windows its `PATH` is only `System32`. Stop child processes in `onResourceStop`.

@@ -38,8 +38,8 @@ pub(crate) use csharp::worker as csharp_worker;
 pub(crate) use escrow::worker;
 pub(crate) use monitor::monitor;
 
-const FILE_SHARE_READ: u32 = 1;
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+pub(super) const FILE_SHARE_READ: u32 = 1;
+pub(super) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const EXECUTABLE_LIBRARY: u32 = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
 
 pub(crate) struct ProcessComponents {

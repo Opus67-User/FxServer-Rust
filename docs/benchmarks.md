@@ -1,92 +1,66 @@
 # Benchmarks
 
-Beta 49 against the original Windows FXServer 38790, measured on December 31, 2026 on one PC: Windows 11, i7-13700H, 32 GB. Both servers got the same resources and ran on localhost. The numbers do not predict gameplay latency or how many players fit on a server.
-
-Beta 51 was compared only with the build before it, see [below](#beta-51).
+Beta 52 against the original Windows FXServer 38790, measured on January 1, 2027 on one PC: Windows 11, i7-13700H, 32 GB. Both servers got the same resources and ran on localhost. The numbers do not predict gameplay latency or how many players fit on a server.
 
 ## Startup and memory
 
-Time until all resources run and the server answers. Median of 5 starts. The two rows with stream files come from only one start of FXServer and two of Rust.
+Time until all resources run and the server answers. Median of 5 starts, and of 2 starts for the rows with stream files.
 
 | Workload | FXServer | Rust |
 | --- | ---: | ---: |
-| 128 Lua resources | 1,311 ms | **468 ms** |
-| 8 JavaScript resources | 717 ms | **313 ms** |
-| 4 resources with 2,000 stream files and 1 GB, first start | 18.0 s | **3.4 s** |
-| The same, second start | 814 ms | **136 ms** |
-| Memory with 128 Lua resources | 133 MB | **81 MB** |
-| Memory with 8 JavaScript resources | **104 MB** | 136 MB |
+| 128 Lua resources | 1,538 ms | **571 ms** |
+| 8 JavaScript resources | 1,331 ms | **527 ms** |
+| 4 resources with 2,000 stream files and 1 GB, first start | 4.56 s | **0.33 s** |
+| The same, second start | 1,428 ms | **160 ms** |
+| Memory with 128 Lua resources | 133 MB | **61 MB** |
+| Memory with 8 JavaScript resources | 106 MB | **86 MB** |
 
-Every JavaScript resource gets its own Node.js process here, so that resources cannot read each other's memory. That costs memory.
+The JavaScript memory was measured again with Beta 53, in which these resources share one Node.js process. Each still has its own thread and memory. With Beta 52 they needed 114 MB.
 
 FXServer also checks its license online during the start. Rust ran in Local mode without that check.
 
 ## HTTP
 
-Requests for `/dynamic.json`, median of 14 rounds in both launch orders.
+Requests for `/dynamic.json`, median of both launch orders.
 
 | Connections | FXServer | Rust | FXServer p95 | Rust p95 |
 | --- | ---: | ---: | ---: | ---: |
-| 1 open connection | 967/s | **9,977/s** | 13.3 ms | **0.1 ms** |
-| 8 open connections | 12,141/s | **15,780/s** | 1.3 ms | **1.0 ms** |
-| 32 open connections | 11,903/s | **14,461/s** | 5.5 ms | **4.5 ms** |
-| 1 worker, a new connection for each request | **195/s** | 131/s | 15.7 ms | 15.9 ms |
-| 8 workers, a new connection for each request | 5,042/s | **6,323/s** | 1.6 ms | **1.3 ms** |
-| 32 workers, a new connection for each request | 7,027/s | **8,120/s** | 14.4 ms | **5.9 ms** |
+| 1 open connection | 973/s | **16,219/s** | 13.3 ms | 0.1 ms |
+| 8 open connections | 9,102/s | **14,509/s** | 1.7 ms | 1.1 ms |
+| 32 open connections | 8,111/s | **11,983/s** | 9.4 ms | 5.8 ms |
+| 1 worker, a new connection for each request | 601/s | **675/s** | 8.5 ms | 8.6 ms |
+| 8 workers, a new connection for each request | 3,680/s | **4,118/s** | 2.9 ms | 2.1 ms |
+| 32 workers, a new connection for each request | 3,684/s | **5,002/s** | 13.9 ms | 12.8 ms |
 
-The rows with new connections were measured with a client written in Python. The Beta 42 version of this page used a faster client, so compare them only within this table.
+The rows with new connections were measured with a client written in Python and vary a lot between runs.
 
 ## Lua
 
-Median of 18 batches in both launch orders, in ms. Lower is better. The table in the last seven rows is a player with a `vector3` and 20 items.
+Median of both launch orders, in ms. Lower is better. JSON, MessagePack, events and `GlobalState` use a player with a `vector3` and 20 items.
 
 | Workload | FXServer | Rust | |
 | --- | ---: | ---: | --- |
-| 15,000 KVP reads | 10.63 | **4.50** | 2.4 times as fast |
-| 25,000 `GetConvarInt` | 12.84 | **6.76** | 1.9 times |
-| 2,000 KVP changes without saving | 18.48 | **9.84** | 1.9 times |
-| 4,000 natives by hash | 0.81 | **0.57** | 1.4 times |
-| 2,000 `LoadResourceFile` | 191.0 | **138.4** | 1.4 times |
-| 5,000 rounds of resource information | 40.85 | **30.95** | 1.3 times |
-| 4,000 natives by name | 1.18 | **0.92** | 1.3 times |
-| 25,000 `GetResourceState` | 4.52 | **3.69** | 1.2 times |
-| Math in a loop | 1.36 | **1.14** | 1.2 times |
-| 300 KVP searches | 3.29 | 3.32 | about the same |
-| 3 `VerifyPasswordHash` | 284.7 | 289.4 | about the same |
-| 25,000 `GetHashKey` | 2.95 | 3.03 | about the same |
-| 1,000 `msgpack.unpack` | 7.41 | **4.51** | 1.6 times |
-| 1,000 `GlobalState` reads | 7.94 | **5.72** | 1.4 times |
-| 1,000 `TriggerEvent` | 21.49 | **17.60** | 1.2 times |
-| 1,000 `json.decode` | 9.54 | 9.00 | about the same |
-| 1,000 `TriggerClientEvent` | 7.34 | 7.14 | about the same |
-| 1,000 `msgpack.pack` | 6.46 | 6.32 | about the same |
-| 1,000 `json.encode` | **4.39** | 5.90 | 35% slower |
+| 1,000 `msgpack.pack` | 5.66 | **1.77** | 3.2 times as fast |
+| 1,000 `TriggerClientEvent` | 6.79 | **2.62** | 2.6 times as fast |
+| 15,000 KVP reads | 9.49 | **3.84** | 2.5 times as fast |
+| 1,000 `msgpack.unpack` | 6.69 | **3.01** | 2.2 times as fast |
+| 1,000 `TriggerEvent` | 18.28 | **8.50** | 2.2 times as fast |
+| 1,000 `GlobalState` reads | 7.41 | **3.68** | 2.0 times as fast |
+| 1,000 `json.encode` | 4.09 | **2.04** | 2.0 times as fast |
+| 25,000 `GetConvarInt` | 10.62 | **5.55** | 1.9 times as fast |
+| 2,000 KVP changes without saving | 16.68 | **9.82** | 1.7 times as fast |
+| 1,000 `json.decode` | 7.84 | **5.02** | 1.6 times as fast |
+| 4,000 natives by hash | 0.76 | **0.52** | 1.5 times as fast |
+| 25,000 `GetHashKey` | 2.94 | **2.02** | 1.5 times as fast |
+| 4,000 natives by name | 1.14 | **0.79** | 1.4 times as fast |
+| 5,000 rounds of resource information | 35.26 | **24.47** | 1.4 times as fast |
+| 300 KVP searches | 3.24 | **2.28** | 1.4 times as fast |
+| 2,000 `LoadResourceFile` | 182.1 | **136.0** | 1.3 times as fast |
+| 25,000 `GetResourceState` | 4.03 | **3.02** | 1.3 times as fast |
+| Math in a loop | 1.28 | **1.04** | 1.2 times as fast |
+| 3 `VerifyPasswordHash` | 252.7 | 268.5 | about the same |
 
-A game and other programs were open during the runs, and the two launch orders differed by up to 28%. Differences below about 10% mean nothing.
-
-## Beta 51
-
-Measured on January 1, 2027 on the same PC against the last build before the speed and memory work. These numbers come from another day than the tables above, so do not mix them.
-
-| Memory | Before | Beta 51 |
-| --- | ---: | ---: |
-| 128 Lua resources | 81 MB | **61 MB** |
-| 8 JavaScript resources | 136 MB | **115 MB** |
-| Server with txAdmin, Fog of War and oxmysql, no players | 536 MB | **140 MB** |
-
-| Lua, in ms | Before | Beta 51 | |
-| --- | ---: | ---: | --- |
-| 1,000 `msgpack.pack` | 4.89 | **1.56** | 3.1 times as fast |
-| 1,000 `json.encode` | 5.29 | **1.88** | 2.8 times |
-| 1,000 `TriggerClientEvent` | 5.77 | **2.24** | 2.6 times |
-| 1,000 `json.decode` | 8.38 | **4.58** | 1.8 times |
-| 1,000 `TriggerEvent` | 13.83 | **8.03** | 1.7 times |
-| 300 KVP searches | 2.98 | **2.17** | 1.4 times |
-| 1,000 `GlobalState` reads | 4.58 | **3.47** | 1.3 times |
-| 1,000 `msgpack.unpack` | 3.59 | **2.78** | 1.3 times |
-| 25,000 `GetHashKey` | 2.48 | **1.95** | 1.3 times |
-
-The other Lua rows, the startup times and HTTP changed too little to count: by about 10% or less, or by less than two runs of the same build.
+Other programs were open during the runs. Rust was faster in both launch orders, except for `GetHashKey` and `LoadResourceFile`, which changed sides, and `VerifyPasswordHash`. A second math loop of only 0.15 ms is too short to compare.
 
 ## How to repeat
 

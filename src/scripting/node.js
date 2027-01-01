@@ -5,12 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path').win32;
 const buffer = Buffer.alloc(65536);
 const freeRunning = ['win32', 'linux'].includes(process.platform);
-const blockingInput = process.platform === 'linux' ? fs.openSync('/proc/self/fd/0') : 0;
 function read() {
     const chunks = [];
     let length;
     do {
-        length = fs.readSync(blockingInput, buffer);
+        length = fs.readSync(link.input, buffer);
         if (!length) return null;
         chunks.push(Buffer.from(buffer.subarray(0, length)));
     } while (buffer[length - 1] !== 10);
@@ -18,7 +17,7 @@ function read() {
 }
 function write(line) {
     const data = Buffer.from('\x01' + line + '\n');
-    for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
+    for (let offset = 0; offset < data.length;) offset += fs.writeSync(link.output, data, offset);
 }
 let nested, input, resume, channel;
 function send(line) {
@@ -51,11 +50,12 @@ async function receive() {
     if (!freeRunning) return read();
     if (!listening) {
         listening = true;
-        process.stdin.on('data', chunk => {
+        const incoming = link.incoming();
+        incoming.on('data', chunk => {
             const text = chunk.toString();
             grant(chunk[chunk.length - 1] === 10 ? text : Buffer.concat([chunk, Buffer.from(read() ?? '')]).toString());
         });
-        process.stdin.on('end', () => grant(null));
+        incoming.on('end', () => grant(null));
     }
     asked = false;
     const granted = new Promise(resolve => { resume = resolve; });
@@ -67,7 +67,7 @@ function bridge(request, logs) {
     if (typeof request !== 'string' || Buffer.byteLength(request) > 512 * 1024 * 1024) return null;
     try {
         const [operation, method] = JSON.parse(request);
-        if (operation === 'now') return JSON.stringify(performance.now());
+        if (operation === 'now') return JSON.stringify(process.uptime() * 1000);
         if (operation === 'normalize') return JSON.stringify(path.normalize(method));
         if (Object.hasOwn(answers, request)) {
             const answer = answers[request];
@@ -111,18 +111,19 @@ function findGarbageCollector() {
     return collect;
 }
 async function main() {
-    const ahead = process.argv.splice(1, 1)[0] === 'ahead';
+    const [mode, version] = link.options;
+    const ahead = mode === 'ahead';
     Object.defineProperty(process, 'stdout', { configurable: true, get: () => process.stderr });
-    if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
-        throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
+    if (version && process.versions.node.split('.')[0] !== version) {
+        throw Error('Configured Node executable does not match node_version ' + version);
     }
     const [name, scripts, sources, discover, resourceRoot, permissions, folders, known, names] = JSON.parse(read());
     answers = known;
     if (names) answers['["names"]'] = names;
     const nativeFunctions = loadNativeFunctions(permissions.child_process);
-    const context = vm.createContext(vm.constants?.DONT_CONTEXTIFY ?? {});
+    const [context, collectGarbage] = link.exclusive(() =>
+        [vm.createContext(vm.constants?.DONT_CONTEXTIFY ?? {}), findGarbageCollector()]);
     context.resourceName = name;
-    const collectGarbage = findGarbageCollector();
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename });
     }
@@ -880,13 +881,13 @@ async function main() {
     lazy('EventEmitter2', () => run('(' + loadEventEmitter2 + ')()'));
     lazy('msgpack', () => run('(' + loadMsgpack + ')()'));
     async function settle(result, filename) {
-        const limit = performance.now() + 5000;
+        const limit = process.uptime() + 5;
         let settled = false;
         result.finally(() => { settled = true; }).catch(() => {});
         while (!settled) {
             await new Promise(resolve => setImmediate(resolve));
             if (settled) break;
-            if (performance.now() > limit) {
+            if (process.uptime() > limit) {
                 result.catch(error => context.console.error('Script failed', filename, String(error)));
                 return;
             }
@@ -914,12 +915,15 @@ async function main() {
     builtins.installLoader(loader);
     matchNodeGlobals(context, run);
     let loadError;
-    const { setFlagsFromString } = require('node:v8');
-    if (ahead) setFlagsFromString('--no-lazy');
+    const setFlag = flag => ahead && require('node:v8').setFlagsFromString(flag);
+    setFlag('--no-lazy');
     for (const script of scripts) script[1] = esModules.prepareScript(script[1], script[0].replaceAll('\\', '/'));
-    if (ahead) setFlagsFromString('--lazy');
+    setFlag('--lazy');
     function releaseMemory() {
+        const { setFlagsFromString } = require('node:v8');
+        setFlagsFromString('--compact-on-every-full-gc');
         collectGarbage({ type: 'major', execution: 'sync', flavor: 'last-resort' });
+        setFlagsFromString('--no-compact-on-every-full-gc');
         nativeFunctions?.releaseMemory();
     }
     async function loadScript(index) {
@@ -977,9 +981,9 @@ for (const event of ['unhandledRejection', 'uncaughtException'])
 main().then(async () => {
     while (process.getActiveResourcesInfo().some(name => /Req|Write/.test(name))) await new Promise(setImmediate);
     process.emit('exit', process.exitCode ?? 0);
-    process.kill(process.pid, 'SIGKILL');
+    link.exit(process.exitCode ?? 0);
 }, error => {
-    console.error(error);
+    if (error?.code !== 'ERR_SERVER_CLOSED') console.error(error);
     process.exit(1);
 });
 

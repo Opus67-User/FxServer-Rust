@@ -313,6 +313,12 @@ impl ResourceLifecycle {
             .filter(|resource| !resource.scripts.is_empty())
             .collect();
         shared_scripts::compile_ahead(scripts);
+        let nodes = resources.iter().filter(|(name, resource)| {
+            let permissions = self.registry.node_permissions(name);
+            self.runs_node(resource) && !permissions.worker && !permissions.child_process
+        });
+        let several = self.several_nodes.get() || nodes.count() > 1;
+        self.several_nodes.set(several);
         self.boot_nodes(&resources, false);
     }
 

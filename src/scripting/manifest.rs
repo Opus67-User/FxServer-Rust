@@ -54,6 +54,7 @@ impl Manifest {
 }
 
 #[cfg(any(
+    target_os = "linux",
     test,
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
 ))]

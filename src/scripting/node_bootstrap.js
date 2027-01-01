@@ -10,4 +10,12 @@ function readText(length) {
     return bytes.toString('utf8');
 }
 const program = readText(Number(process.argv.splice(1, 1)[0]));
-require('node:vm').compileFunction(program, ['require', 'readText'], { filename: 'fxserver-node' })(require, readText);
+const link = {
+    input: process.platform === 'linux' ? require('node:fs').openSync('/proc/self/fd/0') : 0,
+    output: 1,
+    options: process.argv.splice(1),
+    incoming: () => process.stdin,
+    exclusive: run => run(),
+    exit() { process.kill(process.pid, 'SIGKILL'); }
+};
+require('node:vm').compileFunction(program, ['require', 'link'], { filename: 'fxserver-node' })(require, link);
