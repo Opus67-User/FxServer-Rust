@@ -12,6 +12,7 @@ use mlua::{AnyUserData, Error, Function, IntoLua, Lua, MetaMethod, Table, Value,
 unsafe extern "C-unwind" {
     fn lua_pushvector(state: *mut ffi::lua_State, components: *const f32, kind: c_int);
     fn lua_setvectormetatable(state: *mut ffi::lua_State, secret: *const u64);
+    fn lua_unpackvector(state: *mut ffi::lua_State, index: c_int) -> c_int;
     fn lua_tovector(state: *mut ffi::lua_State, index: c_int, kind: *mut c_int) -> *const f32;
     fn lua_vectoraddress(pointer: *const c_void, kind: *mut c_int) -> *const f32;
 }
@@ -220,22 +221,7 @@ unsafe extern "C-unwind" fn vector_type(state: *mut ffi::lua_State) -> c_int {
 }
 
 unsafe extern "C-unwind" fn components(state: *mut ffi::lua_State) -> c_int {
-    unsafe {
-        let mut kind = 0;
-        let values = lua_tovector(state, 1, &mut kind);
-        if values.is_null() {
-            return 0;
-        }
-        let vector = Vector {
-            tag: kind as i8,
-            components: *values.cast(),
-        };
-        ffi::luaL_checkstack(state, 4, std::ptr::null());
-        for component in vector.components() {
-            ffi::lua_pushnumber(state, component.into());
-        }
-        vector.dimensions() as c_int
-    }
+    unsafe { lua_unpackvector(state, 1) }
 }
 
 fn vector(value: &Value) -> Option<Vector> {
@@ -435,12 +421,11 @@ mod tests {
             local place, turn = vector3(1, 2.5, 3), quat(4, 1, 2, 3)
             same({1.0, 2.5, 3.0}, table.unpack(place))
             same({1.0, 2.5, 3.0}, place())
-            same({2.5, 3.0}, table.unpack(place, 2))
-            same({2.5}, table.unpack(place, 2, 2))
-            same({}, table.unpack(place, 3, 2))
-            same({1.0, 2.0, 3.0, 4.0}, table.unpack(turn))
-            same({1.0, 2.0, 3.0, 4.0}, turn())
-            assert(not pcall(table.unpack, place, 1, 4) and not pcall(table.unpack, place, 0))
+            for _, range in ipairs({{2}, {2, 2}, {3, 2}, {1, 4}, {0}, {nil, 2}}) do
+                same({1.0, 2.5, 3.0}, table.unpack(place, range[1], range[2]))
+            end
+            same({4.0, 1.0, 2.0, 3.0}, table.unpack(turn))
+            same({4.0, 1.0, 2.0, 3.0}, turn())
             for message, action in pairs({
                 ["attempt to index a vector value (upvalue 'place')"] = function() return place[4] end,
                 ["attempt to mutate a vector value (upvalue 'place')"] = function() place.x = 1 end,

@@ -203,18 +203,13 @@ static int tpack (lua_State *L) {
 
 static int tunpack (lua_State *L) {
   lua_Unsigned n;
-  int kind = 0;
-  const float *components = lua_tovector(L, 1, &kind);
-  const int size = lua_vectorsize(kind);
-  lua_Integer i = luaL_optinteger(L, 2, 1);
-  lua_Integer e = luaL_opt(L, luaL_checkinteger, 3,
-                           components ? size : luaL_len(L, 1));
+  lua_Integer i, e;
+  const int components = lua_unpackvector(L, 1);
+  if (components > 0)
+    return components;
+  i = luaL_optinteger(L, 2, 1);
+  e = luaL_opt(L, luaL_checkinteger, 3, luaL_len(L, 1));
   if (i > e) return 0;  /* empty range */
-  if (components && i >= 1 && e <= size) {
-    for (n = 0; i <= e; i++, n++)
-      lua_pushnumber(L, (lua_Number)components[i - 1]);
-    return (int)n;
-  }
   n = (lua_Unsigned)e - i;  /* number of elements minus 1 (avoid overflows) */
   if (l_unlikely(n >= (unsigned int)INT_MAX  ||
                  !lua_checkstack(L, (int)(++n))))

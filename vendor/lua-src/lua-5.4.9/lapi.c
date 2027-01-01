@@ -1425,6 +1425,20 @@ LUA_API const float *lua_tovector (lua_State *L, int idx, int *kind) {
 }
 
 
+LUA_API int lua_unpackvector (lua_State *L, int idx) {
+  int kind, size, i;
+  const float *components = lua_tovector(L, idx, &kind);
+  if (components == NULL || !lua_checkstack(L, 4))
+    return 0;
+  size = lua_vectorsize(kind);
+  if (kind == LUA_QUATERNION)
+    lua_pushnumber(L, cast_num(components[3]));
+  for (i = 0; i < size - (kind == LUA_QUATERNION); i++)
+    lua_pushnumber(L, cast_num(components[i]));
+  return size;
+}
+
+
 LUA_API const float *lua_vectoraddress (const void *pointer, int *kind) {
   const char *address = cast(const char *, pointer);
   if ((cast_sizet(address) & 1) == 0)
