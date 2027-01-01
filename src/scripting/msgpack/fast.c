@@ -66,11 +66,6 @@ static int write_vector(struct buffer *output, const char *key) {
     return written && write_bytes(output, key, size + 1);
 }
 
-static void push_value(lua_State *state, const TValue *value) {
-    setobj2s(state, state->top.p, value);
-    state->top.p++;
-}
-
 static int write_general(lua_State *state, struct buffer *output, const TValue *value, int depth) {
     size_t size;
     push_value(state, upvalue(state, NESTED));
@@ -292,10 +287,14 @@ static int read_array(lua_State *state, struct input *input, uint64_t count, int
     if (count > (uint64_t)(input->end - input->next) || !reserve_slots(input, count) || !lua_checkstack(state, 6))
         return 0;
     lua_createtable(state, (int)count, 0);
-    for (uint64_t index = 1; index <= count; index++) {
+    Table *table = hvalue(s2v(state->top.p - 1));
+    for (uint64_t index = 0; index < count; index++) {
         if (!read_value(state, input, depth + 1))
             return 0;
-        lua_rawseti(state, -2, (lua_Integer)index);
+        const TValue *value = s2v(state->top.p - 1);
+        setobj2t(state, &table->array[index], value);
+        luaC_barrierback(state, obj2gco(table), value);
+        state->top.p--;
     }
     return 1;
 }
@@ -309,18 +308,21 @@ static int read_map(lua_State *state, struct input *input, uint64_t count, int d
         return 0;
     const int sized = count > 0 && is_string_marker(*input->next);
     lua_createtable(state, 0, !sized ? 0 : count < MAX_SIZED_FIELDS ? (int)count : MAX_SIZED_FIELDS);
+    Table *table = hvalue(s2v(state->top.p - 1));
     for (uint64_t index = 0; index < count; index++) {
         if (!read_value(state, input, depth + 1) || !read_value(state, input, depth + 1))
             return 0;
-        const int type = lua_type(state, -2);
-        if (type == LUA_TNIL) {
-            lua_pop(state, 2);
-            continue;
-        }
-        if (type == LUA_TNUMBER && lua_tonumber(state, -2) != lua_tonumber(state, -2))
+        const TValue *key = s2v(state->top.p - 2);
+        TValue *value = s2v(state->top.p - 1);
+        if (ttisfloat(key) && fltvalue(key) != fltvalue(key))
             return 0;
-        lua_rawset(state, -3);
+        if (!ttisnil(key)) {
+            luaH_set(state, table, key, value);
+            luaC_barrierback(state, obj2gco(table), value);
+        }
+        state->top.p -= 2;
     }
+    invalidateTMcache(table);
     return 1;
 }
 

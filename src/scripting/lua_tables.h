@@ -17,4 +17,17 @@
 #define THREAD_LOCAL _Thread_local
 #endif
 
+static inline const TValue *upvalue(lua_State *state, int index) {
+    return &clCvalue(s2v(state->ci->func.p))->upvalue[index - 1];
+}
+
+static inline const TValue *array_value(Table *table, lua_Integer index) {
+    return (lua_Unsigned)index - 1u < table->alimit ? &table->array[index - 1] : luaH_getint(table, index);
+}
+
+static inline void push_value(lua_State *state, const TValue *value) {
+    setobj2s(state, state->top.p, value);
+    state->top.p++;
+}
+
 #endif
