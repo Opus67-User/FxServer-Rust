@@ -987,7 +987,7 @@ impl Replication {
         let (Some(world), Some(client)) = (&self.script_world, self.players.get(&player)) else {
             return Vec::new();
         };
-        let world = world.read();
+        let world = world.shared();
         let scope = self.state_bag_scope(holders, player, client, &world);
         world.state_bag_updates(sent, (!self.big).then_some(player), &scope)
     }
@@ -1050,25 +1050,31 @@ impl Replication {
         }
         let mut entities = Vec::with_capacity(client.visible.len() + client.owned.len());
         let bucket = world.player_bucket(player).unwrap_or_default();
-        let created = client
-            .visible
-            .iter()
-            .map(|(object, record)| (object, record.create_frame.is_some()));
-        let owned = client.owned.iter().map(|&object| (object, false));
-        for (object, created) in created.chain(owned) {
-            let Some(holder) = holders.get(object) else {
-                continue;
-            };
-            if holder.bucket == bucket && (created || holder.owner == player && !holder.server_slot)
+        for (object, record) in client.visible.iter() {
+            if let Some(holder) = holders.get(object)
+                && holder.bucket == bucket
+                && (record.create_frame.is_some() || holder.held_by(player))
             {
                 players.extend(holder.player_bag.then_some(holder.owner));
                 entities.extend(holder.entity_bag.then_some(object));
             }
         }
-        for ids in [&mut players, &mut entities] {
-            ids.sort();
-            ids.dedup();
+        for &object in &client.owned {
+            if let Some(holder) = holders.get(object)
+                && holder.bucket == bucket
+                && holder.held_by(player)
+            {
+                players.extend(holder.player_bag.then_some(holder.owner));
+                if holder.entity_bag
+                    && let Err(index) = entities.binary_search(&object)
+                {
+                    entities.insert(index, object);
+                }
+            }
         }
+        players.sort_unstable();
+        players.dedup();
+        scope.reserve(players.len() + entities.len());
         scope.extend(players.into_iter().map(BagId::Player));
         scope.extend(entities.into_iter().map(BagId::Entity));
         scope
@@ -1087,6 +1093,12 @@ struct BagHolder {
     server_slot: bool,
     entity_bag: bool,
     player_bag: bool,
+}
+
+impl BagHolder {
+    fn held_by(&self, player: u16) -> bool {
+        self.owner == player && !self.server_slot
+    }
 }
 
 impl BagHolders {

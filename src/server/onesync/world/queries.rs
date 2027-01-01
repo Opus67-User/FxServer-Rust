@@ -186,7 +186,7 @@ impl ScriptWorld {
 
     pub(crate) fn entity_pool(&self, kind: u8) -> Vec<i32> {
         let mut entries: Vec<_> = self
-            .read()
+            .shared()
             .entities
             .values()
             .filter(|entity| entity.kind == kind && entity.state != CloneState::Removed)

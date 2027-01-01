@@ -103,7 +103,12 @@ impl KnownKeys {
     fn insert(&mut self, key: Key, revision: u64) {
         match self.position(&key) {
             Ok(index) => self.0[index].1 = revision,
-            Err(index) => self.0.insert(index, (key, revision)),
+            Err(index) => {
+                if self.0.len() == self.0.capacity() {
+                    self.0.reserve_exact((self.0.len() / 4).max(1));
+                }
+                self.0.insert(index, (key, revision));
+            }
         }
     }
 
@@ -445,6 +450,7 @@ impl Bags {
         if !same_scope {
             let mut previous = std::mem::take(&mut sent.visible).into_iter().peekable();
             let mut left = false;
+            sent.visible.reserve(scope.len());
             for &id in scope {
                 while previous.next_if(|bag| bag.id < id).is_some() {
                     left = true;
@@ -563,7 +569,7 @@ impl Bags {
             }
             if updates.len() < MAX_UPDATES {
                 let sending: BTreeSet<_> = updates.iter().map(|update| update.id).collect();
-                for bag in &mut sent.visible {
+                for bag in sent.visible.iter_mut().filter(|bag| !bag.settled) {
                     bag.settled = !sending.contains(&bag.id);
                 }
             }
