@@ -1,5 +1,6 @@
 mod arq;
 mod buckets;
+mod crowd;
 mod fog_of_war;
 mod lifecycle;
 mod lua_entities;

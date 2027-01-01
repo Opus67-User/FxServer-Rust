@@ -53,6 +53,12 @@ impl CameraReach {
     }
 }
 
+pub(super) struct Spot {
+    position: Option<[f32; 3]>,
+    pub(super) flat_distance: Option<f32>,
+    distance: Option<f32>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct FogCamera {
     vehicle: Option<u16>,
@@ -150,16 +156,26 @@ impl Recipient {
         })
     }
 
-    pub(super) fn distance_squared(&self, position: [f32; 3], dimensions: usize) -> Option<f32> {
-        [self.focus, self.camera_position]
-            .into_iter()
-            .flatten()
-            .map(|focus| {
-                (0..dimensions)
-                    .map(|axis| (focus[axis] - position[axis]).powi(2))
-                    .sum::<f32>()
-            })
-            .min_by(f32::total_cmp)
+    pub(super) fn spot(&self, position: Option<[f32; 3]>) -> Spot {
+        let mut spot = Spot {
+            position,
+            flat_distance: None,
+            distance: None,
+        };
+        let Some([x, y, z]) = position else {
+            return spot;
+        };
+        let nearest = |near: &mut Option<f32>, distance: f32| {
+            if near.is_none_or(|near| distance.total_cmp(&near).is_lt()) {
+                *near = Some(distance);
+            }
+        };
+        for [a, b, c] in [self.focus, self.camera_position].into_iter().flatten() {
+            let flat = (a - x).powi(2) + (b - y).powi(2);
+            nearest(&mut spot.flat_distance, flat);
+            nearest(&mut spot.distance, flat + (c - z).powi(2));
+        }
+        spot
     }
 
     fn sees(&self, position: [f32; 3], radius: f32) -> bool {
@@ -183,11 +199,6 @@ impl Recipient {
 }
 
 impl StreamScope<'_> {
-    pub(super) fn bucket_allows(&self, recipient: &Recipient, object: u16) -> bool {
-        self.world
-            .is_none_or(|world| world.entity_in_scope(object, recipient.bucket))
-    }
-
     pub(super) fn radius(&self, recipient: &Recipient, object: u16) -> Option<f32> {
         self.world?.culling_radius_squared(recipient.id, object)
     }
@@ -195,11 +206,11 @@ impl StreamScope<'_> {
     pub(super) fn position_allows(
         &self,
         recipient: &Recipient,
-        position: Option<[f32; 3]>,
+        spot: &Spot,
         radius: Option<f32>,
         known: bool,
     ) -> bool {
-        let Some([x, y, z]) = position else {
+        let Some([x, y, _]) = spot.position else {
             return true;
         };
         let limit = if known {
@@ -207,13 +218,10 @@ impl StreamScope<'_> {
         } else {
             STREAM_IN_DISTANCE
         };
-        recipient
-            .distance_squared([x, y, z], 2)
-            .is_none_or(|distance| match radius {
-                Some(radius) => distance.partial_cmp(&radius) == Some(Ordering::Less),
-                None => distance <= limit.powi(2),
-            })
-            || self.owns_sector(recipient, [x, y])
+        spot.flat_distance.is_none_or(|distance| match radius {
+            Some(radius) => distance.partial_cmp(&radius) == Some(Ordering::Less),
+            None => distance <= limit.powi(2),
+        }) || self.owns_sector(recipient, [x, y])
     }
 
     fn owns_sector(&self, recipient: &Recipient, position: [f32; 2]) -> bool {
@@ -226,7 +234,8 @@ impl StreamScope<'_> {
         let [x, y, _] = position;
         !recipient.custom_radius
             && recipient
-                .distance_squared(position, 2)
+                .spot(Some(position))
+                .flat_distance
                 .is_some_and(|distance| distance > STREAM_OUT_DISTANCE.powi(2))
             && !self.owns_sector(recipient, [x, y])
     }
@@ -284,12 +293,17 @@ impl StreamScope<'_> {
         position: Option<[f32; 3]>,
         known: bool,
     ) -> Option<bool> {
-        if !self.bucket_allows(recipient, object) {
-            return None;
+        let mut radius = None;
+        if let Some(world) = self.world {
+            let (bucket, own_radius) = world.entity_scope(object);
+            if bucket != Some(recipient.bucket) {
+                return None;
+            }
+            radius = own_radius.or(recipient.radius);
         }
-        let radius = self.radius(recipient, object);
         let source = (entity.owner, entity.entity_type);
-        self.in_range(recipient, object, source, position, radius, known)
+        let spot = recipient.spot(position);
+        self.in_range(recipient, object, source, &spot, radius, known)
             .filter(|_| self.in_sight(recipient, object, entity, position, known))
     }
 
@@ -298,7 +312,7 @@ impl StreamScope<'_> {
         recipient: &Recipient,
         object: u16,
         (owner, kind): (u16, u8),
-        position: Option<[f32; 3]>,
+        spot: &Spot,
         radius: Option<f32>,
         known: bool,
     ) -> Option<bool> {
@@ -307,7 +321,7 @@ impl StreamScope<'_> {
         }
         let player = kind == PLAYER_TYPE;
         if !self.settings.distance_culling
-            || self.position_allows(recipient, position, radius, known)
+            || self.position_allows(recipient, spot, radius, known)
             || recipient.id == owner && player
         {
             return Some(false);
@@ -376,15 +390,21 @@ impl StreamScope<'_> {
         &self,
         recipient: &Recipient,
         kind: u8,
-        position: Option<[f32; 3]>,
+        spot: &Spot,
         player_or_vehicle: bool,
     ) -> u64 {
         let mut delay = 50;
-        let Some(position) = position else {
+        let Some(position) = spot.position else {
             return delay;
         };
-        let distance = recipient.distance_squared(position, 3);
+        let distance = spot.distance;
         if !player_or_vehicle && self.settings.radius_frequency {
+            if distance.is_some_and(|distance| distance > 500.0_f32.powi(2)) {
+                return 500;
+            }
+            if distance.is_some_and(|distance| distance > 250.0_f32.powi(2)) {
+                return 250;
+            }
             let radius = match kind {
                 ped if is_ped(ped) => 2.5,
                 BOAT_TYPE | 4 | 9 => 15.0,
@@ -392,12 +412,6 @@ impl StreamScope<'_> {
             };
             if !recipient.sees(position, radius) {
                 delay = 150;
-            }
-            if distance.is_some_and(|distance| distance > 500.0_f32.powi(2)) {
-                return 500;
-            }
-            if distance.is_some_and(|distance| distance > 250.0_f32.powi(2)) {
-                return 250;
             }
         }
         if (player_or_vehicle || self.settings.radius_frequency)

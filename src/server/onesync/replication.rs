@@ -1,7 +1,7 @@
 use std::{
     cell::OnceCell,
     cmp::{Ordering, Reverse},
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, atomic, mpsc},
 };
@@ -27,6 +27,7 @@ use super::world::{
 
 use bits::{BitOutput, Bits};
 pub(crate) use collision::pack_fog_of_war;
+use id_map::IdMap;
 use motion::{Footing, Motion, Sighting, Turn};
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
@@ -42,6 +43,7 @@ mod decoy;
 mod entity_data;
 mod frames;
 mod health;
+mod id_map;
 mod motion;
 mod ownership;
 mod ped_state;
@@ -212,7 +214,7 @@ struct Player {
     owned: BTreeSet<u16>,
     culled_owned: BTreeSet<u16>,
     removed_clones: BTreeMap<u16, (u32, u16)>,
-    visible: BTreeMap<u16, Visibility>,
+    visible: IdMap<Visibility>,
     pending_removals: BTreeMap<(u16, u16), PendingRemoval>,
     traced: BTreeSet<(u8, &'static str)>,
 }
@@ -342,18 +344,23 @@ struct Visibility {
     owner_notice: bool,
     slot: Option<u8>,
     uniqifier: u16,
-    sent_frame: u64,
-    sent_revision: u64,
-    base_frame: u64,
-    last_response: u64,
-    acknowledged_revision: Option<u64>,
-    last_sync_millis: Option<u64>,
-    create_frame: Option<u64>,
+    sent_frame: u32,
+    sent_revision: u32,
+    base_frame: u32,
+    last_response: u32,
+    acknowledged_revision: Option<u32>,
+    last_sync_millis: Option<u32>,
+    create_frame: Option<u32>,
     create_repeats: u8,
     sighting: Option<Sighting>,
 }
 
 impl Visibility {
+    fn synced_within(&self, millis: u64, now: u64) -> bool {
+        self.last_sync_millis
+            .is_some_and(|sent| u64::from((now as u32).wrapping_sub(sent)) < millis)
+    }
+
     fn stays_in_sight(
         &mut self,
         position: Option<[f32; 3]>,
@@ -382,11 +389,12 @@ impl Visibility {
         if self.sent_frame == 0 || self.sent_frame == self.create_frame? {
             return None;
         }
-        if arq {
-            Some((self.last_response, self.acknowledged_revision?))
+        let (frame, revision) = if arq {
+            (self.last_response, self.acknowledged_revision?)
         } else {
-            Some((self.sent_frame, self.sent_revision))
-        }
+            (self.sent_frame, self.sent_revision)
+        };
+        Some((frame.into(), revision.into()))
     }
 }
 
@@ -447,7 +455,12 @@ impl Player {
         let Some(known) = self.visible.remove(&object) else {
             return false;
         };
-        if let Some(slot) = known.slot {
+        self.release_slot(known.slot, owner, names);
+        true
+    }
+
+    fn release_slot(&mut self, slot: Option<u8>, owner: u16, names: &BTreeMap<u16, Arc<str>>) {
+        if let Some(slot) = slot {
             self.assigned_slots &= !(1_u128 << slot);
             self.slot_events.push(SlotEvent {
                 player: owner,
@@ -456,15 +469,24 @@ impl Player {
                 entered: false,
             });
         }
-        true
+    }
+
+    fn is_blocking(&self, removal: &PendingRemoval) -> bool {
+        self.arq_frames.is_some() || removal.blocks_creation(self.server_frame)
     }
 
     fn has_pending_removal(&self, id: u16) -> bool {
         self.pending_removals
             .range((id, 0)..=(id, u16::MAX))
-            .any(|(_, removal)| {
-                self.arq_frames.is_some() || removal.blocks_creation(self.server_frame)
-            })
+            .any(|(_, removal)| self.is_blocking(removal))
+    }
+
+    fn blocked_objects(&self) -> Vec<u16> {
+        self.pending_removals
+            .iter()
+            .filter(|(_, removal)| self.is_blocking(removal))
+            .map(|(&(id, _), _)| id)
+            .collect()
     }
 
     fn queue_removal(&mut self, object_id: u16, uniqifier: u16, culled_type: Option<u8>) {
@@ -711,7 +733,7 @@ impl Replication {
             || !self.settings.distance_culling
             || scope.position_allows(
                 &recipient,
-                scope.position(object, entity),
+                &recipient.spot(scope.position(object, entity)),
                 scope.radius(&recipient, object),
                 true,
             )
@@ -1009,7 +1031,7 @@ impl Replication {
         let created = client
             .visible
             .iter()
-            .map(|(&object, record)| (object, record.create_frame.is_some()));
+            .map(|(object, record)| (object, record.create_frame.is_some()));
         let owned = client.owned.iter().map(|&object| (object, false));
         for (object, created) in created.chain(owned) {
             let Some(holder) = holders.get(object) else {
