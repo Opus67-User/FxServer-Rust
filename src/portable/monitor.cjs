@@ -25,6 +25,14 @@ if (process.platform === 'win32') {
     };
 }
 
+const gameHost = process.env.FXSERVER_GAME_HOST;
+if (gameHost) {
+    children.spawn = function (command, args, options) {
+        if (path.basename(command) !== 'ld-musl-x86_64.so.1') return spawn(command, args, options);
+        return spawn(gameHost, args.slice(args.indexOf('citizen_dir') + 2), options);
+    };
+}
+
 const privatePanel = process.env.FXSERVER_PRIVATE_PANEL === '1';
 if (privatePanel) {
     const { Server } = require('node:http');
@@ -45,7 +53,7 @@ const monitor = path.join(runtime, 'citizen', 'system_resources', 'monitor');
 const convars = new Map([
     ['monitorMode', 'true'],
     ['citizen_root', runtime + path.sep],
-    ['version', 'FXServer-master SERVER v1.0.0.38790 win32'],
+    ['version', 'FXServer-master SERVER v1.0.0.38790 ' + process.platform],
 ]);
 
 globalThis.IsDuplicityVersion = () => true;
@@ -56,7 +64,7 @@ globalThis.GetResourceMetadata = (name, key, index) =>
 globalThis.GetResourcePath = name => name === 'monitor' ? monitor : null;
 
 function passwordRequest(request) {
-    const result = spawnSync(process.execPath, ['--txadmin-password'], {
+    const result = spawnSync(gameHost ?? process.execPath, ['--txadmin-password'], {
         input: JSON.stringify(request),
         encoding: 'utf8',
         windowsHide: true,

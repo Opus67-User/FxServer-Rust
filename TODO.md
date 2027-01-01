@@ -5,7 +5,3 @@ Open bugs and missing features, most important first. Measured results are in [c
 ## Commands and settings
 
 - [ ] **`sv_pure_verify_client_settings`.** The value and its timeout are kept, but clients are not checked, and the console says so. The original check runs inside the closed Cfx client and server components ([details](docs/native-compatibility.md#client-settings-check)). Needs a supported way to use them.
-
-## Linux
-
-- [ ] **txAdmin.** The [Linux package](docs/linux.md) has Asset Escrow and the public server list, but no txAdmin.
