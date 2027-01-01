@@ -936,7 +936,9 @@ impl Pipe {
     fn grant(&self, message: &mut Vec<u8>) -> Result<()> {
         if let Some(channel) = self.channel.borrow_mut().as_mut() {
             self.awake.store(false, Ordering::Release);
-            if channel.claim() {
+            let claimed = channel.claim();
+            channel.spin(claimed);
+            if claimed {
                 return Ok(crate::escrow::write_packet(channel, message)?);
             }
         }
@@ -946,6 +948,7 @@ impl Pipe {
 
     fn answer(&self, message: &mut Vec<u8>) -> Result<()> {
         if let Some(channel) = self.channel.borrow_mut().as_mut() {
+            channel.spin(true);
             return Ok(crate::escrow::write_packet(channel, message)?);
         }
         message.push(b'\n');

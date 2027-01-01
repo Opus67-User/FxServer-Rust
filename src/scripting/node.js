@@ -982,6 +982,7 @@ async function main() {
         if (freeRunning) setTimeout(releaseMemory, 100).unref();
         else collectGarbage();
     }
+    let ticked = false;
     try {
         await new Promise(resolve => setImmediate(resolve));
         for (;;) {
@@ -990,8 +991,9 @@ async function main() {
             loadError = undefined;
             if (typeof ready !== 'string') throw Error('Invalid response');
             let message;
-            if (channel) message = channel.finish(ready);
-            else write(ready);
+            if (!channel) write(ready);
+            else if (ticked) channel.send(ready);
+            else message = channel.finish(ready);
             message ??= await receive();
             if (message?.startsWith('{"channel"')) {
                 const opened = openChannel(nativeFunctions, JSON.parse(message).channel);
@@ -1003,7 +1005,8 @@ async function main() {
                 await loadScript(JSON.parse(message).load);
                 continue;
             }
-            if (message.trim() === 'null') enter('tick');
+            ticked = message.trim() === 'null';
+            if (ticked) enter('tick');
             else enter('command', message);
         }
         enter('stop');
