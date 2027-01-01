@@ -37,6 +37,7 @@ use anyhow::{Context, Result, ensure};
 use mlua::{
     Function, HookTriggers, Lua, LuaOptions, LuaString, StdLib, Table, Value, VmState,
     chunk::ChunkMode,
+    state::{GcGenParams, GcMode},
 };
 
 use crate::{
@@ -731,6 +732,7 @@ fn new_limited_vm() -> Result<Lua> {
 fn build_vm(limited: bool) -> Result<Lua> {
     let libraries = StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8;
     let lua = Lua::new_with(libraries, LuaOptions::default())?;
+    lua.gc_set_mode(GcMode::Generational(GcGenParams::default()));
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
     stock_functions::remember_base(&lua)?;
     let globals = lua.globals();
