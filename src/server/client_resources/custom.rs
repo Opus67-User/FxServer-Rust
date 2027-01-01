@@ -49,7 +49,7 @@ pub(crate) struct CustomResources {
 }
 
 struct Resource {
-    archive: packed::Archive,
+    archives: BTreeMap<String, packed::Archive>,
     configuration: super::Package,
     file_bytes: usize,
 }
@@ -271,7 +271,7 @@ impl CustomResources {
             return false;
         }
         *resource = Arc::new(Resource {
-            archive: resource.archive.clone(),
+            archives: resource.archives.clone(),
             configuration: resource.configuration.with_streams(changed.configuration),
             file_bytes: resource.file_bytes,
         });
@@ -402,7 +402,7 @@ impl CustomResources {
     #[cfg(test)]
     pub(crate) fn archive(&self, name: &str) -> Option<Bytes> {
         let (_, resource) = self.packages.iter().find(|(active, _)| active == name)?;
-        Some(resource.archive.bytes())
+        Some(resource.archives[ARCHIVE_NAME].bytes())
     }
 
     #[cfg(test)]
@@ -416,15 +416,11 @@ impl CustomResources {
         name: &str,
         file: &str,
     ) -> Option<(Asset, Option<&str>)> {
-        if file == ARCHIVE_NAME
-            && let Some((_, resource)) = self.packages.iter().find(|(active, _)| active == name)
+        if let Some((_, resource)) = self.packages.iter().find(|(active, _)| active == name)
+            && let Some(archive) = resource.archives.get(file)
         {
-            let hash = resource
-                .configuration
-                .files
-                .get(ARCHIVE_NAME)
-                .map(String::as_str);
-            return Some((Asset::Memory(resource.archive.bytes()), hash));
+            let hash = resource.configuration.files.get(file).map(String::as_str);
+            return Some((Asset::Memory(archive.bytes()), hash));
         }
         let entry = self.streams.get(name)?.entries.get(file)?;
         let hash = (file != ARCHIVE_NAME).then(|| entry.metadata.hash.as_str());
@@ -622,35 +618,72 @@ fn build(
     let root = &definition.root;
     let readers = std::thread::available_parallelism().map_or(1, usize::from);
     let prepared = prepare_streams(name, root, streams, budget, index_root, readers, ahead)?;
-    let archive_budget = prepared.remaining;
-    let mut remaining = archive_budget;
+    let mut remaining = prepared.remaining;
+    let mut archives = BTreeMap::new();
+    let mut hashes = BTreeMap::new();
+    let default = (ARCHIVE_NAME.to_owned(), default_files(definition)?);
+    let sets = manifest::file_sets(name, root, &definition.metadata)?;
+    for (file, paths) in sets.into_iter().chain([default]) {
+        ensure!(paths.len() <= MAX_ARCHIVE_FILES, "too many archive files");
+        let archive = package_files(name, definition, paths, &mut remaining)?;
+        hashes.insert(file.clone(), sha1_hex(&archive));
+        archives.insert(
+            file,
+            packed::Archive::new(archive, ARCHIVE_MAPPING_THRESHOLD),
+        );
+    }
+
+    Ok((
+        Resource {
+            archives,
+            configuration: super::Package::new(name, hashes, prepared.configuration),
+            file_bytes: prepared.remaining - remaining,
+        },
+        prepared.streams,
+        prepared.index,
+    ))
+}
+
+fn manifest_name(definition: &ResourceDefinition) -> &'static str {
+    if definition.metadata.entries(b"is_cfxv2").is_empty() {
+        "__resource.lua"
+    } else {
+        "fxmanifest.lua"
+    }
+}
+
+fn default_files(definition: &ResourceDefinition) -> Result<BTreeSet<PathBuf>> {
     let client_files = [
         b"file".as_slice(),
         b"client_script",
         b"shared_script",
         b"map",
     ];
-    let manifest = if definition.metadata.entries(b"is_cfxv2").is_empty() {
-        "__resource.lua"
-    } else {
-        "fxmanifest.lua"
-    };
-    let mut paths = BTreeSet::from([PathBuf::from(manifest)]);
+    let mut paths = BTreeSet::from([PathBuf::from(manifest_name(definition))]);
     for key in client_files {
         for pattern in definition.metadata.entries(key) {
             let pattern = str::from_utf8(pattern).context("invalid client resource path")?;
             if !pattern.starts_with('@') {
-                paths.extend(manifest::file_paths(root, pattern)?);
+                paths.extend(manifest::file_paths(&definition.root, pattern)?);
                 ensure!(paths.len() <= MAX_ARCHIVE_FILES, "too many archive files");
             }
         }
     }
+    paths.retain(|path| !path.starts_with("stream") || !stream_extension(path));
+    Ok(paths)
+}
+
+fn package_files(
+    name: &str,
+    definition: &ResourceDefinition,
+    paths: BTreeSet<PathBuf>,
+    remaining: &mut usize,
+) -> Result<Bytes> {
+    let root = &definition.root;
+    let manifest = manifest_name(definition);
     let mut files = BTreeMap::new();
     let mut buffer_budget = MAX_BUFFERED_ARCHIVE_BYTES;
     for path in paths {
-        if path.starts_with("stream") && stream_extension(&path) {
-            continue;
-        }
         ensure!(
             path.components().count() <= MAX_DEPTH,
             "archive path is too deep"
@@ -676,11 +709,11 @@ fn build(
         };
         let metadata = file.metadata()?;
         ensure!(
-            metadata.is_file() && metadata.len() <= MAX_FILE_BYTES.min(remaining) as u64,
+            metadata.is_file() && metadata.len() <= MAX_FILE_BYTES.min(*remaining) as u64,
             "invalid or oversized resource file {filename}"
         );
         let size = metadata.len() as usize;
-        remaining -= size;
+        *remaining -= size;
         let source = if files.len() < MAX_OPEN_ARCHIVE_FILES {
             ArchiveSource::Open(file)
         } else if size <= buffer_budget.min(MAX_BUFFERED_FILE_BYTES) {
@@ -693,18 +726,7 @@ fn build(
         };
         files.insert(filename, (source, size));
     }
-    let archive = read_archive(root, files)?;
-    let archive_hash = sha1_hex(&archive);
-
-    Ok((
-        Resource {
-            archive: packed::Archive::new(archive, ARCHIVE_MAPPING_THRESHOLD),
-            configuration: super::Package::new(name, archive_hash, prepared.configuration),
-            file_bytes: archive_budget - remaining,
-        },
-        prepared.streams,
-        prepared.index,
-    ))
+    read_archive(root, files)
 }
 
 enum ArchiveSource {
@@ -1530,7 +1552,7 @@ mod tests {
         assert!(package(budget - 1).is_err());
         let (resource, _, _) = package(budget)?;
         assert_eq!(resource.file_bytes, budget);
-        assert_eq!(resource.archive.bytes(), archive);
+        assert_eq!(resource.archives[ARCHIVE_NAME].bytes(), archive);
         assert_eq!(resource.configuration.files[ARCHIVE_NAME], hash);
         Ok(())
     }
@@ -1697,6 +1719,51 @@ mod tests {
                 .windows(b"client-script-probe".len())
                 .any(|bytes| bytes == b"client-script-probe")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn file_sets_become_the_same_packages_as_on_stock() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("sets");
+        fs::create_dir_all(root.join("b"))?;
+        for (name, text) in [
+            ("a.txt", "aaa\n"),
+            ("b/one.txt", "one\n"),
+            ("b/two.txt", "two\n"),
+            (
+                "fxmanifest.lua",
+                "fx_version 'cerulean'\ngame 'gta5'\nfile_set 'extra' { 'a.txt', 'b/*.txt', 'missing.txt' }\n\
+                 file_set 'second' { 'a.txt' }\nfile_set 'resource' { 'a.txt' }\n\
+                 file_set 'notalist' { one = 'a.txt' }\nfile_set 'empty' {}\n",
+            ),
+        ] {
+            fs::write(root.join(name), text)?;
+        }
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let mut custom = CustomResources::default();
+        custom.start("sets", catalog.resource("sets").unwrap())?;
+        let package = custom.configuration(&[]).next().unwrap();
+        let stock = [
+            ("empty.rpf", "958ab6c9583bb67c6e0bbf718f79f83c038d080d"),
+            ("extra.rpf", "5f6c7a3ea0edd158d698721fb8a1cfe817721ec6"),
+            ("second.rpf", "601e37ef963737c3d4312c14edbf25777b97887f"),
+        ];
+        for (file, hash) in stock {
+            assert_eq!(package.files[file], hash, "{file}");
+            assert!(custom.download("sets", file).is_some());
+        }
+        assert_eq!(package.files.len(), stock.len() + 1);
+        assert_ne!(package.files[ARCHIVE_NAME], stock[2].1);
+        assert!(custom.download("sets", "notalist.rpf").is_none());
+
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nfile_set '../outside' { 'a.txt' }\n",
+        )?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let changed = catalog.resource("sets").unwrap();
+        assert!(CustomResources::default().start("sets", changed).is_err());
         Ok(())
     }
 

@@ -100,7 +100,7 @@ pub(super) struct Configuration {
 struct Package {
     #[serde(skip_serializing_if = "Option::is_none")]
     file_server: Option<String>,
-    files: BTreeMap<&'static str, String>,
+    files: BTreeMap<String, String>,
     name: String,
     #[serde(serialize_with = "serialize_stream_files")]
     stream_files: Bytes,
@@ -155,10 +155,10 @@ impl Configuration {
 }
 
 impl Package {
-    fn new(name: &str, hash: String, streams: Box<RawValue>) -> Self {
+    fn new(name: &str, files: BTreeMap<String, String>, streams: Box<RawValue>) -> Self {
         Self {
             file_server: None,
-            files: BTreeMap::from([(ARCHIVE_NAME, hash)]),
+            files,
             name: name.to_owned(),
             stream_files: Bytes::new(),
         }
@@ -250,7 +250,8 @@ pub(super) fn configuration(
         .filter_map(|name| {
             let (_, hash) = built_in_archive(name, onesync)?;
             let streams = RawValue::from_string("{}".into()).expect("empty stream map");
-            Some(Package::new(name, hash.clone(), streams))
+            let files = BTreeMap::from([(ARCHIVE_NAME.to_owned(), hash.clone())]);
+            Some(Package::new(name, files, streams))
         })
         .chain(custom.configuration(&requested))
         .map(|mut resource| {
@@ -428,7 +429,7 @@ mod tests {
         let stream = json!({ filename: { "hash": "a".repeat(1024 * 1024) } });
         let mut package = Package::new(
             "clothes\n\"",
-            "abc".into(),
+            BTreeMap::from([(ARCHIVE_NAME.to_owned(), "abc".to_owned())]),
             serde_json::value::to_raw_value(&stream).unwrap(),
         );
         assert!(package.stream_files.len() > 1024 * 1024);
@@ -443,7 +444,7 @@ mod tests {
         );
         document.resources.push(Package::new(
             "empty",
-            "abc".into(),
+            BTreeMap::from([(ARCHIVE_NAME.to_owned(), "abc".to_owned())]),
             RawValue::from_string("{}".into()).unwrap(),
         ));
         document.resources.push(package.clone());
