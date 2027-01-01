@@ -130,6 +130,10 @@ impl Mesh {
         );
     }
 
+    pub(super) fn packs(&self) -> usize {
+        self.packs.len()
+    }
+
     pub(super) fn blocker(&self, ray: Ray) -> Option<Face> {
         self.tree.find(ray, |pack| self.packs[pack].blocker(ray))
     }

@@ -210,10 +210,6 @@ impl Storage {
         Ok((source, blocks))
     }
 
-    pub(super) fn block_size(&self) -> usize {
-        if self.packed { PACKED_BLOCK } else { RAW_BLOCK }
-    }
-
     pub(super) fn read(&mut self, block: &Block) -> Result<()> {
         self.buffer.resize(usize::from(block.bytes), 0);
         self.file.seek(SeekFrom::Start(block.offset))?;

@@ -87,6 +87,7 @@ impl MapCollision {
             return None;
         }
         let result = build(server_root, &assets, resources.len());
+        crate::release_free_memory();
         self.assets = Some(assets);
         match result {
             Ok(layers) => Some(layers),
