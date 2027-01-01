@@ -3,7 +3,7 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
 use serde::{Deserialize, de::IgnoredAny};
 
-use super::arguments::scalar_argument;
+use super::arguments::ScalarArgument;
 
 #[cfg(test)]
 mod tests;
@@ -275,12 +275,12 @@ fn flag(value: bool) -> Value {
     }
 }
 
-fn word(convert: &Function, value: Value) -> mlua::Result<i32> {
-    convert.call(value)
+fn word(convert: &ScalarArgument, value: Value) -> mlua::Result<i32> {
+    convert.word(value)
 }
 
 fn floats(
-    convert: &Function,
+    convert: &ScalarArgument,
     arguments: impl IntoIterator<Item = Value>,
     count: usize,
 ) -> mlua::Result<[f32; 6]> {
@@ -409,7 +409,7 @@ pub(super) fn register(
         ),
     ] {
         let store = Rc::clone(shapes);
-        let convert = scalar_argument(lua, create)?;
+        let convert = ScalarArgument::new(lua, create)?;
         let owner = Rc::clone(&owner);
         globals.raw_set(
             format!("CreateColshape{name}"),
@@ -429,7 +429,7 @@ pub(super) fn register(
         )?;
 
         let store = Rc::clone(shapes);
-        let convert = scalar_argument(lua, get)?;
+        let convert = ScalarArgument::new(lua, get)?;
         globals.raw_set(
             format!("GetColshape{name}Data"),
             lua.create_function(move |_, id: Value| {
@@ -448,7 +448,7 @@ pub(super) fn register(
         )?;
 
         let store = Rc::clone(shapes);
-        let convert = scalar_argument(lua, matches)?;
+        let convert = ScalarArgument::new(lua, matches)?;
         globals.raw_set(
             format!("IsColshape{name}"),
             lua.create_function(move |_, id: Value| {
@@ -464,7 +464,7 @@ pub(super) fn register(
     }
 
     let store = Rc::clone(shapes);
-    let convert = scalar_argument(lua, 0x9a2e_c46d)?;
+    let convert = ScalarArgument::new(lua, 0x9a2e_c46d)?;
     globals.raw_set(
         "DoesColshapeExist",
         lua.create_function(move |_, id: Value| {
@@ -474,7 +474,7 @@ pub(super) fn register(
     )?;
 
     let store = Rc::clone(shapes);
-    let convert = scalar_argument(lua, 0x16b9_f12b)?;
+    let convert = ScalarArgument::new(lua, 0x16b9_f12b)?;
     globals.raw_set(
         "DeleteColshape",
         lua.create_function(move |_, id: Value| {
@@ -488,7 +488,7 @@ pub(super) fn register(
     )?;
 
     let store = Rc::clone(shapes);
-    let convert = scalar_argument(lua, 0x324d_cfa6)?;
+    let convert = ScalarArgument::new(lua, 0x324d_cfa6)?;
     globals.raw_set(
         "IsPointInsideColshape",
         lua.create_function(move |_, (id, x, y, z): (Value, Value, Value, Value)| {
@@ -504,7 +504,7 @@ pub(super) fn register(
     )?;
 
     let store = Rc::clone(shapes);
-    let convert = scalar_argument(lua, 0xb5b2_2c62)?;
+    let convert = ScalarArgument::new(lua, 0xb5b2_2c62)?;
     globals.raw_set(
         "IsColshapeEntityTypeSet",
         lua.create_function(move |_, (id, entity_type): (Value, Value)| {
@@ -522,7 +522,7 @@ pub(super) fn register(
     )?;
 
     let store = Rc::clone(shapes);
-    let convert = scalar_argument(lua, 0xb3a4_d128)?;
+    let convert = ScalarArgument::new(lua, 0xb3a4_d128)?;
     globals.raw_set(
         "SetColshapeEntityType",
         lua.create_function(
@@ -537,7 +537,7 @@ pub(super) fn register(
     )?;
 
     let store = Rc::clone(shapes);
-    let convert = scalar_argument(lua, 0x1b05_5f04)?;
+    let convert = ScalarArgument::new(lua, 0x1b05_5f04)?;
     lua.create_function(
         move |_, (min_z, max_z, bytes, length): (Value, Value, Option<LuaString>, Value)| {
             let data = floats(&convert, [min_z, max_z], 2)?;

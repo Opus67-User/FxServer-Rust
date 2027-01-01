@@ -12,6 +12,7 @@ mod lifecycle;
 mod lookup;
 mod occupants;
 mod properties;
+pub(super) mod queries;
 mod radius;
 mod routing;
 mod state;
@@ -22,7 +23,7 @@ pub(super) const VEHICLE_EXTRA: u32 = 0x0420_98b5;
 pub(super) const VEHICLE_NEON: u32 = 0x684b_dbf2;
 pub(super) const SET_CAN_SEE_PLAYER: u32 = 0x933e_ea4f;
 
-type ColourQuery = fn(ScriptEntity) -> [i32; 3];
+type ColourQuery = fn(&ScriptEntity) -> [i32; 3];
 
 pub(super) const VEHICLE_COLOURS: &[(u32, &str, &str, ColourQuery)] = &[
     (0x40d8_2d88, "GetVehicleColours", "nPP", |entity| {
@@ -107,14 +108,19 @@ pub(super) fn register(
             radius::register(lua, globals, world)?,
         ),
     ];
-    appearance::register_colours_and_extras(lua, globals, world, &mut raw)?;
-    properties::register_integers(lua, globals, world)?;
-    properties::register_flags(lua, globals, world)?;
-    occupants::register(lua, globals, world)?;
+    let queries = queries::Queries {
+        lua,
+        globals,
+        world,
+    };
+    appearance::register_colours_and_extras(&queries, &mut raw)?;
+    properties::register_integers(&queries)?;
+    properties::register_flags(&queries)?;
+    occupants::register(&queries)?;
     state::register_script(lua, globals, resources)?;
-    properties::register_vectors_and_floats(lua, globals, world)?;
-    state::register(lua, globals, world)?;
-    lookup::register(lua, globals, world)?;
+    properties::register_vectors_and_floats(&queries)?;
+    state::register(&queries)?;
+    lookup::register(&queries)?;
     routing::register(lua, globals, resources, &mut raw)?;
     lifecycle::register(lua, globals, world, &mut raw)?;
     creation::register(lua, globals, resources, resource, &mut raw)?;

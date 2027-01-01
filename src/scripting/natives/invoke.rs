@@ -1345,6 +1345,22 @@ assert(GetEntityCoords(other).x == 10.0 and GetEntityCoords(other).y == 2.0)
 assert(invoke(0xfaa3d236, other, int) == 0)
 assert(invoke(0x58040420, 1, 1e99, 0, 0, int) == 0)
 assert(invoke(0xfaa3d236, 0) == false)
+local slow = {__data = car}
+for _, name in ipairs({'GetEntityCoords', 'GetEntityRotation', 'GetEntityHeading', 'GetEntityModel',
+    'DoesEntityExist', 'GetVehicleNumberPlateText', 'IsEntityVisible', 'GetVehicleColours',
+    'GetVehicleCustomPrimaryColour', 'GetVehicleLightsState', 'GetPedInVehicleSeat'}) do
+    local quick, general = table.pack(_G[name](car, -1)), table.pack(_G[name](slow, -1))
+    assert(quick.n == general.n, name)
+    for index = 1, quick.n do
+        assert(rawequal(quick[index], general[index]) and math.type(quick[index]) == math.type(general[index]), name)
+    end
+end
+SetVehicleColours(car, 5, 7)
+assert(invoke(0x40d82d88, car) == 0x7fedcafe and invoke(0x40d82d88, car, int) == 0x7fedcafe)
+assert(select('#', invoke(0x40d82d88, car, Citizen.PointerValueInt(), Citizen.PointerValueInt(), int)) == 3)
+assert(select('#', invoke(0x40d82d88, car, Citizen.PointerValueFloat(), Citizen.PointerValueInt())) == 2)
+local placed = invoke(0x58040420, 5, vector3(10.0, 2.0, 0.5), false, false, false, int)
+assert(GetEntityCoords(placed) == vector3(10.0, 2.0, 0.5))
 "#,
         )
         .exec()?;

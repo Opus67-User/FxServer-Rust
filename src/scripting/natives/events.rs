@@ -19,7 +19,9 @@ use crate::{
 };
 
 use super::{
-    arguments::{c_string, convert_string, scalar_argument, sized_buffer, string_argument},
+    arguments::{
+        ScalarArgument, c_string, convert_string, scalar_argument, sized_buffer, string_argument,
+    },
     players::{player_id, strict_integer},
     references::References,
 };
@@ -645,6 +647,7 @@ pub(super) fn register(
     )?;
     let stringify = string_argument(lua)?;
     let scalar = scalar_argument(lua, TRIGGER_LATENT_CLIENT)?;
+    let rate = ScalarArgument::new(lua, TRIGGER_LATENT_CLIENT)?;
     let bus = Rc::clone(events);
     let latent = lua.create_function(
         move |_, (event, target, payload, length, bps): (Value, Value, Value, Value, Value)| {
@@ -655,7 +658,7 @@ pub(super) fn register(
             let name = convert_string(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
             let target = convert_string(&stringify, target, TRIGGER_LATENT_CLIENT, 1)?;
             let payload = convert_string(&stringify, payload, TRIGGER_LATENT_CLIENT, 2)?;
-            let bps = scalar.call::<i32>(bps)?;
+            let bps = rate.word(bps)?;
             let bytes = payload.as_bytes();
             let data = sized_buffer(&bytes, &length, &scalar, TRIGGER_LATENT_CLIENT, 2)?;
             send_client_event(

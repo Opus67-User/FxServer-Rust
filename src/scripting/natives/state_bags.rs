@@ -69,6 +69,7 @@ pub(super) fn register(
     )?;
 
     let slot = scalar_argument(lua, SET)?;
+    let replicated = ScalarArgument::new(lua, SET)?;
     let convert = string.clone();
     let write = Rc::clone(bags);
     globals.raw_set(
@@ -84,7 +85,7 @@ pub(super) fn register(
                     c_string(&name.as_bytes()),
                     c_string(&key.as_bytes()),
                     data,
-                    slot.call::<i32>(replicate)? != 0,
+                    replicated.word(replicate)? != 0,
                 )?;
                 Ok(trigger_result(written))
             },
@@ -115,11 +116,11 @@ pub(super) fn register(
     )?;
 
     let write = Rc::clone(bags);
-    let slot = scalar_argument(lua, REMOVE_HANDLER)?;
+    let slot = ScalarArgument::new(lua, REMOVE_HANDLER)?;
     globals.raw_set(
         "RemoveStateBagChangeHandler",
         lua.create_function(move |_, cookie: Value| {
-            write.remove(slot.call(cookie)?);
+            write.remove(slot.word(cookie)?);
             Ok(false)
         })?,
     )?;

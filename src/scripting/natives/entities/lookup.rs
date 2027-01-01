@@ -1,15 +1,42 @@
-use mlua::{Lua, LuaString, Table, Value};
+use mlua::{LuaString, Value};
 
-use super::super::arguments::{ScalarArgument, c_string, convert_string, string_argument};
+use super::super::arguments::{c_string, convert_string, string_argument};
 use super::super::players::{player_id, wrap_query};
-use super::entity;
+use super::queries::{Queries, Reply};
 use crate::server::ScriptWorld;
 
-pub(super) fn register(
-    lua: &Lua,
-    globals: &Table,
-    world: &Option<ScriptWorld>,
-) -> mlua::Result<()> {
+pub(super) fn register(queries: &Queries) -> mlua::Result<()> {
+    queries.any_handle(
+        "DoesEntityExist",
+        0x3ac9_0869,
+        Reply::Flag(false),
+        |world, handle| Some(Reply::Flag(world.entity_exists(handle))),
+    )?;
+    queries.related(
+        "GetVehicleLockOnTarget",
+        0x4a55_7117,
+        Reply::Integer(0),
+        1,
+        |world, entity, _| {
+            let target = entity.flags.aircraft_lock_on.target;
+            let target = world.entity_for_object((target != 0).then_some(target)?)?;
+            Some(Reply::Integer(target.handle))
+        },
+    )?;
+    queries.any_handle(
+        "NetworkGetEntityFromNetworkId",
+        0x5b91_2c3f,
+        Reply::Integer(0),
+        |world, id| {
+            let entity = world.entity_for_object(u16::try_from(id).ok()?)?;
+            Some(Reply::Integer(entity.handle))
+        },
+    )?;
+    let Queries {
+        lua,
+        globals,
+        world,
+    } = *queries;
     for (name, kind) in [
         ("GetAllPeds", 1),
         ("GetAllVehicles", 2),
@@ -44,52 +71,6 @@ pub(super) fn register(
                 read.as_ref()
                     .map_or_else(Vec::new, |world| world.entity_pool(kind)),
             )
-        })?,
-    )?;
-
-    let read = world.clone();
-    let handle_slot = ScalarArgument::new(lua, 0x3ac9_0869)?;
-    globals.raw_set(
-        "DoesEntityExist",
-        lua.create_function(move |_, handle: Value| {
-            let handle = handle_slot.word(handle)?;
-            let exists = read
-                .as_ref()
-                .is_some_and(|world| world.entity_exists(handle));
-            Ok(if exists {
-                Value::Integer(1)
-            } else {
-                Value::Boolean(false)
-            })
-        })?,
-    )?;
-
-    let read = world.clone();
-    let slot = ScalarArgument::new(lua, 0x4a55_7117)?;
-    globals.raw_set(
-        "GetVehicleLockOnTarget",
-        lua.create_function(move |_, handle: Value| {
-            let handle = slot.word(handle)?;
-            let target = entity(read.as_ref(), handle, &slot)?
-                .and_then(|entity| {
-                    let target = entity.flags.aircraft_lock_on.target;
-                    (target != 0).then_some(target)
-                })
-                .and_then(|target| read.as_ref()?.entity_for_object(target));
-            Ok(target.map_or(0, |entity| entity.handle))
-        })?,
-    )?;
-
-    let read = world.clone();
-    let id_slot = ScalarArgument::new(lua, 0x5b91_2c3f)?;
-    globals.raw_set(
-        "NetworkGetEntityFromNetworkId",
-        lua.create_function(move |_, id: Value| {
-            let id = id_slot.word(id)?;
-            Ok(u16::try_from(id)
-                .ok()
-                .and_then(|id| read.as_ref()?.entity_for_object(id))
-                .map_or(0, |entity| entity.handle))
         })?,
     )?;
 
