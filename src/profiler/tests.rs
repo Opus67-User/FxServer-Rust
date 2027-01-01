@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn rejected_depth_is_counted_separately_for_each_owner() {
     let mut profiler = Profiler::default();
-    profiler.start(None);
+    profiler.start(None, None);
     for _ in 1..MAX_OPEN_SPANS {
         profiler.enter("outer", "work");
     }
@@ -27,7 +27,7 @@ fn rejected_depth_is_counted_separately_for_each_owner() {
 #[test]
 fn rejected_scope_exit_preserves_the_deepest_recorded_scope() {
     let mut profiler = Profiler::default();
-    profiler.start(None);
+    profiler.start(None, None);
     for depth in 1..=MAX_OPEN_SPANS {
         profiler.enter("fixture", &depth.to_string());
     }

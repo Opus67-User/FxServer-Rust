@@ -10,7 +10,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 
-const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 type StoredEvent = (u32, i32, u64, String, String, i64);
 
@@ -104,7 +104,17 @@ fn encode(events: &[Event]) -> io::Result<Vec<u8>> {
     };
     let mut start = true;
     for event in events {
-        let kind = match (event.ph, event.name.as_str()) {
+        if event.ph == "M"
+            && event.tid > 2
+            && let Some(name) = event.args.as_ref().and_then(|args| args["name"].as_str())
+        {
+            profile.threads.push(Thread {
+                thread_id: event.tid,
+                name: name.to_owned(),
+            });
+            continue;
+        }
+        let kind = match (event.ph, &*event.name) {
             ("I", "BeginFrame") => 0,
             ("I", "DrawFrame") => 5,
             ("B", _) => 3,
@@ -116,7 +126,7 @@ fn encode(events: &[Event]) -> io::Result<Vec<u8>> {
         }
         start = kind == 0;
         let label = if kind == 3 {
-            event.name.clone()
+            event.name.to_string()
         } else {
             String::new()
         };

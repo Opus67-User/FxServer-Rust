@@ -11,6 +11,7 @@ use mlua::{
 };
 
 use super::{error_text, performance, scheduler};
+use crate::profiler::functions;
 
 pub(super) const MAX_CALL_DEPTH: usize = 256;
 
@@ -72,6 +73,9 @@ impl Drop for Entered {
         if performance::collecting() {
             performance::leave();
         }
+        if functions::selected() {
+            functions::leave();
+        }
         if STACK.with_borrow(Vec::is_empty) {
             RECOVERING.set(false);
         }
@@ -81,6 +85,10 @@ impl Drop for Entered {
 fn push(host: Option<Rc<Host>>, name: Rc<str>) -> Entered {
     if performance::collecting() {
         performance::enter(&name);
+    }
+    if functions::selected() {
+        let lua = host.as_ref().and_then(|host| host.lua.try_upgrade());
+        functions::enter(lua.as_ref(), &name);
     }
     STACK.with_borrow_mut(|stack| {
         stack.push(Frame {
