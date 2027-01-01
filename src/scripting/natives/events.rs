@@ -76,7 +76,7 @@ impl Events {
         }
     }
 
-    fn has_clients(&self) -> bool {
+    pub(super) fn has_clients(&self) -> bool {
         !self.clients_disconnected.get()
             && self
                 .sessions
@@ -689,7 +689,7 @@ pub(super) fn register(
     Ok(())
 }
 
-fn send_client_event(
+pub(super) fn send_client_event(
     transmit: Option<&mpsc::Sender<ServerEvent>>,
     name: &[u8],
     target: &[u8],

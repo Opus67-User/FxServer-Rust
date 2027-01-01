@@ -504,11 +504,11 @@ impl Replication {
     }
 
     pub(super) fn follow_players(&mut self, now: u64) {
-        if !self.settings.fog_of_war && !self.settings.shot_check {
-            return;
-        }
         if let Some(map) = &mut self.collision {
             map.trim();
+        }
+        if !self.settings.fog_of_war && !self.settings.shot_check {
+            return;
         }
         if self.settings.shot_check {
             self.follow_shooters(now);

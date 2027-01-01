@@ -31,7 +31,7 @@ const LATENT_PENDING: &str = "sv_neteventreassemblymaxpendingevents";
 const LATENT_UNLIMITED: &str = "sv_neteventreassemblyunlimitedpendingevents";
 pub(crate) const DEFAULT_LATENT_PENDING: usize = 100;
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
-const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 9] = [
+const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 10] = [
     ("onesync_automaticresend", false),
     ("onesync_distanceculling", true),
     ("onesync_distancecullvehicles", false),
@@ -39,6 +39,7 @@ const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 9] = [
     ("onesync_forcemigration", true),
     ("sv_enablefogofwar", false),
     ("sv_shotcheck", false),
+    ("sv_lineofsight", false),
     ("sv_decoylearning", false),
     ("sv_randomwhtest", false),
 ];
@@ -132,6 +133,7 @@ const CONVAR_NAMES: &[&str] = &[
     "sv_entityLockdown",
     "sv_exposePlayerIdentifiersInHttpEndpoint",
     "sv_httpFileServerProxyOnly",
+    "sv_lineOfSight",
     "sv_maxClientEndpointRequestSize",
     "sv_monitorEditWarning",
     "sv_netEventReassemblyMaxPendingEvents",

@@ -263,6 +263,22 @@ impl ScriptWorld {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_player(&self, id: u16, position: [f32; 3]) {
+        self.add_player(id);
+        let coordinates = super::Coordinates {
+            position,
+            has_position: true,
+            ..super::Coordinates::default()
+        };
+        let data = EntityData {
+            coordinates,
+            ..EntityData::default()
+        };
+        self.add_entity(100 + id, id, super::PLAYER_TYPE, 0, data)
+            .unwrap();
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_health(&self, id: u16, current: i32, armour: i32, damage_source: u16) {
         self.update_entity(
             id,

@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::{
-        Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -44,9 +44,11 @@ const MAX_INVERSE: f32 = 1e30;
 
 type Point = [f32; 3];
 type Triangle = [Point; 3];
+type Shared = Arc<Mutex<Option<Arc<Geometry>>>>;
 
 pub(super) struct CollisionMap {
-    geometry: Geometry,
+    geometry: Arc<Geometry>,
+    shared: Shared,
     scratch: RefCell<Scratch>,
     helpers: Vec<RefCell<Scratch>>,
 }
@@ -141,22 +143,24 @@ impl CollisionMap {
     pub(super) fn load(root: &Path) -> Result<Self> {
         let (source, mut blocks) = Storage::open(root)?;
         let tree = Tree::index(&mut blocks, |block| block.bounds);
+        let geometry = Arc::new(Geometry {
+            pages: Pages::new(
+                source,
+                blocks.len(),
+                MAX_CACHED_TRIANGLES,
+                2 * MAX_CACHED_TRIANGLES,
+            ),
+            blocks,
+            tree,
+            answers: (0..SHARDS).map(|_| Mutex::default()).collect(),
+            reported_error: AtomicBool::new(false),
+            padding: DEFAULT_PADDING,
+            layer: None,
+            props: None,
+        });
         Ok(Self {
-            geometry: Geometry {
-                pages: Pages::new(
-                    source,
-                    blocks.len(),
-                    MAX_CACHED_TRIANGLES,
-                    2 * MAX_CACHED_TRIANGLES,
-                ),
-                blocks,
-                tree,
-                answers: (0..SHARDS).map(|_| Mutex::default()).collect(),
-                reported_error: AtomicBool::new(false),
-                padding: DEFAULT_PADDING,
-                layer: None,
-                props: None,
-            },
+            shared: Arc::new(Mutex::new(Some(Arc::clone(&geometry)))),
+            geometry,
             scratch: RefCell::default(),
             helpers: Vec::new(),
         })
@@ -167,6 +171,30 @@ impl CollisionMap {
             geometry: &self.geometry,
             scratch: &self.scratch,
         }
+    }
+
+    pub(super) fn sight(&self) -> impl Fn(Point, Point) -> bool + Send + Sync + use<> {
+        let shared = Arc::clone(&self.shared);
+        move |from, to| {
+            let shared = locked(&shared);
+            let geometry = shared.as_ref().expect("map shared between changes");
+            geometry
+                .segment_clear(from, to)
+                .unwrap_or_else(|error| geometry.read_failure(error))
+        }
+    }
+
+    fn into_geometry(self) -> Geometry {
+        locked(&self.shared).take();
+        Arc::into_inner(self.geometry).expect("map used only here")
+    }
+
+    fn change<T>(&mut self, change: impl FnOnce(&mut Geometry) -> T) -> T {
+        let mut shared = locked(&self.shared);
+        shared.take();
+        let result = change(Arc::get_mut(&mut self.geometry).expect("map used only here"));
+        *shared = Some(Arc::clone(&self.geometry));
+        result
     }
 
     pub(super) fn workers(&mut self, count: usize) -> impl Iterator<Item = WorkerMap<'_>> {
@@ -183,46 +211,48 @@ impl CollisionMap {
     }
 
     pub(super) fn trim(&mut self) {
-        self.geometry.trim();
+        self.change(Geometry::trim);
     }
 
     pub(super) fn set_padding(&mut self, padding: f32) {
         if self.geometry.padding != padding {
-            self.geometry.padding = padding;
+            self.change(|geometry| geometry.padding = padding);
             self.forget_answers();
         }
     }
 
     pub(super) fn set_layers(&mut self, layers: MapLayers) {
-        self.geometry.layer = layers.map.map(|map| Box::new(map.geometry));
-        self.geometry.props = layers.props;
+        self.change(|geometry| {
+            geometry.layer = layers.map.map(|map| Box::new(map.into_geometry()));
+            geometry.props = layers.props;
+        });
         self.forget_answers();
     }
 
     pub(super) fn displace_prop(&mut self, object: u16, position: Point) {
-        if self
-            .geometry
-            .props
-            .as_mut()
-            .is_some_and(|props| props.displace(object, position))
+        if self.geometry.props.is_some()
+            && self.change(|geometry| {
+                let props = geometry.props.as_mut();
+                props.is_some_and(|props| props.displace(object, position))
+            })
         {
             self.forget_answers();
         }
     }
 
     pub(super) fn restore_prop(&mut self, object: u16) {
-        if self
-            .geometry
-            .props
-            .as_mut()
-            .is_some_and(|props| props.restore(object))
+        if self.geometry.props.is_some()
+            && self.change(|geometry| {
+                let props = geometry.props.as_mut();
+                props.is_some_and(|props| props.restore(object))
+            })
         {
             self.forget_answers();
         }
     }
 
     fn forget_answers(&mut self) {
-        for answers in &mut self.geometry.answers {
+        for answers in &self.geometry.answers {
             locked(answers).clear();
         }
         self.scratch = RefCell::default();
@@ -230,10 +260,12 @@ impl CollisionMap {
     }
 
     pub(super) fn clear_cache(&mut self) {
-        self.geometry.clear_pages();
-        for answers in &mut self.geometry.answers {
-            *answers = Mutex::default();
-        }
+        self.change(|geometry| {
+            geometry.clear_pages();
+            for answers in &mut geometry.answers {
+                *answers = Mutex::default();
+            }
+        });
         self.scratch = RefCell::default();
         self.helpers = Vec::new();
     }
@@ -282,27 +314,7 @@ impl MapView<'_> {
 
     pub(super) fn clear_segment(&self, from: Point, to: Point) -> bool {
         let key = Sightline::Segment([from, to].map(|p| p.map(f32::to_bits)));
-        self.cached(key, |_| {
-            let direction @ [dx, dy, _] = subtract(to, from);
-            if self
-                .geometry
-                .map_blocker(Ray::new(from, direction))?
-                .is_some()
-            {
-                return Ok(false);
-            }
-            let Some(props) = &self.geometry.props else {
-                return Ok(true);
-            };
-            let scale = PROP_MARGIN / dx.hypot(dy).max(0.01);
-            for side in [0., -scale, scale] {
-                let start = [from[0] + dy * side, from[1] - dx * side, from[2]];
-                if props.blocker(Ray::new(start, direction))?.is_none() {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
+        self.cached(key, |_| self.geometry.segment_clear(from, to))
     }
 
     pub(super) fn world_clear(&self, from: Point, to: Point) -> bool {
@@ -519,6 +531,24 @@ impl MapView<'_> {
 }
 
 impl Geometry {
+    fn segment_clear(&self, from: Point, to: Point) -> Result<bool> {
+        let direction @ [dx, dy, _] = subtract(to, from);
+        if self.map_blocker(Ray::new(from, direction))?.is_some() {
+            return Ok(false);
+        }
+        let Some(props) = &self.props else {
+            return Ok(true);
+        };
+        let scale = PROP_MARGIN / dx.hypot(dy).max(0.01);
+        for side in [0., -scale, scale] {
+            let start = [from[0] + dy * side, from[1] - dx * side, from[2]];
+            if props.blocker(Ray::new(start, direction))?.is_none() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn blocker(&self, ray: Ray) -> Result<Option<Face>> {
         match (self.map_blocker(ray)?, &self.props) {
             (None, Some(props)) => props.blocker(ray),

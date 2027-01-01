@@ -5,11 +5,12 @@ use mlua::{Lua, Result, Table, Value};
 const ALWAYS_WRAPPED: &str = "
     AddConvarChangeListener AddStateBagChangeHandler CreateColshapePolygon DeleteEntity
     FormatStackTrace GetEntitiesInRadius GetPlayerWeaponDefenseModifier_2
+    GetPlayersInRadius HasLineOfSight
     GetVehicleDashboardColour GetVehicleInteriorColour IsVehicleWindowIntact
     PerformHttpRequestInternal PerformHttpRequestInternalEx RegisterCommand
     RegisterConsoleListener RegisterResourceBuildTaskFactory RemoveBlip ScanResourceRoot
     SetHttpHandler SetPedComponentVariation SetStateBagValue TriggerClientEventInternal
-    TriggerEventInternal TriggerLatentClientEventInternal
+    TriggerClientEventInRadiusInternal TriggerEventInternal TriggerLatentClientEventInternal
 ";
 
 pub(in crate::scripting) const NAMED: &str = "resource.named_natives";
@@ -60,6 +61,9 @@ pub(in crate::scripting) fn install(lua: &Lua, direct: bool) -> Result<()> {
             && let Value::Function(native) = natives.raw_get(&native)?
         {
             return Ok(Value::Function(native));
+        }
+        if let Some(helper) = super::nearby::event_helper(lua, &native.as_bytes())? {
+            return Ok(Value::Function(helper));
         }
         super::wrapper_source(&native.as_bytes())
             .map(|source| lua.create_string(source).map(Value::String))

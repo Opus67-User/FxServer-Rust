@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{CloneState, Entity, ScriptWorld, VehicleSeat};
+use super::{CloneState, Entity, ScriptWorld, Sight, VehicleSeat};
 
 impl ScriptWorld {
     pub(crate) fn entity_coordinates(&self, handle: i32) -> Option<[f32; 3]> {
@@ -50,6 +50,47 @@ impl ScriptWorld {
             matches.sort_unstable_by_key(|&(creation, _, _)| creation);
         }
         matches.into_iter().map(|(_, handle, _)| handle).collect()
+    }
+
+    pub(crate) fn players_in_radius(&self, [ox, oy, oz]: [f32; 3], radius: f32) -> Vec<u16> {
+        let world = self.shared();
+        let limit = radius * radius;
+        let mut matches: Vec<_> = world
+            .players
+            .keys()
+            .filter_map(|&id| {
+                let ped = world.player_entity(id)?;
+                let [x, y, z] = world.entity_position(ped);
+                let [dx, dy, dz] = [x - ox, y - oy, z - oz];
+                let distance = dx * dx + dy * dy + dz * dz;
+                (ped.state != CloneState::Removed && distance < limit).then_some((distance, id))
+            })
+            .collect();
+        drop(world);
+        matches.sort_unstable_by(|left, right| {
+            left.0
+                .total_cmp(&right.0)
+                .then_with(|| left.1.cmp(&right.1))
+        });
+        matches.into_iter().map(|(_, id)| id).collect()
+    }
+
+    pub(in crate::server::onesync) fn set_sight(&self, sight: Option<Sight>) {
+        *self
+            .0
+            .sight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = sight;
+    }
+
+    pub(crate) fn line_of_sight(&self, from: [f32; 3], to: [f32; 3]) -> Option<bool> {
+        let sight = self
+            .0
+            .sight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sight = sight.as_ref()?;
+        Some(from.iter().chain(&to).all(|axis| axis.is_finite()) && sight(from, to))
     }
 
     pub(crate) fn colshape_samples(&self) -> Vec<(i32, u8, [f32; 3])> {

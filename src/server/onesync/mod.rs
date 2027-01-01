@@ -84,9 +84,13 @@ impl OneSync {
         let root = StartupState::read(&state).server_root.clone();
         let redm = StartupState::read(&state).game_name() == "rdr3";
         let requested = !redm
-            && [b"sv_enablefogofwar".as_slice(), b"sv_shotcheck"]
-                .iter()
-                .any(|name| StartupState::read(&state).convar(name) == Some(b"true"));
+            && [
+                b"sv_enablefogofwar".as_slice(),
+                b"sv_shotcheck",
+                b"sv_lineofsight",
+            ]
+            .iter()
+            .any(|name| StartupState::read(&state).convar(name) == Some(b"true"));
         if requested {
             crate::portable::fog::activate_updates(&root);
         }

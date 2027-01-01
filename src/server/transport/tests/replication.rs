@@ -71,6 +71,40 @@ fn walls_at(places: &[f32], top: f32) -> Result<tempfile::TempDir> {
     Ok(root)
 }
 
+#[test]
+fn scripts_see_walls_with_the_setting_alone_while_the_map_changes() -> Result<()> {
+    let root = walled_map()?;
+    let mut sync = OneSync::for_test(2);
+    let without_map = sync.create_script_world();
+    assert_eq!(without_map.line_of_sight([0.; 3], [1.; 3]), None);
+    {
+        let state = sync.test_state();
+        let mut state = crate::config::StartupState::write(&state);
+        state.server_root = root.path().to_owned();
+        state.set_convar(b"sv_lineOfSight", b"true");
+    }
+    sync.load_map_for_test()?;
+    assert!(!sync.fog_enabled());
+    let world = sync.create_script_world();
+    let (near, far) = ([20., 0., -50.], [34., 0., -50.]);
+    let asking = world.clone();
+    let asked = std::thread::spawn(move || {
+        (0..2_000).all(|_| asking.line_of_sight(near, far) == Some(false))
+    });
+    for now in 0..2_000 {
+        sync.process_world(now);
+    }
+    assert!(asked.join().unwrap());
+    assert_eq!(world.line_of_sight(far, near), Some(false));
+    assert_eq!(world.line_of_sight(near, [26., 5., -50.]), Some(true));
+    assert_eq!(
+        world.line_of_sight([20., 0., -40.], [34., 0., -40.]),
+        Some(true)
+    );
+    assert_eq!(world.line_of_sight([f32::NAN; 3], far), Some(false));
+    Ok(())
+}
+
 pub(super) fn spawn_behind_wall(
     client: &mut Host<StdUdpSocket>,
     peer: PeerID,

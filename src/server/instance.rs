@@ -16,7 +16,7 @@ pub(super) struct ServerInstance {
     pub(super) voice: Option<Voice>,
 }
 
-const MAP_SETTINGS: [&str; 2] = ["sv_enableFogOfWar", "sv_shotCheck"];
+const MAP_SETTINGS: [&str; 3] = ["sv_enableFogOfWar", "sv_shotCheck", "sv_lineOfSight"];
 
 type Handler = fn(&mut ServerInstance, Option<&Path>) -> Result<()>;
 

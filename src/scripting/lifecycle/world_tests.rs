@@ -285,3 +285,99 @@ end
     );
     Ok(())
 }
+
+fn nearby_players(manifest: &str, file: &str, source: &str) -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("nearby");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        format!("fx_version 'cerulean'\ngame 'gta5'\n{manifest}\nserver_script '{file}'"),
+    )?;
+    std::fs::write(resource.join(file), source)?;
+    let mut config = ServerConfig::default();
+    config.server_root = directory.path().to_path_buf();
+    config.start_resources.push("nearby".to_owned());
+    config.node_executable = std::env::var_os("NODE_EXECUTABLE").map(Into::into);
+    let world = crate::server::ScriptWorld::default();
+    for (id, position) in [
+        (1, [0., 0., 30.]),
+        (2, [40., 0., 30.]),
+        (7, [0., 10., 30.]),
+        (9, [0., 0., 130.]),
+    ] {
+        world.test_player(id, position);
+    }
+    let (events, mut sent) = mpsc::channel(16);
+    let _runtime = ScriptRuntime::start_with_state(
+        &ResourceCatalog::discover(directory.path())?,
+        &config,
+        crate::config::StartupState::new(&config),
+        None,
+        Some(events),
+        Some(world),
+    )?;
+    let mut received = Vec::new();
+    while let Ok(event) = sent.try_recv() {
+        if let ServerEvent::Resource {
+            target,
+            name,
+            payload,
+        } = event
+            && name.starts_with(b"near")
+        {
+            received.push((target, name, payload));
+        }
+    }
+    let payload = rmp_serde::to_vec(&("hello", 5))?;
+    let expected: Vec<_> = [b"near:1", b"near:2"]
+        .into_iter()
+        .flat_map(|name| [1, 7].map(|id| (Some(id), name.to_vec(), payload.clone())))
+        .collect();
+    assert_eq!(received, expected);
+    Ok(())
+}
+
+#[test]
+fn players_and_events_are_picked_by_distance_in_both_native_modes() -> Result<()> {
+    for mode in ["", "use_experimental_fxv2_oal 'yes'"] {
+        nearby_players(
+            mode,
+            "test.lua",
+            r#"
+local center = vector3(0.0, 1.0, 30.0)
+local function ids(list) return table.concat(list, ',') end
+assert(ids(GetPlayersInRadius(0.0, 1.0, 30.0, 20.0)) == '1,7')
+assert(ids(GetPlayersInRadius(0, 1, 30, 50)) == '1,7,2')
+assert(ids(GetPlayersInRadius(center, 20.0)) == '1,7')
+assert(ids(GetPlayersInRadius(0.0, 9.0, 30.0, 5.0)) == '7')
+assert(#GetPlayersInRadius(500.0, 0.0, 0.0, 10.0) == 0 and #GetPlayersInRadius(0.0, 0.0, 30.0, 0.0) == 0)
+assert(ids(Citizen.InvokeNative(0x9AF09E1F, center, 20.0, Citizen.ResultAsObject2(msgpack.unpack))) == '1,7')
+assert(TriggerClientEventInRadius('near:1', center, 20.0, 'hello', 5) == 2)
+assert(TriggerClientEventInRadius('near:2', 0, 1, 30, 20, 'hello', 5) == 2)
+assert(TriggerClientEventInRadius('near:3', 900.0, 0.0, 0.0, 20.0) == 0)
+local blocked = HasLineOfSight(center, vector3(5.0, 1.0, 30.0))
+assert(not blocked or blocked == 0)
+"#,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_players_and_events_are_picked_by_distance() -> Result<()> {
+    nearby_players(
+        "",
+        "test.js",
+        r#"
+const same = (left, right) => { if (JSON.stringify(left) !== JSON.stringify(right)) throw Error(JSON.stringify(left)); };
+same(GetPlayersInRadius(0, 1, 30, 20), [1, 7]);
+same(GetPlayersInRadius(0.0, 1.5, 30.25, 50.5), [1, 7, 2]);
+same(GetPlayersInRadius(500, 0, 0, 10), []);
+same(TriggerClientEventInRadius('near:1', 0, 1, 30, 20, 'hello', 5), 2);
+same(TriggerClientEventInRadius('near:2', ...[0, 1, 30], 20, 'hello', 5), 2);
+same(!HasLineOfSight(0, 0, 0, 1, 1, 1), true);
+"#,
+    )
+}

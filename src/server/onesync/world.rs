@@ -85,7 +85,10 @@ struct SharedWorld {
     objects: Arc<Mutex<ObjectIds>>,
     config: Option<SharedStartupState>,
     decoys: Mutex<decoys::Decoys>,
+    sight: Mutex<Option<Sight>>,
 }
+
+pub(super) type Sight = Box<dyn Fn([f32; 3], [f32; 3]) -> bool + Send + Sync>;
 
 pub(super) struct World {
     redm: bool,

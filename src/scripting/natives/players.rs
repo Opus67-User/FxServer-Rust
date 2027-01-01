@@ -269,10 +269,7 @@ pub(super) fn register_decoy(
                 let duration = slot.word(duration)?;
                 let mut place = [0.0; 3];
                 for (coordinate, value) in place.iter_mut().zip([x, y, z]) {
-                    *coordinate = match value {
-                        Value::Integer(value) => value as f32,
-                        value => f32::from_bits(slot.word(value)? as u32),
-                    };
+                    *coordinate = slot.real(value)?;
                 }
                 let place = Some(place).filter(|place| *place != [0.0; 3]);
                 let (Some(world), Some(sessions)) = (&world, &sessions) else {

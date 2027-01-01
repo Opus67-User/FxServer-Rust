@@ -44,6 +44,7 @@ const PAYLOADS: &[(&str, usize)] = &[
     ("PerformHttpRequestInternalEx", 0),
     ("SaveResourceFile", 2),
     ("SetStateBagValue", 2),
+    ("TriggerClientEventInRadiusInternal", 5),
     ("TriggerClientEventInternal", 2),
     ("TriggerEventInternal", 1),
     ("TriggerLatentClientEventInternal", 2),
@@ -72,6 +73,8 @@ const FLOATS: &[(&str, u32)] = &[
     ("GetColshapeSphereData", 0x1e),
     ("GetConvarFloat", 0x2),
     ("GetEntitiesInRadius", 0xf),
+    ("GetPlayersInRadius", 0xf),
+    ("HasLineOfSight", 0x3f),
     ("IsPointInsideColshape", 0xe),
     ("SetEntityCoords", 0xe),
     ("SetEntityDistanceCullingRadius", 0x2),
@@ -96,6 +99,7 @@ const FLOATS: &[(&str, u32)] = &[
     ("TaskPlayAnim", 0x98),
     ("TaskPlayAnimAdvanced", 0x27f8),
     ("TaskShootAtCoord", 0xe),
+    ("TriggerClientEventInRadiusInternal", 0x1e),
 ];
 
 struct Signature {

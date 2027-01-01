@@ -15,6 +15,7 @@ pub(super) mod http;
 mod invoke;
 pub(super) mod kvp;
 pub(super) mod lazy;
+mod nearby;
 pub(super) mod oal;
 pub(super) mod outbound_http;
 pub(super) mod passwords;
@@ -94,6 +95,7 @@ pub(super) fn register(
     players::register_sync(lua, &globals, &resources.world)?;
     players::register_wanted(lua, &globals, &resources.world)?;
     players::register_decoy(lua, &globals, &resources)?;
+    nearby::register(lua, &globals, &resources)?;
     let mut raw_bindings = entities::register(lua, &globals, &resources, resource)?;
     raw_bindings.extend(players::register_administration(
         lua, &globals, &resources, resource,
