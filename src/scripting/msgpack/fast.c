@@ -59,11 +59,12 @@ static int write_string(struct buffer *output, const TString *text) {
     return write_length(output, size, 0xa0, 32, 0xda) && write_bytes(output, getstr(text), size);
 }
 
-static int write_vector(struct buffer *output, const char *key) {
-    const size_t size = 4 * (size_t)vector_dimensions(key);
+static int write_vector(struct buffer *output, const Vector *vector) {
+    const size_t size = 4 * (size_t)vectorsize(vector->kind);
     const int written = size == 12 ? write_field(output, 0xc7, 12, 1)
                                    : write_field(output, size == 8 ? 0xd7 : 0xd8, 0, 0);
-    return written && write_bytes(output, key, size + 1);
+    return written && write_bytes(output, &vector->kind, 1) &&
+           write_bytes(output, vector->components, size);
 }
 
 static int write_general(lua_State *state, struct buffer *output, const TValue *value, int depth) {
@@ -187,12 +188,10 @@ static int write_value(lua_State *state, struct buffer *output, const TValue *va
         return write_string(output, tsvalue(value));
     case LUA_VTABLE:
         return write_table(state, output, value, depth);
-    case LUA_VUSERDATA: {
-        const char *key = vector_key(value);
-        if (key)
-            return write_vector(output, key);
+    case LUA_VVECTOR:
+        if (vectorvalue(value)->shared)
+            return write_vector(output, vectorvalue(value));
         break;
-    }
     }
     return ttisnil(value) ? write_field(output, 0xc0, 0, 0) : write_general(state, output, value, depth);
 }
@@ -266,16 +265,10 @@ static int read_extension(lua_State *state, struct input *input, const uint8_t *
     const uint8_t *payload = input->next + 1;
     input->next = payload + size;
     if (tag >= 20 && tag <= 23 && size == (tag == 20 ? 8 : tag == 21 ? 12 : 16)) {
-        char key[VECTOR_KEY_BYTES] = {(char)tag};
-        memcpy(key + 1, payload, (size_t)size);
-        if (lua_getfield(state, LUA_REGISTRYINDEX, "resource.vectors") == LUA_TTABLE) {
-            lua_pushlstring(state, key, sizeof(key));
-            const int type = lua_rawget(state, -2);
-            lua_remove(state, -2);
-            if (type != LUA_TNIL)
-                return 1;
-        }
-        lua_pop(state, 1);
+        float components[MAX_VECTOR_BYTES / sizeof(float)];
+        memcpy(components, payload, (size_t)size);
+        lua_pushvector(state, components, tag);
+        return 1;
     }
     lua_pushvalue(state, lua_upvalueindex(1));
     lua_pushlstring(state, (const char *)start, (size_t)(input->next - start));

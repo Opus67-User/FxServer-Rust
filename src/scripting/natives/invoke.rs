@@ -891,7 +891,7 @@ pub(super) fn register(
         dispatch_tables(lua, globals, direct_bindings, float_word, raw_bindings)?;
     let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
     let vector_components = lua.create_function(|_, data: mlua::AnyUserData| {
-        let Ok(vector) = data.borrow::<super::vectors::Vector>() else {
+        let Some(vector) = super::vectors::Vector::read(&data) else {
             return Ok(mlua::MultiValue::new());
         };
         Ok(vector

@@ -1,9 +1,9 @@
 use super::{Vector, location, vector};
-use mlua::{Error, Function, IntoLua, Lua, MetaMethod, UserDataFields, UserDataMethods, Value};
+use mlua::{Error, Function, IntoLua, Lua, MetaMethod, Table, Value};
 
 const QUATERNION: i8 = 23;
 
-pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
+pub(super) fn register(lua: &Lua, metatable: &Table) -> mlua::Result<()> {
     for operation in [
         MetaMethod::Add,
         MetaMethod::Sub,
@@ -19,21 +19,21 @@ pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
         MetaMethod::Shr,
         MetaMethod::Concat,
     ] {
-        fields.add_meta_field_with(operation, move |lua| {
-            let dispatch = lua.create_function(move |lua, (left, right): (Value, Value)| {
-                let handler = super::metafield(&right, operation.name())?;
-                if !handler.is_nil() {
-                    return Ok((true, handler));
-                }
-                if operation == MetaMethod::Concat {
-                    return concat(lua, left, right).map(|result| (false, result));
-                }
-                match evaluate(operation, &left, &right) {
-                    Some(result) => Ok((false, result.into_lua(lua)?)),
-                    None => Err(operand_error(lua, operation, left, right)?),
-                }
-            })?;
-            lua.load(
+        let dispatch = lua.create_function(move |lua, (left, right): (Value, Value)| {
+            let handler = super::metafield(&right, operation.name())?;
+            if !handler.is_nil() {
+                return Ok((true, handler));
+            }
+            if operation == MetaMethod::Concat {
+                return concat(lua, left, right).map(|result| (false, result));
+            }
+            match evaluate(operation, &left, &right) {
+                Some(result) => Ok((false, result.into_lua(lua)?)),
+                None => Err(operand_error(lua, operation, left, right)?),
+            }
+        })?;
+        let function = lua
+            .load(
                 r#"
                 local dispatch = ...
                 return function(left, right)
@@ -44,9 +44,18 @@ pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
             "#,
             )
             .set_name("Vector operation")
-            .call::<Function>(dispatch)
-        });
+            .call::<Function>(dispatch)?;
+        metatable.raw_set(operation.name(), function)?;
     }
+    metatable.raw_set(
+        MetaMethod::BNot.name(),
+        lua.create_function(|lua, ()| {
+            Err::<(), _>(Error::runtime(format!(
+                "{}attempt to perform bitwise operation on a vector value",
+                location(lua, 1)
+            )))
+        })?,
+    )
 }
 
 fn operand_error(
@@ -103,15 +112,6 @@ fn concat(lua: &Lua, left: Value, right: Value) -> mlua::Result<Value> {
     let b = string(right)?;
     lua.create_string([a.as_bytes().as_ref(), b.as_bytes().as_ref()].concat())
         .map(Value::String)
-}
-
-pub(super) fn register<M: UserDataMethods<Vector>>(methods: &mut M) {
-    methods.add_meta_method(MetaMethod::BNot, |lua, _, ()| -> mlua::Result<()> {
-        Err(Error::runtime(format!(
-            "{}attempt to perform bitwise operation on a vector value",
-            location(lua, 1)
-        )))
-    });
 }
 
 fn evaluate(operation: MetaMethod, left: &Value, right: &Value) -> Option<Vector> {

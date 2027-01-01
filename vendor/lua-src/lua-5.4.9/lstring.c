@@ -273,3 +273,125 @@ Udata *luaS_newudata (lua_State *L, size_t s, int nuvalue) {
   return u;
 }
 
+
+#define MINVECTORS	128
+
+
+static void rehashvectors (Udata **vect, int osize, int nsize) {
+  int i;
+  for (i = osize; i < nsize; i++)
+    vect[i] = NULL;
+  for (i = 0; i < osize; i++) {
+    Udata *u = vect[i];
+    vect[i] = NULL;
+    while (u) {
+      Vector *v = getvector(u);
+      Udata *next = v->next;
+      unsigned int h = lmod(v->hash, nsize);
+      v->next = vect[h];
+      vect[h] = u;
+      u = next;
+    }
+  }
+}
+
+
+void luaS_resizevectors (lua_State *L, int nsize) {
+  vectortable *tb = &G(L)->vectors;
+  int osize = tb->size;
+  Udata **newvect;
+  if (nsize < osize)
+    rehashvectors(tb->hash, osize, nsize);
+  newvect = luaM_reallocvector(L, tb->hash, osize, nsize, Udata*);
+  if (l_unlikely(newvect == NULL)) {
+    if (nsize < osize)
+      rehashvectors(tb->hash, nsize, osize);
+  }
+  else {
+    tb->hash = newvect;
+    tb->size = nsize;
+    if (nsize > osize)
+      rehashvectors(newvect, osize, nsize);
+  }
+}
+
+
+void luaS_removevector (lua_State *L, Udata *u) {
+  vectortable *tb = &G(L)->vectors;
+  Vector *v = getvector(u);
+  Udata **p;
+  if (!v->shared)
+    return;
+  p = &tb->hash[lmod(v->hash, tb->size)];
+  while (*p != u)
+    p = &getvector(*p)->next;
+  *p = v->next;
+  tb->nuse--;
+}
+
+
+static unsigned int hashvector (const float *components, int kind) {
+  unsigned int words[4];
+  unsigned int h = cast_uint(kind);
+  int i;
+  memcpy(words, components, sizeof(words));
+  for (i = 0; i < 4; i++) {
+    h = (h ^ words[i]) * 0x9E3779B1u;
+    h ^= h >> 15;
+  }
+  return h;
+}
+
+
+Udata *luaS_newvector (lua_State *L, const float *components, int kind) {
+  global_State *g = G(L);
+  vectortable *tb = &g->vectors;
+  float values[4] = {0, 0, 0, 0};
+  int shared = 1;
+  int i;
+  unsigned int h;
+  GCObject *o;
+  Udata *u;
+  Vector *v;
+  for (i = 0; i < vectorsize(kind); i++) {
+    values[i] = components[i];
+    if (values[i] != values[i])
+      shared = 0;
+  }
+  h = hashvector(values, kind);
+  if (shared && tb->size > 0) {
+    for (u = tb->hash[lmod(h, tb->size)]; u != NULL; u = v->next) {
+      v = getvector(u);
+      if (v->hash == h && v->kind == kind &&
+          memcmp(v->components, values, sizeof(values)) == 0) {
+        if (isdead(g, u))
+          changewhite(u);
+        return u;
+      }
+    }
+  }
+  if (shared && tb->nuse >= tb->size) {
+    if (tb->size <= MAX_INT / 4)
+      luaS_resizevectors(L, tb->size > 0 ? tb->size * 2 : MINVECTORS);
+    if (l_unlikely(tb->size == 0))
+      luaM_error(L);
+  }
+  o = luaC_newobj(L, LUA_VVECTOR, sizeudata(0, sizeof(Vector)));
+  u = gco2u(o);
+  u->len = sizeof(Vector);
+  u->nuvalue = 0;
+  u->metatable = tb->metatable;
+  v = getvector(u);
+  memcpy(v->components, values, sizeof(values));
+  v->hash = h;
+  v->kind = cast_byte(kind);
+  v->shared = cast_byte(shared);
+  v->next = NULL;
+  if (shared) {
+    Udata **list = &tb->hash[lmod(h, tb->size)];
+    v->next = *list;
+    *list = u;
+    tb->nuse++;
+  }
+  return u;
+}

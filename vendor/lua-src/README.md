@@ -35,6 +35,13 @@ the random order of the table.
 The string library has the `blob` functions of CfxLua. A blob is a long
 string with contents that can change. It never equals a normal string.
 
+A vector is a second kind of full userdata (`LUA_VVECTOR`). Equal vectors
+are one object, which the state finds in a table next to the one for short
+strings, so they are the same table key and a new vector needs one small
+allocation. The virtual machine reads `v.x`, `#v`, `v == w` and does
+`+ - * /` itself. Everything else calls the metamethods of the table given
+to `lua_setvectormetatable`, which the caller has to keep alive.
+
 The math library reads an already-numeric first argument from its stack
 slot. All other inputs use Lua's original conversion and argument errors.
 

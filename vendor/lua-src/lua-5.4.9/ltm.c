@@ -145,8 +145,52 @@ static int callbinTM (lua_State *L, const TValue *p1, const TValue *p2,
 }
 
 
+static int vectoroperand (const TValue *o, int kind, float *components) {
+  if (ttisvector(o)) {
+    if (vectorvalue(o)->kind != kind)
+      return 0;
+    memcpy(components, vectorvalue(o)->components, 4 * sizeof(float));
+  }
+  else if (ttisnumber(o)) {
+    float number = ttisinteger(o) ? (float)ivalue(o) : (float)fltvalue(o);
+    components[0] = components[1] = components[2] = components[3] = number;
+  }
+  else
+    return 0;
+  return 1;
+}
+
+
+static int vectorarith (lua_State *L, const TValue *p1, const TValue *p2,
+                        StkId res, TMS event) {
+  float a[4], b[4];
+  int kind, i;
+  if (!ttisvector(p1) && !ttisvector(p2))
+    return 0;
+  kind = vectorvalue(ttisvector(p1) ? p1 : p2)->kind;
+  if (kind == LUA_QUATERNION || !vectoroperand(p1, kind, a) ||
+      !vectoroperand(p2, kind, b))
+    return 0;
+  for (i = 0; i < vectorsize(kind); i++) {
+    switch (event) {
+      case TM_ADD: a[i] += b[i]; break;
+      case TM_SUB: a[i] -= b[i]; break;
+      case TM_MUL: a[i] *= b[i]; break;
+      case TM_DIV: a[i] /= b[i]; break;
+      case TM_UNM: a[i] = -a[i]; break;
+      default: return 0;
+    }
+  }
+  setuvalue(L, s2v(res), luaS_newvector(L, a, kind));
+  luaC_checkGC(L);
+  return 1;
+}
+
+
 void luaT_trybinTM (lua_State *L, const TValue *p1, const TValue *p2,
                     StkId res, TMS event) {
+  if (vectorarith(L, p1, p2, res, event))
+    return;
   if (l_unlikely(!callbinTM(L, p1, p2, res, event))) {
     switch (event) {
       case TM_BAND: case TM_BOR: case TM_BXOR:
