@@ -222,7 +222,7 @@ On Windows, JavaScript resources share one Node.js process to save memory. Each 
 **Files and network**
 
 - Scripts can write only to their own resource folder. Use `path.join(GetResourcePath(GetCurrentResourceName()), 'data.json')`. For another folder add `add_filesystem_permission RESOURCE write OTHER_RESOURCE` to `server.cfg`.
-- `fs` can read the resource folders that were there when the resource started. `require` loads files only from the own resource. Everything else returns `ERR_ACCESS_DENIED`.
+- `fs` can read the resource folders that were there when the resource started. `require` and `import` load files from these folders too, for example `require(GetResourcePath('other') + '/lib.js')`. Everything else returns `ERR_ACCESS_DENIED`.
 - Network access is open, including local services. Restrict it with the host firewall.
 - The Node executable check is cached in `.fxserver-node-flag-v1-*` in the server root. It is safe to delete while stopped.
 

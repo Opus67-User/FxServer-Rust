@@ -27,9 +27,8 @@ The scripts run in a separate process and work with the rest of the server: even
 - In a loop, a native call takes 0.001 to 0.004 ms, because it goes to another process. On FXServer it takes 0.0001 to 0.001 ms. The first call after a pause takes about 0.05 ms. Exports and events take about 0.02 ms, twice as long as on FXServer.
 - The folder name must not contain spaces.
 - JavaScript files of the resource run in the server.
-- Callbacks between a protected resource and a [C# resource](csharp.md) are not supported.
 
-The same test scripts gave the same 75 lines on FXServer 38790 and here. They are not protected. A purchased resource was not tested.
+The same test scripts gave the same 75 lines on FXServer 38790 and here. Callbacks between such a script and a [C# resource](csharp.md) gave the same 10 lines on FXServer 38781 and here. The test scripts are not protected. A purchased resource was not tested.
 
 ```powershell
 $env:FXSERVER_ESCROW_BINARY = 'C:\Cfx\38790\fxserver-rust.exe'
@@ -42,6 +41,7 @@ The test also needs a key in `CFX_BENCH_LICENSE_KEY` and a binary with the [Cfx 
 ## Limits
 
 - A missing entitlement shows as a rejected package or manifest. The resource stays stopped, and the message does not say why.
+- `file_set` packages are prepared as on FXServer, but no client has downloaded one from a protected resource yet.
 - Gameplay anti-cheat enforcement is unverified.
 
 ## Build from source

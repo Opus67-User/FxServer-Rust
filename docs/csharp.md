@@ -5,7 +5,7 @@ C# server scripts run in the original Cfx Mono runtime, in a separate process. A
 **Needs:** the original Cfx runtime.
 
 - **Windows:** `FXServer.exe` downloads it on its first start.
-- **Linux:** run `./start.sh --csharp` once.
+- **Linux:** run `./start.sh --cfx` once.
 
 C# code has full access to the computer. Allow each resource you trust in `server.cfg`, before its `ensure` line:
 
@@ -14,7 +14,7 @@ add_unsafe_csharp_permission vMenu.Enhanced
 ensure vMenu.Enhanced
 ```
 
-`@other-resource/file.net.dll` references are not supported. `mono_rt2` assemblies are skipped, as on FXServer since 2026-06-30.
+`@other-resource/file.net.dll` loads an assembly of another resource. The resource that loads it needs the permission. `mono_rt2` assemblies are skipped, as on FXServer since 2026-06-30.
 
 ## Checked against FXServer 38781
 
@@ -24,6 +24,8 @@ ensure vMenu.Enhanced
 | Events, callbacks, commands, convars, KVP, files, state bags, colshapes | Same |
 | Player events, deferrals, routing buckets, entities, network events with one FiveM client | Same |
 | Restart and stop of a C# resource | Same |
+| Assembly of another resource, `@other/file.net.dll` | Same |
+| Callbacks between C# and a script in the separate Cfx process | Same |
 | vMenu.Enhanced 1.0.22, unmodified source build | Loads, its update check and network bridge work |
 | Text of the error when an export throws | Different |
 | Native calls and events from other threads | Run on the server thread at the next tick |
