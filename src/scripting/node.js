@@ -35,6 +35,7 @@ function openChannel(functions, handles) {
     }
 }
 let answers = {};
+let answersLeft = 0;
 let serverWaits = true, asked = false, listening = false;
 function wake() {
     if (serverWaits || asked) return;
@@ -64,14 +65,15 @@ async function receive() {
     return input;
 }
 function bridge(request, logs) {
-    if (typeof request !== 'string' || Buffer.byteLength(request) > 512 * 1024 * 1024) return null;
+    if (typeof request !== 'string') return null;
+    if (request.length > 128 * 1024 * 1024 && Buffer.byteLength(request) > 512 * 1024 * 1024) return null;
     try {
-        const [operation, method] = JSON.parse(request);
-        if (operation === 'now') return JSON.stringify(process.uptime() * 1000);
-        if (operation === 'normalize') return JSON.stringify(path.normalize(method));
-        if (Object.hasOwn(answers, request)) {
+        if (request === '["now"]') return JSON.stringify(process.uptime() * 1000);
+        if (request.startsWith('["normalize",')) return JSON.stringify(path.normalize(JSON.parse(request)[1]));
+        if (answersLeft && Object.hasOwn(answers, request)) {
             const answer = answers[request];
             delete answers[request];
+            answersLeft--;
             return answer;
         }
         if (!serverWaits) {
@@ -138,6 +140,7 @@ async function main() {
     const [name, scripts, sources, discover, resourceRoot, permissions, folders, known, names] = JSON.parse(read());
     answers = known;
     if (names) answers['["names"]'] = names;
+    answersLeft = Object.keys(answers).length;
     const nativeFunctions = loadNativeFunctions(permissions.child_process);
     const [context, collectGarbage] = link.exclusive(() =>
         [vm.createContext(vm.constants?.DONT_CONTEXTIFY ?? {}), findGarbageCollector()]);
