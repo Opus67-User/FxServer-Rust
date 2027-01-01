@@ -111,7 +111,7 @@ pub(super) fn register(
                 .and_then(|id| query(read.as_ref()?, id))
                 .unwrap_or_default())
         })?;
-        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+        globals.raw_set(name, wrap_query(lua, lookup, hash)?)?;
     }
     Ok(())
 }

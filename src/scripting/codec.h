@@ -1,23 +1,10 @@
 #ifndef FXSERVER_CODEC_H
 #define FXSERVER_CODEC_H
 
-#define LUA_CORE
-#include <lua.h>
+#include "lua_tables.h"
 
-#include <lgc.h>
-#include <lobject.h>
-#include <lstate.h>
-#include <lstring.h>
-#include <ltable.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef _MSC_VER
-#define THREAD_LOCAL __declspec(thread)
-#else
-#define THREAD_LOCAL _Thread_local
-#endif
 
 enum { MAX_BYTES = 64 * 1024 * 1024, KEPT_BYTES = 256 * 1024, VECTOR_KEY_BYTES = 17 };
 

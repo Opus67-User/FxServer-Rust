@@ -1,16 +1,16 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
 use super::{
     arguments::{
-        ScalarArgument, c_string, convert_string, null_argument_message, scalar_argument,
-        string_argument,
+        ScalarArgument, argument_factory, c_string, convert_string, null_argument_message,
+        scalar_argument, string_argument,
     },
     vectors::Vector,
 };
 use crate::{
-    scripting::{ScriptResources, builtin::Builtin},
+    scripting::ScriptResources,
     server::{
         DECOY_NEEDS_ONESYNC, PlayerModifiers, PlayerProtection, PlayerSnapshot, PlayerWanted,
         ScriptWorld, Sessions,
@@ -249,7 +249,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
         Ok(player.unwrap_or_default())
     })?;
     let name = "GetPlayerFromStateBagName";
-    globals.raw_set(name, wrap_query(lua, lookup, name, PLAYER_FROM_BAG_HASH)?)
+    globals.raw_set(name, wrap_query(lua, lookup, PLAYER_FROM_BAG_HASH)?)
 }
 
 pub(super) fn register_decoy(
@@ -517,7 +517,7 @@ pub(super) fn register_sync(
                 .unwrap_or_default();
             Ok(Vector::xyz(value))
         })?;
-        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+        globals.raw_set(name, wrap_query(lua, lookup, hash)?)?;
     }
     for (name, hash, query) in [
         (
@@ -536,7 +536,7 @@ pub(super) fn register_sync(
                 .and_then(|id| world.as_ref()?.player_protection(id))
                 .map_or(0, query))
         })?;
-        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+        globals.raw_set(name, wrap_query(lua, lookup, hash)?)?;
     }
     for (name, hash, query) in [
         (
@@ -571,7 +571,7 @@ pub(super) fn register_sync(
                 .and_then(|id| world.as_ref()?.player_modifiers(id))
                 .map_or(0.0, query))
         })?;
-        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+        globals.raw_set(name, wrap_query(lua, lookup, hash)?)?;
     }
     for (name, hash, query) in [
         (
@@ -599,7 +599,7 @@ pub(super) fn register_sync(
                 Value::Boolean(false)
             })
         })?;
-        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+        globals.raw_set(name, wrap_query(lua, lookup, hash)?)?;
     }
     let world = world.clone();
     let lookup = lua.create_function(move |_, id: LuaString| {
@@ -613,7 +613,7 @@ pub(super) fn register_sync(
         })
     })?;
     let name = "GetPlayerInvincible";
-    globals.raw_set(name, wrap_query(lua, lookup, name, INVINCIBLE_HASH)?)
+    globals.raw_set(name, wrap_query(lua, lookup, INVINCIBLE_HASH)?)
 }
 
 pub(super) fn register_wanted(
@@ -672,7 +672,7 @@ pub(super) fn register_wanted(
         })
     })?;
     let name = "GetPlayerTimeInPursuit";
-    globals.raw_set(name, wrap_query(lua, lookup, name, 0x7ade_63e1)?)
+    globals.raw_set(name, wrap_query(lua, lookup, 0x7ade_63e1)?)
 }
 
 fn register_wanted_query<R: IntoLua>(
@@ -686,7 +686,7 @@ fn register_wanted_query<R: IntoLua>(
     let world = world.clone();
     let lookup =
         lua.create_function(move |_, id: LuaString| Ok(query(wanted_state(world.as_ref(), &id))))?;
-    globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)
+    globals.raw_set(name, wrap_query(lua, lookup, hash)?)
 }
 
 fn wanted_state(world: Option<&ScriptWorld>, id: &LuaString) -> PlayerWanted {
@@ -754,16 +754,11 @@ fn register_query<R: IntoLua>(
         let id = script_player_id(&id.as_bytes()).unwrap_or_default();
         Ok(query(roster.sessions.as_ref(), id))
     })?;
-    let wrapped = wrap_query(lua, lookup, name, hash)?;
+    let wrapped = wrap_query(lua, lookup, hash)?;
     globals.raw_set(name, wrapped)
 }
 
-pub(super) fn wrap_query(
-    lua: &Lua,
-    lookup: Function,
-    name: &'static str,
-    hash: i64,
-) -> mlua::Result<Function> {
+pub(super) fn wrap_query(lua: &Lua, lookup: Function, hash: i64) -> mlua::Result<Function> {
     const SOURCE: &str = r#"
 local lookup, native_string, null_id = ...
 local fail = error
@@ -773,21 +768,14 @@ return function(id, ...)
     return lookup(id, ...)
 end
 "#;
-    thread_local! {
-        static QUERIES: RefCell<HashMap<&'static str, Builtin>> = RefCell::default();
-    }
-    QUERIES
-        .with_borrow_mut(|queries| {
-            queries
-                .entry(name)
-                .or_insert_with(|| Builtin::new(name, SOURCE))
-                .load(lua)
-        })?
-        .call::<Function>((
-            lookup,
-            string_argument(lua)?,
-            null_argument_message(hash, 0),
-        ))
+    argument_factory(lua, "Player query", |lua| {
+        crate::scripting::builtin::load!(lua, "Player query", SOURCE)
+    })?
+    .call((
+        lookup,
+        string_argument(lua)?,
+        null_argument_message(hash, 0),
+    ))
 }
 
 fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua::Result<()> {
@@ -812,10 +800,7 @@ fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> ml
             .and_then(|id| roster.sessions.as_ref()?.player_tokens(id))
             .and_then(|tokens| tokens.get(index).cloned()))
     })?;
-    globals.raw_set(
-        "GetPlayerToken",
-        wrap_query(lua, token, "GetPlayerToken", TOKEN_HASH)?,
-    )?;
+    globals.raw_set("GetPlayerToken", wrap_query(lua, token, TOKEN_HASH)?)?;
     register_query(
         lua,
         globals,
@@ -837,7 +822,7 @@ fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> ml
             .identifiers(&id)
             .and_then(|ids| ids.get(index).cloned()))
     })?;
-    let by_index = wrap_query(lua, by_index, "GetPlayerIdentifier", IDENTIFIER_HASH)?;
+    let by_index = wrap_query(lua, by_index, IDENTIFIER_HASH)?;
     globals.raw_set("GetPlayerIdentifier", by_index)?;
 
     let roster = Rc::clone(players);
@@ -918,10 +903,7 @@ fn register_commerce(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua:
                 .is_some_and(|sessions| sessions.owns_sku(id, sku))
         })))
     })?;
-    globals.raw_set(
-        "DoesPlayerOwnSkuExt",
-        wrap_query(lua, owns, "DoesPlayerOwnSkuExt", OWNS_SKU)?,
-    )
+    globals.raw_set("DoesPlayerOwnSkuExt", wrap_query(lua, owns, OWNS_SKU)?)
 }
 
 #[test]

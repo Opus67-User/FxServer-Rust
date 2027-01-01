@@ -486,7 +486,9 @@ fn start_resource(
         .metadata
         .entries(natives::oal::MANIFEST_KEY)
         .is_empty();
-    natives::lazy::remember(&lua)?;
+    if node.is_some() {
+        natives::lazy::remember(&lua)?;
+    }
     if direct_natives {
         natives::oal::install(&lua)?;
     }

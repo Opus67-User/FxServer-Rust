@@ -142,6 +142,7 @@ fn main() {
         println!("cargo:rerun-if-changed={source}");
     }
     println!("cargo:rerun-if-changed=src/scripting/codec.h");
+    println!("cargo:rerun-if-changed=src/scripting/lua_tables.h");
     cc::Build::new()
         .files(sources)
         .include("vendor/lua-src/lua-5.4.9")

@@ -3,6 +3,7 @@ use std::ffi::{CStr, c_int};
 use mlua::{Function, Lua, Result, Table, Value, ffi};
 
 unsafe extern "C-unwind" {
+    fn fxserver_compact_table(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_finalize_tables(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_noop(state: *mut ffi::lua_State) -> c_int;
     fn fxserver_defer(state: *mut ffi::lua_State) -> c_int;
@@ -15,6 +16,10 @@ unsafe extern "C-unwind" {
 
 pub(super) fn noop(lua: &Lua) -> Result<Function> {
     unsafe { lua.create_c_function(fxserver_noop) }
+}
+
+pub(super) fn compact_table(lua: &Lua, table: &Table) -> Result<()> {
+    unsafe { lua.create_c_function(fxserver_compact_table)? }.call(table)
 }
 
 pub(super) fn finalize_tables(lua: &Lua) -> Result<()> {

@@ -41,10 +41,13 @@ pub(in crate::scripting) fn install(lua: &Lua, direct: bool) -> Result<()> {
         .chain(ALIASES.iter().copied())
     {
         if let Value::Function(native) = globals.raw_get(name)? {
-            natives.raw_set(name, native)?;
+            if direct {
+                natives.raw_set(name, native)?;
+            }
             globals.raw_set(name, Value::Nil)?;
         }
     }
+    crate::scripting::native_functions::compact_table(lua, &globals)?;
     let citizen: Table = globals.raw_get("Citizen")?;
     crate::scripting::library::add(lua, &citizen, "LoadNative", move |lua, _, arguments| {
         let name = crate::scripting::library::called_name(lua);

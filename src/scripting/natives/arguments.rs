@@ -10,7 +10,7 @@ pub(super) fn string_getter(lua: &Lua) -> mlua::Result<Function> {
     unsafe { lua.create_c_function(fxserver_new_string_getter) }
 }
 
-fn argument_factory(
+pub(super) fn argument_factory(
     lua: &Lua,
     name: &str,
     create: impl FnOnce(&Lua) -> mlua::Result<Function>,
