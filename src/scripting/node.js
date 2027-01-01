@@ -67,7 +67,7 @@ function bridge(request, logs) {
     if (typeof request !== 'string' || Buffer.byteLength(request) > 512 * 1024 * 1024) return null;
     try {
         const [operation, method] = JSON.parse(request);
-        if (operation === 'now') return JSON.stringify(performance.now());
+        if (operation === 'now') return JSON.stringify(process.uptime() * 1000);
         if (operation === 'normalize') return JSON.stringify(path.normalize(method));
         if (Object.hasOwn(answers, request)) {
             const answer = answers[request];
@@ -880,13 +880,13 @@ async function main() {
     lazy('EventEmitter2', () => run('(' + loadEventEmitter2 + ')()'));
     lazy('msgpack', () => run('(' + loadMsgpack + ')()'));
     async function settle(result, filename) {
-        const limit = performance.now() + 5000;
+        const limit = process.uptime() + 5;
         let settled = false;
         result.finally(() => { settled = true; }).catch(() => {});
         while (!settled) {
             await new Promise(resolve => setImmediate(resolve));
             if (settled) break;
-            if (performance.now() > limit) {
+            if (process.uptime() > limit) {
                 result.catch(error => context.console.error('Script failed', filename, String(error)));
                 return;
             }
@@ -914,12 +914,15 @@ async function main() {
     builtins.installLoader(loader);
     matchNodeGlobals(context, run);
     let loadError;
-    const { setFlagsFromString } = require('node:v8');
-    if (ahead) setFlagsFromString('--no-lazy');
+    const setFlag = flag => ahead && require('node:v8').setFlagsFromString(flag);
+    setFlag('--no-lazy');
     for (const script of scripts) script[1] = esModules.prepareScript(script[1], script[0].replaceAll('\\', '/'));
-    if (ahead) setFlagsFromString('--lazy');
+    setFlag('--lazy');
     function releaseMemory() {
+        const { setFlagsFromString } = require('node:v8');
+        setFlagsFromString('--compact-on-every-full-gc');
         collectGarbage({ type: 'major', execution: 'sync', flavor: 'last-resort' });
+        setFlagsFromString('--no-compact-on-every-full-gc');
         nativeFunctions?.releaseMemory();
     }
     async function loadScript(index) {

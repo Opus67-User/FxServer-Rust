@@ -1,3 +1,16 @@
+function lazily(target, name, load, enumerable = true) {
+    const define = value => Object.defineProperty(target, name, { value, writable: true, configurable: true, enumerable });
+    return Object.defineProperty(target, name, {
+        configurable: true, enumerable,
+        get() {
+            const value = load();
+            define(value);
+            return value;
+        },
+        set: define
+    });
+}
+
 const deniedBuiltins = ['child_process', 'cluster', 'inspector', 'inspector/promises', 'repl', 'test', 'trace_events', 'vm', 'wasi',
     'worker_threads'];
 
@@ -70,12 +83,9 @@ function createChildProcess() {
 
 function createProcess(context, root, permissions) {
     const { EventEmitter } = require('node:events');
-    const { PassThrough } = require('node:stream');
     const output = (fd, write) => Object.assign(new EventEmitter(), {
         fd, isTTY: false, writable: true, write: message => { write(String(message)); return true; }, end() {}
     });
-    const stdin = Object.assign(new PassThrough(), { fd: 0, isTTY: false });
-    stdin.end();
     const prototype = Object.create(EventEmitter.prototype, {
         constructor: { value: function process() {}, writable: true, configurable: true }
     });
@@ -87,11 +97,12 @@ function createProcess(context, root, permissions) {
     const restricted = () => {
         throw Object.assign(Error('Access to this API has been restricted.'), { code: 'ERR_ACCESS_DENIED' });
     };
-    let environmentFlags;
-    Object.defineProperty(system, 'allowedNodeEnvironmentFlags', {
-        configurable: true, enumerable: true,
-        get: () => environmentFlags ??= new Set(process.allowedNodeEnvironmentFlags),
-        set(value) { environmentFlags = value; }
+    lazily(system, 'allowedNodeEnvironmentFlags', () => new Set(process.allowedNodeEnvironmentFlags));
+    lazily(system, 'stdin', () => {
+        const { PassThrough } = require('node:stream');
+        const stdin = Object.assign(new PassThrough(), { fd: 0, isTTY: false });
+        stdin.end();
+        return stdin;
     });
     return Object.assign(system, {
         title: 'node', platform: process.platform, arch: process.arch, version: process.version,
@@ -109,7 +120,7 @@ function createProcess(context, root, permissions) {
         constrainedMemory: process.constrainedMemory, threadCpuUsage: process.threadCpuUsage,
         hasUncaughtExceptionCaptureCallback: () => false,
         ref() {}, unref() {}, setSourceMapsEnabled() {},
-        sourceMapsEnabled: false, domain: null, stdin,
+        sourceMapsEnabled: false, domain: null,
         stdout: output(1, message => context.console.log(message)),
         stderr: output(2, message => context.console.error(message))
     });
@@ -148,10 +159,10 @@ function matchNodeGlobals(context, run) {
     const stream = write => Object.assign(new (require('node:events'))(), {
         write(text) { write(String(text).replace(/\n$/, '')); return true; }
     });
-    const { Console } = require('node:console');
-    const full = new Console({ stdout: stream(log), stderr: stream(error), colorMode: false });
+    let full;
+    const createFull = () => full ??= new (require('node:console').Console)({ stdout: stream(log), stderr: stream(error), colorMode: false });
     for (const name of ['time', 'timeLog', 'timeEnd', 'count', 'countReset', 'group', 'groupCollapsed', 'groupEnd',
-        'table', 'dir', 'dirxml', 'assert', 'trace']) context.console[name] = full[name];
+        'table', 'dir', 'dirxml', 'assert', 'trace']) lazily(context.console, name, () => createFull()[name]);
     context.console.debug = log;
     context.console.clear = () => {};
     context.console.assert = (value, ...args) => {
@@ -193,15 +204,19 @@ function installBuiltins(context, resourceRoot, permissions, folders) {
     const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = context;
     const local = new Map(Object.entries({
         process: system,
-        os: createOs(root),
         tty: {isatty: () => false, ReadStream: class ReadStream {}, WriteStream: class WriteStream {}},
         fs: files, 'fs/promises': undefined,
-        timers: {promises: require('node:timers/promises'), setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate},
-        v8: Object.fromEntries(['serialize', 'deserialize', 'Serializer', 'Deserializer', 'DefaultSerializer',
-            'DefaultDeserializer', 'getHeapStatistics', 'getHeapSpaceStatistics'].map(key => [key, require('node:v8')[key]])),
-        console: Object.assign(Object.create(context.console), { Console: require('node:console').Console }),
+        timers: {setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate},
+        console: lazily(Object.create(context.console), 'Console', () => require('node:console').Console),
         module: {}
     }));
+    lazily(local.get('timers'), 'promises', () => require('node:timers/promises'));
+    const created = {
+        os: () => createOs(root),
+        v8: () => Object.fromEntries(['serialize', 'deserialize', 'Serializer', 'Deserializer', 'DefaultSerializer',
+            'DefaultDeserializer', 'getHeapStatistics', 'getHeapSpaceStatistics'].map(key => [key, require('node:v8')[key]]))
+    };
+    for (const name of Object.keys(created)) local.set(name, undefined);
     for (const name of deniedBuiltins) {
         const allowed = name === 'worker_threads' ? permissions.worker
             : childBuiltins.includes(name) ? permissions.child_process
@@ -253,7 +268,7 @@ function installBuiltins(context, resourceRoot, permissions, folders) {
             if (native.has(key)) return require('node:' + key);
             if (key === 'fs/promises') return files.promises;
             if (local.has(key)) {
-                if (!local.get(key)) local.set(key, deniedBuiltin(key, context));
+                if (!local.get(key)) local.set(key, created[key]?.() ?? deniedBuiltin(key, context));
                 return local.get(key);
             }
             return builtin(id);
@@ -475,15 +490,19 @@ function resourceFilesystem(resourceRoot, context, folders) {
         }
     }
     for (const key of ['ReadStream', 'WriteStream']) {
-        files[key] = function (...args) {
-            if (!(this instanceof files[key])) return new files[key](...args);
-            invoke((...checkedArgs) => fs[key].apply(this, checkedArgs), 'create' + key, args);
-        };
-        files[key].prototype = fs[key].prototype;
+        lazily(files, key, () => {
+            const stream = function (...args) {
+                if (!(this instanceof stream)) return new stream(...args);
+                invoke((...checkedArgs) => fs[key].apply(this, checkedArgs), 'create' + key, args);
+            };
+            stream.prototype = fs[key].prototype;
+            return stream;
+        });
     }
     function denyRemaining(target, original) {
         for (const key of Object.keys(original)) {
-            if (!Object.hasOwn(target, key) && typeof original[key] === 'function') target[key] = function () { denied(); };
+            if (Object.hasOwn(target, key)) continue;
+            if (Object.getOwnPropertyDescriptor(original, key).get || typeof original[key] === 'function') target[key] = function () { denied(); };
         }
     }
     denyRemaining(files, fs);
