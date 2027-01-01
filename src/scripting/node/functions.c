@@ -12,6 +12,7 @@
 #define CALL __cdecl
 #else
 #include <dlfcn.h>
+#include <malloc.h>
 #define EXPORT __attribute__((visibility("default")))
 #define CALL
 #endif
@@ -309,6 +310,19 @@ static napi_value CALL receive_text(napi_env env, napi_callback_info info) {
 }
 #endif
 
+static napi_value CALL release_memory(napi_env env, napi_callback_info info) {
+    (void)env;
+    (void)info;
+#ifdef _WIN32
+    HEAP_OPTIMIZE_RESOURCES_INFORMATION request = {HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
+    HeapSetInformation(NULL, HeapOptimizeResources, &request, sizeof(request));
+    HeapCompact(GetProcessHeap(), 0);
+#else
+    malloc_trim(0);
+#endif
+    return NULL;
+}
+
 static int add_function(napi_env env, napi_value exports, const char *name, napi_callback run) {
     napi_value function;
     return node.create_function(env, name, strlen(name), run, NULL, &function) ||
@@ -316,7 +330,8 @@ static int add_function(napi_env env, napi_value exports, const char *name, napi
 }
 
 EXPORT napi_value CALL napi_register_module_v1(napi_env env, napi_value exports) {
-    if (!connect_node() || add_function(env, exports, "makeFunction", make_function))
+    if (!connect_node() || add_function(env, exports, "makeFunction", make_function) ||
+        add_function(env, exports, "releaseMemory", release_memory))
         return exports;
 #ifdef _WIN32
     if (!add_function(env, exports, "send", send_text) && !add_function(env, exports, "receive", receive_text) &&
