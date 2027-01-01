@@ -397,6 +397,13 @@ impl Entity {
         self.mount.map(|seat| i32::from(seat.index) - 2)
     }
 
+    pub(super) fn scope(&self) -> (Option<i32>, Option<f32>) {
+        (
+            (self.state == CloneState::Visible).then_some(self.bucket),
+            Some(self.culling_radius_squared).filter(|&radius| radius != 0.0),
+        )
+    }
+
     pub(crate) fn boat_condition(&self) -> Option<BoatCondition> {
         (self.net_type == BOAT_TYPE).then_some(self.flags.boat)
     }
@@ -944,8 +951,17 @@ impl World {
         (pending.expires > Instant::now()).then_some((token, pending))
     }
 
-    pub(super) fn entity(&self, object_id: u16) -> Option<Entity> {
-        self.entities.get(&object_id).copied()
+    pub(super) fn entity(&self, object_id: u16) -> Option<&Entity> {
+        self.entities.get(&object_id)
+    }
+
+    pub(super) fn entities_in_order<'a>(&'a self) -> impl FnMut(u16) -> Option<&'a Entity> {
+        let mut entities = self.entities.iter().peekable();
+        move |object| {
+            while entities.next_if(|&(&id, _)| id < object).is_some() {}
+            let (_, entity) = entities.next_if(|&(&id, _)| id == object)?;
+            Some(entity)
+        }
     }
 
     pub(super) fn custom_entity_radius(&self, object: u16) -> bool {
@@ -958,15 +974,6 @@ impl World {
         self.players
             .get(&player)
             .is_some_and(|player| player.culling_radius_squared != 0.0)
-    }
-
-    pub(super) fn entity_scope(&self, object: u16) -> (Option<i32>, Option<f32>) {
-        self.entities.get(&object).map_or((None, None), |entity| {
-            (
-                (entity.state == CloneState::Visible).then_some(entity.bucket),
-                Some(entity.culling_radius_squared).filter(|&radius| radius != 0.0),
-            )
-        })
     }
 
     pub(super) fn player_radius_squared(&self, player: u16) -> Option<f32> {

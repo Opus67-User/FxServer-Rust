@@ -70,7 +70,7 @@ impl ScriptWorld {
         let Some(id) = world.handles.get(&handle).copied() else {
             return;
         };
-        let Some(initial) = world.entity(id) else {
+        let Some(initial) = world.entity(id).copied() else {
             return;
         };
         world.mark_removed(id);
@@ -90,6 +90,7 @@ impl ScriptWorld {
         while cursor != 0 && visited.insert(cursor) {
             let Some(carriage) = world
                 .entity(cursor)
+                .copied()
                 .filter(|entity| entity.net_type == TRAIN_TYPE)
             else {
                 break;

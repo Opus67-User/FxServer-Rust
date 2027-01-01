@@ -36,6 +36,7 @@ impl ScriptWorld {
                 world
                     .entity(id)
                     .filter(|entity| entity.state != CloneState::Removed)
+                    .copied()
             })
     }
 

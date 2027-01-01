@@ -1,7 +1,7 @@
 use std::{fs::File, io::Read, path::Path};
 
 use anyhow::{Context, Result, ensure};
-use lz4_flex::block::{compress, decompress_into_with_dict};
+use lz4_flex::block::{compress_into, decompress_into_with_dict, get_maximum_output_size};
 use sha2::{Digest, Sha256};
 
 use crate::hash::rage_hash;
@@ -18,6 +18,7 @@ const DICTIONARY_SHA256: [u8; 32] = [
 const MAX_FRAME: u64 = u64::MAX >> 8;
 const MAX_FRAGMENTS: usize = 127;
 const CLONE_FRAGMENT_BITS: usize = 1050 * 8;
+const PACKET_HEADER: usize = 12;
 
 pub(in crate::server) struct Dictionary(Vec<u8>);
 
@@ -199,7 +200,7 @@ pub(super) fn encode_clones(
         return None;
     }
     let mut fragments = Vec::new();
-    let mut bits = BitWriter::default();
+    let mut bits = BitWriter::for_fragment();
     let width = id_width(large_ids);
     for record in records {
         let record_bits = match record {
@@ -216,7 +217,7 @@ pub(super) fn encode_clones(
             fragments.push(encode_packet(
                 "msgPackedClones",
                 header,
-                std::mem::take(&mut bits),
+                std::mem::replace(&mut bits, BitWriter::for_fragment()),
             )?);
         }
         match *record {
@@ -317,10 +318,11 @@ pub(super) fn encode_acks(frame: Option<u32>, acks: &[Ack], large_ids: bool) -> 
 
 fn encode_packet(name: &str, header: u64, mut bits: BitWriter) -> Option<Vec<u8>> {
     bits.write(3, 7)?;
-    let mut packet = Vec::new();
-    packet.extend(packet_type(name).to_le_bytes());
-    packet.extend(header.to_le_bytes());
-    packet.extend(compress(&bits.bytes));
+    let mut packet = vec![0; PACKET_HEADER + get_maximum_output_size(bits.bytes.len())];
+    packet[..4].copy_from_slice(&packet_type(name).to_le_bytes());
+    packet[4..PACKET_HEADER].copy_from_slice(&header.to_le_bytes());
+    let size = compress_into(&bits.bytes, &mut packet[PACKET_HEADER..]).ok()?;
+    packet.truncate(PACKET_HEADER + size);
     Some(packet)
 }
 
@@ -413,6 +415,13 @@ pub(super) struct BitWriter {
 }
 
 impl BitWriter {
+    fn for_fragment() -> Self {
+        Self {
+            bytes: Vec::with_capacity(CLONE_FRAGMENT_BITS / 8),
+            position: 0,
+        }
+    }
+
     pub(super) fn write(&mut self, width: usize, value: u64) -> Option<()> {
         if width > 64
             || (width < 64 && value >> width != 0)
@@ -469,13 +478,13 @@ pub(in crate::server) fn encode_test_clone_bits(fields: &[(usize, u64)]) -> Vec<
     }
     bits.write(3, 7).unwrap();
     let mut packet = packet_type("netclones").to_le_bytes().to_vec();
-    packet.extend(compress(&bits.bytes));
+    packet.extend(lz4_flex::block::compress(&bits.bytes));
     packet
 }
 
 #[cfg(test)]
 mod tests {
-    use lz4_flex::block::{compress_with_dict, decompress};
+    use lz4_flex::block::{compress, compress_with_dict, decompress};
 
     use super::*;
 

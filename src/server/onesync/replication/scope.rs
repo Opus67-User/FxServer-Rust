@@ -9,8 +9,8 @@ use crate::hash::rage_hash;
 
 use super::{
     BOAT_TYPE, BTreeMap, BTreeSet, CameraFocus, Entity, Footing, Motion, OBJECT_TYPE, Ordering,
-    PLAYER_TYPE, Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, StreamScope,
-    Turn, View, World,
+    PLAYER_TYPE, Recipient, Replication, STREAM_IN_DISTANCE, STREAM_OUT_DISTANCE, ScriptEntity,
+    StreamScope, Turn, View, World,
     collision::{CollisionMap, MapView},
     is_ped, is_vehicle,
     redm::{self, Place},
@@ -157,25 +157,30 @@ impl Recipient {
     }
 
     pub(super) fn spot(&self, position: Option<[f32; 3]>) -> Spot {
-        let mut spot = Spot {
-            position,
-            flat_distance: None,
-            distance: None,
-        };
         let Some([x, y, z]) = position else {
-            return spot;
+            return Spot {
+                position,
+                flat_distance: None,
+                distance: None,
+            };
         };
-        let nearest = |near: &mut Option<f32>, distance: f32| {
-            if near.is_none_or(|near| distance.total_cmp(&near).is_lt()) {
-                *near = Some(distance);
-            }
-        };
-        for [a, b, c] in [self.focus, self.camera_position].into_iter().flatten() {
+        let distances = |[a, b, c]: [f32; 3]| {
             let flat = (a - x).powi(2) + (b - y).powi(2);
-            nearest(&mut spot.flat_distance, flat);
-            nearest(&mut spot.distance, flat + (c - z).powi(2));
+            (flat, flat + (c - z).powi(2))
+        };
+        let focus = self.focus.map(distances);
+        let camera = self.camera_position.map(distances);
+        let (flat_distance, distance) = match (focus, camera) {
+            (Some((flat, full)), Some((other_flat, other_full))) => {
+                (Some(flat.min(other_flat)), Some(full.min(other_full)))
+            }
+            (focus, camera) => focus.or(camera).unzip(),
+        };
+        Spot {
+            position,
+            flat_distance,
+            distance,
         }
-        spot
     }
 
     fn sees(&self, position: [f32; 3], radius: f32) -> bool {
@@ -291,11 +296,12 @@ impl StreamScope<'_> {
         object: u16,
         entity: &Entity,
         position: Option<[f32; 3]>,
+        state: Option<&ScriptEntity>,
         known: bool,
     ) -> Option<bool> {
         let mut radius = None;
-        if let Some(world) = self.world {
-            let (bucket, own_radius) = world.entity_scope(object);
+        if self.world.is_some() {
+            let (bucket, own_radius) = state?.scope();
             if bucket != Some(recipient.bucket) {
                 return None;
             }

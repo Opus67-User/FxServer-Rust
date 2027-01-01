@@ -60,6 +60,7 @@ fn visibility(
                 id,
                 entity,
                 index.position(id),
+                scope.world.and_then(|world| world.entity(id)),
                 player.visible.contains_key(&id),
             )
             .is_some()

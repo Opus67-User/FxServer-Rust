@@ -151,12 +151,14 @@ impl ScriptWorld {
         } else {
             ped.coordinates.seat?.vehicle
         };
-        let vehicle = self.entity_for_object(id)?;
-        (vehicle.kind == 2).then_some(vehicle.handle)
+        let world = self.shared();
+        let vehicle = world.entity(id)?;
+        (vehicle.kind == 2 && vehicle.state != CloneState::Removed).then_some(vehicle.handle)
     }
 
     pub(crate) fn mount(&self, ped: Entity) -> Option<i32> {
-        let mount = self.entity_for_object(ped.mount?.vehicle)?;
+        let world = self.shared();
+        let mount = world.entity(ped.mount?.vehicle)?;
         (mount.state != CloneState::Removed).then_some(mount.handle)
     }
 
@@ -179,6 +181,7 @@ impl ScriptWorld {
         self.shared()
             .entity(object_id)
             .filter(|entity| entity.state != CloneState::Removed)
+            .copied()
     }
 
     pub(crate) fn entity_pool(&self, kind: u8) -> Vec<i32> {

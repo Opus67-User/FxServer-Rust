@@ -1,6 +1,6 @@
 use std::{
     cell::OnceCell,
-    cmp::{Ordering, Reverse},
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, atomic, mpsc},
@@ -12,7 +12,7 @@ use crate::config::{MAX_BIG_CLIENTS, MAX_LOCAL_ONESYNC_CLIENTS, SharedStartupSta
 use crate::hash::rage_hash;
 
 use super::{
-    RpcTarget, ScriptWorld,
+    RpcTarget, ScriptEntity, ScriptWorld,
     codec::{self, Ack, ClientClone, ClientPacket, ServerClone},
     control::{self, SERVER_OBJECT_SLOT},
     population::Population,
@@ -670,7 +670,7 @@ impl Replication {
         self.script_world.as_ref()
     }
 
-    pub(super) fn snapshot_player_ped(&self, player: u16) -> Option<Arc<super::ScriptEntity>> {
+    pub(super) fn snapshot_player_ped(&self, player: u16) -> Option<Arc<ScriptEntity>> {
         self.script_world.as_ref()?.snapshot_player_ped(player)
     }
 
@@ -1002,6 +1002,7 @@ impl Replication {
         if bags.only_global() {
             return holders;
         }
+        let mut states = world.entities_in_order();
         for (&object, entity) in &self.entities {
             let entity_bag = bags.contains(BagId::Entity(object));
             let player_bag = entity.entity_type == PLAYER_TYPE
@@ -1011,7 +1012,7 @@ impl Replication {
                     .is_some_and(|owner| owner.entity_id == Some(object))
                 && bags.contains(BagId::Player(entity.owner));
             if (entity_bag || player_bag)
-                && let (Some(bucket), _) = world.entity_scope(object)
+                && let Some((Some(bucket), _)) = states(object).map(ScriptEntity::scope)
             {
                 holders
                     .slots

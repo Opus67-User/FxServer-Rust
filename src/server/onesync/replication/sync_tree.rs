@@ -94,8 +94,20 @@ impl SyncTree {
         self.encode_nodes(mode, first, u64::MAX)
     }
 
+    pub(super) fn encode_creation(&self) -> [Option<Vec<u8>>; 2] {
+        [self.encode(CREATE, false), self.encode(UPDATE, true)]
+    }
+
     pub(super) fn encode_nodes(&self, mode: u8, first: bool, selected: u64) -> Option<Vec<u8>> {
-        let mut writer = BitOutput::default();
+        let sizes = self.nodes.iter().enumerate().filter_map(|(index, node)| {
+            node.as_ref()
+                .filter(|_| selected & (1 << index) != 0)
+                .map(|node| node.bits.len())
+        });
+        let mut writer = BitOutput {
+            bytes: Vec::with_capacity(sizes.sum::<usize>() + self.nodes.len()),
+            offset: 0,
+        };
         if mode == UPDATE {
             writer.write(1, 1);
         }
