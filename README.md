@@ -70,16 +70,16 @@ Started from txAdmin or with `--escrow`, a server with a license key takes its n
 
 ## Benchmarks
 
-Beta 52 against the original FXServer 38790 on Windows 11 with an i7-13700H.
+Beta 55 against the original FXServer 38790 on Windows 11 with an i7-13700H.
 
 | | FXServer | Rust |
 | --- | ---: | ---: |
-| Startup with 128 Lua resources | 1.54 s | **0.57 s** |
-| First start with 1 GB of stream files | 4.56 s | **0.33 s** |
-| Memory with 128 Lua resources | 133 MB | **61 MB** |
-| Memory with 8 JavaScript resources | 106 MB | **86 MB** |
-| HTTP requests, 8 open connections | 9,102/s | **14,509/s** |
-| HTTP requests, 8 workers opening new connections | 3,680/s | **4,118/s** |
+| Startup with 128 Lua resources | 0.95 s | **0.34 s** |
+| First start with 1 GB of stream files | 5.87 s | **0.45 s** |
+| Memory with 128 Lua resources | 134 MB | **59 MB** |
+| Memory with 8 JavaScript resources | 104 MB | **86 MB** |
+| HTTP requests, 8 open connections | 9,032/s | **15,039/s** |
+| HTTP requests, 8 workers opening new connections | **3,606/s** | 3,432/s |
 
 ![Lua batch times against FXServer 38790](docs/images/benchmarks.svg)
 
