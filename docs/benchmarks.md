@@ -1,21 +1,21 @@
 # Benchmarks
 
-Beta 52 against the original Windows FXServer 38790, measured on January 1, 2027 on one PC: Windows 11, i7-13700H, 32 GB. Both servers got the same resources and ran on localhost. The numbers do not predict gameplay latency or how many players fit on a server.
+Beta 55 against the original Windows FXServer 38790, measured on January 1, 2027 on one PC: Windows 11, i7-13700H, 32 GB. Both servers got the same resources and ran on localhost. The numbers do not predict gameplay latency or how many players fit on a server.
 
 ## Startup and memory
 
-Time until all resources run and the server answers. Median of 5 starts, and of 2 starts for the rows with stream files.
+Time until all resources run and the server answers. Median of 5 starts.
 
 | Workload | FXServer | Rust |
 | --- | ---: | ---: |
-| 128 Lua resources | 1,538 ms | **571 ms** |
-| 8 JavaScript resources | 1,331 ms | **527 ms** |
-| 4 resources with 2,000 stream files and 1 GB, first start | 4.56 s | **0.33 s** |
-| The same, second start | 1,428 ms | **160 ms** |
-| Memory with 128 Lua resources | 133 MB | **61 MB** |
-| Memory with 8 JavaScript resources | 106 MB | **86 MB** |
+| 128 Lua resources | 947 ms | **340 ms** |
+| 8 JavaScript resources | 1,602 ms | **535 ms** |
+| 4 resources with 2,000 stream files and 1 GB, first start | 5.87 s | **0.45 s** |
+| The same, second start | 2,051 ms | **215 ms** |
+| Memory with 128 Lua resources | 134 MB | **59 MB** |
+| Memory with 8 JavaScript resources | 104 MB | **86 MB** |
 
-The JavaScript memory was measured again with Beta 53, in which these resources share one Node.js process. Each still has its own thread and memory. With Beta 52 they needed 114 MB.
+JavaScript resources share one Node.js process. Each still has its own thread and memory.
 
 FXServer also checks its license online during the start. Rust ran in Local mode without that check.
 
@@ -25,12 +25,12 @@ Requests for `/dynamic.json`, median of both launch orders.
 
 | Connections | FXServer | Rust | FXServer p95 | Rust p95 |
 | --- | ---: | ---: | ---: | ---: |
-| 1 open connection | 973/s | **16,219/s** | 13.3 ms | 0.1 ms |
-| 8 open connections | 9,102/s | **14,509/s** | 1.7 ms | 1.1 ms |
-| 32 open connections | 8,111/s | **11,983/s** | 9.4 ms | 5.8 ms |
-| 1 worker, a new connection for each request | 601/s | **675/s** | 8.5 ms | 8.6 ms |
-| 8 workers, a new connection for each request | 3,680/s | **4,118/s** | 2.9 ms | 2.1 ms |
-| 32 workers, a new connection for each request | 3,684/s | **5,002/s** | 13.9 ms | 12.8 ms |
+| 1 open connection | 1,006/s | **13,262/s** | 6.9 ms | 0.2 ms |
+| 8 open connections | 9,032/s | **15,039/s** | 1.7 ms | 1.0 ms |
+| 32 open connections | 9,168/s | **10,226/s** | 6.8 ms | 6.0 ms |
+| 1 worker, a new connection for each request | 184/s | **261/s** | 15.9 ms | 15.7 ms |
+| 8 workers, a new connection for each request | **3,606/s** | 3,432/s | 10.9 ms | 9.9 ms |
+| 32 workers, a new connection for each request | 5,146/s | **5,776/s** | 16.7 ms | 8.3 ms |
 
 The rows with new connections were measured with a client written in Python and vary a lot between runs.
 
@@ -40,27 +40,27 @@ Median of both launch orders, in ms. Lower is better. JSON, MessagePack, events 
 
 | Workload | FXServer | Rust | |
 | --- | ---: | ---: | --- |
-| 1,000 `msgpack.pack` | 5.66 | **1.77** | 3.2 times as fast |
-| 1,000 `TriggerClientEvent` | 6.79 | **2.62** | 2.6 times as fast |
-| 15,000 KVP reads | 9.49 | **3.84** | 2.5 times as fast |
-| 1,000 `msgpack.unpack` | 6.69 | **3.01** | 2.2 times as fast |
-| 1,000 `TriggerEvent` | 18.28 | **8.50** | 2.2 times as fast |
-| 1,000 `GlobalState` reads | 7.41 | **3.68** | 2.0 times as fast |
-| 1,000 `json.encode` | 4.09 | **2.04** | 2.0 times as fast |
-| 25,000 `GetConvarInt` | 10.62 | **5.55** | 1.9 times as fast |
-| 2,000 KVP changes without saving | 16.68 | **9.82** | 1.7 times as fast |
-| 1,000 `json.decode` | 7.84 | **5.02** | 1.6 times as fast |
-| 4,000 natives by hash | 0.76 | **0.52** | 1.5 times as fast |
-| 25,000 `GetHashKey` | 2.94 | **2.02** | 1.5 times as fast |
-| 4,000 natives by name | 1.14 | **0.79** | 1.4 times as fast |
-| 5,000 rounds of resource information | 35.26 | **24.47** | 1.4 times as fast |
-| 300 KVP searches | 3.24 | **2.28** | 1.4 times as fast |
-| 2,000 `LoadResourceFile` | 182.1 | **136.0** | 1.3 times as fast |
-| 25,000 `GetResourceState` | 4.03 | **3.02** | 1.3 times as fast |
-| Math in a loop | 1.28 | **1.04** | 1.2 times as fast |
-| 3 `VerifyPasswordHash` | 252.7 | 268.5 | about the same |
+| 1,000 `msgpack.pack` | 6.59 | **1.61** | 4.1 times as fast |
+| 1,000 `TriggerClientEvent` | 7.50 | **2.21** | 3.4 times as fast |
+| 15,000 KVP reads | 11.34 | **3.93** | 2.9 times as fast |
+| 1,000 `TriggerEvent` | 21.38 | **8.52** | 2.5 times as fast |
+| 1,000 `msgpack.unpack` | 7.15 | **3.01** | 2.4 times as fast |
+| 1,000 `GlobalState` reads | 7.83 | **3.39** | 2.3 times as fast |
+| 1,000 `json.encode` | 4.46 | **2.05** | 2.2 times as fast |
+| 25,000 `GetConvarInt` | 11.76 | **5.70** | 2.1 times as fast |
+| 2,000 KVP changes without saving | 19.83 | **9.83** | 2.0 times as fast |
+| 2,000 `LoadResourceFile` | 229.7 | **126.3** | 1.8 times as fast |
+| 4,000 natives by hash | 0.79 | **0.48** | 1.7 times as fast |
+| 300 KVP searches | 3.71 | **2.26** | 1.6 times as fast |
+| 1,000 `json.decode` | 8.51 | **5.19** | 1.6 times as fast |
+| 4,000 natives by name | 1.28 | **0.80** | 1.6 times as fast |
+| 25,000 `GetHashKey` | 3.08 | **2.01** | 1.5 times as fast |
+| 25,000 `GetResourceState` | 4.64 | **3.20** | 1.4 times as fast |
+| 5,000 rounds of resource information | 38.13 | **26.95** | 1.4 times as fast |
+| Math in a loop | 1.33 | **1.01** | 1.3 times as fast |
+| 3 `VerifyPasswordHash` | 306.3 | 314.4 | about the same |
 
-Other programs were open during the runs. Rust was faster in both launch orders, except for `GetHashKey` and `LoadResourceFile`, which changed sides, and `VerifyPasswordHash`. A second math loop of only 0.15 ms is too short to compare.
+Rust was faster in both launch orders, except for `VerifyPasswordHash`. Requests from 8 workers with new connections changed sides between the orders. A second math loop of only 0.15 ms is too short to compare.
 
 ## Single calls
 
