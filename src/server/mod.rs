@@ -375,6 +375,7 @@ async fn serve(config: ServerConfig, citizen: Option<&std::path::Path>) -> Resul
         });
     }
 
+    crate::release_free_memory();
     ServerTasks {
         shutdown,
         listeners,

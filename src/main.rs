@@ -70,6 +70,13 @@ const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR | --cfx-init | -
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SERVER_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
+pub(crate) fn release_free_memory() {
+    unsafe extern "C" {
+        fn mi_collect(force: bool);
+    }
+    unsafe { mi_collect(true) };
+}
+
 fn main() -> ExitCode {
     LazyLock::force(&SERVER_START);
     console::output::install_panic_hook();
