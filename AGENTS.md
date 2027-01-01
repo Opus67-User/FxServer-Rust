@@ -109,7 +109,7 @@ Add these when they apply:
 | Native list or comparison tools | `python -B tools/native_inventory.py` and `python -B -m unittest discover -s tests -p test_native_parity.py` |
 | Speed claims | `tools/benchmarks/server_benchmark.py` before and after, release builds, same computer |
 
-GitHub runs the checks on Windows and Linux. Keep Windows-only code and tests behind `cfg(windows)`.
+GitHub runs the checks on Windows and Linux after a push. Do not wait for them and do not watch them: run the local checks, push and finish. Say in the report that the GitHub checks were not awaited. Keep Windows-only code and tests behind `cfg(windows)`.
 
 The `rust-review` plugin starts many subagents. Run it only when the user asks, and do not commit its `.rust-review-results/` folder.
 
@@ -119,7 +119,7 @@ A network test can time out when several test groups run at once. Repeat it alon
 
 ## Release
 
-1. Push `dev` with all checks green.
+1. Push `dev` once the local checks pass. Do not wait for the GitHub checks.
 2. Build from a clean worktree with `CFX_ESCROW_BRIDGE` set: `tools/packaging/package-windows.ps1 -SingleFile -Destination <new folder>`. Do not redirect its output inside PowerShell, that stops the build. For a test build add `-Fast`: about 2 minutes instead of 12, but the server runs a little slower. Never publish such a build.
 3. Run the C# check and the comparisons with the release build, and start `FXServer.exe` on a copy of a server folder.
 4. Point the README links to the new tag, raise `src/portable/release.txt` to the version after it (users see an update notice based on this file), push `dev`, and create the pre-release `v0.1.0-beta.N` on that commit with `FXServer.exe`, its SHA-256 and what was not tested.
