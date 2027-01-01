@@ -18,6 +18,7 @@ mod sessions;
 mod status;
 mod transport;
 mod voice;
+mod website_ping;
 
 use std::{
     io::{self, BufRead},
@@ -218,6 +219,14 @@ async fn serve(config: ServerConfig, citizen: Option<&std::path::Path>) -> Resul
         });
     }
     if let Some(listing) = listing {
+        let ping_state = state.clone();
+        let ping_shutdown = shutdown.subscribe();
+        background.spawn(async move {
+            tokio::select! {
+                () = website_ping::run(ping_state) => {}
+                () = wait_for_shutdown(ping_shutdown) => {}
+            }
+        });
         let listing_status = resource_status.listing_snapshot();
         let listing_state = state.clone();
         let listing_shutdown = shutdown.subscribe();

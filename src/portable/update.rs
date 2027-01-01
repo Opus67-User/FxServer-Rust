@@ -60,7 +60,7 @@ fn latest() -> Result<Option<String>> {
     newer(CURRENT, &fs::read(&list)?)
 }
 
-fn is_package() -> bool {
+pub(crate) fn is_package() -> bool {
     cfg!(any(fxserver_bundle, fxserver_escrow_host))
         || cfg!(target_os = "linux")
             && std::env::current_exe().is_ok_and(|exe| exe.with_file_name("start.sh").is_file())

@@ -27,6 +27,7 @@ ensure vMenu.Enhanced
 | `set sv_performancePage true` | Turns on the [performance page](performance.md) at start and prints its secret link. | `false` |
 | `set sv_remoteRcon true` | Lets other computers use RCON with `rcon_password`, as on FXServer. The password is sent unencrypted, so use a long one and a firewall rule. Without it only programs on the same computer can. Can be changed while the server runs. | `false` |
 | `set sv_updateNotice false` | Hides the message at every start that a newer FxServer-Rust is out. The server asks GitHub in the background and never updates itself. | `true` |
+| `set sv_websitePing false` | Stops the [ping](website-ping.md) that sends the join code of a publicly listed server to the FxServer-Rust website once a minute. Can be changed while the server runs. | `true` |
 | `add_ace group.admin bypassFOW allow` | The group sees players through cover. | Nobody |
 | `add_unsafe_csharp_permission RESOURCE` | Lets a [C# resource](csharp.md) run. | Not allowed |
 

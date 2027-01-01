@@ -1,0 +1,19 @@
+name = "fxserver-rust-ping"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[[routes]]
+pattern = "api.fxserver.hu"
+custom_domain = true
+
+[[d1_databases]]
+binding = "DB"
+
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1001"
+
+[ratelimits.simple]
+limit = 60
+period = 60

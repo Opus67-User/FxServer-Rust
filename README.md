@@ -65,6 +65,7 @@ add_unsafe_csharp_permission my_resource
 | `add_unsafe_worker_permission`, `add_unsafe_child_process_permission` | Let a JavaScript resource use workers or child processes. |
 | `add_unsafe_csharp_permission` | Lets a C# resource run. |
 | `sv_master1` | Leave it out to ask Cfx for a public entry. `sv_master1 ""` keeps an Online server off the [public list](docs/guide.md#public-server-list). |
+| `sv_websitePing` | `false` stops the [ping](docs/website-ping.md) that sends the join code of a publicly listed server to our website once a minute. |
 
 Started from txAdmin or with `--escrow`, a server with a license key takes its name, logo, description, tags, language and banner [from the Cfx Portal](docs/guide.md#server-name-and-logo).
 

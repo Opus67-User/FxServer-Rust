@@ -152,6 +152,7 @@ const CONVAR_NAMES: &[&str] = &[
     "sv_threadedClientHttp",
     "sv_updateNotice",
     "sv_useAccurateSends",
+    "sv_websitePing",
 ];
 
 const GAME_EVENT_CONVARS: [(&str, bool); 5] = [

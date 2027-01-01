@@ -71,6 +71,8 @@ jobs:
         run: |
           $env:TXADMIN_TEST_BINARY = (Resolve-Path target/debug/fxserver-rust.exe).Path
           node --test tests/txadmin.test.mjs
+      - name: Verify the receiver of the website ping
+        run: node --test tests/website-ping.test.mjs
       - name: Verify structured trace shutdown with slow and blocked readers
         if: runner.os == 'Windows'
         run: node tests/structured_trace_shutdown.cjs target/debug/fxserver-rust.exe
