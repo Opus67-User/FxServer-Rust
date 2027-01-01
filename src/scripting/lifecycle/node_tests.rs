@@ -21,6 +21,41 @@ fn node_and_lua_files_run_in_manifest_order_past_broken_files() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_sleeping_resources_receive_long_messages_whole() -> Result<()> {
+    for names in [&["first"][..], &["first", "second"]] {
+        let directory = tempfile::tempdir()?;
+        for name in names {
+            let root = directory.path().join(name);
+            std::fs::create_dir(&root)?;
+            std::fs::write(
+                root.join("fxmanifest.lua"),
+                "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'test.js', 'test.lua'}",
+            )?;
+            std::fs::write(root.join("test.js"), "exports('echo', value => value)")?;
+            std::fs::write(root.join("test.lua"), "")?;
+        }
+        let mut config = ServerConfig::default();
+        config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+        config.start_resources = names.iter().map(|&name| name.into()).collect();
+        let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+        let lua = runtime.lifecycle.resources.borrow()[0].test_lua().clone();
+        let _entered = crate::scripting::script_host::enter(&lua);
+        for length in [10, 70_000, 1_000_000] {
+            std::thread::sleep(Duration::from_millis(30));
+            let same: bool = lua
+                .load(format!(
+                    "local text = ('a'):rep({length}) return exports.first:echo(text) == text"
+                ))
+                .eval()?;
+            assert!(same);
+        }
+    }
+    assert!(BROKEN_SCRIPTS.take().is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_restarts_from_the_console_use_the_newest_files() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("probe");

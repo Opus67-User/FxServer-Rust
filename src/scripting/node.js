@@ -51,12 +51,11 @@ async function receive() {
     if (!freeRunning) return read();
     if (!listening) {
         listening = true;
-        const incoming = link.incoming();
-        incoming.on('data', chunk => {
+        const granted = chunk => {
             const text = chunk.toString();
             grant(chunk[chunk.length - 1] === 10 ? text : Buffer.concat([chunk, Buffer.from(read() ?? '')]).toString());
-        });
-        incoming.on('end', () => grant(null));
+        };
+        link.incoming(granted, () => grant(null));
     }
     asked = false;
     const granted = new Promise(resolve => { resume = resolve; });
