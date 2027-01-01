@@ -11,7 +11,6 @@ const OUTPUT_BYTES: usize = 1024;
 
 unsafe extern "C-unwind" {
     fn fxserver_json_encode(state: *mut ffi::lua_State) -> c_int;
-    fn fxserver_json_write(state: *mut ffi::lua_State) -> c_int;
 }
 
 #[unsafe(no_mangle)]
@@ -45,6 +44,7 @@ pub(super) struct Style {
     vector_arrays: bool,
     empty_table_as_array: bool,
     with_hole: bool,
+    single_line_arrays: bool,
 }
 
 impl Style {
@@ -64,14 +64,17 @@ impl Style {
             vector_arrays: setting("vectorarray")?,
             empty_table_as_array: setting("empty_table_as_array")?,
             with_hole: setting("with_hole")?,
+            single_line_arrays: setting("single_line")?,
         })
     }
 
     pub(super) fn flags(self) -> c_int {
-        c_int::from(!self.pretty && !self.sort_keys)
+        c_int::from(self.sort_keys)
             | c_int::from(self.vector_arrays) << 1
             | c_int::from(self.empty_table_as_array) << 2
             | c_int::from(self.with_hole) << 3
+            | c_int::from(self.pretty) << 4
+            | c_int::from(self.single_line_arrays) << 5
     }
 }
 
@@ -82,17 +85,6 @@ pub(super) fn register(
     return_null: Function,
     flags_pointer: LightUserData,
 ) -> Result<()> {
-    let native = |function: ffi::lua_CFunction, general: Value| -> Result<Function> {
-        unsafe {
-            lua.exec_raw((general, flags_pointer, &return_null), |state| {
-                for key in [c"__jsonorder", c"__jsontype"] {
-                    ffi::lua_pushstring(state, key.as_ptr());
-                }
-                ffi::lua_pushcclosure(state, function, 5);
-            })
-        }
-    };
-    let write = native(fxserver_json_write, Value::Nil)?;
     let null = return_null.clone();
     let general = lua.create_function(move |lua, (value, options): (Value, Option<Table>)| {
         let style = Style::read(&settings, options.as_ref())?;
@@ -100,19 +92,6 @@ pub(super) fn register(
             Some(options) => KeyOrder::read(lua, options.raw_get("keyorder")?)?,
             None => Rc::default(),
         };
-        let single_line_arrays = match &options {
-            Some(options) => options.raw_get("single_line")?,
-            None => None,
-        }
-        .unwrap_or(settings.raw_get("single_line")?);
-        let flags = style.flags();
-        if options.is_some()
-            && flags & 1 != 0
-            && key_order.keys.is_empty()
-            && let Some(text) = write.call::<Option<LuaString>>((&value, flags))?
-        {
-            return Ok(text);
-        }
         let mut encoder = Encoder {
             lua,
             output: Vec::with_capacity(OUTPUT_BYTES),
@@ -120,15 +99,19 @@ pub(super) fn register(
             null: &null,
             style,
             key_order,
-            single_line_arrays,
         };
         encoder.encode(value, 0)?;
         lua.create_string(encoder.output)
     })?;
-    json.raw_set(
-        "encode",
-        native(fxserver_json_encode, Value::Function(general))?,
-    )
+    let encode: Function = unsafe {
+        lua.exec_raw((general, flags_pointer, return_null), |state| {
+            for key in [c"__jsonorder", c"__jsontype"] {
+                ffi::lua_pushstring(state, key.as_ptr());
+            }
+            ffi::lua_pushcclosure(state, fxserver_json_encode, 5);
+        })?
+    };
+    json.raw_set("encode", encode)
 }
 
 #[derive(Default)]
@@ -177,7 +160,6 @@ struct Encoder<'a> {
     null: &'a Function,
     style: Style,
     key_order: Rc<KeyOrder>,
-    single_line_arrays: bool,
     object_budget: usize,
 }
 
@@ -328,7 +310,7 @@ impl Encoder<'_> {
                 self.push(",")?;
             }
             if self.style.pretty {
-                if !self.single_line_arrays {
+                if !self.style.single_line_arrays {
                     self.newline(depth + 1)?;
                 } else if index > 0 {
                     self.push(" ")?;
@@ -336,7 +318,7 @@ impl Encoder<'_> {
             }
             self.encode(value?, depth + 1)?;
         }
-        if has_values && self.style.pretty && !self.single_line_arrays {
+        if has_values && self.style.pretty && !self.style.single_line_arrays {
             self.newline(depth)?;
         }
         self.push("]")
@@ -533,15 +515,23 @@ mod tests {
                 local values = {number, -number, random(1000) / 8, random(100000) / 1000, 10.0 ^ random(40)}
                 assert(json.encode(values) == general(values))
             end
-            for _, options in ipairs({{}, {pretty = false}, {vectorarray = false}, {with_hole = false}}) do
-                local input = {1, nil, 3, vector3(1, 2, 3), {a = {}}}
-                json.setoption('vectorarray', options.vectorarray ~= false)
-                json.setoption('with_hole', options.with_hole ~= false)
-                local expected = json.encode(input)
-                json.setoption('vectorarray', true)
-                json.setoption('with_hole', true)
-                assert(json.encode(input, options) == expected)
+            for _, name in ipairs({'pretty', 'indent', 'single_line', 'vectorarray', 'empty_table_as_array', 'with_hole'}) do
+                for _, other in ipairs({'pretty', 'indent', 'single_line', 'sort_keys', 'unknown'}) do
+                    for round = 1, 24 do
+                        local options = {[name] = round % 2 == 0}
+                        if round % 3 > 0 then options[other] = round % 3 == 1 end
+                        if other ~= 'unknown' and round % 4 == 0 then json.setoption(other, true) end
+                        local v = {value(0), {value(0), vector3(1, 2, 3)}, {x = vector2(1, 2), y = {}}, 1, nil, 3}
+                        local forced = {keyorder = {}}
+                        for key, set in pairs(options) do forced[key] = set end
+                        local expected = json.encode(v, forced)
+                        assert(json.encode(v, options) == expected, name .. ' ' .. other .. ' ' .. round)
+                        if other ~= 'unknown' then json.setoption(other, false) end
+                    end
+                end
             end
+            assert(json.encode({1, {}, {a = 1}}, {indent = true}) ==
+                '[\n    1,\n    {},\n    {\n        "a": 1\n    }\n]')
             local cycle = {} cycle[1] = cycle
             assert(not pcall(json.encode, cycle) and json.encode({{1}}) == '[[1]]')
             "#,

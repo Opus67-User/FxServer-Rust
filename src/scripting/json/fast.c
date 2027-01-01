@@ -1,7 +1,16 @@
 #include "../codec.h"
 
 enum { MAX_PLAIN_DEPTH = 32, SPARSE_ARRAY_INDEX_CUTOFF = 11, TEXT_CHUNK = 4096, NUMBER_BYTES = 32 };
-enum { PLAIN = 1, VECTOR_ARRAYS = 2, EMPTY_TABLE_AS_ARRAY = 4, WITH_HOLE = 8 };
+enum {
+    SORT_KEYS = 1,
+    VECTOR_ARRAYS = 2,
+    EMPTY_TABLE_AS_ARRAY = 4,
+    WITH_HOLE = 8,
+    PRETTY = 16,
+    SINGLE_LINE = 32,
+    KEY_ORDER = 64,
+    INDENT = 128
+};
 enum { GENERAL = 1, FLAGS, NULL_FUNCTION, ORDER_KEY, TYPE_KEY };
 
 struct encoder {
@@ -34,6 +43,38 @@ static int put_literal(struct encoder *encoder, const char *text, size_t size) {
     memcpy(encoder->output.bytes + encoder->output.size, text, size);
     encoder->output.size += size;
     return 1;
+}
+
+static int put_newline(struct encoder *encoder, int depth) {
+    const size_t size = 1 + 4 * (size_t)depth;
+    if (!reserve(&encoder->output, size))
+        return 0;
+    uint8_t *to = encoder->output.bytes + encoder->output.size;
+    memset(to, ' ', size);
+    *to = '\n';
+    encoder->output.size += size;
+    return 1;
+}
+
+static int start_item(struct encoder *encoder, char separator, int depth) {
+    return put(encoder, separator) && (!(encoder->flags & PRETTY) || put_newline(encoder, depth + 1));
+}
+
+static int start_element(struct encoder *encoder, char separator, int depth) {
+    if ((encoder->flags & (PRETTY | SINGLE_LINE)) != (PRETTY | SINGLE_LINE))
+        return start_item(encoder, separator, depth);
+    return put(encoder, separator) && (separator == '[' || put(encoder, ' '));
+}
+
+static int put_colon(struct encoder *encoder) {
+    return put(encoder, ':') && (!(encoder->flags & PRETTY) || put(encoder, ' '));
+}
+
+static int finish_items(struct encoder *encoder, char separator, char start, char end, int depth) {
+    if (separator == start)
+        return put(encoder, start) && put(encoder, end);
+    const int lines = start == '{' || !(encoder->flags & SINGLE_LINE);
+    return (!(encoder->flags & PRETTY) || !lines || put_newline(encoder, depth)) && put(encoder, end);
 }
 
 static inline int needs_escape(uint64_t word) {
@@ -107,17 +148,21 @@ static int put_number(struct encoder *encoder, double value) {
     return 1;
 }
 
-static int put_vector(struct encoder *encoder, const char *key) {
+static int put_vector(struct encoder *encoder, const char *key, int depth) {
     const int array = encoder->flags & VECTOR_ARRAYS;
+    const char start = array ? '[' : '{';
     for (int index = 0; index < vector_dimensions(key); index++) {
         float component;
-        const char name[] = {'"', "xyzw"[index], '"', ':'};
+        const char separator = index ? ',' : start;
+        const char name[] = {'"', "xyzw"[index], '"'};
         memcpy(&component, key + 1 + 4 * index, sizeof(component));
-        if (!put(encoder, index ? ',' : array ? '[' : '{') ||
-            !(array || put_literal(encoder, name, sizeof(name))) || !put_number(encoder, component))
+        if (!(array ? start_element(encoder, separator, depth)
+                    : start_item(encoder, separator, depth) && put_literal(encoder, name, sizeof(name)) &&
+                          put_colon(encoder)) ||
+            !put_number(encoder, component))
             return 0;
     }
-    return put(encoder, array ? ']' : '}');
+    return finish_items(encoder, ',', start, array ? ']' : '}', depth);
 }
 
 static int put_table(struct encoder *encoder, Table *table, int depth);
@@ -142,7 +187,7 @@ static int put_value(struct encoder *encoder, const TValue *value, int depth) {
         return gcvalue(value) == gcvalue(encoder->null) && put_literal(encoder, "null", 4);
     case LUA_VUSERDATA: {
         const char *key = vector_key(value);
-        return key && put_vector(encoder, key);
+        return key && put_vector(encoder, key, depth);
     }
     }
     return ttisnil(value) && put_literal(encoder, "null", 4);
@@ -167,7 +212,8 @@ static int put_object(struct encoder *encoder, Table *table, unsigned int array_
         const TValue *value = &table->array[index];
         if (isempty(value))
             continue;
-        if (!put(encoder, separator) || !put_integer_key(encoder, (lua_Integer)index + 1) || !put(encoder, ':') ||
+        if (!start_item(encoder, separator, depth) || !put_integer_key(encoder, (lua_Integer)index + 1) ||
+            !put_colon(encoder) ||
             !put_value(encoder, value, depth + 1))
             return 0;
         separator = ',';
@@ -177,7 +223,7 @@ static int put_object(struct encoder *encoder, Table *table, unsigned int array_
         const Node *node = gnode(table, index);
         if (isempty(gval(node)))
             continue;
-        if (!put(encoder, separator))
+        if (!start_item(encoder, separator, depth))
             return 0;
         if (keytt(node) == LUA_VNUMINT) {
             if (!put_integer_key(encoder, keyival(node)))
@@ -189,21 +235,22 @@ static int put_object(struct encoder *encoder, Table *table, unsigned int array_
         } else {
             return 0;
         }
-        if (!put(encoder, ':') || !put_value(encoder, gval(node), depth + 1))
+        if (!put_colon(encoder) || !put_value(encoder, gval(node), depth + 1))
             return 0;
         separator = ',';
     }
-    return (separator == ',' || put(encoder, separator)) && put(encoder, '}');
+    return finish_items(encoder, separator, '{', '}', depth);
 }
 
 static int put_array(struct encoder *encoder, Table *table, lua_Integer last, int depth) {
     char separator = '[';
     for (lua_Integer position = 1; position <= last; position++) {
-        if (!put(encoder, separator) || !put_value(encoder, array_value(table, position), depth + 1))
+        if (!start_element(encoder, separator, depth) ||
+            !put_value(encoder, array_value(table, position), depth + 1))
             return 0;
         separator = ',';
     }
-    return (separator == ',' || put(encoder, separator)) && put(encoder, ']');
+    return finish_items(encoder, separator, '[', ']', depth);
 }
 
 static int is_array(int flags, lua_Integer last, lua_Integer present, int object) {
@@ -262,19 +309,58 @@ static int encode(lua_State *state, int flags) {
     return 0;
 }
 
+static int option_flag(const char *name) {
+    static const struct {
+        const char *name;
+        int flag;
+    } options[] = {
+        {"sort_keys", SORT_KEYS},
+        {"vectorarray", VECTOR_ARRAYS},
+        {"empty_table_as_array", EMPTY_TABLE_AS_ARRAY},
+        {"with_hole", WITH_HOLE},
+        {"pretty", PRETTY},
+        {"indent", INDENT},
+        {"single_line", SINGLE_LINE},
+        {"keyorder", KEY_ORDER},
+    };
+    for (size_t index = 0; index < sizeof(options) / sizeof(*options); index++) {
+        if (strcmp(options[index].name, name) == 0)
+            return options[index].flag;
+    }
+    return 0;
+}
+
+static int read_options(const Table *options, int flags) {
+    int given = 0;
+    int enabled = 0;
+    for (int index = 0; index < sizenode(options); index++) {
+        const Node *node = gnode(options, index);
+        if (isempty(gval(node)) || keytt(node) != ctb(LUA_VSHRSTR))
+            continue;
+        const int flag = option_flag(getshrstr(keystrval(node)));
+        given |= flag;
+        enabled |= flag == KEY_ORDER || !l_isfalse(gval(node)) ? flag : 0;
+    }
+    if ((given & INDENT) && !(given & PRETTY)) {
+        given |= PRETTY;
+        enabled |= enabled & INDENT ? PRETTY : 0;
+    }
+    return (flags & ~given) | enabled;
+}
+
 int fxserver_json_encode(lua_State *state) {
     const int count = lua_gettop(state);
-    const int flags = *(const int *)lua_touserdata(state, lua_upvalueindex(FLAGS));
-    if (count > 0 && lua_isnoneornil(state, 2) && (flags & PLAIN) && encode(state, flags))
-        return 1;
+    int flags = *(const int *)lua_touserdata(state, lua_upvalueindex(FLAGS));
+    if (count > 0 && (lua_isnoneornil(state, 2) || lua_istable(state, 2))) {
+        if (count > 1 && lua_istable(state, 2))
+            flags = read_options(hvalue(s2v(state->ci->func.p + 2)), flags);
+        if (!(flags & (SORT_KEYS | KEY_ORDER)) && encode(state, flags))
+            return 1;
+    }
     lua_pushvalue(state, lua_upvalueindex(GENERAL));
     lua_insert(state, 1);
     lua_call(state, count, 1);
     return 1;
-}
-
-int fxserver_json_write(lua_State *state) {
-    return encode(state, (int)lua_tointeger(state, 2));
 }
 
 static Table *new_table(lua_State *state, int first, int array, int fields) {
