@@ -1,6 +1,9 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    sync::{MutexGuard, PoisonError},
+};
 
-use super::{CloneState, Entity, ScriptWorld, Sight, VehicleSeat};
+use super::{CloneState, Entity, MapAnswers, ScriptWorld, VehicleSeat};
 
 impl ScriptWorld {
     pub(crate) fn entity_coordinates(&self, handle: i32) -> Option<[f32; 3]> {
@@ -75,22 +78,34 @@ impl ScriptWorld {
         matches.into_iter().map(|(_, id)| id).collect()
     }
 
-    pub(in crate::server::onesync) fn set_sight(&self, sight: Option<Sight>) {
-        *self
-            .0
-            .sight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = sight;
+    pub(crate) fn players_in_bucket(&self, bucket: i32) -> Vec<u16> {
+        let world = self.shared();
+        let players = world.players.iter();
+        players
+            .filter(|(_, player)| player.bucket == bucket)
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    fn map(&self) -> MutexGuard<'_, Option<Box<dyn MapAnswers>>> {
+        self.0.map.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(in crate::server::onesync) fn set_map(&self, map: Option<Box<dyn MapAnswers>>) {
+        *self.map() = map;
     }
 
     pub(crate) fn line_of_sight(&self, from: [f32; 3], to: [f32; 3]) -> Option<bool> {
-        let sight = self
-            .0
-            .sight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let sight = sight.as_ref()?;
-        Some(from.iter().chain(&to).all(|axis| axis.is_finite()) && sight(from, to))
+        let map = self.map();
+        let valid = from.iter().chain(&to).all(|axis| axis.is_finite());
+        Some(valid && map.as_ref()?.line_of_sight(from, to))
+    }
+
+    pub(crate) fn ground(&self, point: [f32; 3]) -> Option<Option<f32>> {
+        let map = self.map();
+        let map = map.as_ref()?;
+        let valid = point.iter().all(|axis| axis.is_finite());
+        Some(valid.then(|| map.ground(point)).flatten())
     }
 
     pub(crate) fn colshape_samples(&self) -> Vec<(i32, u8, [f32; 3])> {

@@ -54,6 +54,18 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "object",
     ),
     (
+        super::nearby::PLAYERS_IN_BUCKET as i64,
+        "GetPlayersInBucket",
+        "n",
+        "object",
+    ),
+    (
+        super::nearby::GROUND_Z as i64,
+        "GetGroundZ",
+        "nnn",
+        "object",
+    ),
+    (
         super::nearby::LINE_OF_SIGHT as i64,
         "HasLineOfSight",
         "nnnnnn",
@@ -918,7 +930,9 @@ mod tests {
 
     use super::{FloatWordBindings, bindings, dispatch_tables};
 
-    const CUSTOM: [&str; 5] = [
+    const CUSTOM: [&str; 7] = [
+        "GetGroundZ",
+        "GetPlayersInBucket",
         "GetPlayersInRadius",
         "HasLineOfSight",
         "SetCanSeePlayer",
@@ -970,7 +984,7 @@ mod tests {
         }
         assert_eq!(
             bindings().count(),
-            390 + super::super::unlisted::BINDINGS.len()
+            392 + super::super::unlisted::BINDINGS.len()
         );
         assert_eq!(layouts.len(), super::LAYOUT.signatures.len());
         assert_eq!(entries.raw_len(), bindings().count() + 2 * layouts.len());
@@ -1023,7 +1037,7 @@ mod tests {
         lua.load(
             r#"
 local invoke = Citizen.InvokeNative
-for _, unknown in ipairs({1, 389, 390, 391, 0x100000001, -1}) do
+for _, unknown in ipairs({1, 391, 392, 393, 0x100000001, -1}) do
     assert(invoke(unknown) == false)
     assert(invoke(unknown, Citizen.ResultAsInteger()) == 0)
 end

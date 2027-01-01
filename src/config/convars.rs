@@ -39,7 +39,7 @@ const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 10] = [
     ("onesync_forcemigration", true),
     ("sv_enablefogofwar", false),
     ("sv_shotcheck", false),
-    ("sv_lineofsight", false),
+    ("sv_mapnatives", false),
     ("sv_decoylearning", false),
     ("sv_randomwhtest", false),
 ];
@@ -133,7 +133,7 @@ const CONVAR_NAMES: &[&str] = &[
     "sv_entityLockdown",
     "sv_exposePlayerIdentifiersInHttpEndpoint",
     "sv_httpFileServerProxyOnly",
-    "sv_lineOfSight",
+    "sv_mapNatives",
     "sv_maxClientEndpointRequestSize",
     "sv_monitorEditWarning",
     "sv_netEventReassemblyMaxPendingEvents",

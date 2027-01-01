@@ -356,6 +356,8 @@ assert(ids(Citizen.InvokeNative(0x9AF09E1F, center, 20.0, Citizen.ResultAsObject
 assert(TriggerClientEventInRadius('near:1', center, 20.0, 'hello', 5) == 2)
 assert(TriggerClientEventInRadius('near:2', 0, 1, 30, 20, 'hello', 5) == 2)
 assert(TriggerClientEventInRadius('near:3', 900.0, 0.0, 0.0, 20.0) == 0)
+assert(ids(GetPlayersInBucket(0)) == '1,2,7,9' and #GetPlayersInBucket(5) == 0)
+assert(GetGroundZ(center) == nil and GetGroundZ(0, 1, 30) == nil)
 local blocked = HasLineOfSight(center, vector3(5.0, 1.0, 30.0))
 assert(not blocked or blocked == 0)
 "#,
@@ -378,6 +380,7 @@ same(GetPlayersInRadius(500, 0, 0, 10), []);
 same(TriggerClientEventInRadius('near:1', 0, 1, 30, 20, 'hello', 5), 2);
 same(TriggerClientEventInRadius('near:2', ...[0, 1, 30], 20, 'hello', 5), 2);
 same(!HasLineOfSight(0, 0, 0, 1, 1, 1), true);
+same([GetPlayersInBucket(0), GetPlayersInBucket(5), GetGroundZ(0, 1, 30)], [[1, 2, 7, 9], [], null]);
 "#,
     )
 }

@@ -5,7 +5,7 @@ use mlua::{Lua, Result, Table, Value};
 const ALWAYS_WRAPPED: &str = "
     AddConvarChangeListener AddStateBagChangeHandler CreateColshapePolygon DeleteEntity
     FormatStackTrace GetEntitiesInRadius GetPlayerWeaponDefenseModifier_2
-    GetPlayersInRadius HasLineOfSight
+    GetGroundZ GetPlayersInBucket GetPlayersInRadius HasLineOfSight
     GetVehicleDashboardColour GetVehicleInteriorColour IsVehicleWindowIntact
     PerformHttpRequestInternal PerformHttpRequestInternalEx RegisterCommand
     RegisterConsoleListener RegisterResourceBuildTaskFactory RemoveBlip ScanResourceRoot

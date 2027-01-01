@@ -94,7 +94,7 @@ pub(super) struct ReplicationSettings {
     vehicle_culling: bool,
     pub(super) fog_of_war: bool,
     pub(super) shot_check: bool,
-    line_of_sight: bool,
+    map_natives: bool,
     decoy_learning: bool,
     random_tests: bool,
     radius_frequency: bool,
@@ -112,7 +112,7 @@ impl Default for ReplicationSettings {
             vehicle_culling: false,
             fog_of_war: false,
             shot_check: false,
-            line_of_sight: false,
+            map_natives: false,
             decoy_learning: false,
             random_tests: false,
             radius_frequency: true,
@@ -133,7 +133,7 @@ impl ReplicationSettings {
             vehicle_culling: enabled(b"onesync_distancecullvehicles"),
             fog_of_war: enabled(b"sv_enablefogofwar"),
             shot_check: enabled(b"sv_shotcheck"),
-            line_of_sight: enabled(b"sv_lineofsight"),
+            map_natives: enabled(b"sv_mapnatives"),
             decoy_learning: enabled(b"sv_decoylearning"),
             random_tests: enabled(b"sv_randomwhtest"),
             radius_frequency: enabled(b"onesync_radiusfrequency"),
@@ -528,19 +528,21 @@ impl Replication {
             state.set_convar(b"sv_shotCheck", b"false");
             crate::console::error!("The shot check needs the GTA V map and stays off for RedM.");
         }
-        if self.redm && settings.line_of_sight {
-            settings.line_of_sight = false;
-            state.set_convar(b"sv_lineOfSight", b"false");
-            crate::console::error!("HasLineOfSight needs the GTA V map and stays off for RedM.");
+        if self.redm && settings.map_natives {
+            settings.map_natives = false;
+            state.set_convar(b"sv_mapNatives", b"false");
+            crate::console::error!(
+                "HasLineOfSight and GetGroundZ need the GTA V map and stay off for RedM."
+            );
         }
-        if settings.fog_of_war || settings.shot_check || settings.line_of_sight {
+        if settings.fog_of_war || settings.shot_check || settings.map_natives {
             match collision::CollisionMap::load(&state.server_root) {
                 Ok(map) => self.collision = Some(map),
                 Err(error) => {
                     settings.fog_of_war = false;
                     settings.shot_check = false;
-                    settings.line_of_sight = false;
-                    for name in ["sv_enableFogOfWar", "sv_shotCheck", "sv_lineOfSight"] {
+                    settings.map_natives = false;
+                    for name in ["sv_enableFogOfWar", "sv_shotCheck", "sv_mapNatives"] {
                         state.set_convar(name.as_bytes(), b"false");
                     }
                     self.update_settings(settings);
@@ -615,11 +617,11 @@ impl Replication {
                 "No collision map loaded. Start with sv_shotCheck true before toggling it live."
             );
         }
-        if settings.line_of_sight && self.collision.is_none() {
-            settings.line_of_sight = false;
-            StartupState::write(state).set_convar(b"sv_lineOfSight", b"false");
+        if settings.map_natives && self.collision.is_none() {
+            settings.map_natives = false;
+            StartupState::write(state).set_convar(b"sv_mapNatives", b"false");
             crate::console::error!(
-                "No collision map loaded. Start with sv_lineOfSight true before toggling it live."
+                "No collision map loaded. Start with sv_mapNatives true before toggling it live."
             );
         }
         self.update_settings(settings);
@@ -633,11 +635,8 @@ impl Replication {
     }
 
     pub(in crate::server::onesync) fn set_script_world(&mut self, world: ScriptWorld) {
-        world.set_sight(
-            self.collision
-                .as_ref()
-                .map(|map| Box::new(map.sight()) as _),
-        );
+        let map = self.collision.as_ref();
+        world.set_map(map.map(|map| Box::new(map.answers()) as _));
         self.script_world = Some(world);
     }
 

@@ -87,7 +87,7 @@ impl OneSync {
             && [
                 b"sv_enablefogofwar".as_slice(),
                 b"sv_shotcheck",
-                b"sv_lineofsight",
+                b"sv_mapnatives",
             ]
             .iter()
             .any(|name| StartupState::read(&state).convar(name) == Some(b"true"));

@@ -9,6 +9,8 @@ use super::{
 use crate::scripting::ScriptResources;
 
 pub(super) const PLAYERS_IN_RADIUS: u32 = 0x9af0_9e1f;
+pub(super) const PLAYERS_IN_BUCKET: u32 = 0x95a9_6d6f;
+pub(super) const GROUND_Z: u32 = 0x744f_6f52;
 pub(super) const LINE_OF_SIGHT: u32 = 0x8532_95b7;
 pub(super) const EVENT_IN_RADIUS: u32 = 0xbfed_2e10;
 pub(super) const EVENT_IN_RADIUS_NAME: &str = "TriggerClientEventInRadiusInternal";
@@ -42,6 +44,33 @@ pub(super) fn register(
                 lua.create_sequence_from(players)
             },
         )?,
+    )?;
+
+    let world = resources.world.clone();
+    let slot = ScalarArgument::new(lua, PLAYERS_IN_BUCKET)?;
+    globals.raw_set(
+        "GetPlayersInBucket",
+        lua.create_function(move |lua, bucket: Value| {
+            let bucket = slot.word(bucket)?;
+            let players = world
+                .as_ref()
+                .map_or_else(Vec::new, |world| world.players_in_bucket(bucket));
+            lua.create_sequence_from(players)
+        })?,
+    )?;
+
+    let world = resources.world.clone();
+    let slot = ScalarArgument::new(lua, GROUND_Z)?;
+    globals.raw_set(
+        "GetGroundZ",
+        lua.create_function(move |_, (x, y, z): (Value, Value, Value)| {
+            let point = [slot.real(x)?, slot.real(y)?, slot.real(z)?];
+            let ground = world.as_ref().and_then(|world| world.ground(point));
+            if ground.is_none() {
+                explain_missing_map();
+            }
+            Ok(ground.flatten())
+        })?,
     )?;
 
     let world = resources.world.clone();
@@ -109,7 +138,7 @@ fn explain_missing_map() {
     static EXPLAINED: std::sync::Once = std::sync::Once::new();
     EXPLAINED.call_once(|| {
         crate::console::error!(
-            "HasLineOfSight returns false because no map is loaded. Add to server.cfg: set onesync on, set sv_lineOfSight true. Then restart the server."
+            "HasLineOfSight and GetGroundZ do not work because no map is loaded. Add to server.cfg: set onesync on, set sv_mapNatives true. Then restart the server."
         );
     });
 }

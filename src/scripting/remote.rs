@@ -73,6 +73,7 @@ const FLOATS: &[(&str, u32)] = &[
     ("GetColshapeSphereData", 0x1e),
     ("GetConvarFloat", 0x2),
     ("GetEntitiesInRadius", 0xf),
+    ("GetGroundZ", 0x7),
     ("GetPlayersInRadius", 0xf),
     ("HasLineOfSight", 0x3f),
     ("IsPointInsideColshape", 0xe),

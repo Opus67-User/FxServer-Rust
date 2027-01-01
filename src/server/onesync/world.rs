@@ -85,10 +85,13 @@ struct SharedWorld {
     objects: Arc<Mutex<ObjectIds>>,
     config: Option<SharedStartupState>,
     decoys: Mutex<decoys::Decoys>,
-    sight: Mutex<Option<Sight>>,
+    map: Mutex<Option<Box<dyn MapAnswers>>>,
 }
 
-pub(super) type Sight = Box<dyn Fn([f32; 3], [f32; 3]) -> bool + Send + Sync>;
+pub(super) trait MapAnswers: Send + Sync {
+    fn line_of_sight(&self, from: [f32; 3], to: [f32; 3]) -> bool;
+    fn ground(&self, point: [f32; 3]) -> Option<f32>;
+}
 
 pub(super) struct World {
     redm: bool,

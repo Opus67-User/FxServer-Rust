@@ -72,6 +72,38 @@ fn walls_at(places: &[f32], top: f32) -> Result<tempfile::TempDir> {
 }
 
 #[test]
+fn the_ground_is_the_highest_surface_below_the_point() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut file = b"FXLOS001".to_vec();
+    let floors = [-20., 10., 10.0005, 40.];
+    file.extend((floors.len() as u32 + 1).to_le_bytes());
+    let slope = [0., 0., 100., 10., 0., 110., 0., 10., 100.];
+    let flat = floors.map(|z| [-50., -50., z, 50., -50., z, 0., 50., z]);
+    for triangle in flat.iter().chain([&slope]) {
+        file.extend([1, 0, 0, 0]);
+        for value in triangle {
+            file.extend(f32::to_le_bytes(*value));
+        }
+    }
+    std::fs::write(root.path().join("fog-of-war.bin"), file)?;
+    let mut sync = OneSync::for_test(2);
+    sync.enable_fog_for_test(root.path())?;
+    let world = sync.create_script_world();
+    let ground = |x: f32, y: f32, z: f32| world.ground([x, y, z]).unwrap();
+    let near = |found: Option<f32>, z: f32| found.is_some_and(|found| (found - z).abs() < 0.01);
+    assert!(near(ground(-5., -5., 1000.), 40.));
+    assert!(near(ground(-5., -5., 40.), 40.));
+    assert!(near(ground(-5., -5., 39.), 10.));
+    assert!(near(ground(-5., -5., 9.), -20.));
+    assert!(near(ground(4., 2., 200.), 104.));
+    assert_eq!(ground(-5., -5., -21.), None);
+    assert_eq!(ground(400., 0., 1000.), None);
+    assert_eq!(ground(0., 0., f32::NAN), None);
+    assert_eq!(ground(0., 0., -5000.), None);
+    Ok(())
+}
+
+#[test]
 fn scripts_see_walls_with_the_setting_alone_while_the_map_changes() -> Result<()> {
     let root = walled_map()?;
     let mut sync = OneSync::for_test(2);
@@ -81,7 +113,7 @@ fn scripts_see_walls_with_the_setting_alone_while_the_map_changes() -> Result<()
         let state = sync.test_state();
         let mut state = crate::config::StartupState::write(&state);
         state.server_root = root.path().to_owned();
-        state.set_convar(b"sv_lineOfSight", b"true");
+        state.set_convar(b"sv_mapNatives", b"true");
     }
     sync.load_map_for_test()?;
     assert!(!sync.fog_enabled());

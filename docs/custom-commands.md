@@ -19,7 +19,7 @@ ensure vMenu.Enhanced
 | `set sv_enableFogOfWar true` | Turns on [Fog of War](fog-of-war.md). Needs OneSync. The first start downloads the map files, then restart once. | `false` |
 | `set sv_fogOfWarPadding 1.2` | How far behind a corner, in meters, Fog of War already shows a player. A higher value shows players earlier when they step out, but also shows more to a cheater. `0` turns the margin off. Can be changed while the server runs. | `1.2`, from `0` to `5` |
 | `set sv_shotCheck true` | Reports hits through solid walls in the console and with the server event `playerShotThroughWall`. Needs OneSync and the map files of Fog of War. [Details](shot-check.md). | `false` |
-| `set sv_lineOfSight true` | Loads the map files of Fog of War for [`HasLineOfSight`](#players-and-walls-nearby), also when Fog of War is off. Needs OneSync. A missing file is downloaded at the start, then restart once. | `false` |
+| `set sv_mapNatives true` | Loads the map files of Fog of War for [`HasLineOfSight`](#players-walls-and-ground) and `GetGroundZ`, also when Fog of War is off. Needs OneSync. A missing file is downloaded at the start, then restart once. | `false` |
 | `set sv_randomWhTest true` | Tests random players for seeing through walls with a [decoy player](decoy.md#test-random-players) and turns its learning on. Needs OneSync `on` and Fog of War. Can be changed while the server runs. | `false` |
 | `set sv_decoyLearning true` | The [decoy player](decoy.md#how-it-moves) learns from the movement of all players on foot all the time, not only during a test. Needs OneSync `on` and Fog of War. Can be changed while the server runs. | `false` |
 | `set sv_syncThreads 4` | The most processor cores that prepare player updates. A small server uses one, more join only when the work needs them. Can be changed while the server runs. | `4`, at most the number of cores |
@@ -51,11 +51,13 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | --- | --- |
 | `SetCanSeePlayer(player, visible, bypassFOW)` | Hides a player from everyone, or lets that player see through cover. [Details](fog-of-war.md#control-who-is-visible). |
 | `SetPlayerDecoy(player, duration, x, y, z)` | [Tests](decoy.md) whether `player` sees through walls, with a made-up player that only exists for them while a wall hides it. It starts at the given place, or the server picks places. `duration` is in milliseconds, `0` stops it. Needs OneSync `on` and Fog of War. |
-| `GetPlayersInRadius(x, y, z, radius)` | List of the players within `radius` meters, the nearest first. [Details](#players-and-walls-nearby). |
+| `GetPlayersInRadius(x, y, z, radius)` | List of the players within `radius` meters, the nearest first. [Details](#players-walls-and-ground). |
+| `GetPlayersInBucket(bucket)` | List of the players in a routing bucket. |
 | `TriggerClientEventInRadius(event, x, y, z, radius, ...)` | Sends an event only to the players within `radius` meters. Returns how many got it. |
-| `HasLineOfSight(x1, y1, z1, x2, y2, z2)` | True when no wall is between two points. Needs `sv_lineOfSight`, Fog of War or the shot check. |
+| `HasLineOfSight(x1, y1, z1, x2, y2, z2)` | True when no wall is between two points. Needs `sv_mapNatives`, Fog of War or the shot check. |
+| `GetGroundZ(x, y, z)` | Height of the first surface below the point, or `nil` when there is none. Needs the same settings. |
 
-### Players and walls nearby
+### Players, walls and ground
 
 ```lua
 local coords = GetEntityCoords(GetPlayerPed(source))
@@ -69,13 +71,20 @@ TriggerClientEventInRadius('alarm:start', coords, 50.0, 'bank')
 if HasLineOfSight(coords, vector3(150.0, -1040.0, 29.4)) then
     print('The player can see the counter')
 end
+
+local ground = GetGroundZ(195.0, -934.0, 1000.0)
+if ground then
+    SetEntityCoords(GetPlayerPed(source), 195.0, -934.0, ground, false, false, false, false)
+end
 ```
 
 - In Lua a `vector3` can stand in for three numbers. In JavaScript write `...coords`.
 - A player in a vehicle counts at the place of the vehicle. Players without a ped and, without OneSync, all players are left out.
-- Routing buckets are not checked. If a place exists in several buckets, compare `GetPlayerRoutingBucket(player)` and send with `TriggerClientEvent`.
+- Routing buckets are not checked. If a place exists in several buckets, compare `GetPlayerRoutingBucket(player)` or use `GetPlayersInBucket`, and send with `TriggerClientEvent`.
 - `HasLineOfSight` uses the walls of the game, its props and the maps of started resources, with the same [limits](fog-of-war.md#coverage-and-limits) as Fog of War. Glass and fences let the view through. Doors, vehicles and players never block it.
 - The points count exactly as given. A ped has its coordinates at the hip, so add about `0.6` to `z` for the eyes.
+- `GetGroundZ` finds roofs, bridges and props too. From a high `z`, such as `1000.0`, it returns the topmost surface.
+- **Inside the buildings of the game `GetGroundZ` finds no floor**, because the map files only have their walls. It then returns `nil` or something below the building. Floors of maps in started resources are found. Water does not count.
 
 ## Server events
 

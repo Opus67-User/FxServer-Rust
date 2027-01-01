@@ -236,7 +236,7 @@ impl StartupState {
             | b"sv_enablenetworkedscriptentitystates"
             | b"sv_enablefogofwar"
             | b"sv_shotcheck"
-            | b"sv_lineofsight"
+            | b"sv_mapnatives"
             | b"sv_decoylearning"
             | b"sv_randomwhtest"
             | b"onesync_distanceculling"

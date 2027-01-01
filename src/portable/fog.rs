@@ -177,12 +177,12 @@ fn download_update(root: &Path, name: &str, release: &str) -> Result<bool> {
 pub(crate) fn unavailable(root: PathBuf, error: anyhow::Error) {
     if !is_missing(&root.join(MAP)) {
         crate::console::info!(
-            "^3Warning: Fog of War, the shot check and HasLineOfSight stay off. Cannot load {MAP}: {error:#}^7"
+            "^3Warning: Fog of War, the shot check and the map natives stay off. Cannot load {MAP}: {error:#}^7"
         );
         return;
     }
     crate::console::info!(
-        "^3Warning: Fog of War, the shot check and HasLineOfSight stay off. {MAP} is missing. Downloading it from GitHub in the background.^7"
+        "^3Warning: Fog of War, the shot check and the map natives stay off. {MAP} is missing. Downloading it from GitHub in the background.^7"
     );
     let worker = std::thread::Builder::new()
         .name("fog-download".into())
@@ -197,7 +197,7 @@ pub(crate) fn unavailable(root: PathBuf, error: anyhow::Error) {
                     )
                 }
                 Err(error) => crate::console::info!(
-                    "^3Warning: Fog of War, the shot check and HasLineOfSight stay off. Could not install {MAP}: {error:#}^7"
+                    "^3Warning: Fog of War, the shot check and the map natives stay off. Could not install {MAP}: {error:#}^7"
                 ),
             }
         });

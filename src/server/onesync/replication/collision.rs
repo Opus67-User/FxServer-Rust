@@ -28,6 +28,8 @@ use props::Props;
 use storage::{Block, Storage};
 use tree::{Bounds, LANES, Tree};
 
+use crate::server::onesync::world::MapAnswers;
+
 const MAX_CACHED_TRIANGLES: usize = 1_572_864;
 const MAX_ANSWERS: usize = 131_072;
 const SHARDS: usize = 64;
@@ -39,12 +41,17 @@ pub(super) const DEFAULT_PADDING: f32 = 1.2;
 pub(super) const MAX_PADDING: f32 = 5.0;
 const SOLID_DEPTH: f32 = 0.3;
 const PROP_MARGIN: f32 = 0.4;
+const GROUND_TOLERANCE: f32 = 0.1;
+const SAME_GROUND: f32 = 0.001;
+const WORLD_BOTTOM: f32 = -300.0;
 const MIN_SLOPE: f32 = 1e-30;
 const MAX_INVERSE: f32 = 1e30;
 
 type Point = [f32; 3];
 type Triangle = [Point; 3];
 type Shared = Arc<Mutex<Option<Arc<Geometry>>>>;
+
+pub(super) struct SharedMap(Shared);
 
 pub(super) struct CollisionMap {
     geometry: Arc<Geometry>,
@@ -139,6 +146,31 @@ impl WorkerMap<'_> {
     }
 }
 
+impl SharedMap {
+    fn ask<T>(&self, question: impl FnOnce(&Geometry) -> T) -> T {
+        let shared = locked(&self.0);
+        question(shared.as_ref().expect("map shared between changes"))
+    }
+}
+
+impl MapAnswers for SharedMap {
+    fn line_of_sight(&self, from: Point, to: Point) -> bool {
+        self.ask(|geometry| {
+            let clear = geometry.segment_clear(from, to);
+            clear.unwrap_or_else(|error| geometry.read_failure(error))
+        })
+    }
+
+    fn ground(&self, point: Point) -> Option<f32> {
+        self.ask(|geometry| {
+            geometry.ground(point).unwrap_or_else(|error| {
+                geometry.read_failure(error);
+                None
+            })
+        })
+    }
+}
+
 impl CollisionMap {
     pub(super) fn load(root: &Path) -> Result<Self> {
         let (source, mut blocks) = Storage::open(root)?;
@@ -173,15 +205,8 @@ impl CollisionMap {
         }
     }
 
-    pub(super) fn sight(&self) -> impl Fn(Point, Point) -> bool + Send + Sync + use<> {
-        let shared = Arc::clone(&self.shared);
-        move |from, to| {
-            let shared = locked(&shared);
-            let geometry = shared.as_ref().expect("map shared between changes");
-            geometry
-                .segment_clear(from, to)
-                .unwrap_or_else(|error| geometry.read_failure(error))
-        }
+    pub(super) fn answers(&self) -> SharedMap {
+        SharedMap(Arc::clone(&self.shared))
     }
 
     fn into_geometry(self) -> Geometry {
@@ -554,6 +579,22 @@ impl Geometry {
             (None, Some(props)) => props.blocker(ray),
             (hit, _) => Ok(hit),
         }
+    }
+
+    fn ground(&self, [x, y, z]: Point) -> Result<Option<f32>> {
+        let top = z + GROUND_TOLERANCE;
+        let mut depth = top - WORLD_BOTTOM;
+        let mut found = None;
+        while depth > 0. {
+            let ray = Ray::new([x, y, top], [0., 0., -depth]);
+            let Some(face) = self.blocker(ray)? else {
+                break;
+            };
+            let [place, _] = face.crossing(ray, 0.);
+            found = Some(top - depth * place);
+            depth = depth * place - SAME_GROUND;
+        }
+        Ok(found)
     }
 
     fn map_blocker(&self, ray: Ray) -> Result<Option<Face>> {

@@ -91,6 +91,7 @@ GetGameBuildNumber 31 0 0x804b9f7b _ri
 GetGameName 10 0 0xe8eaa18b _s
 GetGamePool 14 1 0x2b9d4f50 _ts(p0),_ro
 GetGameTimer 3 0 0xa4ea0691 _rl
+GetGroundZ 5 3 0x744f6f52 p0,p1,p2,_ro
 GetHashKey 2 1 0x98eff6f1 _ts(p0),_ri
 GetHeliBodyHealth 4 1 0xa886495d p0,_ri
 GetHeliDisableExplodeFromBodyDamage 4 1 0x82afc0a3 p0,_r
@@ -163,6 +164,7 @@ GetPlayerWantedLevel 4 1 0xbdcdd163 _ts(p0),_ri
 GetPlayerWeaponDamageModifier 4 1 0x2a3d7cda _ts(p0),_rf
 GetPlayerWeaponDefenseModifier 4 1 0xf1543251 _ts(p0),_rf
 GetPlayerWeaponDefenseModifier_2 4 1 0x986b65ff _ts(p0),_rf
+GetPlayersInBucket 5 1 0x95a96d6f p0,_ro
 GetPlayersInRadius 5 4 0x9af09e1f p0,p1,p2,p3,_ro
 GetRegisteredCommands 18 0 0xd4bef069 _ro
 GetResourceByFindIndex 4 1 0x387246b7 p0,_s
