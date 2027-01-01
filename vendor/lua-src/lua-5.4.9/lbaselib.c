@@ -500,7 +500,7 @@ static int luaB_xpcall (lua_State *L) {
 }
 
 
-static int isplainstring (lua_State *L, int idx) {
+int lua_isplainstring (lua_State *L, int idx) {
   Table *mt = G(L)->mt[LUA_TSTRING];
   return lua_type(L, idx) == LUA_TSTRING &&
          (mt == NULL || isempty(luaH_getshortstr(mt, luaS_new(L, "__tostring"))));
@@ -509,7 +509,7 @@ static int isplainstring (lua_State *L, int idx) {
 
 static int luaB_tostring (lua_State *L) {
   luaL_checkany(L, 1);
-  if (isplainstring(L, 1)) {
+  if (lua_isplainstring(L, 1)) {
     lua_settop(L, 1);
     return 1;
   }

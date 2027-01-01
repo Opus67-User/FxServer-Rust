@@ -32,6 +32,10 @@ has no `__tostring`.
 Errors name a function with several names like CfxLua does, and not by
 the random order of the table.
 
+Whole numbers below 1e14 become text without `snprintf`, which takes a
+lock and reads the locale on Windows. `string.format` handles a plain `%s`
+and `%d` without copying the format first.
+
 The string library has the `blob` functions of CfxLua. A blob is a long
 string with contents that can change. It never equals a normal string.
 

@@ -349,6 +349,26 @@ int luaO_utf8esc (char *buff, unsigned long x) {
 #define MAXNUMBER2STR	44
 
 
+int lua_writeinteger (lua_Integer value, char *buff) {
+  char digits[MAXNUMBER2STR];
+  char *first = digits + sizeof(digits);
+  lua_Unsigned rest = l_castS2U(value);
+  int len;
+  if (value < 0)
+    rest = 0u - rest;
+  do {
+    *--first = cast_char('0' + cast_int(rest % 10));
+    rest /= 10;
+  } while (rest != 0);
+  if (value < 0)
+    *--first = '-';
+  len = cast_int(digits + sizeof(digits) - first);
+  memcpy(buff, first, cast_sizet(len));
+  buff[len] = '\0';
+  return len;
+}
+
+
 /*
 ** Convert a number object to a string, adding it to a buffer
 */
@@ -356,7 +376,14 @@ static int tostringbuff (TValue *obj, char *buff) {
   int len;
   lua_assert(ttisnumber(obj));
   if (ttisinteger(obj))
-    len = lua_integer2str(buff, MAXNUMBER2STR, ivalue(obj));
+    len = lua_writeinteger(ivalue(obj), buff);
+  else if (fltvalue(obj) != 0 && fltvalue(obj) > -1e14 &&
+           fltvalue(obj) < 1e14 &&
+           fltvalue(obj) == cast_num((lua_Integer)fltvalue(obj))) {
+    len = lua_writeinteger((lua_Integer)fltvalue(obj), buff);
+    buff[len++] = lua_getlocaledecpoint();
+    buff[len++] = '0';
+  }
   else {
     len = lua_number2str(buff, MAXNUMBER2STR, fltvalue(obj));
     if (buff[strspn(buff, "-0123456789")] == '\0') {  /* looks like an int? */

@@ -1306,6 +1306,17 @@ static int str_format (lua_State *L) {
       int nb = 0;  /* number of bytes in result */
       if (++arg > top)
         return luaL_argerror(L, arg, "no value");
+      if (*strfrmt == 's') {
+        strfrmt++;
+        luaL_tolstring(L, arg, NULL);
+        luaL_addvalue(&b);
+        continue;
+      }
+      if (*strfrmt == 'd' && lua_isinteger(L, arg)) {
+        strfrmt++;
+        luaL_addsize(&b, lua_writeinteger(lua_tointeger(L, arg), buff));
+        continue;
+      }
       strfrmt = getformat(L, strfrmt, form);
       switch (*strfrmt++) {
         case 'c': {
