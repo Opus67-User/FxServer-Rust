@@ -41,10 +41,6 @@ The deploy creates the database and writes its ID to `wrangler.toml`. Commit tha
 
 Open `https://rust.fxserver.hu/admin` and log in with Discord. The Worker checks the login with Discord and answers only the accounts in `ADMINS` in `worker.js`. Keep that list the same as `adminIds` in the website.
 
-The page shows the logo, name, description and players of each server. A click on a server opens more, such as its Discord, other links, owner, tags and version. The Worker reads them from the public FiveM list with the join code, because that list does not answer browsers on other websites. Nothing of it is stored, so a server that is no longer on the list appears with its join code only.
-
-After a change to `worker.js`, run `npx wrangler deploy` in `tools/website-ping` again.
-
 The same list without the website, here the servers of the last five minutes:
 
 ```sh
@@ -54,6 +50,5 @@ npx wrangler d1 execute DB --remote --command "SELECT 'https://cfx.re/join/' || 
 ## Limits
 
 - The free Cloudflare plan allows 100,000 requests and 100,000 database writes a day. One server needs 1,440, so it is enough for about 69 servers that run all day. Above that, pings are lost until midnight UTC.
-- The free plan lets the Worker make 50 requests per page view, so only the 45 servers with the latest ping get a name and logo.
 - One IP address can send about 60 pings a minute.
 - Anyone can send a made-up code, so the list is a hint and not proof that a server runs FxServer-Rust.
