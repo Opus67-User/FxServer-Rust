@@ -49,6 +49,18 @@ pub(super) fn no_task() -> NodeData {
     node(&[(9, 0)])
 }
 
+pub(super) fn turned(last: &Moment, turn: f32, clip: &Clip) -> Clip {
+    let turning = (1..=TURN_STEPS).map(|step| {
+        let speed = 1.0 - step as f32 / TURN_STEPS as f32;
+        Moment {
+            ahead: last.ahead.map(|ahead| ahead * speed),
+            turn: turn / TURN_STEPS as f32,
+            ..last.clone()
+        }
+    });
+    turning.chain(clip.iter().cloned()).collect()
+}
+
 impl Roll {
     pub(super) fn start(heading: f32, task: &RollTask) -> Self {
         Self {
@@ -111,15 +123,7 @@ impl Roll {
         if turn.abs() > most {
             return None;
         }
-        let turning = (1..=TURN_STEPS).map(|step| {
-            let speed = 1.0 - step as f32 / TURN_STEPS as f32;
-            Moment {
-                ahead: last.ahead.map(|ahead| ahead * speed),
-                turn: turn / TURN_STEPS as f32,
-                ..last.clone()
-            }
-        });
-        Some(turning.chain(self.moments.iter().cloned()).collect())
+        Some(turned(last, turn, &self.moments))
     }
 
     pub(super) fn nodes(&self, step: usize, sequence: usize) -> [Option<NodeData>; 2] {

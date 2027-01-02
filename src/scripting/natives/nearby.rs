@@ -143,7 +143,23 @@ fn explain_missing_map() {
     });
 }
 
-pub(super) fn event_helper(lua: &Lua, name: &[u8]) -> mlua::Result<Option<Function>> {
+pub(super) fn helper(lua: &Lua, name: &[u8], decoy: &Value) -> mlua::Result<Option<Function>> {
+    if name == b"SetPlayerDecoy"
+        && let Value::Function(native) = decoy
+    {
+        return lua
+            .load(
+                r#"
+local native, type = ...
+return function(player, duration, x, ...)
+    if type(x) == "vector3" then return native(player, duration, x.x, x.y, x.z, ...) end
+    return native(player, duration, x, ...)
+end"#,
+            )
+            .set_name("=SetPlayerDecoy")
+            .call((native, lua.globals().get::<Function>("type")?))
+            .map(Some);
+    }
     if name != EVENT_HELPER {
         return Ok(None);
     }

@@ -74,7 +74,7 @@ Put `add_unsafe_csharp_permission` in `server.cfg`. It cannot be added from the 
 | Native | What it does |
 | --- | --- |
 | `SetCanSeePlayer(player, visible, bypassFOW)` | Hides a player from everyone, or lets that player see through cover. [Details](fog-of-war.md#control-who-is-visible). |
-| `SetPlayerDecoy(player, duration, x, y, z, hideWhenSeen, ai, actions)` | Shows `player` a made-up [decoy player](decoy.md#test-one-player) that nobody else gets, to test whether they see through walls. It starts at the given place, or the server picks places. You choose whether it goes away when seen, moves by itself, and [what it does](decoy.md#actions). `duration` is in milliseconds, `0` stops it. Needs OneSync `on` and Fog of War. |
+| `SetPlayerDecoy(player, duration, x, y, z, hideWhenSeen, ai, control)` | Shows `player` a made-up [decoy player](decoy.md#test-one-player) that nobody else gets, to test whether they see through walls. It starts at the given place, or the server picks places. You choose whether it goes away when seen and moves by itself, and can [control it with a function](decoy.md#control-the-decoy). `duration` is in milliseconds, `0` stops it. Needs OneSync `on` and Fog of War. |
 | `GetPlayersInRadius(x, y, z, radius)` | List of the players within `radius` meters, the nearest first. [Details](#players-walls-and-ground). |
 | `GetPlayersInBucket(bucket)` | List of the players in a routing bucket. |
 | `TriggerClientEventInRadius(event, x, y, z, radius, ...)` | Sends an event only to the players within `radius` meters. Returns how many got it. |

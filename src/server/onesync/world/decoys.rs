@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    sync::{Arc, MutexGuard},
+    sync::MutexGuard,
     time::{Duration, Instant},
 };
 
@@ -28,7 +28,7 @@ pub(in crate::server::onesync) enum DecoySupport {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::server::onesync) enum DecoyAction {
+pub(crate) enum DecoyAction {
     Stand,
     TurnLeft,
     TurnRight,
@@ -54,11 +54,10 @@ const ACTIONS: [(&str, DecoyAction); 10] = [
     ("rollRight", DecoyAction::RollRight),
 ];
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct DecoyBehavior {
     pub(in crate::server::onesync) stays_when_seen: bool,
     pub(in crate::server::onesync) scripted: bool,
-    pub(in crate::server::onesync) actions: Arc<[DecoyAction]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -96,12 +95,23 @@ pub(crate) struct DecoyShot {
     pub(in crate::server::onesync) random: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+enum Request {
+    #[default]
+    None,
+    Asked(DecoyAction),
+    Taken,
+    Done(bool),
+}
+
 struct Running {
     result: DecoyResult,
     decoy: u16,
     millis: u32,
     place: Option<[f32; 3]>,
     behavior: DecoyBehavior,
+    request: Request,
+    shown: Option<[f32; 3]>,
     stopped: bool,
     next: Option<Box<Running>>,
     told: [Option<Instant>; 2],
@@ -128,35 +138,39 @@ pub(in crate::server::onesync) fn in_world([x, y, z]: [f32; 3]) -> bool {
 }
 
 impl DecoyAction {
+    pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+        ACTIONS.into_iter().map(|(name, _)| name)
+    }
+
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        ACTIONS
+            .into_iter()
+            .find_map(|(known, action)| (known == name).then_some(action))
+    }
+
     pub(in crate::server::onesync) fn name(self) -> &'static str {
         ACTIONS
-            .iter()
-            .find_map(|&(name, action)| (action == self).then_some(name))
+            .into_iter()
+            .find_map(|(name, action)| (action == self).then_some(name))
             .unwrap_or_default()
     }
 }
 
 impl DecoyBehavior {
-    pub(crate) fn new(hide_when_seen: bool, ai: bool, actions: &str) -> Result<Self, String> {
-        let actions = actions
-            .split([',', ' '])
-            .filter(|name| !name.is_empty())
-            .map(|name| {
-                ACTIONS
-                    .iter()
-                    .find(|(known, _)| known.eq_ignore_ascii_case(name))
-                    .map(|&(_, action)| action)
-                    .ok_or_else(|| {
-                        let known = ACTIONS.map(|(known, _)| known).join(", ");
-                        format!("The action \"{name}\" does not exist. Use {known}.")
-                    })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
+    pub(crate) fn new(hide_when_seen: bool, ai: bool) -> Self {
+        Self {
             stays_when_seen: !hide_when_seen,
             scripted: !ai,
-            actions,
-        })
+        }
+    }
+}
+
+impl Running {
+    fn find(&mut self, decoy: u16) -> Option<&mut Self> {
+        if self.decoy == decoy {
+            return Some(self).filter(|test| !test.stopped);
+        }
+        self.next.as_mut()?.find(decoy)
     }
 }
 
@@ -283,7 +297,7 @@ impl ScriptWorld {
         place: Option<[f32; 3]>,
         behavior: DecoyBehavior,
         reserve_id: impl FnOnce() -> u16,
-    ) -> Result<(), String> {
+    ) -> Result<u16, String> {
         let Some(millis) = u32::try_from(duration)
             .ok()
             .filter(|millis| (1..=MAX_MILLIS).contains(millis))
@@ -319,6 +333,7 @@ impl ScriptWorld {
         if decoys.running.len() >= MAX_RUNNING {
             return Err(format!("Only {MAX_RUNNING} decoy tests can run at once."));
         }
+        let decoy = reserve_id();
         let test = Running {
             result: DecoyResult {
                 player,
@@ -327,10 +342,12 @@ impl ScriptWorld {
                 stays_when_seen: behavior.stays_when_seen,
                 report: DecoyReport::default(),
             },
-            decoy: reserve_id(),
+            decoy,
             millis,
             place,
             behavior,
+            request: Request::None,
+            shown: None,
             stopped: false,
             next: None,
             told: [None; 2],
@@ -341,7 +358,7 @@ impl ScriptWorld {
         } else {
             decoys.running.insert(player, test);
         }
-        Ok(())
+        Ok(decoy)
     }
 
     pub(in crate::server::onesync) fn start_random_decoy(
@@ -381,6 +398,81 @@ impl ScriptWorld {
             .count()
     }
 
+    fn control_decoy<T>(
+        &self,
+        player: u16,
+        decoy: u16,
+        control: impl FnOnce(&mut Running) -> T,
+    ) -> Option<T> {
+        let mut decoys = self.decoys();
+        Some(control(decoys.running.get_mut(&player)?.find(decoy)?))
+    }
+
+    pub(crate) fn ask_decoy(&self, player: u16, decoy: u16, action: DecoyAction) -> Option<bool> {
+        self.control_decoy(player, decoy, |test| {
+            let free = matches!(test.request, Request::None);
+            if free {
+                test.request = Request::Asked(action);
+            }
+            free
+        })
+    }
+
+    pub(crate) fn decoy_answer(&self, player: u16, decoy: u16) -> Option<Option<bool>> {
+        self.control_decoy(player, decoy, |test| {
+            let Request::Done(answer) = test.request else {
+                return None;
+            };
+            test.request = Request::None;
+            Some(answer)
+        })
+    }
+
+    pub(crate) fn decoy_coords(&self, player: u16, decoy: u16) -> Option<Option<[f32; 3]>> {
+        self.control_decoy(player, decoy, |test| test.shown)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allow_decoys_for_test(&self) {
+        self.decoys().support = DecoySupport::Ready;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn direct_decoy_for_test(&self, player: u16, place: [f32; 3]) {
+        let mut decoys = self.decoys();
+        let Some(test) = decoys.running.get_mut(&player) else {
+            return;
+        };
+        if test.stopped {
+            decoys.running.remove(&player);
+        } else if let Request::Asked(action) = test.request {
+            test.shown = Some(place);
+            test.request = Request::Done(action == DecoyAction::TurnLeft);
+        }
+    }
+
+    pub(in crate::server::onesync) fn exchange_decoy(
+        &self,
+        player: u16,
+        shown: Option<[f32; 3]>,
+        answer: Option<bool>,
+        free: bool,
+    ) -> Option<DecoyAction> {
+        let mut decoys = self.decoys();
+        let test = decoys.running.get_mut(&player)?;
+        test.shown = shown;
+        if let Some(answer) = answer {
+            test.request = Request::Done(answer);
+        }
+        let Request::Asked(action) = test.request else {
+            return None;
+        };
+        free.then(|| {
+            test.request = Request::Taken;
+            action
+        })
+    }
+
     pub(crate) fn stop_decoy(&self, player: u16) -> bool {
         let mut decoys = self.decoys();
         let test = decoys.running.get_mut(&player);
@@ -401,7 +493,7 @@ impl ScriptWorld {
                 decoy: test.decoy,
                 millis: test.millis,
                 place: test.place,
-                behavior: test.behavior.clone(),
+                behavior: test.behavior,
                 stopped: test.stopped,
                 random: test.result.report.random,
             })

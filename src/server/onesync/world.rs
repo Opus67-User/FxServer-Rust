@@ -25,10 +25,10 @@ use crate::config::{EntityLockdown, SharedStartupState, StartupState};
 
 #[cfg(test)]
 pub(super) use decoys::DecoyReport;
-pub(super) use decoys::{DecoyAction, DecoySupport, in_world};
 pub(crate) use decoys::{
-    DecoyBehavior, DecoyResult, DecoyShot, NEEDS_ONESYNC as DECOY_NEEDS_ONESYNC,
+    DecoyAction, DecoyBehavior, DecoyResult, DecoyShot, NEEDS_ONESYNC as DECOY_NEEDS_ONESYNC,
 };
+pub(super) use decoys::{DecoySupport, in_world};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;

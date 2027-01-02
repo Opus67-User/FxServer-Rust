@@ -18,7 +18,7 @@ It uses the player slots of OneSync `on` and the [Fog of War](fog-of-war.md) map
 ## Test one player
 
 ```lua
-SetPlayerDecoy(player, duration, x, y, z, hideWhenSeen, ai, actions)
+SetPlayerDecoy(player, duration, x, y, z, hideWhenSeen, ai, control)
 ```
 
 | Argument | What it does |
@@ -27,15 +27,13 @@ SetPlayerDecoy(player, duration, x, y, z, hideWhenSeen, ai, actions)
 | `duration` | How long the test runs in milliseconds, a whole number up to `3600000` (one hour). `0` stops a running test. |
 | `x, y, z` | Where the decoy starts. Without them, or with three zeros, the server picks the places itself and runs a full test. |
 | `hideWhenSeen` | `true` or left out: the decoy goes away before the player could see it. `false`: it stays in plain sight for the whole duration. Needs a place. |
-| `ai` | `true` or left out: the decoy [decides itself](#how-it-moves) where it goes and what it does. `false`: it only does the `actions`, in the given order, again and again. Without actions it stands still. |
-| `actions` | Text with [actions](#actions), separated by commas or spaces. With `ai` it is the list of what the decoy may do. Left out, it may do everything. |
+| `ai` | `true` or left out: the decoy [moves by itself](#how-it-moves). `false`: it stands still and only does what `control` tells it. |
+| `control` | A function that gets the decoy and [controls it](#control-the-decoy). Can be left out. |
 
 ```lua
 SetPlayerDecoy(12, 600000)
 SetPlayerDecoy(12, 60000, 215.0, -810.0, 30.7)
 SetPlayerDecoy(12, 60000, 215.0, -810.0, 30.7, false)
-SetPlayerDecoy(12, 60000, 215.0, -810.0, 30.7, false, false, 'walk, walk, rollLeft, rollRight, stand')
-SetPlayerDecoy(12, 60000, 215.0, -810.0, 30.7, true, true, 'walk, run')
 SetPlayerDecoy(12, 0)
 ```
 
@@ -49,21 +47,52 @@ Server only. It works in Lua and JavaScript, and by hash `0xD1A8989D`. Every ser
 
 **In plain sight:** with `hideWhenSeen` set to `false` the player may also sit in a vehicle and come as near as they like. The decoy stays within 12 m of the place and is there while the player is within 480 m and in the same routing bucket. It takes no damage. Only looks and shots through a wall are counted, and hits as always.
 
-### Actions
+### Control the decoy
 
-| Action | What the decoy does |
+```lua
+SetPlayerDecoy(12, 60000, 215.0, -810.0, 30.7, false, false, function(self)
+    while true do
+        self:walk()
+        self:rollLeft()
+        self:rollRight()
+        if not self:run() then
+            self:turnLeft()
+        end
+        Wait(2000)
+    end
+end)
+```
+
+| Call | What the decoy does |
 | --- | --- |
-| `stand` | Stands still. |
-| `turnLeft`, `turnRight` | Turns by 90 degrees on the spot. |
-| `walk`, `run` | Goes straight on. It turns away from walls, edges and the end of its 12 m. |
-| `walkLeft`, `walkRight` | Walks in a curve of 90 degrees. |
-| `roll` | Does a combat roll in any direction. |
-| `rollLeft`, `rollRight` | Does a combat roll to that side, as seen from where the decoy looks. |
+| `self:stand()` | Stands still for a second. |
+| `self:turnLeft()`, `self:turnRight()` | Turns by 90 degrees on the spot. |
+| `self:walk()`, `self:run()` | Goes straight on for a second. In front of a wall, an edge or the end of its 12 m it turns to where there is room. |
+| `self:walkLeft()`, `self:walkRight()` | Walks in a curve of 90 degrees. |
+| `self:roll()` | Does a combat roll in any direction. |
+| `self:rollLeft()`, `self:rollRight()` | Does a combat roll to that side, as seen from where the decoy looks. |
+| `self:getCoords()` | Returns where the decoy is, or `nil` while it is not shown. |
+| `self.id`, `self.player` | Server ID of the decoy and of the tested player. |
 
-- Each action takes about a second, a roll up to 2.5. Write an action several times to do it longer.
-- Walking, running and rolling must first be [learned](#how-it-moves) from real players. If something is missing, the decoy stands instead and the console says what. A roll also needs one to that side.
-- If a wall is in the way, or the decoy would come into view and `hideWhenSeen` is on, it skips the action and turns.
-- With `ai` the decoy may always stand, and turns and sides of walking do not matter.
+- Each action waits until it is almost done, so the next one follows without a pause. It returns `true`, or `false` when it was not possible: no room, it would come into view, or nobody has shown it yet.
+- Walking, running and rolling must first be [learned](#how-it-moves) from real players. The console says what is missing.
+- While the decoy is not shown, an action waits. When the test ends, the next `self:` call ends the function. A loop without such a call goes on.
+- With `ai` the decoy moves by itself between the actions, and the first action can take 3 seconds to begin.
+- In JavaScript the actions are promises: `async decoy => { await decoy.walk(); }`. C# can start a decoy by hash, but not control it.
+
+**There is no ped on the server.** The decoy only exists in the game of the tested player, so server functions such as `TaskPlayAnim` or `GiveWeaponToPed` cannot be used on it. A client script of that player gets the real ped with `self.id`:
+
+```lua
+TriggerClientEvent('my:decoy', self.player, self.id)
+```
+
+```lua
+RegisterNetEvent('my:decoy', function(id)
+    local ped = GetPlayerPed(GetPlayerFromServerId(id))
+end)
+```
+
+Call it after the first action, when the decoy is shown. The server keeps sending position, movement and tasks, so changes to those may not last. A cheat can read this event and learn who the decoy is.
 
 ## Test random players
 
@@ -131,7 +160,7 @@ end)
 - With Fog of War a cheat normally gets players only shortly before they come into view. A clever cheat can tell a decoy by that.
 - The server does not know where water is. Near a lake or the sea the decoy can walk on the ground below the water.
 - It is a hint, not proof. With many tests some honest players will be marked by chance, so watch the player before you act.
-- In a real client the decoy has only been seen once, standing still. The movement, actions, staying in plain sight, combat rolls, fake peeks, shot counting and random tests have not been tried there yet. The test is in [testing.md](../testing.md).
+- In a real client the decoy has only been seen once, standing still. The movement, control by a function, staying in plain sight, combat rolls, fake peeks, shot counting and random tests have not been tried there yet. The test is in [testing.md](../testing.md).
 - Shots are counted from the ammo in the clip. Weapons with an endless clip are not seen, and a cheat can hide shots or send false ones.
 - The camera direction comes from the player's game. A cheat can send a false one.
 - Client scripts of the tested player see the decoy like any other player. If name tags, blips or player lists show it, an honest player could look there. Turn such scripts off for the test or do not trust the result.

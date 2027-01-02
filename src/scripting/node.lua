@@ -268,7 +268,7 @@ local function run(call, describe)
     return encode({ticket = ticket})
 end
 local emitting
-local listenerHandles = {}
+local listenerHandles, decoys = {}, {}
 request = function(input)
     local args = decode(input, 1, nil)
     local op, key, value = args[1], args[2], args[3]
@@ -361,6 +361,24 @@ request = function(input)
         TriggerClientEvent(key, value, incoming(args[4]))
     elseif op == "near" then
         return encode(TriggerClientEventInRadius(key, value, args[4], args[5], args[6], incoming(args[7])))
+    elseif op == "decoy" then
+        local id, names = false, {}
+        natives.SetPlayerDecoy(key, value, args[4], args[5], args[6], args[7], args[8], function(decoy, control)
+            id = decoy.id
+            decoys[id] = control
+            for name, fn in pairs(decoy) do
+                if name ~= "getCoords" and type(fn) == "function" then names[#names + 1] = name end
+            end
+        end)
+        return encode({id, names})
+    elseif op == "decoyControl" then
+        local control = decoys[key]
+        local answer = control and control(value)
+        if answer == nil then
+            decoys[key] = nil
+            return "null"
+        end
+        return encode(answer)
     elseif op == "latent" then
         TriggerLatentClientEvent(key, value, args[4], incoming(args[5]))
     elseif op == "ace" then

@@ -37,6 +37,7 @@ pub(in crate::scripting) fn remember(lua: &Lua) -> Result<()> {
 pub(in crate::scripting) fn install(lua: &Lua, direct: bool) -> Result<()> {
     let globals = lua.globals();
     let natives = lua.create_table()?;
+    let decoy: Value = globals.raw_get("SetPlayerDecoy")?;
     for name in super::native_signatures()
         .map(|(_, name, ..)| name)
         .chain(ALIASES.iter().copied())
@@ -62,7 +63,7 @@ pub(in crate::scripting) fn install(lua: &Lua, direct: bool) -> Result<()> {
         {
             return Ok(Value::Function(native));
         }
-        if let Some(helper) = super::nearby::event_helper(lua, &native.as_bytes())? {
+        if let Some(helper) = super::nearby::helper(lua, &native.as_bytes(), &decoy)? {
             return Ok(Value::Function(helper));
         }
         super::wrapper_source(&native.as_bytes())

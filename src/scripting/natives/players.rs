@@ -13,8 +13,8 @@ use super::{
 use crate::{
     scripting::ScriptResources,
     server::{
-        DECOY_NEEDS_ONESYNC, DecoyBehavior, PlayerModifiers, PlayerProtection, PlayerSnapshot,
-        PlayerWanted, ScriptWorld, Sessions,
+        DECOY_NEEDS_ONESYNC, DecoyAction, DecoyBehavior, PlayerModifiers, PlayerProtection,
+        PlayerSnapshot, PlayerWanted, ScriptWorld, Sessions,
     },
 };
 
@@ -243,6 +243,27 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     globals.raw_set("GetPlayerFromStateBagName", player)
 }
 
+fn decoy_control(lua: &Lua, world: ScriptWorld, player: u16, decoy: u16) -> mlua::Result<Function> {
+    lua.create_function(move |lua, request: String| {
+        let answer = match request.as_str() {
+            "result" => world.decoy_answer(player, decoy).map(|answer| {
+                answer.map_or(Value::Boolean(false), |done| Value::Integer(done.into()))
+            }),
+            "coords" => world
+                .decoy_coords(player, decoy)
+                .map(|place| match place {
+                    Some(place) => lua.create_sequence_from(place).map(Value::Table),
+                    None => Ok(Value::Boolean(false)),
+                })
+                .transpose()?,
+            name => DecoyAction::named(name)
+                .and_then(|action| world.ask_decoy(player, decoy, action))
+                .map(Value::Boolean),
+        };
+        Ok(answer.unwrap_or(Value::Nil))
+    })
+}
+
 pub(super) fn register_decoy(
     lua: &Lua,
     globals: &Table,
@@ -252,11 +273,21 @@ pub(super) fn register_decoy(
     let world = resources.world.clone();
     let stringify = string_argument(lua)?;
     let slot = ScalarArgument::new(lua, SET_PLAYER_DECOY)?;
+    let source = globals.clone();
+    let director = move |lua: &Lua| -> mlua::Result<Function> {
+        let citizen: Table = source.raw_get("Citizen")?;
+        crate::scripting::builtin::load!(lua, "@SetPlayerDecoy", include_str!("decoy.lua"))?.call((
+            lua.create_sequence_from(DecoyAction::names())?,
+            citizen.get::<Function>("CreateThreadNow")?,
+            citizen.get::<Function>("Wait")?,
+            source.get::<Function>("vector3")?,
+        ))
+    };
     globals.raw_set(
         "SetPlayerDecoy",
         lua.create_function(
-            move |_,
-                  (player, duration, x, y, z, hide, ai, actions): (
+            move |lua,
+                  (player, duration, x, y, z, hide, ai, callback): (
                 Value,
                 Value,
                 Value,
@@ -264,7 +295,7 @@ pub(super) fn register_decoy(
                 Value,
                 Value,
                 Value,
-                Option<LuaString>,
+                Value,
             )| {
                 let player = convert_string(&stringify, player, SET_PLAYER_DECOY, 0)?;
                 let duration = slot.word(duration)?;
@@ -277,6 +308,16 @@ pub(super) fn register_decoy(
                     Ok::<_, mlua::Error>(value.is_nil() || slot.word(value)? as u8 != 0)
                 };
                 let (hide, ai) = (on_unless_set(hide)?, on_unless_set(ai)?);
+                let callback = match callback {
+                    Value::Nil => None,
+                    Value::Function(callback) => Some(callback),
+                    _ => {
+                        crate::console::error!(
+                            "SetPlayerDecoy: The last argument must be a function that gets the decoy."
+                        );
+                        return Ok(0);
+                    }
+                };
                 let (Some(world), Some(sessions)) = (&world, &sessions) else {
                     crate::console::error!("SetPlayerDecoy: {DECOY_NEEDS_ONESYNC}");
                     return Ok(0);
@@ -289,17 +330,25 @@ pub(super) fn register_decoy(
                     .and_then(|id| Some((id, sessions.player_name(id.into())?)))
                     .ok_or_else(|| "This player is not connected.".to_owned())
                     .and_then(|(id, name)| {
-                        let actions = actions.map(|text| text.to_string_lossy());
-                        let behavior =
-                            DecoyBehavior::new(hide, ai, actions.as_deref().unwrap_or_default())?;
-                        world.start_decoy(id, &name, duration, place, behavior, || {
-                            sessions.reserve_decoy_id()
-                        })
+                        let behavior = DecoyBehavior::new(hide, ai);
+                        let decoy =
+                            world.start_decoy(id, &name, duration, place, behavior, || {
+                                sessions.reserve_decoy_id()
+                            })?;
+                        Ok((id, decoy))
                     });
-                if let Err(reason) = &started {
-                    crate::console::error!("SetPlayerDecoy: {reason}");
+                let (player, decoy) = match started {
+                    Ok(started) => started,
+                    Err(reason) => {
+                        crate::console::error!("SetPlayerDecoy: {reason}");
+                        return Ok(0);
+                    }
+                };
+                if let Some(callback) = callback {
+                    let control = decoy_control(lua, world.clone(), player, decoy)?;
+                    director(lua)?.call::<()>((player, decoy, control, callback))?;
                 }
-                Ok(i32::from(started.is_ok()))
+                Ok(1)
             },
         )?,
     )

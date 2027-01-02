@@ -144,34 +144,6 @@ impl Learner {
             .collect()
     }
 
-    fn knows(&self, action: DecoyAction) -> bool {
-        match action {
-            DecoyAction::Stand | DecoyAction::TurnLeft | DecoyAction::TurnRight => true,
-            DecoyAction::Roll | DecoyAction::RollLeft | DecoyAction::RollRight => {
-                self.rolls.iter().any(|roll| roll.goes(action))
-            }
-            _ => self
-                .lessons
-                .iter()
-                .any(|lesson| shows(action, &lesson.clip)),
-        }
-    }
-
-    pub(super) fn warn_about_unknown(&self, actions: &[DecoyAction]) {
-        let mut unknown = Vec::new();
-        for &action in actions {
-            if !unknown.contains(&action.name()) && !self.knows(action) {
-                unknown.push(action.name());
-            }
-        }
-        if !unknown.is_empty() {
-            crate::console::error!(
-                "The decoy has not learned this yet and stands still instead: {}. It learns when players on foot do it. Put \"set sv_decoyLearning true\" in server.cfg, so it learns all the time and remembers it.",
-                unknown.join(", ")
-            );
-        }
-    }
-
     pub(super) fn exclude(&mut self, id: u16) {
         self.excluded.insert(id);
         self.trails.remove(&id);

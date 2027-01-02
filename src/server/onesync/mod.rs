@@ -27,7 +27,7 @@ pub(super) use events::{GameEvent, Hit, MESSAGE as GAME_EVENT_MESSAGE};
 pub(super) use replication::ShotThroughWall;
 pub(crate) use replication::pack_fog_of_war;
 pub(crate) use world::{
-    ClientStateBagWrite, DECOY_NEEDS_ONESYNC, DecoyBehavior, DecoyResult, DecoyShot,
+    ClientStateBagWrite, DECOY_NEEDS_ONESYNC, DecoyAction, DecoyBehavior, DecoyResult, DecoyShot,
     Entity as ScriptEntity, ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection,
     PlayerWanted, ScriptWorld, SpawnKind, WorldEvent,
 };

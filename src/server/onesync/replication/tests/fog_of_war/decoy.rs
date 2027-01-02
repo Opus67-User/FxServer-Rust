@@ -13,7 +13,7 @@ use crate::server::onesync::{
         Outcome,
         decoy::{Phase, Round, concealed, degrees_off},
     },
-    world::{DecoyBehavior, DecoyReport, DecoySupport},
+    world::{DecoyAction, DecoyBehavior, DecoyReport, DecoySupport},
 };
 
 const SUSPECT: u16 = 1;
@@ -1009,8 +1009,8 @@ fn a_place_in_plain_sight_never_shows_the_decoy() {
 }
 
 impl Scene {
-    fn act(&mut self, place: [f32; 3], [hide, ai]: [bool; 2], actions: &str) {
-        let behavior = DecoyBehavior::new(hide, ai, actions).unwrap();
+    fn act(&mut self, place: [f32; 3], [hide, ai]: [bool; 2]) {
+        let behavior = DecoyBehavior::new(hide, ai);
         self.world
             .start_decoy(SUSPECT, "Player 1", 600_000, Some(place), behavior, || {
                 DECOY
@@ -1024,6 +1024,20 @@ impl Scene {
             }
         }
         panic!("decoy is not shown");
+    }
+
+    fn perform(&mut self, name: &str) -> bool {
+        let action = DecoyAction::named(name).unwrap();
+        assert_eq!(self.world.ask_decoy(SUSPECT, DECOY, action), Some(true));
+        assert_eq!(self.world.ask_decoy(SUSPECT, DECOY, action), Some(false));
+        for _ in 0..200 {
+            self.advance(50, &[]);
+            self.frame(SUSPECT);
+            if let Some(answer) = self.world.decoy_answer(SUSPECT, DECOY).unwrap() {
+                return answer;
+            }
+        }
+        panic!("{name} got no answer");
     }
 
     fn paces(&mut self, seconds: usize) -> Vec<f32> {
@@ -1050,7 +1064,7 @@ fn a_decoy_can_stay_while_the_player_sees_it() {
     let place = [-40.0, 0.0, 94.0];
     let mut scene = Scene::new();
     scene.teach();
-    scene.act(place, [false, true], "");
+    scene.act(place, [false, true]);
     scene.look(PI / 2.0);
     scene.sync.report_shot(SUSPECT);
     let paces = scene.paces(60);
@@ -1073,91 +1087,117 @@ fn a_decoy_can_stay_while_the_player_sees_it() {
 }
 
 #[test]
-fn a_decoy_without_ai_does_the_given_actions() {
+fn a_decoy_without_ai_only_does_what_it_is_told() {
     let place = [-40.0, 0.0, 94.0];
-    for (action, slowest, fastest) in [
+    let mut scene = Scene::new();
+    scene.teach();
+    scene.act(place, [false, false]);
+    let heading = scene.decoy_heading();
+    assert!(scene.paces(5).iter().all(|pace| *pace < 0.02));
+    assert!((scene.decoy_heading() - heading).abs() < 0.01);
+    for (name, slowest, fastest) in [
         ("walk", 0.05, 0.25),
-        ("WALKLEFT", 0.05, 0.25),
+        ("walkLeft", 0.05, 0.25),
         ("run", 0.25, 0.6),
     ] {
-        let mut scene = Scene::new();
-        scene.teach();
-        scene.act(place, [false, false], action);
-        let paces = scene.paces(60);
-        let moving: Vec<_> = paces.iter().filter(|pace| **pace > 0.02).collect();
-        let average = moving.iter().copied().sum::<f32>() / moving.len() as f32;
-        assert!(moving.len() > paces.len() / 2, "{action} {}", moving.len());
-        assert!((slowest..fastest).contains(&average), "{action} {average}");
+        let (mut length, start) = (0.0, scene.now);
+        for _ in 0..20 {
+            let [x, y, _] = scene.decoy_place().unwrap();
+            assert!(scene.perform(name), "{name}");
+            let [a, b, _] = scene.decoy_place().unwrap();
+            length += (x - a).hypot(y - b);
+        }
+        let pace = length / ((scene.now - start) as f32 / 100.0);
+        assert!((slowest..fastest).contains(&pace), "{name} {pace}");
     }
-    for (actions, turned) in [
-        ("", 0.0),
+    scene.paces(2);
+    for (name, turned) in [
+        ("turnLeft", PI / 2.0),
+        ("turnRight", -PI / 2.0),
         ("stand", 0.0),
-        ("turnLeft stand", PI / 2.0),
-        ("turnRight, stand", -PI / 2.0),
     ] {
-        let mut scene = Scene::new();
-        scene.teach();
-        scene.act(place, [false, false], actions);
-        scene.paces(4);
         let before = scene.decoy_heading();
-        assert!(scene.paces(2).iter().all(|pace| *pace < 0.02));
+        assert!(scene.perform(name));
+        scene.paces(2);
         let change = (scene.decoy_heading() - before - turned + PI).rem_euclid(TAU) - PI;
-        assert!(change.abs() < 0.11, "{actions} {change}");
+        assert!(change.abs() < 0.11, "{name} {change}");
     }
+    let known = scene.world.decoy_coords(SUSPECT, DECOY).unwrap().unwrap();
+    assert_eq!(Some(known), scene.decoy_place());
+    assert_eq!(scene.world.decoy_coords(SUSPECT, DECOY + 1), None);
+    assert!(scene.world.stop_decoy(SUSPECT));
+    assert_eq!(scene.world.decoy_answer(SUSPECT, DECOY), None);
+    assert_eq!(
+        scene.world.ask_decoy(SUSPECT, DECOY, DecoyAction::Stand),
+        None
+    );
 }
 
 #[test]
 fn a_decoy_rolls_to_the_side_it_was_told() {
-    for (actions, ai, left, right) in [
-        ("rollLeft", false, true, false),
-        ("rollRight", false, false, true),
-        ("rollLeft, rollRight", false, true, true),
-        ("rollLeft", true, true, false),
-    ] {
+    for ai in [false, true] {
         let mut scene = Scene::new();
         scene.teach_rolls(&[-PI / 2.0, PI / 2.0]);
-        scene.act([-40.0, 0.0, 94.0], [false, ai], actions);
-        let mut rolled = [false; 2];
-        for _ in 0..5000 {
-            scene.advance(100, &[]);
-            scene.frame(SUSPECT);
+        scene.act([-40.0, 0.0, 94.0], [false, ai]);
+        for (name, expected) in [
+            ("rollLeft", -PI / 2.0),
+            ("rollRight", PI / 2.0),
+            ("rollLeft", -PI / 2.0),
+        ] {
+            assert!(scene.perform(name), "{name} {ai}");
             let entity = scene.sync.decoys[&SUSPECT].entity.as_ref().unwrap();
             let mut task = entity.tree.nodes[19].as_ref().unwrap().reader();
             task.skip(1).unwrap();
-            if task.read(8) == Some(1) {
-                let heading = scene.decoy_heading();
-                assert!((heading.abs() - PI / 2.0).abs() < 0.06);
-                rolled[usize::from(heading > 0.0)] = true;
-            }
+            assert_eq!(task.read(8), Some(1), "{name} {ai}");
+            assert!((scene.decoy_heading() - expected).abs() < 0.06);
         }
-        assert_eq!(rolled, [left, right], "{actions}");
     }
 }
 
 #[test]
-fn a_hiding_decoy_without_ai_is_never_visible() {
+fn a_decoy_says_when_it_cannot_do_something() {
+    let mut scene = Scene::new();
+    scene.act([-40.0, 0.0, 94.0], [false, false]);
+    for (name, done) in [("run", false), ("rollLeft", false), ("turnLeft", true)] {
+        assert_eq!(scene.perform(name), done, "{name}");
+    }
+}
+
+#[test]
+fn a_decoy_with_ai_goes_on_by_itself_after_an_action() {
+    let mut scene = Scene::new();
+    scene.teach();
+    scene.act([-40.0, 0.0, 94.0], [false, true]);
+    for _ in 0..5 {
+        assert!(scene.perform("turnLeft"));
+    }
+    assert!(scene.paces(60).iter().filter(|pace| **pace > 0.05).count() > 100);
+}
+
+#[test]
+fn a_hiding_decoy_is_never_visible_while_it_is_told_to_run() {
     let from = [0.0, 0.0, 94.0];
     let mut scene = Scene::new();
     scene.teach();
-    scene.act([50.0, 91.0, 94.0], [true, false], "run");
-    let mut shown = 0;
+    scene.act([50.0, 91.0, 94.0], [true, false]);
+    let (mut shown, mut done) = (0, 0);
     for _ in 0..1200 {
+        scene
+            .world
+            .ask_decoy(SUSPECT, DECOY, DecoyAction::named("run").unwrap());
         scene.aim(from, 0.0);
+        let answer = scene.world.decoy_answer(SUSPECT, DECOY).unwrap();
+        done += usize::from(answer == Some(true));
         shown += usize::from(scene.decoy_place().is_some());
     }
-    assert!(shown > 1000, "{shown}");
+    assert!(shown > 1000 && done > 10, "{shown} {done}");
 }
 
 #[test]
-fn wrong_behavior_is_explained() {
-    let error = DecoyBehavior::new(true, false, "walk, fly").unwrap_err();
-    assert!(
-        error.contains("\"fly\"") && error.contains("rollLeft"),
-        "{error}"
-    );
+fn a_decoy_that_stays_needs_a_place() {
     let (_sync, world) = big_world(1);
     world.decoy_orders(DecoySupport::Ready);
-    let stays = DecoyBehavior::new(false, true, "").unwrap();
+    let stays = DecoyBehavior::new(false, true);
     let error = world.start_decoy(1, "Player", 1000, None, stays, || DECOY);
     assert!(error.unwrap_err().contains("needs a place"));
 }

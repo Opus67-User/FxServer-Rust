@@ -779,6 +779,34 @@ async function main() {
                 emitNet, TriggerClientEvent: emitNet,
                 TriggerClientEventInRadius: (event, x, y, z, radius, ...args) =>
                     call('near', event, x, y, z, radius, outgoing(args, false)),
+                SetPlayerDecoy(player, duration, x, y, z, hide, ai, control) {
+                    if (typeof control !== 'function' || Number(duration) === 0) {
+                        return call('native', 'SetPlayerDecoy', player, duration, x, y, z, hide, ai, control);
+                    }
+                    const [id, names] = call('decoy', player, duration, x, y, z, hide, ai);
+                    if (!id) return 0;
+                    const over = Symbol('decoy is over');
+                    const ask = request => {
+                        const answer = call('decoyControl', id, request);
+                        if (answer === null) throw over;
+                        return answer;
+                    };
+                    const tick = () => new Promise(resolve => schedule(resolve, 0, false, []));
+                    const decoy = { player: Number(player), id, getCoords: () => ask('coords') || null };
+                    for (const name of names) {
+                        decoy[name] = async () => {
+                            while (!ask(name)) await tick();
+                            let result;
+                            do {
+                                await tick();
+                                result = ask('result');
+                            } while (result === false);
+                            return result === 1;
+                        };
+                    }
+                    (async () => control(decoy))().catch(error => { if (error !== over) throw error; });
+                    return 1;
+                },
                 TriggerLatentClientEvent(event, target, bps, ...args) { call('latent', event, target, bps, outgoing(args, false)); },
                 IsPlayerAceAllowed: (...args) => call('ace', ...args),
                 setImmediate: (fn, ...args) => schedule(fn, 0, false, args),

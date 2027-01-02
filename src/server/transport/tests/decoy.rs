@@ -7,18 +7,7 @@ use crate::{
     server::sessions::PlayerIdentity,
 };
 
-#[tokio::test]
-async fn a_script_runs_a_decoy_test_and_only_the_server_reports_its_result() -> Result<()> {
-    let root = walled_map()?;
-    let probe = root.path().join("decoy_probe");
-    std::fs::create_dir(&probe)?;
-    std::fs::write(
-        probe.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
-    )?;
-    std::fs::write(
-        probe.join("server.lua"),
-        r#"
+const SCRIPT: &str = r#"
 RegisterNetEvent('probe:sync', function() TriggerClientEvent('probe:synced', source) end)
 local function started(...)
     local result = ...
@@ -35,9 +24,12 @@ RegisterNetEvent('probe:run', function()
         started(Citizen.InvokeNative(hash, '2', 300000, outside, explicit)),
         started(SetPlayerDecoy(2, 0)),
         started(SetPlayerDecoy(2, 300000, 0, 0, 0, false)),
-        started(SetPlayerDecoy(2, 300000, 0, 0, 0, true, false, 'fly')),
-        started(Citizen.InvokeNative(hash, '2', 300000, 0, 0, 0, false, true, '', explicit)),
-        started(SetPlayerDecoy(2, 300000, 0, 0, 0, nil, false, 'walk, rollLeft')),
+        started(SetPlayerDecoy(2, 300000, 0, 0, 0, true, false, 'walk')),
+        started(Citizen.InvokeNative(hash, '2', 300000, 0, 0, 0, false, true, explicit)),
+        started(SetPlayerDecoy(2, 300000, 0, 0, 0, nil, false, function(self)
+            self:stand()
+            TriggerClientEvent('probe:result', 1, 'the test was already over')
+        end)),
         started(SetPlayerDecoy(2, 300000)))
 end)
 RegisterNetEvent('probe:stop', function()
@@ -51,8 +43,123 @@ RegisterNetEvent('playerDecoyResult', function(player, result)
         result.controlRounds, result.controlLooked, result.shots, result.suspicious,
         result.finished, #GetPlayers(), result.prefired, result.controlPrefired)
 end)
-"#,
+"#;
+
+const DIRECT: &str = r#"
+CreateThread(function()
+    local place = vector3(4.0, 5.0, 6.0)
+    local started = SetPlayerDecoy(2, 300000, PLACE, false, false, function(self)
+        local hidden = self:getCoords() == nil
+        local turned = self:turnLeft()
+        local learned = self.rollLeft()
+        TriggerClientEvent('probe', 1, self.player, self.id > 2, hidden, turned, learned, #(self:getCoords() - place) < 0.1)
+        SetPlayerDecoy(2, 0)
+        self:stand()
+        TriggerClientEvent('probe', 1, 'still running')
+    end)
+    assert(started and started ~= 0)
+end)
+"#;
+
+const DIRECT_NODE: &str = r#"
+setTimeout(() => {
+    const started = SetPlayerDecoy(2, 300000, 4, 5, 6, false, false, async decoy => {
+        const hidden = decoy.getCoords() === null;
+        const turned = await decoy.turnLeft();
+        const learned = await decoy.rollLeft();
+        emitNet('probe', 1, decoy.player, decoy.id > 2, hidden, turned, learned, decoy.getCoords()[1] === 5);
+        SetPlayerDecoy(2, 0);
+        await decoy.stand();
+        emitNet('probe', 1, 'still running');
+    });
+    if (started !== 1) throw Error('not started');
+}, 0);
+"#;
+
+#[tokio::test]
+async fn lua_directs_a_decoy_with_a_function_in_both_native_modes() -> Result<()> {
+    let numbers = "place.x, place.y, place.z";
+    directed("", "server.lua", &DIRECT.replace("PLACE", numbers)).await?;
+    directed("", "server.lua", &DIRECT.replace("PLACE", "place")).await?;
+    let direct = "use_experimental_fxv2_oal 'yes'";
+    directed(direct, "server.lua", &DIRECT.replace("PLACE", numbers)).await
+}
+
+#[tokio::test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+async fn node_directs_a_decoy_with_a_function() -> Result<()> {
+    directed("", "server.js", DIRECT_NODE).await
+}
+
+async fn directed(manifest: &str, file: &str, source: &str) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let probe = root.path().join("decoy_probe");
+    std::fs::create_dir(&probe)?;
+    std::fs::write(
+        probe.join("fxmanifest.lua"),
+        format!("fx_version 'cerulean'\ngame 'gta5'\n{manifest}\nserver_script '{file}'"),
     )?;
+    std::fs::write(probe.join(file), source)?;
+    let world = crate::server::onesync::ScriptWorld::default();
+    world.allow_decoys_for_test();
+    let sessions = Sessions::new(2);
+    for id in [1, 2] {
+        let token = sessions
+            .admit(Ipv4Addr::LOCALHOST.into(), id, format!("Peer {id}"))
+            .map_err(anyhow::Error::msg)?;
+        let peer = (Ipv4Addr::LOCALHOST, 5000 + id as u16).into();
+        sessions.connect(peer, &id.to_string(), &token).unwrap();
+        world.test_player(id as u16, [0.0; 3]);
+    }
+    let mut config = ServerConfig::default();
+    config.server_root = root.path().to_path_buf();
+    config.start_resources.push("decoy_probe".into());
+    config.node_executable = std::env::var_os("NODE_EXECUTABLE").map(Into::into);
+    let (_incoming, mut client_events) = mpsc::channel(16);
+    let (server_events, mut sent) = mpsc::channel(64);
+    let (_console, commands) = mpsc::channel(1);
+    let (output, _outputs) = mpsc::channel(1);
+    let mut scripts = ScriptRuntime::start_with_state(
+        &ResourceCatalog::discover(root.path())?,
+        &config,
+        crate::config::StartupState::new(&config),
+        Some(sessions),
+        Some(server_events),
+        Some(world.clone()),
+    )?;
+    let mut received = Vec::new();
+    let exercise = async {
+        for _ in 0..200 {
+            world.direct_decoy_for_test(2, [4.0, 5.0, 6.0]);
+            while let Ok(event) = sent.try_recv() {
+                if let crate::server::ServerEvent::Resource { name, payload, .. } = event
+                    && name == b"probe"
+                {
+                    received.push(payload);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        () = exercise => {}
+        _ = scripts.run(commands, output, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
+    }
+    let expected = rmp_serde::to_vec(&(2, true, true, true, false, true))?;
+    assert_eq!(received, [expected], "{manifest} {file}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_script_runs_a_decoy_test_and_only_the_server_reports_its_result() -> Result<()> {
+    let root = walled_map()?;
+    let probe = root.path().join("decoy_probe");
+    std::fs::create_dir(&probe)?;
+    std::fs::write(
+        probe.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+    )?;
+    std::fs::write(probe.join("server.lua"), SCRIPT)?;
     let mut sync = OneSync::for_test(2);
     sync.enable_fog_for_test(root.path())?;
     sync.enable_big_for_test();

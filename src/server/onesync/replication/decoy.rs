@@ -31,6 +31,7 @@ pub(super) use random_tests::RandomTests;
 const STEP_MILLIS: u64 = 100;
 const AHEAD_MILLIS: u64 = 1000;
 const PLANNED_MILLIS: u64 = 1900;
+const DIRECTED_MILLIS: u64 = 300;
 const SEARCH_MILLIS: u64 = 1000;
 const DELIVERY_MILLIS: u64 = 1000;
 const FRESH_MILLIS: u64 = 300;
@@ -90,7 +91,8 @@ pub(super) struct Decoy {
     pub(super) ends: u64,
     home: Option<[f32; 3]>,
     behavior: DecoyBehavior,
-    warned: bool,
+    warned: Vec<DecoyAction>,
+    answer: Option<bool>,
     room: Option<NodeData>,
     planned: Option<Planned>,
     scout: Option<[f32; 3]>,
@@ -515,7 +517,8 @@ impl Replication {
                         },
                         home: order.place,
                         behavior: order.behavior,
-                        warned: false,
+                        warned: Vec::new(),
+                        answer: None,
                         room: order.place.and_then(|place| self.room_at(place)),
                         planned: None,
                         scout: None,
@@ -544,6 +547,15 @@ impl Replication {
                 continue;
             }
             let finished = self.step_decoy(suspect, &mut test, &world.shared(), now);
+            let shown = test.entity.as_ref();
+            let shown = shown.and_then(|entity| entity.tree.decoded_position(PLAYER_TYPE));
+            let answer = test.answer.take();
+            let free = matches!(&test.phase, Phase::Round(round) if !round.brain.busy());
+            if let Some(action) = world.exchange_decoy(suspect, shown, answer, free)
+                && let Phase::Round(round) = &mut test.phase
+            {
+                round.brain.asked = Some(action);
+            }
             if let Some(distance) = test.prefire.take() {
                 world.tell_decoy_shot(suspect, distance, false);
             }
@@ -697,10 +709,19 @@ impl Replication {
             return None;
         };
         if let Some(map) = map
-            && round.brain.planned < now + PLANNED_MILLIS
+            && round.brain.wants_to_think(now)
         {
             let steps = self.think(&mut round.brain, map, &recipient, now);
             round.steps.extend(steps);
+        }
+        if let Some(action) = round.brain.unknown.take()
+            && !test.warned.contains(&action)
+        {
+            test.warned.push(action);
+            crate::console::error!(
+                "The decoy cannot do {} yet, so it returned false. It learns it when players on foot do it. Put \"set sv_decoyLearning true\" in server.cfg, so it learns all the time and remembers it.",
+                action.name()
+            );
         }
         round.forget_past(now);
         round.place = round.step(now).position;
@@ -722,11 +743,15 @@ impl Replication {
         if holds && leads_out {
             round.stop(now, |brain| self.rest(brain));
         }
+        test.answer = round.brain.answer(now);
         let missing = round.real
             && now.saturating_sub(round.started) > DELIVERY_MILLIS
             && !self.players[&suspect].visible.contains_key(&test.object);
         if !holds || missing || now >= round.ends {
             let outcome = round.outcome();
+            if round.brain.busy() {
+                test.answer = Some(false);
+            }
             let counts = !missing && now.saturating_sub(round.started) >= COUNTED_MILLIS;
             test.phase = if placed {
                 Phase::Waiting(now + SEARCH_MILLIS)
@@ -867,10 +892,7 @@ impl Replication {
             return false;
         }
         let Planned { place, room, .. } = planned;
-        if !std::mem::replace(&mut test.warned, true) {
-            self.learner.warn_about_unknown(&test.behavior.actions);
-        }
-        let mut brain = Brain::new(place, test.home, test.behavior.clone(), room.clone(), now);
+        let mut brain = Brain::new(place, test.home, test.behavior, room.clone(), now);
         let first = Step::at(place, brain.heading(), now).with(DYNAMIC_STATE, room);
         let Some(entity) = self.disguise(suspect, test, &first, world, now) else {
             return false;
