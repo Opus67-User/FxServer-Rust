@@ -1968,6 +1968,8 @@ end)
     let root = dir.path();
     let (mut server, tcp, udp) = launch_probe(root, SCRIPT, "")?;
     server.send("add_ace identifier.ip:127.0.0.1 queue.join allow")?;
+    server.send("test_ace identifier.ip:127.0.0.1 queue.join")?;
+    server.wait_for(root, "identifier.ip:127.0.0.1 -> queue.join = true")?;
     let _player = PlayerPeer::connect(tcp, udp, 42)?;
     let log = server.wait_for(root, "JOINED|")?;
     for line in ["CONNECTING|true|true|false", "JOINED|false|true"] {

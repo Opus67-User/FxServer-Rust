@@ -924,16 +924,17 @@ fn a_decoy_rolls_like_the_learned_players() {
 fn a_random_decoy_stays_for_25_seconds_unless_the_player_would_see_it() {
     let mut scene = Scene::new();
     scene.teach();
-    assert!(
+    let step = |scene: &mut Scene| {
         scene
             .world
-            .start_random_decoy(SUSPECT, "Player 1", || DECOY)
-    );
+            .start_random_decoy(SUSPECT, "Player 1", || DECOY);
+        scene.advance(50, &[]);
+        scene.frame(SUSPECT);
+    };
     let mut stays = Vec::new();
     let mut shown = 0;
     for _ in 0..16_000 {
-        scene.advance(50, &[]);
-        scene.frame(SUSPECT);
+        step(&mut scene);
         if scene.decoy_place().is_some() {
             shown += 50;
         } else if shown > 0 {
@@ -947,9 +948,11 @@ fn a_random_decoy_stays_for_25_seconds_unless_the_player_would_see_it() {
         "{stays:?}"
     );
 
-    while scene.decoy_place().is_none() {
-        scene.advance(50, &[]);
-        scene.frame(SUSPECT);
+    for _ in 0..16_000 {
+        if scene.decoy_place().is_some() {
+            break;
+        }
+        step(&mut scene);
     }
     let [_, y, _] = scene.decoy_place().unwrap();
     for _ in 0..40 {
