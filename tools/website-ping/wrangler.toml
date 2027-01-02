@@ -13,6 +13,8 @@ zone_name = "fxserver.hu"
 
 [[d1_databases]]
 binding = "DB"
+database_name = "fxserver-rust-ping-db"
+database_id = "c5bc8bbc-570f-4d10-9abd-d9b90be36b68"
 
 [[ratelimits]]
 name = "LIMIT"
