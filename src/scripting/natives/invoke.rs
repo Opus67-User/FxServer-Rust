@@ -44,7 +44,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (
         super::players::SET_PLAYER_DECOY as i64,
         "SetPlayerDecoy",
-        "snnnn",
+        "snnnnnns",
         "int32",
     ),
     (

@@ -22,6 +22,8 @@ const FASTEST: f32 = 0.9;
 const HIGHEST_STEP: f32 = 0.3;
 const STILL: f32 = 0.05;
 const KEPT_STILL: u64 = 20;
+const WALKING: f32 = 0.05;
+const RUNNING: f32 = 0.25;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Moment {
@@ -78,6 +80,17 @@ struct Memory<T, R> {
     rolls: Vec<R>,
 }
 
+pub(super) fn shows(action: DecoyAction, clip: &[Moment]) -> bool {
+    let speed = clip.iter().map(Moment::speed).sum::<f32>() / clip.len() as f32;
+    match action {
+        DecoyAction::Walk | DecoyAction::WalkLeft | DecoyAction::WalkRight => {
+            (WALKING..RUNNING).contains(&speed)
+        }
+        DecoyAction::Run => speed >= RUNNING,
+        _ => speed < WALKING,
+    }
+}
+
 fn cell(position: [f32; 3]) -> [i32; 3] {
     position.map(|value| (value / CELL_SIZE).floor() as i32)
 }
@@ -129,6 +142,34 @@ impl Learner {
             .iter()
             .map(|(&id, &count)| (id, count))
             .collect()
+    }
+
+    fn knows(&self, action: DecoyAction) -> bool {
+        match action {
+            DecoyAction::Stand | DecoyAction::TurnLeft | DecoyAction::TurnRight => true,
+            DecoyAction::Roll | DecoyAction::RollLeft | DecoyAction::RollRight => {
+                self.rolls.iter().any(|roll| roll.goes(action))
+            }
+            _ => self
+                .lessons
+                .iter()
+                .any(|lesson| shows(action, &lesson.clip)),
+        }
+    }
+
+    pub(super) fn warn_about_unknown(&self, actions: &[DecoyAction]) {
+        let mut unknown = Vec::new();
+        for &action in actions {
+            if !unknown.contains(&action.name()) && !self.knows(action) {
+                unknown.push(action.name());
+            }
+        }
+        if !unknown.is_empty() {
+            crate::console::error!(
+                "The decoy has not learned this yet and stands still instead: {}. It learns when players on foot do it. Put \"set sv_decoyLearning true\" in server.cfg, so it learns all the time and remembers it.",
+                unknown.join(", ")
+            );
+        }
     }
 
     pub(super) fn exclude(&mut self, id: u16) {

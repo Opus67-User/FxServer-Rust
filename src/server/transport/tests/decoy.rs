@@ -34,7 +34,10 @@ RegisterNetEvent('probe:run', function()
         started(SetPlayerDecoy(2, 300000, 0, 0, 9000)),
         started(Citizen.InvokeNative(hash, '2', 300000, outside, explicit)),
         started(SetPlayerDecoy(2, 0)),
-        started(SetPlayerDecoy(2, 300000)),
+        started(SetPlayerDecoy(2, 300000, 0, 0, 0, false)),
+        started(SetPlayerDecoy(2, 300000, 0, 0, 0, true, false, 'fly')),
+        started(Citizen.InvokeNative(hash, '2', 300000, 0, 0, 0, false, true, '', explicit)),
+        started(SetPlayerDecoy(2, 300000, 0, 0, 0, nil, false, 'walk, rollLeft')),
         started(SetPlayerDecoy(2, 300000)))
 end)
 RegisterNetEvent('probe:stop', function()
@@ -123,7 +126,9 @@ end)
         assert_eq!(name, b"probe:started");
         assert_eq!(
             rmp_serde::from_slice::<Vec<bool>>(&payload)?,
-            [false, false, false, false, false, false, true, false]
+            [
+                false, false, false, false, false, false, false, false, false, true, false
+            ]
         );
 
         let forged = rmp_serde::to_vec(&("1", [0u8; 1]))?;

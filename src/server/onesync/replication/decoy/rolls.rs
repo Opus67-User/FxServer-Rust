@@ -10,6 +10,7 @@ const MAX_DATA_BITS: usize = 77 * 8;
 const SHORTEST: usize = 4;
 const LONGEST: usize = 20;
 const TURN_STEPS: usize = 4;
+const SIDEWAYS: f32 = 0.5;
 
 pub(super) struct RollTask {
     state: u8,
@@ -79,9 +80,35 @@ impl Roll {
                 .all(|node| fits(node, MAX_DATA_BITS))
     }
 
-    pub(super) fn clip_from(&self, last: &Moment, heading: f32) -> Option<Clip> {
-        let turn = wrap_angle(self.heading - heading);
-        if turn.abs() > FRAC_PI_2 {
+    pub(super) fn goes(&self, action: DecoyAction) -> bool {
+        let [mut x, mut y, mut heading] = [0.0_f32; 3];
+        for moment in &self.moments {
+            heading += moment.turn;
+            let (sin, cos) = heading.sin_cos();
+            let [side, front] = moment.ahead;
+            x += side * cos - front * sin;
+            y += side * sin + front * cos;
+        }
+        let view = self
+            .moments
+            .first()
+            .map_or(0.0, |moment| moment.turn + moment.look);
+        let left = ((-x).atan2(y) - view).sin();
+        match action {
+            DecoyAction::Roll => true,
+            DecoyAction::RollLeft => left > SIDEWAYS,
+            DecoyAction::RollRight => left < -SIDEWAYS,
+            _ => false,
+        }
+    }
+
+    pub(super) fn turn_from(&self, heading: f32) -> f32 {
+        wrap_angle(self.heading - heading)
+    }
+
+    pub(super) fn clip_from(&self, last: &Moment, heading: f32, most: f32) -> Option<Clip> {
+        let turn = self.turn_from(heading);
+        if turn.abs() > most {
             return None;
         }
         let turning = (1..=TURN_STEPS).map(|step| {

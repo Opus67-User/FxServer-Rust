@@ -13,8 +13,8 @@ use super::{
 use crate::{
     scripting::ScriptResources,
     server::{
-        DECOY_NEEDS_ONESYNC, PlayerModifiers, PlayerProtection, PlayerSnapshot, PlayerWanted,
-        ScriptWorld, Sessions,
+        DECOY_NEEDS_ONESYNC, DecoyBehavior, PlayerModifiers, PlayerProtection, PlayerSnapshot,
+        PlayerWanted, ScriptWorld, Sessions,
     },
 };
 
@@ -255,7 +255,17 @@ pub(super) fn register_decoy(
     globals.raw_set(
         "SetPlayerDecoy",
         lua.create_function(
-            move |_, (player, duration, x, y, z): (Value, Value, Value, Value, Value)| {
+            move |_,
+                  (player, duration, x, y, z, hide, ai, actions): (
+                Value,
+                Value,
+                Value,
+                Value,
+                Value,
+                Value,
+                Value,
+                Option<LuaString>,
+            )| {
                 let player = convert_string(&stringify, player, SET_PLAYER_DECOY, 0)?;
                 let duration = slot.word(duration)?;
                 let mut place = [0.0; 3];
@@ -263,6 +273,10 @@ pub(super) fn register_decoy(
                     *coordinate = slot.real(value)?;
                 }
                 let place = Some(place).filter(|place| *place != [0.0; 3]);
+                let on_unless_set = |value: Value| {
+                    Ok::<_, mlua::Error>(value.is_nil() || slot.word(value)? as u8 != 0)
+                };
+                let (hide, ai) = (on_unless_set(hide)?, on_unless_set(ai)?);
                 let (Some(world), Some(sessions)) = (&world, &sessions) else {
                     crate::console::error!("SetPlayerDecoy: {DECOY_NEEDS_ONESYNC}");
                     return Ok(0);
@@ -275,8 +289,12 @@ pub(super) fn register_decoy(
                     .and_then(|id| Some((id, sessions.player_name(id.into())?)))
                     .ok_or_else(|| "This player is not connected.".to_owned())
                     .and_then(|(id, name)| {
-                        world
-                            .start_decoy(id, &name, duration, place, || sessions.reserve_decoy_id())
+                        let actions = actions.map(|text| text.to_string_lossy());
+                        let behavior =
+                            DecoyBehavior::new(hide, ai, actions.as_deref().unwrap_or_default())?;
+                        world.start_decoy(id, &name, duration, place, behavior, || {
+                            sessions.reserve_decoy_id()
+                        })
                     });
                 if let Err(reason) = &started {
                     crate::console::error!("SetPlayerDecoy: {reason}");

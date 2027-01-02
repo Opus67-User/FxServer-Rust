@@ -604,6 +604,7 @@ function check()
         assert(not started or started == 0)
     end
     assert(fails(SetPlayerDecoy, nil, 60000))
+    assert(not fails(SetPlayerDecoy, 1, 60000, 1.0, 2.0, 3.0, false, false, 'walk'))
 end
 "#,
     )?;

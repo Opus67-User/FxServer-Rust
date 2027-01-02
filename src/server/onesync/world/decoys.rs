@@ -1,13 +1,13 @@
 use std::{
     collections::BTreeMap,
-    sync::MutexGuard,
+    sync::{Arc, MutexGuard},
     time::{Duration, Instant},
 };
 
 use serde::Serialize;
 
 use super::{ScriptWorld, WorldEvent};
-use crate::server::onesync::replication::Outcome;
+use crate::server::onesync::replication::{Outcome, STREAM_IN_DISTANCE};
 
 const MAX_RUNNING: usize = 8;
 const SHOT_PAUSE: Duration = Duration::from_millis(200);
@@ -25,6 +25,40 @@ pub(in crate::server::onesync) enum DecoySupport {
     NoOneSync,
     NoMap,
     Ready,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::server::onesync) enum DecoyAction {
+    Stand,
+    TurnLeft,
+    TurnRight,
+    Walk,
+    WalkLeft,
+    WalkRight,
+    Run,
+    Roll,
+    RollLeft,
+    RollRight,
+}
+
+const ACTIONS: [(&str, DecoyAction); 10] = [
+    ("stand", DecoyAction::Stand),
+    ("turnLeft", DecoyAction::TurnLeft),
+    ("turnRight", DecoyAction::TurnRight),
+    ("walk", DecoyAction::Walk),
+    ("walkLeft", DecoyAction::WalkLeft),
+    ("walkRight", DecoyAction::WalkRight),
+    ("run", DecoyAction::Run),
+    ("roll", DecoyAction::Roll),
+    ("rollLeft", DecoyAction::RollLeft),
+    ("rollRight", DecoyAction::RollRight),
+];
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DecoyBehavior {
+    pub(in crate::server::onesync) stays_when_seen: bool,
+    pub(in crate::server::onesync) scripted: bool,
+    pub(in crate::server::onesync) actions: Arc<[DecoyAction]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -51,6 +85,7 @@ pub(crate) struct DecoyResult {
     pub(crate) player: u16,
     name: String,
     placed: bool,
+    stays_when_seen: bool,
     pub(crate) report: DecoyReport,
 }
 
@@ -66,6 +101,7 @@ struct Running {
     decoy: u16,
     millis: u32,
     place: Option<[f32; 3]>,
+    behavior: DecoyBehavior,
     stopped: bool,
     next: Option<Box<Running>>,
     told: [Option<Instant>; 2],
@@ -82,12 +118,46 @@ pub(in crate::server::onesync) struct DecoyOrder {
     pub(in crate::server::onesync) decoy: u16,
     pub(in crate::server::onesync) millis: u32,
     pub(in crate::server::onesync) place: Option<[f32; 3]>,
+    pub(in crate::server::onesync) behavior: DecoyBehavior,
     pub(in crate::server::onesync) stopped: bool,
     pub(in crate::server::onesync) random: bool,
 }
 
 pub(in crate::server::onesync) fn in_world([x, y, z]: [f32; 3]) -> bool {
     [x, y].iter().all(|value| value.abs() < 27_000.0) && (-1_700.0..2_700.0).contains(&z)
+}
+
+impl DecoyAction {
+    pub(in crate::server::onesync) fn name(self) -> &'static str {
+        ACTIONS
+            .iter()
+            .find_map(|&(name, action)| (action == self).then_some(name))
+            .unwrap_or_default()
+    }
+}
+
+impl DecoyBehavior {
+    pub(crate) fn new(hide_when_seen: bool, ai: bool, actions: &str) -> Result<Self, String> {
+        let actions = actions
+            .split([',', ' '])
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                ACTIONS
+                    .iter()
+                    .find(|(known, _)| known.eq_ignore_ascii_case(name))
+                    .map(|&(_, action)| action)
+                    .ok_or_else(|| {
+                        let known = ACTIONS.map(|(known, _)| known).join(", ");
+                        format!("The action \"{name}\" does not exist. Use {known}.")
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            stays_when_seen: !hide_when_seen,
+            scripted: !ai,
+            actions,
+        })
+    }
 }
 
 impl DecoyReport {
@@ -167,6 +237,11 @@ impl DecoyResult {
             ..
         } = self.report;
         let Self { name, player, .. } = self;
+        if self.stays_when_seen && rounds == 0 {
+            return format!(
+                "Decoy for {name} ({player}) was never shown. {name} must be within {STREAM_IN_DISTANCE} m of the place in the same routing bucket, and some player must be on foot, because the decoy wears their look."
+            );
+        }
         if self.placed && rounds == 0 {
             return format!(
                 "Decoy for {name} ({player}) was never shown, because {name} must never see it. It needs a wall between the two, 5 to 150 m of distance, and {name} on foot."
@@ -206,6 +281,7 @@ impl ScriptWorld {
         name: &str,
         duration: i32,
         place: Option<[f32; 3]>,
+        behavior: DecoyBehavior,
         reserve_id: impl FnOnce() -> u16,
     ) -> Result<(), String> {
         let Some(millis) = u32::try_from(duration)
@@ -218,6 +294,11 @@ impl ScriptWorld {
         };
         if place.is_some_and(|place| !in_world(place)) {
             return Err("The coordinates are outside the world.".into());
+        }
+        if behavior.stays_when_seen && place.is_none() {
+            return Err(
+                "A decoy that stays when it is seen needs a place. Give x, y and z.".into(),
+            );
         }
         let spawned = self.player_ped(player).is_some();
         let mut decoys = self.decoys();
@@ -243,11 +324,13 @@ impl ScriptWorld {
                 player,
                 name: name.to_owned(),
                 placed: place.is_some(),
+                stays_when_seen: behavior.stays_when_seen,
                 report: DecoyReport::default(),
             },
             decoy: reserve_id(),
             millis,
             place,
+            behavior,
             stopped: false,
             next: None,
             told: [None; 2],
@@ -271,7 +354,14 @@ impl ScriptWorld {
             return false;
         }
         let started = self
-            .start_decoy(player, name, RANDOM_TEST_MILLIS, None, reserve_id)
+            .start_decoy(
+                player,
+                name,
+                RANDOM_TEST_MILLIS,
+                None,
+                DecoyBehavior::default(),
+                reserve_id,
+            )
             .is_ok();
         if started {
             self.update_decoy(player, |report| report.random = true);
@@ -311,6 +401,7 @@ impl ScriptWorld {
                 decoy: test.decoy,
                 millis: test.millis,
                 place: test.place,
+                behavior: test.behavior.clone(),
                 stopped: test.stopped,
                 random: test.result.report.random,
             })

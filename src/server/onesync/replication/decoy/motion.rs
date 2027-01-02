@@ -4,6 +4,7 @@ use super::{
 };
 
 const RECALLED: usize = 256;
+const RECALL_TRIES: usize = 16;
 const ALIKE: usize = 8;
 const SPEED_WEIGHT: f32 = 6.0;
 const TURN_WEIGHT: f32 = 4.0;
@@ -36,12 +37,18 @@ fn blend(a: &Moment, b: &Moment, part: f32) -> Moment {
 }
 
 impl<'a> Habits<'a> {
-    pub(super) fn recall(learner: &'a Learner) -> Self {
+    pub(super) fn recall(learner: &'a Learner, fits: impl Fn(&Clip) -> bool) -> Self {
         let lessons = &learner.lessons;
-        let count = if lessons.is_empty() { 0 } else { RECALLED };
-        let changes = (0..count)
-            .map(|_| {
-                let clip = &lessons[random(lessons.len() as u64) as usize].clip;
+        let tries = if lessons.is_empty() {
+            0
+        } else {
+            RECALLED * RECALL_TRIES
+        };
+        let changes = (0..tries)
+            .map(|_| &*lessons[random(lessons.len() as u64) as usize].clip)
+            .filter(|clip| fits(clip))
+            .take(RECALLED)
+            .map(|clip| {
                 let step = random(CLIP_STEPS as u64 - 1) as usize;
                 [&clip[step], &clip[step + 1]]
             })
@@ -71,7 +78,8 @@ impl<'a> Habits<'a> {
     }
 
     pub(super) fn imagine(&self, last: &Moment) -> Option<Clip> {
-        let [before, wish] = self.changes.get(random(RECALLED as u64) as usize)?;
+        let count = self.changes.len().max(1) as u64;
+        let [before, wish] = self.changes.get(random(count) as usize)?;
         let start = if random(FRESH_START) == 0 {
             before
         } else {

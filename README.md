@@ -35,7 +35,6 @@
 | **Scripts** | Lua, JavaScript with npm packages, and [C#](docs/csharp.md) |
 | **Frameworks** | Tested with [ESX](docs/guide.md#esx-startup) and [Qbox](docs/guide.md#qbox-startup), including [MySQL](docs/local-mysql.md) |
 | **Fog of War** | Hides players behind walls and props from cheaters ([details](docs/fog-of-war.md)) |
-| **Cheater checks** | Reports [hits through walls](docs/shot-check.md) and tests a suspect with a [decoy player](docs/decoy.md) |
 | **Extra natives** | Players nearby, line of sight, ground height and events by distance ([list](docs/custom-commands.md#server-natives)) |
 | **Block list** | Blocks explosions, particles, weapons and models that clients send ([settings](docs/custom-commands.md#block-things)) |
 | **Performance page** | Shows live in the browser what each resource and event costs ([details](docs/performance.md)) |
@@ -62,6 +61,7 @@ add_unsafe_csharp_permission my_resource
 | --- | --- |
 | `sv_enableFogOfWar` | Hides players behind walls. Restart once after the first download. |
 | `sv_shotCheck` | [Reports hits through walls](docs/shot-check.md). |
+| `sv_randomWhTest` | Tests random players with a [decoy player](docs/decoy.md). |
 | `add_unsafe_worker_permission`, `add_unsafe_child_process_permission` | Let a JavaScript resource use workers or child processes. |
 | `add_unsafe_csharp_permission` | Lets a C# resource run. |
 | `sv_master1` | Leave it out to ask Cfx for a public entry. `sv_master1 ""` keeps an Online server off the [public list](docs/guide.md#public-server-list). |

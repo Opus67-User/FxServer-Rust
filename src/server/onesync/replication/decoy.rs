@@ -7,7 +7,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Entity, NodeData, PLAYER_TREE, PLAYER_TYPE, Recipient, Replication, SyncTree, World,
+    Entity, NodeData, PLAYER_TREE, PLAYER_TYPE, Recipient, Replication, STREAM_IN_DISTANCE,
+    STREAM_OUT_DISTANCE, SyncTree, World,
     bits::BitOutput,
     collision::{CollisionMap, MapView},
     control::ObjectIds,
@@ -15,7 +16,7 @@ use super::{
     scope::eye_position,
     server_spawns::{node, offset, sector_axis},
 };
-use crate::server::onesync::world::{DecoySupport, in_world};
+use crate::server::onesync::world::{DecoyAction, DecoyBehavior, DecoySupport, in_world};
 
 mod brain;
 mod learning;
@@ -88,6 +89,8 @@ pub(super) struct Decoy {
     pub(super) phase: Phase,
     pub(super) ends: u64,
     home: Option<[f32; 3]>,
+    behavior: DecoyBehavior,
+    warned: bool,
     room: Option<NodeData>,
     planned: Option<Planned>,
     scout: Option<[f32; 3]>,
@@ -511,6 +514,8 @@ impl Replication {
                             None => pause(now),
                         },
                         home: order.place,
+                        behavior: order.behavior,
+                        warned: false,
                         room: order.place.and_then(|place| self.room_at(place)),
                         planned: None,
                         scout: None,
@@ -639,6 +644,23 @@ impl Replication {
         .then_some(map)
     }
 
+    fn stage(
+        &self,
+        test: &Decoy,
+        recipient: &Recipient,
+        place: [f32; 3],
+        reach: f32,
+    ) -> Option<MapView<'_>> {
+        let near = recipient
+            .focus
+            .is_some_and(|focus| distance(focus, place) <= reach);
+        self.collision
+            .as_ref()
+            .filter(|_| self.settings.fog_of_war && recipient.bucket == test.bucket && near)
+            .map(CollisionMap::view)
+            .filter(MapView::is_complete)
+    }
+
     fn room_at(&self, place: [f32; 3]) -> Option<NodeData> {
         self.entities
             .values()
@@ -658,12 +680,19 @@ impl Replication {
         now: u64,
     ) -> Option<Outcome> {
         let recipient = self.recipient(suspect, Some(world), now);
-        let map = self.testable(test, &recipient, world, now);
+        let testable = self.testable(test, &recipient, world, now);
         let placed = test.home.is_some();
+        let stays = test.behavior.stays_when_seen;
         let fired = std::mem::take(&mut test.fired);
         if !placed {
             test.bucket = recipient.bucket;
         }
+        let map = match &test.phase {
+            Phase::Round(round) if stays => {
+                self.stage(test, &recipient, round.place, STREAM_OUT_DISTANCE)
+            }
+            _ => testable,
+        };
         let Phase::Round(round) = &mut test.phase else {
             return None;
         };
@@ -675,19 +704,23 @@ impl Replication {
         }
         round.forget_past(now);
         round.place = round.step(now).position;
-        let reach = (now.saturating_sub(test.checked) >= CHECK_MILLIS).then_some(HOLD_REACH);
+        let reach =
+            (!stays && now.saturating_sub(test.checked) >= CHECK_MILLIS).then_some(HOLD_REACH);
         if reach.is_some() {
             test.checked = now;
         }
-        let hidden =
-            |place| map.is_some_and(|map| self.stays_hidden(map, &recipient, place, reach, now));
-        let holds = hidden(round.place);
-        let leads_out = [AHEAD_MILLIS / 2, AHEAD_MILLIS]
-            .map(|ahead| round.step(now + ahead).position)
-            .into_iter()
-            .any(|place| place != round.place && !hidden(place));
+        let hidden = |place| {
+            testable.is_some_and(|map| self.stays_hidden(map, &recipient, place, reach, now))
+        };
+        let is_hidden = hidden(round.place);
+        let holds = if stays { map.is_some() } else { is_hidden };
+        let leads_out = !stays
+            && [AHEAD_MILLIS / 2, AHEAD_MILLIS]
+                .map(|ahead| round.step(now + ahead).position)
+                .into_iter()
+                .any(|place| place != round.place && !hidden(place));
         if holds && leads_out {
-            round.stop(now, |brain| self.stand(brain));
+            round.stop(now, |brain| self.rest(brain));
         }
         let missing = round.real
             && now.saturating_sub(round.started) > DELIVERY_MILLIS
@@ -703,7 +736,7 @@ impl Replication {
             self.hide_decoy(suspect, test);
             return counts.then_some(outcome);
         }
-        if let Some((rotation, origin)) = self.gaze(&recipient, now) {
+        if is_hidden && let Some((rotation, origin)) = self.gaze(&recipient, now) {
             if looks_at(rotation, origin, round.place) {
                 let looked = now.saturating_sub(test.stepped).min(LONGEST_STEP_MILLIS);
                 round.gaze += looked;
@@ -816,13 +849,17 @@ impl Replication {
             return false;
         };
         let placed = test.home.is_some();
-        let hidden = self
-            .testable(test, &recipient, world, now)
-            .is_some_and(|map| {
-                let reach = Some(if placed { HOLD_REACH } else { CHOOSE_REACH });
-                self.stays_hidden(map, &recipient, planned.place, reach, now)
-            });
-        if !hidden {
+        let fits = if test.behavior.stays_when_seen {
+            self.stage(test, &recipient, planned.place, STREAM_IN_DISTANCE)
+                .is_some()
+        } else {
+            self.testable(test, &recipient, world, now)
+                .is_some_and(|map| {
+                    let reach = Some(if placed { HOLD_REACH } else { CHOOSE_REACH });
+                    self.stays_hidden(map, &recipient, planned.place, reach, now)
+                })
+        };
+        if !fits {
             return false;
         }
         if now.saturating_sub(planned.since) < SETTLED_MILLIS {
@@ -830,7 +867,10 @@ impl Replication {
             return false;
         }
         let Planned { place, room, .. } = planned;
-        let mut brain = Brain::new(place, test.home, room.clone(), now);
+        if !std::mem::replace(&mut test.warned, true) {
+            self.learner.warn_about_unknown(&test.behavior.actions);
+        }
+        let mut brain = Brain::new(place, test.home, test.behavior.clone(), room.clone(), now);
         let first = Step::at(place, brain.heading(), now).with(DYNAMIC_STATE, room);
         let Some(entity) = self.disguise(suspect, test, &first, world, now) else {
             return false;
@@ -866,6 +906,11 @@ impl Replication {
         world: &World,
         now: u64,
     ) -> Option<([f32; 3], Option<NodeData>)> {
+        if let Some(home) = test.home.filter(|_| test.behavior.stays_when_seen) {
+            return self
+                .stage(test, recipient, home, STREAM_IN_DISTANCE)
+                .map(|_| (home, test.room.clone()));
+        }
         let map = self.testable(test, recipient, world, now)?;
         if let Some(home) = test.home {
             return self

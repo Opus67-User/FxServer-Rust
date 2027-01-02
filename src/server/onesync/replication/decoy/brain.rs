@@ -1,5 +1,5 @@
 use super::{
-    learning::{CLIP_STEPS, Clip, Moment},
+    learning::{CLIP_STEPS, Clip, Moment, shows},
     motion::Habits,
     rolls::{Roll, no_task},
     *,
@@ -35,6 +35,8 @@ pub(super) struct Brain {
     mode_ends: u64,
     pub(super) edge: Option<[f32; 3]>,
     home: Option<[f32; 3]>,
+    behavior: DecoyBehavior,
+    action: usize,
     room: Option<NodeData>,
     pub(super) view: Option<NodeData>,
     pub(super) planned: u64,
@@ -143,6 +145,7 @@ impl Brain {
     pub(super) fn new(
         position: [f32; 3],
         home: Option<[f32; 3]>,
+        behavior: DecoyBehavior,
         room: Option<NodeData>,
         now: u64,
     ) -> Self {
@@ -154,6 +157,8 @@ impl Brain {
             mode_ends: now,
             edge: None,
             home,
+            behavior,
+            action: 0,
             room,
             view: None,
             planned: now + STEP_MILLIS,
@@ -171,6 +176,25 @@ impl Brain {
         self.heading = step.heading;
         self.planned = now;
         self.ideas.clear();
+    }
+
+    fn next_action(&mut self) -> DecoyAction {
+        let actions = &self.behavior.actions;
+        let action = actions.get(self.action % actions.len().max(1)).copied();
+        self.action += 1;
+        action.unwrap_or(DecoyAction::Stand)
+    }
+
+    fn may(&self, clip: &Clip) -> bool {
+        let actions = &self.behavior.actions;
+        actions.is_empty()
+            || shows(DecoyAction::Stand, clip)
+            || actions.iter().any(|&action| shows(action, clip))
+    }
+
+    fn may_roll(&self, roll: &Roll) -> bool {
+        let actions = &self.behavior.actions;
+        actions.is_empty() || actions.iter().any(|&action| roll.goes(action))
     }
 
     fn waited_edge(&self) -> Option<[f32; 3]> {
@@ -246,20 +270,21 @@ impl Replication {
             let stays = brain
                 .home
                 .is_none_or(|home| distance(home, from) <= HOME_RANGE);
-            if !stays || !hidden(from, None) {
+            if !stays || !brain.behavior.stays_when_seen && !hidden(from, None) {
                 return None;
             }
             passed.push(from);
         }
-        passed
-            .into_iter()
-            .rev()
-            .all(|place| hidden(place, Some(HOLD_REACH)))
-            .then_some(heights)
+        (brain.behavior.stays_when_seen
+            || passed
+                .into_iter()
+                .rev()
+                .all(|place| hidden(place, Some(HOLD_REACH))))
+        .then_some(heights)
     }
 
     fn ideas(&self, brain: &Brain) -> Vec<Idea> {
-        let habits = Habits::recall(&self.learner);
+        let habits = Habits::recall(&self.learner, |clip| brain.may(clip));
         let mut ideas: Vec<_> = (0..TRIED_CLIPS)
             .map_while(|_| habits.imagine(&brain.last))
             .map(|clip| {
@@ -274,11 +299,16 @@ impl Replication {
             })
             .collect();
         ideas.sort_by(|a, b| b.cost.total_cmp(&a.cost));
-        let rolls = &self.learner.rolls;
+        let rolls: Vec<_> = self
+            .learner
+            .rolls
+            .iter()
+            .filter(|roll| brain.may_roll(roll))
+            .collect();
         if brain.mode != Mode::Peek && !rolls.is_empty() && random(ROLL_CHANCE) == 0 {
             ideas.extend((0..TRIED_ROLLS).filter_map(|_| {
-                let roll = &rolls[random(rolls.len() as u64) as usize];
-                let clip = roll.clip_from(&brain.last, brain.heading)?;
+                let roll = rolls[random(rolls.len() as u64) as usize];
+                let clip = roll.clip_from(&brain.last, brain.heading, FRAC_PI_2)?;
                 Some(Idea {
                     cost: 0.0,
                     walk: walk(brain, &clip, 0.0),
@@ -287,6 +317,50 @@ impl Replication {
                 })
             }));
         }
+        ideas
+    }
+
+    fn scripted_ideas(&self, brain: &Brain, action: DecoyAction) -> Vec<Idea> {
+        let mut ideas: Vec<_> = match action {
+            DecoyAction::Roll | DecoyAction::RollLeft | DecoyAction::RollRight => self
+                .learner
+                .rolls
+                .iter()
+                .filter(|roll| roll.goes(action))
+                .filter_map(|roll| {
+                    let clip = roll.clip_from(&brain.last, brain.heading, PI)?;
+                    Some(Idea {
+                        cost: roll.turn_from(brain.heading).abs() + random_part(),
+                        walk: walk(brain, &clip, 0.0),
+                        clip,
+                        roll: Some(Arc::clone(roll)),
+                    })
+                })
+                .collect(),
+            _ => {
+                let habits = Habits::recall(&self.learner, |clip| shows(action, clip));
+                let wanted = match action {
+                    DecoyAction::WalkLeft => FRAC_PI_2,
+                    DecoyAction::WalkRight => -FRAC_PI_2,
+                    _ => 0.0,
+                };
+                (0..TRIED_CLIPS)
+                    .map_while(|index| Some((index, habits.imagine(&brain.last)?)))
+                    .map(|(index, clip)| {
+                        let side = if index % 2 == 0 { PI } else { -PI };
+                        let other = side * index as f32 / TRIED_CLIPS as f32;
+                        let learned: f32 = clip.iter().map(|moment| moment.turn).sum();
+                        Idea {
+                            cost: other.abs(),
+                            walk: walk(brain, &clip, wanted + other - learned),
+                            clip,
+                            roll: None,
+                        }
+                    })
+                    .collect()
+            }
+        };
+        ideas.sort_by(|a, b| b.cost.total_cmp(&a.cost));
         ideas
     }
 
@@ -301,8 +375,25 @@ impl Replication {
             brain.edge = recipient
                 .fog_origin(map)
                 .and_then(|camera| exposed_place(map, camera, brain.position));
-            brain.choose_mode();
-            brain.ideas = self.ideas(brain);
+            if brain.behavior.scripted {
+                let action = brain.next_action();
+                let turn = match action {
+                    DecoyAction::Stand => Some(0.0),
+                    DecoyAction::TurnLeft => Some(FRAC_PI_2),
+                    DecoyAction::TurnRight => Some(-FRAC_PI_2),
+                    _ => None,
+                };
+                if let Some(turn) = turn {
+                    return self.stand(brain, turn);
+                }
+                brain.ideas = self.scripted_ideas(brain, action);
+                if brain.ideas.is_empty() {
+                    return self.stand(brain, 0.0);
+                }
+            } else {
+                brain.choose_mode();
+                brain.ideas = self.ideas(brain);
+            }
         }
         let mut ideas = std::mem::take(&mut brain.ideas);
         let chosen = std::iter::from_fn(|| ideas.pop())
@@ -316,7 +407,7 @@ impl Replication {
                 brain.ideas = ideas;
                 return Vec::new();
             }
-            return self.stand(brain);
+            return self.rest(brain);
         };
         brain.rolls += usize::from(idea.roll.is_some());
         let steps = idea
@@ -357,10 +448,18 @@ impl Replication {
         steps
     }
 
-    pub(super) fn stand(&self, brain: &mut Brain) -> Vec<Step> {
-        if random(3) == 0 {
-            brain.heading = wrap_angle(brain.heading + (random_part() - 0.5) * FRAC_PI_2);
-        }
+    pub(super) fn rest(&self, brain: &mut Brain) -> Vec<Step> {
+        let turn = if brain.behavior.scripted {
+            (random_part() - 0.5) * PI
+        } else if random(3) == 0 {
+            (random_part() - 0.5) * FRAC_PI_2
+        } else {
+            0.0
+        };
+        self.stand(brain, turn)
+    }
+
+    fn stand(&self, brain: &mut Brain, turn: f32) -> Vec<Step> {
         let idle = self
             .learner
             .lessons
@@ -368,14 +467,27 @@ impl Replication {
             .flat_map(|lesson| lesson.clip.iter())
             .min_by(|a, b| a.speed().total_cmp(&b.speed()))
             .and_then(|moment| moment.movement.clone());
-        let step = Step::at(brain.position, brain.heading, brain.planned)
-            .with(TASKS, Some(no_task()))
-            .with(MOVEMENT, idle)
-            .with(DYNAMIC_STATE, brain.room.clone())
-            .waiting_at(brain.waited_edge());
+        let count = if turn.abs() > FRAC_PI_4 {
+            CLIP_STEPS
+        } else {
+            1
+        };
+        let start = brain.heading;
+        brain.heading = wrap_angle(start + turn);
+        let steps = (0..count)
+            .map(|index| {
+                let heading = start + turn * (index + 1) as f32 / count as f32;
+                let at = brain.planned + index as u64 * STEP_MILLIS;
+                Step::at(brain.position, wrap_angle(heading), at)
+                    .with(TASKS, Some(no_task()))
+                    .with(MOVEMENT, idle.clone())
+                    .with(DYNAMIC_STATE, brain.room.clone())
+                    .waiting_at(brain.waited_edge())
+            })
+            .collect();
         brain.last.ahead = [0.0; 2];
         brain.last.turn = 0.0;
         brain.planned += CLIP_STEPS as u64 * STEP_MILLIS;
-        vec![step]
+        steps
     }
 }
