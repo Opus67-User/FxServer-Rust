@@ -81,6 +81,11 @@ test("only an admin who logged in on the website gets the list", async (context)
         sv_projectName: "^5My ^0Server",
         sv_projectDesc: "Text",
         icon_url: "https://cfx-server-metadata.cfx-services.net/images/1",
+        discord_link: "discord.gg/abc",
+        Shop: "https://shop.example.com",
+        Bad: "javascript:alert(1)",
+        banner_connecting: "https://example.com/1.gif",
+        tags: "a,b",
       },
     },
     def456: { hostname: "^1Host", clients: 0, sv_maxclients: 8, vars: { icon_url: "https://example.com/1.png" } },
@@ -102,8 +107,14 @@ test("only an admin who logged in on the website gets the list", async (context)
   assert.equal(allowed.headers.get("cache-control"), "no-store")
   const servers = Object.fromEntries((await allowed.json()).map(({ code, details }) => [code, details]))
   assert.deepEqual(servers, {
-    abc123: { name: "My Server", text: "Text", icon: listed.abc123.vars.icon_url, players: 3, slots: 64 },
-    def456: { name: "Host", text: "", icon: null, players: 0, slots: 8 },
+    abc123: { name: "My Server", text: "Text", icon: listed.abc123.vars.icon_url, banner: null, players: 3, slots: 64,
+      facts: [["Host name", "Host"], ["Tags", "a, b"], ["OneSync", "Off"]],
+      links: [["Discord", "https://discord.gg/abc"], ["Shop", "https://shop.example.com"]],
+    },
+    def456: { name: "Host", text: "", icon: null, banner: null, players: 0, slots: 8,
+      facts: [["Host name", "Host"], ["OneSync", "Off"]],
+      links: [],
+    },
     gone99: null,
   })
   for (const [token, status] of [[undefined, 401], ["expired", 401], ["visitor", 403], ["other-website", 403], ["no-identity", 403], ["limited", 502]]) {

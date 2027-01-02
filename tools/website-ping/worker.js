@@ -25,6 +25,46 @@ async function save(request, env) {
 
 const plain = (text) => String(text ?? "").replace(/\^\d/g, "").trim()
 
+const picture = (url) => (String(url).startsWith(PICTURES) ? url : null)
+
+function link(value) {
+  const text = plain(value)
+  const url = /^discord\.(gg|com)\//i.test(text) ? `https://${text}` : text
+  return /^https?:\/\/\S+$/i.test(url) && URL.canParse(url) ? url : null
+}
+
+function links({ vars, ownerProfile }) {
+  const own = Object.entries(vars)
+    .filter(([name]) => !/^(icon_url|banner_|sv_|discord_link$)/.test(name))
+    .map(([name, value]) => [plain(name), link(value)])
+  return [
+    ["Discord", link(vars.discord_link)],
+    ...own,
+    ["Owner on the Cfx.re forum", link(ownerProfile)],
+  ].filter(([, url]) => url)
+}
+
+function facts(Data) {
+  const { vars } = Data
+  const build = vars.sv_enforceGameBuild || vars.sv_defaultGameBuild
+  return [
+    ["Host name", Data.hostname],
+    ["Owner", Data.ownerName],
+    ["Most players", vars.peak_players],
+    ["Game type", Data.gametype],
+    ["Map", Data.mapname],
+    ["Language", vars.locale],
+    ["Tags", vars.tags?.split(",").join(", ")],
+    ["Resources", Data.resources?.length],
+    ["Server version", Data.server],
+    ["Game build", build],
+    ["OneSync", vars.onesync_enabled === "true" ? "On" : "Off"],
+    ["txAdmin", vars["txAdmin-version"]],
+  ]
+    .map(([label, value]) => [label, plain(value)])
+    .filter(([, value]) => value)
+}
+
 async function details(code, signal) {
   try {
     const response = await fetch(CFX + code, { signal })
@@ -33,9 +73,12 @@ async function details(code, signal) {
     return {
       name: plain(sv_projectName) || plain(Data.hostname),
       text: plain(sv_projectDesc),
-      icon: String(icon_url).startsWith(PICTURES) ? icon_url : null,
+      icon: picture(icon_url),
+      banner: picture(Data.vars.banner_detail),
       players: Number(Data.clients) || 0,
       slots: Number(Data.sv_maxclients) || 0,
+      facts: facts(Data),
+      links: links(Data),
     }
   } catch {
     return null

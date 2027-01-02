@@ -41,7 +41,7 @@ The deploy creates the database and writes its ID to `wrangler.toml`. Commit tha
 
 Open `https://rust.fxserver.hu/admin` and log in with Discord. The Worker checks the login with Discord and answers only the accounts in `ADMINS` in `worker.js`. Keep that list the same as `adminIds` in the website.
 
-The page shows the logo, name, description and players of each server. The Worker reads them from the public FiveM list with the join code, because that list does not answer browsers on other websites. Nothing of it is stored, so a server that is no longer on the list appears with its join code only.
+The page shows the logo, name, description and players of each server. A click on a server opens more, such as its Discord, other links, owner, tags and version. The Worker reads them from the public FiveM list with the join code, because that list does not answer browsers on other websites. Nothing of it is stored, so a server that is no longer on the list appears with its join code only.
 
 After a change to `worker.js`, run `npx wrangler deploy` in `tools/website-ping` again.
 
