@@ -35,7 +35,7 @@ It returns whether the test was started or stopped. When a test cannot start, th
 
 Server only. It works in Lua and JavaScript, and by hash `0xD1A8989D`. Every server script can call it, so check the rights of the player in your own command.
 
-**Without a place:** use at least `600000` (10 minutes). A result needs 8 rounds with and 8 without the decoy, which takes about 6 minutes or more. The player has to be near places where players have stood behind walls.
+**Without a place:** use at least `600000` (10 minutes). A result needs 8 rounds with and 8 without the decoy, which takes about 6 minutes or more. Nobody has to have been in the area before: the server first tries places where players have stood, then looks within 60 m for hidden places that can be reached on foot from the tested player. In an open area without solid walls there are none.
 
 **With a place:** use the position of a standing player, about 1 m above the ground. The decoy starts there as soon as a wall has hidden the place for half a second from the tested player, who must be on foot and 5 to 150 m away. It stays within 12 m of the place, goes away when it could come into view, and starts again when the place is hidden. The console says for how long the player aimed at it and how often they shot at it. To try it, stand behind a wall from the place. If it was never shown, the console says so at the end.
 
@@ -47,11 +47,11 @@ The tests start when the server has learned 20 minutes of movement, and the cons
 
 ## How it moves
 
-The server learns from players on foot: one-second pieces of walking, turning, stopping and looking around, and places where they stood. The decoy puts these pieces together live. It wanders, walks towards the edge of its cover, stops just before it as if to peek, and goes back.
+The server learns from players on foot: how walking, turning, stopping and looking around follow each other, and places where they stood. The decoy does not play back recordings. For every tenth of a second it looks for moments in which real players moved in a similar way, and mixes what two of them did next into a new movement. So it can move like a player in places where nobody has been yet. Combat rolls are learned as a whole, because the game plays one fixed animation for them. The decoy decides when and where to roll. It wanders, walks towards the edge of its cover, stops just before it as if to peek, and goes back.
 
 With `set sv_decoyLearning true` or `sv_randomWhTest` the server learns all the time and saves every 5 minutes to `decoy-learning.bin` in the server data folder, without names or identifiers. With neither, it learns only while a test runs and does not save. It keeps up to 200 minutes of real movement. When that is full, new movement replaces that of the player with the most. Standing still counts very little. Players who are invisible, fly, move too fast, were found suspicious or got `bypassFOW` from a script are left out.
 
-Until it has learned some movement, the decoy only stands and turns. To start again, stop the server and delete the file.
+Until it has learned some movement, the decoy only stands and turns. Until a player on foot has done a combat roll, it does not roll. Files from before rolls were learned keep working. To start again, stop the server and delete the file.
 
 ## How a full test works
 
@@ -103,8 +103,9 @@ end)
 
 - A very sudden lag or a client-side teleport can leave the decoy on the screen for a moment, because the server learns of it late.
 - With Fog of War a cheat normally gets players only shortly before they come into view. A clever cheat can tell a decoy by that.
+- The server does not know where water is. Near a lake or the sea the decoy can walk on the ground below the water.
 - It is a hint, not proof. With many tests some honest players will be marked by chance, so watch the player before you act.
-- In a real client the decoy has only been seen once, standing still. The movement, fake peeks, shot counting and random tests have not been tried there yet. The test is in [testing.md](../testing.md).
+- In a real client the decoy has only been seen once, standing still. The movement, combat rolls, fake peeks, shot counting and random tests have not been tried there yet. The test is in [testing.md](../testing.md).
 - Shots are counted from the ammo in the clip. Weapons with an endless clip are not seen, and a cheat can hide shots or send false ones.
 - The camera direction comes from the player's game. A cheat can send a false one.
 - Client scripts of the tested player see the decoy like any other player. If name tags, blips or player lists show it, an honest player could look there. Turn such scripts off for the test or do not trust the result.

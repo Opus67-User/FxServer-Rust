@@ -1,6 +1,9 @@
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
-use super::*;
+use super::{
+    rolls::{Roll, roll_task},
+    *,
+};
 
 pub(super) const CLIP_STEPS: usize = 10;
 const FILE: &str = "decoy-learning.bin";
@@ -10,6 +13,7 @@ const MAX_ROOM_BITS: usize = 102 * 8;
 const MAX_CLIPS: usize = 12_000;
 const EARLIER: u16 = 0;
 const REPLACE_TRIES: usize = 64;
+const MAX_ROLLS: usize = 300;
 const MAX_SPOTS: usize = 20_000;
 const MAX_MOVEMENT_BITS: usize = 5 * 8;
 const SAVE_MILLIS: u64 = 300_000;
@@ -19,7 +23,7 @@ const HIGHEST_STEP: f32 = 0.3;
 const STILL: f32 = 0.05;
 const KEPT_STILL: u64 = 20;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Moment {
     pub(super) ahead: [f32; 2],
     pub(super) turn: f32,
@@ -45,11 +49,14 @@ struct Trail {
     position: [f32; 3],
     heading: f32,
     moments: Clip,
+    rolling: bool,
+    roll: Option<Roll>,
 }
 
 #[derive(Default)]
 pub(in crate::server::onesync::replication) struct Learner {
     pub(super) lessons: Vec<Lesson>,
+    pub(super) rolls: Vec<Arc<Roll>>,
     pub(super) spots: BTreeMap<[i32; 3], Spot>,
     shares: BTreeMap<u16, usize>,
     excluded: BTreeSet<u16>,
@@ -62,23 +69,25 @@ pub(in crate::server::onesync::replication) struct Learner {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Memory<T> {
+struct Memory<T, R> {
     version: u32,
     build: u16,
     clips: Vec<T>,
     spots: Vec<[f32; 3]>,
+    #[serde(default = "Vec::new")]
+    rolls: Vec<R>,
 }
 
 fn cell(position: [f32; 3]) -> [i32; 3] {
     position.map(|value| (value / CELL_SIZE).floor() as i32)
 }
 
-fn fits(node: &NodeData, longest: usize) -> bool {
+pub(super) fn fits(node: &NodeData, longest: usize) -> bool {
     node.len <= longest && node.bits.len() == node.len.div_ceil(8)
 }
 
 impl Moment {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         let [side, front] = self.ahead;
         [side, front, self.turn, self.pitch, self.look]
             .iter()
@@ -133,13 +142,15 @@ impl Learner {
         let Ok(data) = fs::read(&path) else {
             return;
         };
-        let memory = rmp_serde::from_slice::<Memory<Clip>>(&data)
+        let memory = rmp_serde::from_slice::<Memory<Clip, Roll>>(&data)
             .ok()
             .filter(|memory| {
                 memory.version == VERSION
                     && memory.build == build
                     && memory.clips.len() <= MAX_CLIPS
                     && memory.spots.len() <= MAX_SPOTS
+                    && memory.rolls.len() <= MAX_ROLLS
+                    && memory.rolls.iter().all(Roll::valid)
                     && memory
                         .clips
                         .iter()
@@ -162,6 +173,7 @@ impl Learner {
                 teacher: EARLIER,
             })
             .collect();
+        self.rolls = memory.rolls.into_iter().map(Arc::new).collect();
         self.spots = memory
             .spots
             .into_iter()
@@ -182,6 +194,7 @@ impl Learner {
             .map(|lesson| Arc::clone(&lesson.clip))
             .collect();
         let spots = self.spots.values().map(|spot| spot.position).collect();
+        let rolls = self.rolls.clone();
         let build = self.build;
         let write = move || {
             let temporary = path.with_extension("tmp");
@@ -190,6 +203,7 @@ impl Learner {
                 build,
                 clips: clips.iter().map(|clip| &**clip).collect(),
                 spots,
+                rolls: rolls.iter().map(|roll| &**roll).collect(),
             };
             let data = rmp_serde::to_vec(&memory).map_err(std::io::Error::other)?;
             fs::write(&temporary, data)?;
@@ -238,6 +252,19 @@ impl Learner {
         self.changed = true;
     }
 
+    fn keep_roll(&mut self, roll: Roll) {
+        if !roll.valid() {
+            return;
+        }
+        let roll = Arc::new(roll);
+        if self.rolls.len() < MAX_ROLLS {
+            self.rolls.push(roll);
+        } else {
+            self.rolls[random(MAX_ROLLS as u64) as usize] = roll;
+        }
+        self.changed = true;
+    }
+
     fn observe(
         &mut self,
         id: u16,
@@ -249,7 +276,10 @@ impl Learner {
         let position = entity.tree.decoded_position(PLAYER_TYPE)?;
         let heading = heading_of(entity)?;
         let rotation = entity.tree.camera()?.rotation;
+        let task = roll_task(entity);
+        let rolling = task.is_some();
         let mut moments = Vec::new();
+        let mut roll = None;
         if let Some(before) = trail {
             let elapsed = now.saturating_sub(before.at).max(1);
             let scale = STEP_MILLIS as f32 / elapsed as f32;
@@ -266,8 +296,19 @@ impl Learner {
                 && (position[2] - before.position[2]).abs() < HIGHEST_STEP
                 && moment.valid()
             {
-                moments = before.moments;
-                moments.push(moment);
+                let started = task.as_ref().filter(|_| !before.rolling);
+                let started = started.map(|task| Roll::start(before.heading, task));
+                if let Some(mut current) = before.roll.or(started) {
+                    current.push(moment, task);
+                    if rolling {
+                        roll = Some(current);
+                    } else {
+                        self.keep_roll(current);
+                    }
+                } else if !rolling {
+                    moments = before.moments;
+                    moments.push(moment);
+                }
                 if moments.len() == CLIP_STEPS {
                     self.keep_clip(id, std::mem::take(&mut moments));
                 }
@@ -288,6 +329,8 @@ impl Learner {
                 position,
                 heading,
                 moments,
+                rolling,
+                roll,
             },
         );
         Some(())

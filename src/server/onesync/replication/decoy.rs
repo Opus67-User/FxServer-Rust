@@ -19,15 +19,17 @@ use crate::server::onesync::world::{DecoySupport, in_world};
 
 mod brain;
 mod learning;
+mod motion;
 mod random_tests;
+mod rolls;
 
-use brain::Brain;
+use brain::{Brain, walkable};
 pub(super) use learning::Learner;
 pub(super) use random_tests::RandomTests;
 
 const STEP_MILLIS: u64 = 100;
 const AHEAD_MILLIS: u64 = 1000;
-const PLANNED_MILLIS: u64 = 1500;
+const PLANNED_MILLIS: u64 = 1900;
 const SEARCH_MILLIS: u64 = 1000;
 const DELIVERY_MILLIS: u64 = 1000;
 const FRESH_MILLIS: u64 = 300;
@@ -43,6 +45,9 @@ const CAMERA_SPARE: f32 = 1.0;
 const SETTLED_MILLIS: u64 = 500;
 const GROUND_DEPTH: f32 = 4.0;
 const SPOTS_PER_SEARCH: usize = 8;
+const SCOUTED_STEPS: usize = 45;
+const SCOUT_CHECKS: usize = 3;
+const SCOUT_TURNS: usize = 4;
 const HALF_TURN: i32 = 63;
 const NEAREST: f32 = 15.0;
 const FARTHEST: f32 = 60.0;
@@ -68,6 +73,7 @@ const DYNAMIC_STATE: usize = 2;
 const ORIENTATION: usize = 17;
 const MOVEMENT: usize = 18;
 const TASKS: usize = 19;
+const TASK_DATA: usize = 20;
 const SECTOR: usize = 28;
 const SECTOR_OFFSET: usize = 29;
 const CAMERA: usize = 30;
@@ -85,6 +91,7 @@ pub(super) struct Decoy {
     home: Option<[f32; 3]>,
     room: Option<NodeData>,
     planned: Option<Planned>,
+    scout: Option<[f32; 3]>,
     fired: bool,
     prefire: Option<f32>,
     aimed: u64,
@@ -151,6 +158,10 @@ fn random(limit: u64) -> u64 {
     getrandom::u64().unwrap_or_default() % limit
 }
 
+fn random_part() -> f32 {
+    random(1001) as f32 / 1000.0
+}
+
 fn pause(now: u64) -> Phase {
     Phase::Waiting(now + 3000 + random(7000))
 }
@@ -210,6 +221,37 @@ fn has_room(map: MapView, [x, y, z]: [f32; 3]) -> bool {
             )
         })
     })
+}
+
+fn scout(
+    map: MapView,
+    focus: [f32; 3],
+    reached: &mut Option<[f32; 3]>,
+    suits: impl Fn([f32; 3]) -> bool,
+) -> Option<[f32; 3]> {
+    let near = |place: [f32; 3]| distance(focus, place) <= FARTHEST;
+    let mut place = reached.take().filter(|&place| near(place)).unwrap_or(focus);
+    let mut heading = random_part() * TAU;
+    for step in 1..=SCOUTED_STEPS {
+        let next = (0..SCOUT_TURNS).find_map(|_| {
+            let (sin, cos) = heading.sin_cos();
+            let [x, y] = [place[0] + cos, place[1] + sin];
+            let next = walkable(map, place, [x, y])
+                .map(|z| [x, y, z])
+                .filter(|&next| near(next));
+            if next.is_none() {
+                heading = random_part() * TAU;
+            }
+            next
+        });
+        place = next?;
+        if step % SCOUT_CHECKS == 0 && suits(place) {
+            *reached = Some(place);
+            return *reached;
+        }
+    }
+    *reached = Some(place);
+    None
 }
 
 pub(super) fn concealed(
@@ -385,10 +427,7 @@ impl Decoy {
         for (index, node) in first.nodes.clone() {
             tree.nodes[index] = node;
         }
-        tree.nodes[TASKS] = Some(NodeData {
-            bits: vec![0; 2],
-            len: 9,
-        });
+        tree.nodes[TASKS] = Some(rolls::no_task());
         Entity {
             owner: self.id,
             owner_frame: None,
@@ -466,6 +505,7 @@ impl Replication {
                         home: order.place,
                         room: order.place.and_then(|place| self.room_at(place)),
                         planned: None,
+                        scout: None,
                         fired: false,
                         prefire: None,
                         aimed: 0,
@@ -819,7 +859,7 @@ impl Replication {
 
     fn choose_spot(
         &self,
-        test: &Decoy,
+        test: &mut Decoy,
         recipient: &Recipient,
         world: &World,
         now: u64,
@@ -832,35 +872,39 @@ impl Replication {
         }
         let focus = recipient.focus?;
         let (rotation, origin) = self.gaze(recipient, now)?;
-        let mut spots: Vec<_> = self
-            .learner
-            .spots
-            .values()
-            .filter(|spot| {
-                (NEAREST..=FARTHEST).contains(&distance(focus, spot.position))
-                    && degrees_off(rotation, origin, spot.position) >= MIN_OFF_VIEW
-            })
-            .collect();
-        for _ in 0..SPOTS_PER_SEARCH.min(spots.len()) {
-            let spot = spots.swap_remove(random(spots.len() as u64) as usize);
+        let suits = |place: [f32; 3]| {
+            (NEAREST..=FARTHEST).contains(&distance(focus, place))
+                && degrees_off(rotation, origin, place) >= MIN_OFF_VIEW
+        };
+        let free = |place: [f32; 3]| {
             let crowded = self.players.keys().any(|&id| {
                 self.focus(id, self.trusted_vehicle(id))
-                    .is_some_and(|other| distance(other, spot.position) < PLAYER_GAP)
+                    .is_some_and(|other| distance(other, place) < PLAYER_GAP)
             });
-            if !crowded
-                && has_room(map, spot.position)
+            !crowded
+                && has_room(map, place)
                 && concealed(
                     map,
                     recipient,
-                    spot.position,
+                    place,
                     Some(CHOOSE_REACH),
                     self.settings.fog_padding,
                     now,
                 )
-            {
+        };
+        let mut spots: Vec<_> = self
+            .learner
+            .spots
+            .values()
+            .filter(|spot| suits(spot.position))
+            .collect();
+        for _ in 0..SPOTS_PER_SEARCH.min(spots.len()) {
+            let spot = spots.swap_remove(random(spots.len() as u64) as usize);
+            if free(spot.position) {
                 return Some((spot.position, spot.room.clone()));
             }
         }
-        None
+        let suits = |place| suits(place) && free(place);
+        scout(map, focus, &mut test.scout, suits).map(|place| (place, None))
     }
 }

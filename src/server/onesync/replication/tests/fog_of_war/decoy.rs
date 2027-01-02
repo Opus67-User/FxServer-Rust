@@ -20,6 +20,7 @@ const SUSPECT: u16 = 1;
 const DECOY: u16 = 900;
 const HIDDEN: [f32; 3] = [50.0, 0.0, 94.0];
 const START: u64 = 1_000_000;
+const ROLL_SPEED: f32 = 0.5;
 const AWAY: [f32; 3] = [140.0, 0.0, 94.0];
 const CORNER: [f32; 2] = [27.0, 60.0];
 const GAITS: [(f32, f32, f32); 10] = [
@@ -36,7 +37,14 @@ const GAITS: [(f32, f32, f32); 10] = [
 ];
 
 type SavedMoment = ([f32; 2], f32, f32, f32, Option<NodeData>);
-type Saved = (u32, u16, Vec<Vec<SavedMoment>>, Vec<[f32; 3]>);
+type SavedRoll = (f32, u8, Vec<SavedMoment>, Vec<Option<NodeData>>);
+type Saved = (
+    u32,
+    u16,
+    Vec<Vec<SavedMoment>>,
+    Vec<[f32; 3]>,
+    Vec<SavedRoll>,
+);
 
 struct Scene {
     sync: Replication,
@@ -56,6 +64,10 @@ fn bits(fields: &[(usize, usize)]) -> NodeData {
         bits: output.bytes,
         len: output.offset,
     }
+}
+
+fn roll_data() -> NodeData {
+    bits(&[(32, 0xabcd_1234), (11, 77)])
 }
 
 fn camera(yaw: f32) -> NodeData {
@@ -213,6 +225,32 @@ impl Scene {
         self.advance(100, &[(2, AWAY)]);
     }
 
+    fn teach_rolls(&mut self, headings: &[f32]) {
+        self.sync.settings.decoy_learning = true;
+        for &turned in headings {
+            let [mut x, mut y] = [45.0, 0.0];
+            for step in 0..16 {
+                let rolling = (4..12).contains(&step);
+                let tree = &mut self.sync.entities.get_mut(&2).unwrap().tree;
+                tree.nodes[17] = Some(heading(turned));
+                tree.nodes[19] = Some(if rolling {
+                    x -= ROLL_SPEED * turned.sin();
+                    y += ROLL_SPEED * turned.cos();
+                    let script = [(1, 1), (32, 0x1234), (3, 2), (8, 0b10_0100)];
+                    let roll = [(10, 3), (7, 0x55), (5, 9)];
+                    let aim = [(10, 4), (7, 1), (5, 3)];
+                    bits(&[&script[..], &roll, &aim].concat())
+                } else {
+                    bits(&[(9, 0)])
+                });
+                tree.nodes[22] = rolling.then(roll_data);
+                self.advance(100, &[(2, [x, y, 94.0])]);
+            }
+            self.advance(1000, &[(2, AWAY)]);
+        }
+        self.sync.settings.decoy_learning = false;
+    }
+
     fn wait(&mut self) {
         if let Some(test) = self.sync.decoys.get_mut(&SUSPECT) {
             test.phase = Phase::Waiting(u64::MAX);
@@ -303,6 +341,13 @@ impl Scene {
         for (axis, expected) in HIDDEN.into_iter().enumerate() {
             assert!((round.place[axis] - expected).abs() < 0.05);
         }
+    }
+
+    fn round_at(&self, [x, y, z]: [f32; 3]) -> bool {
+        self.active().is_some_and(|round| {
+            let [a, b, c] = round.place;
+            (x - a).hypot(y - b) < 0.1 && (z - c).abs() < 0.1
+        })
     }
 
     fn active(&self) -> Option<&Round> {
@@ -673,12 +718,14 @@ fn places_need_a_floor_a_wide_wall_and_distance_from_the_view() {
     for _ in 0..20 {
         scene.sync.decoys.get_mut(&SUSPECT).unwrap().phase = Phase::Waiting(0);
         scene.tick(&[]);
-        assert!(scene.active().is_none());
+        assert!(!scene.round_at(HIDDEN));
     }
     let mut scene = Scene::new();
+    let floating = [50.0, 0.0, 120.0];
     scene.order(None);
-    scene.stand_at([50.0, 0.0, 120.0]);
-    assert!(!scene.try_round(true));
+    scene.stand_at(floating);
+    scene.try_round(true);
+    assert!(!scene.round_at(floating));
 }
 
 #[test]
@@ -809,6 +856,68 @@ fn a_moving_decoy_never_sticks_through_a_wall() {
         }
     }
     assert!(nearest.is_finite() && nearest > 0.35, "{nearest} m");
+}
+
+#[test]
+fn a_decoy_finds_places_where_nobody_has_stood() {
+    let from = [10.0, 40.0, 94.0];
+    let mut scene = Scene::new();
+    scene.order(None);
+    let started = (0..40).any(|_| {
+        scene.tick(&[(SUSPECT, from), (2, AWAY), (3, AWAY)]);
+        scene.try_round(true)
+    });
+    assert!(started);
+    let place = scene.decoy_place().unwrap();
+    assert!(place[0] > CORNER[0] && (place[2] - 94.0).abs() < 0.2);
+    assert!((15.0..=60.5).contains(&(place[0] - from[0]).hypot(place[1] - from[1])));
+    scene.assert_hidden_from(from, [0.0, 0.0, 0.65]);
+}
+
+#[test]
+fn a_decoy_rolls_like_the_learned_players() {
+    let headings = [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5];
+    let mut scene = Scene::new();
+    scene.teach_rolls(&headings);
+    scene.order(Some(HIDDEN));
+    let (mut rolls, mut rolling, mut sequences) = (0, 0, BTreeSet::new());
+    let mut last: Option<[f32; 3]> = None;
+    for _ in 0..4000 {
+        scene.advance(100, &[]);
+        scene.frame(SUSPECT);
+        let place = scene.decoy_place();
+        let Some(entity) = scene.sync.decoys[&SUSPECT].entity.as_ref() else {
+            (last, rolling) = (None, 0);
+            continue;
+        };
+        let nodes = &entity.tree.nodes;
+        let mut task = nodes[19].as_ref().unwrap().reader();
+        assert_eq!(task.read(1), Some(0));
+        let moved = match (place, last) {
+            (Some([x, y, _]), Some([a, b, _])) => (x - a).hypot(y - b),
+            _ => 0.0,
+        };
+        if task.read(8) == Some(1) {
+            assert_eq!(task.read(10), Some(3));
+            assert_eq!(task.read(7), Some(0x55));
+            if rolling == 0 {
+                sequences.insert(task.read(5).unwrap());
+            }
+            assert!(nodes[20] == Some(roll_data()));
+            let turn = nodes[17].as_ref().unwrap().reader().read_signed(8).unwrap();
+            let turned = turn as f32 / 127.0 * TAU;
+            assert!(headings.iter().any(|known| (known - turned).abs() < 0.06));
+            assert!((moved - ROLL_SPEED).abs() < 0.05, "{moved}");
+            rolling += 1;
+        } else {
+            assert!(moved < 0.05, "{moved}");
+            assert!(matches!(rolling, 0 | 8), "{rolling}");
+            rolls += usize::from(rolling == 8);
+            rolling = 0;
+        }
+        last = place;
+    }
+    assert!(rolls >= 5 && sequences.len() >= 5, "{rolls} {sequences:?}");
 }
 
 #[test]
@@ -1023,7 +1132,8 @@ fn players_are_only_learned_from_while_learning_is_on_or_a_test_runs() {
             scene.order(None);
             scene.tick(&[]);
         }
-        assert_eq!(scene.try_round(true), learned);
+        scene.try_round(true);
+        assert_eq!(scene.round_at(HIDDEN), learned);
     }
 }
 
@@ -1031,6 +1141,7 @@ fn players_are_only_learned_from_while_learning_is_on_or_a_test_runs() {
 fn learned_movement_is_saved_loaded_and_checked() {
     let mut scene = Scene::new();
     scene.teach();
+    scene.teach_rolls(&[0.0, 1.0]);
     for step in 0..40 {
         scene.sync.settings.decoy_learning = true;
         scene.advance(100, &[(2, [40.0 + step as f32 * 1.2, 20.0, 94.0])]);
@@ -1044,7 +1155,8 @@ fn learned_movement_is_saved_loaded_and_checked() {
     }
     let data = fs::read(scene.saved()).unwrap();
     let saved: Saved = rmp_serde::from_slice(&data).unwrap();
-    let (version, build, clips, spots) = &saved;
+    let (version, build, clips, spots, rolls) = &saved;
+    assert_eq!(rolls.len(), 2);
     assert_eq!(*build, 3889);
     assert!(clips.len() > 60 && spots.len() > 30);
     for ([side, front], ..) in clips.iter().flatten() {
@@ -1063,9 +1175,8 @@ fn learned_movement_is_saved_loaded_and_checked() {
         fs::write(scene.saved(), data).unwrap();
         scene.order(None);
         scene.tick(&[]);
-        let started = scene.try_round(true);
-        if started {
-            let moved = (0..30).any(|_| {
+        let moved = scene.try_round(true)
+            && (0..30).any(|_| {
                 scene.try_round(true);
                 let start = scene.decoy_place();
                 (0..150).any(|_| {
@@ -1077,16 +1188,23 @@ fn learned_movement_is_saved_loaded_and_checked() {
                     }
                 })
             });
-            assert!(moved, "uses the loaded movement");
-        } else {
+        if !moved {
             scene.stand_at(HIDDEN);
             assert!(scene.try_round(true), "learns again");
         }
-        started
+        moved
     };
     assert!(starts(&data));
+    let without_rolls = (version, build, clips, spots);
+    assert!(starts(&rmp_serde::to_vec(&without_rolls).unwrap()));
     let changed = |change: fn(&mut Saved)| {
-        let mut saved = (*version, *build, clips.clone(), spots.clone());
+        let mut saved = (
+            *version,
+            *build,
+            clips.clone(),
+            spots.clone(),
+            rolls.clone(),
+        );
         change(&mut saved);
         rmp_serde::to_vec(&saved).unwrap()
     };
@@ -1104,6 +1222,9 @@ fn learned_movement_is_saved_loaded_and_checked() {
         changed(|saved| saved.3[0][2] = f32::NAN),
         changed(|saved| saved.3[0][0] = 30_000.0),
         changed(|saved| saved.1 = 3095),
+        changed(|saved| saved.4[0].0 = f32::NAN),
+        changed(|saved| saved.4[0].2.truncate(5)),
+        changed(|saved| saved.4[0].3[0].as_mut().unwrap().len = 4000),
         changed(|saved| saved.2 = vec![saved.2[0].clone(); 12_001]),
     ] {
         assert!(!starts(&damaged));

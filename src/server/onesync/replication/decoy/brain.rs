@@ -1,11 +1,14 @@
 use super::{
-    learning::{CLIP_STEPS, Clip},
+    learning::{CLIP_STEPS, Clip, Moment},
+    motion::Habits,
+    rolls::{Roll, no_task},
     *,
 };
 
-const CLIP_MILLIS: u64 = CLIP_STEPS as u64 * STEP_MILLIS;
 const TRIED_CLIPS: u64 = 48;
-const CHECKED_CLIPS: usize = 12;
+const CHECKED_IDEAS: usize = 2;
+const ROLL_CHANCE: u64 = 8;
+const TRIED_ROLLS: usize = 8;
 const CHECKED_STEPS: usize = 2;
 const STAND_HEIGHT: f32 = 1.0;
 const HEAD_ROOM: f32 = 0.4;
@@ -13,7 +16,7 @@ const DEEPEST: f32 = 2.2;
 const STEEPEST: f32 = 0.6;
 const HOME_RANGE: f32 = 12.0;
 const MISMATCH_COST: f32 = 1.5;
-const STANDING_COST: f32 = 1.0;
+const STANDING_COST: f32 = 2.0;
 const SHORTEST_WALK: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,7 +30,7 @@ pub(super) enum Mode {
 pub(super) struct Brain {
     position: [f32; 3],
     heading: f32,
-    speed: [f32; 2],
+    last: Moment,
     pub(super) mode: Mode,
     mode_ends: u64,
     pub(super) edge: Option<[f32; 3]>,
@@ -35,37 +38,42 @@ pub(super) struct Brain {
     room: Option<NodeData>,
     pub(super) view: Option<NodeData>,
     pub(super) planned: u64,
+    ideas: Vec<Idea>,
+    rolls: usize,
+}
+
+struct Idea {
+    cost: f32,
+    clip: Clip,
+    walk: Walk,
+    roll: Option<Arc<Roll>>,
 }
 
 struct Walk {
-    points: [[f32; 2]; CLIP_STEPS],
-    headings: [f32; CLIP_STEPS],
-}
-
-fn random_part() -> f32 {
-    random(1001) as f32 / 1000.0
+    points: Vec<[f32; 2]>,
+    headings: Vec<f32>,
 }
 
 fn walk(brain: &Brain, clip: &Clip, bias: f32) -> Walk {
     let [mut x, mut y, _] = brain.position;
     let mut heading = brain.heading;
     let mut walk = Walk {
-        points: [[0.0; 2]; CLIP_STEPS],
-        headings: [0.0; CLIP_STEPS],
+        points: Vec::with_capacity(clip.len()),
+        headings: Vec::with_capacity(clip.len()),
     };
-    for (index, moment) in clip.iter().enumerate().take(CLIP_STEPS) {
+    for moment in clip {
         heading = wrap_angle(heading + moment.turn + bias / CLIP_STEPS as f32);
         let (sin, cos) = heading.sin_cos();
         let [side, front] = moment.ahead;
         x += side * cos - front * sin;
         y += side * sin + front * cos;
-        walk.points[index] = [x, y];
-        walk.headings[index] = heading;
+        walk.points.push([x, y]);
+        walk.headings.push(heading);
     }
     walk
 }
 
-fn walkable(map: MapView, from @ [_, _, z]: [f32; 3], [x, y]: [f32; 2]) -> Option<f32> {
+pub(super) fn walkable(map: MapView, from @ [_, _, z]: [f32; 3], [x, y]: [f32; 2]) -> Option<f32> {
     if (from[0] - x).hypot(from[1] - y) < 0.05 {
         return Some(z);
     }
@@ -141,7 +149,7 @@ impl Brain {
         Self {
             position,
             heading: (random_part() - 0.5) * TAU,
-            speed: [0.0; 2],
+            last: Moment::default(),
             mode: Mode::Wander,
             mode_ends: now,
             edge: None,
@@ -149,6 +157,8 @@ impl Brain {
             room,
             view: None,
             planned: now + STEP_MILLIS,
+            ideas: Vec::new(),
+            rolls: 0,
         }
     }
 
@@ -179,7 +189,8 @@ impl Brain {
     }
 
     fn cost(&self, clip: &Clip, walk: &Walk) -> f32 {
-        let [x, y] = walk.points[CLIP_STEPS - 1];
+        let last = walk.points.len() - 1;
+        let [x, y] = walk.points[last];
         let to_edge = |edge: [f32; 3]| (edge[0] - x).hypot(edge[1] - y);
         let goal = match (self.mode, self.edge) {
             (Mode::Approach, Some(edge)) => to_edge(edge),
@@ -187,7 +198,7 @@ impl Brain {
             (Mode::Peek, Some(edge)) => {
                 let travel = (x - self.position[0]).hypot(y - self.position[1]);
                 let wanted = (self.position[0] - edge[0]).atan2(edge[1] - self.position[1]);
-                travel + wrap_angle(walk.headings[CLIP_STEPS - 1] - wanted).abs()
+                travel + wrap_angle(walk.headings[last] - wanted).abs()
             }
             _ => 0.0,
         };
@@ -198,7 +209,8 @@ impl Brain {
             0.0
         };
         let [side, front] = clip[0].ahead;
-        let mismatch = (side - self.speed[0]).hypot(front - self.speed[1]);
+        let [last_side, last_front] = self.last.ahead;
+        let mismatch = (side - last_side).hypot(front - last_front);
         goal + standing + mismatch * MISMATCH_COST + random_part()
     }
 }
@@ -211,29 +223,66 @@ impl Replication {
         map: MapView,
         recipient: &Recipient,
         now: u64,
-    ) -> Option<[f32; CLIP_STEPS]> {
+    ) -> Option<Vec<f32>> {
+        let hidden = |place, reach| {
+            self.stays_hidden(map, recipient, place, reach, brain.home.is_some(), now)
+        };
         let mut from = brain.position;
-        let mut heights = [0.0; CLIP_STEPS];
-        for part in 0..CLIP_STEPS / CHECKED_STEPS {
-            let first = part * CHECKED_STEPS;
-            let [x, y] = walk.points[first + CHECKED_STEPS - 1];
+        let mut heights = Vec::with_capacity(walk.points.len());
+        let mut passed = Vec::with_capacity(walk.points.len().div_ceil(CHECKED_STEPS));
+        for part in walk.points.chunks(CHECKED_STEPS) {
+            let [x, y] = part[part.len() - 1];
             let height = walkable(map, from, [x, y])?;
-            for step in 0..CHECKED_STEPS {
-                let along = (step + 1) as f32 / CHECKED_STEPS as f32;
-                heights[first + step] = from[2] + (height - from[2]) * along;
-            }
+            heights.extend((1..=part.len()).map(|step| {
+                let along = step as f32 / part.len() as f32;
+                from[2] + (height - from[2]) * along
+            }));
             from = [x, y, height];
-            let last = first + CHECKED_STEPS == CLIP_STEPS;
-            let reach = last.then_some(HOLD_REACH);
             let stays = brain
                 .home
                 .is_none_or(|home| distance(home, from) <= HOME_RANGE);
-            if !stays || !self.stays_hidden(map, recipient, from, reach, brain.home.is_some(), now)
-            {
+            if !stays || !hidden(from, None) {
                 return None;
             }
+            passed.push(from);
         }
-        Some(heights)
+        passed
+            .into_iter()
+            .rev()
+            .all(|place| hidden(place, Some(HOLD_REACH)))
+            .then_some(heights)
+    }
+
+    fn ideas(&self, brain: &Brain) -> Vec<Idea> {
+        let habits = Habits::recall(&self.learner);
+        let mut ideas: Vec<_> = (0..TRIED_CLIPS)
+            .map_while(|_| habits.imagine(&brain.last))
+            .map(|clip| {
+                let bias = (random(3) as f32 - 1.0) * FRAC_PI_2 * random_part();
+                let walk = walk(brain, &clip, bias);
+                Idea {
+                    cost: brain.cost(&clip, &walk),
+                    clip,
+                    walk,
+                    roll: None,
+                }
+            })
+            .collect();
+        ideas.sort_by(|a, b| b.cost.total_cmp(&a.cost));
+        let rolls = &self.learner.rolls;
+        if brain.mode != Mode::Peek && !rolls.is_empty() && random(ROLL_CHANCE) == 0 {
+            ideas.extend((0..TRIED_ROLLS).filter_map(|_| {
+                let roll = &rolls[random(rolls.len() as u64) as usize];
+                let clip = roll.clip_from(&brain.last, brain.heading)?;
+                Some(Idea {
+                    cost: 0.0,
+                    walk: walk(brain, &clip, 0.0),
+                    clip,
+                    roll: Some(Arc::clone(roll)),
+                })
+            }));
+        }
+        ideas
     }
 
     pub(super) fn think(
@@ -243,61 +292,63 @@ impl Replication {
         recipient: &Recipient,
         now: u64,
     ) -> Vec<Step> {
-        brain.edge = recipient
-            .fog_origin(map)
-            .and_then(|camera| exposed_place(map, camera, brain.position));
-        brain.choose_mode();
-        let lessons = &self.learner.lessons;
-        let mut ideas = Vec::new();
-        if !lessons.is_empty() {
-            for _ in 0..TRIED_CLIPS {
-                let clip = &*lessons[random(lessons.len() as u64) as usize].clip;
-                let bias = (random(3) as f32 - 1.0) * FRAC_PI_2 * random_part();
-                let walk = walk(brain, clip, bias);
-                ideas.push((brain.cost(clip, &walk), clip, walk));
-            }
-            ideas.sort_by(|(a, ..), (b, ..)| a.total_cmp(b));
+        if brain.ideas.is_empty() {
+            brain.edge = recipient
+                .fog_origin(map)
+                .and_then(|camera| exposed_place(map, camera, brain.position));
+            brain.choose_mode();
+            brain.ideas = self.ideas(brain);
         }
-        let chosen = ideas
-            .into_iter()
-            .take(CHECKED_CLIPS)
-            .find_map(|(_, clip, walk)| {
-                let heights = self.follow(brain, &walk, map, recipient, now)?;
-                Some((clip, walk, heights))
+        let mut ideas = std::mem::take(&mut brain.ideas);
+        let chosen = std::iter::from_fn(|| ideas.pop())
+            .take(CHECKED_IDEAS)
+            .find_map(|idea| {
+                let heights = self.follow(brain, &idea.walk, map, recipient, now)?;
+                Some((idea, heights))
             });
-        let steps = match &chosen {
-            Some((clip, walk, heights)) => (0..CLIP_STEPS)
-                .map(|index| {
-                    let [x, y] = walk.points[index];
-                    let moment = &clip[index];
-                    let yaw = wrap_angle(walk.headings[index] + moment.look);
-                    let look = brain
-                        .view
-                        .as_ref()
-                        .and_then(|template| view(template, moment.pitch, yaw));
-                    Step::at(
-                        [x, y, heights[index]],
-                        walk.headings[index],
-                        brain.planned + index as u64 * STEP_MILLIS,
-                    )
-                    .with(MOVEMENT, moment.movement.clone())
-                    .with(CAMERA, look)
-                    .with(DYNAMIC_STATE, brain.room.clone())
-                    .waiting_at(brain.waited_edge())
-                })
-                .collect(),
-            None => self.stand(brain),
+        let Some((mut idea, heights)) = chosen else {
+            if !ideas.is_empty() && brain.planned > now + AHEAD_MILLIS {
+                brain.ideas = ideas;
+                return Vec::new();
+            }
+            return self.stand(brain);
         };
-        if let Some((clip, walk, heights)) = &chosen {
-            let last = CLIP_STEPS - 1;
-            let [x, y] = walk.points[last];
-            brain.position = [x, y, heights[last]];
-            brain.heading = walk.headings[last];
-            brain.speed = clip[last].ahead;
-        } else {
-            brain.speed = [0.0; 2];
-        }
-        brain.planned += CLIP_MILLIS;
+        brain.rolls += usize::from(idea.roll.is_some());
+        let steps = idea
+            .clip
+            .iter()
+            .enumerate()
+            .map(|(index, moment)| {
+                let [x, y] = idea.walk.points[index];
+                let heading = idea.walk.headings[index];
+                let yaw = wrap_angle(heading + moment.look);
+                let look = brain
+                    .view
+                    .as_ref()
+                    .and_then(|template| view(template, moment.pitch, yaw));
+                let [task, data] = match &idea.roll {
+                    Some(roll) => roll.nodes(index, brain.rolls),
+                    None => [Some(no_task()), None],
+                };
+                Step::at(
+                    [x, y, heights[index]],
+                    heading,
+                    brain.planned + index as u64 * STEP_MILLIS,
+                )
+                .with(MOVEMENT, moment.movement.clone())
+                .with(TASKS, task)
+                .with(TASK_DATA, data)
+                .with(CAMERA, look)
+                .with(DYNAMIC_STATE, brain.room.clone())
+                .waiting_at(brain.waited_edge())
+            })
+            .collect();
+        let last = idea.clip.len() - 1;
+        let [x, y] = idea.walk.points[last];
+        brain.position = [x, y, heights[last]];
+        brain.heading = idea.walk.headings[last];
+        brain.planned += idea.clip.len() as u64 * STEP_MILLIS;
+        brain.last = idea.clip.swap_remove(last);
         steps
     }
 
@@ -313,9 +364,13 @@ impl Replication {
             .min_by(|a, b| a.speed().total_cmp(&b.speed()))
             .and_then(|moment| moment.movement.clone());
         let step = Step::at(brain.position, brain.heading, brain.planned)
+            .with(TASKS, Some(no_task()))
             .with(MOVEMENT, idle)
             .with(DYNAMIC_STATE, brain.room.clone())
             .waiting_at(brain.waited_edge());
+        brain.last.ahead = [0.0; 2];
+        brain.last.turn = 0.0;
+        brain.planned += CLIP_STEPS as u64 * STEP_MILLIS;
         vec![step]
     }
 }
