@@ -63,24 +63,55 @@ SetPlayerDecoy(12, 60000, 215.0, -810.0, 30.7, false, false, function(self)
 end)
 ```
 
-| Call | What the decoy does |
+A place is `x, y, z` or a `vector3`. Durations are in milliseconds.
+
+| Move | What the decoy does |
 | --- | --- |
-| `self:stand()` | Stands still for a second. |
-| `self:turnLeft()`, `self:turnRight()` | Turns by 90 degrees on the spot. |
+| `self:walkTo(place)`, `self:runTo(place)` | Goes there and around small obstacles. It does not know paths, so send it around corners in steps. |
 | `self:walk()`, `self:run()` | Goes straight on for a second. In front of a wall, an edge or the end of its 12 m it turns to where there is room. |
 | `self:walkLeft()`, `self:walkRight()` | Walks in a curve of 90 degrees. |
-| `self:roll()` | Does a combat roll in any direction. |
-| `self:rollLeft()`, `self:rollRight()` | Does a combat roll to that side, as seen from where the decoy looks. |
-| `self:getCoords()` | Returns where the decoy is, or `nil` while it is not shown. |
+| `self:turnLeft()`, `self:turnRight()` | Turns by 90 degrees on the spot. |
+| `self:faceTo(place)`, `self:setHeading(degrees)` | Turns to a place or direction. |
+| `self:roll()`, `self:rollLeft()`, `self:rollRight()` | Does a combat roll, to the side as seen from where the decoy looks. |
+| `self:jump()` | Jumps on the spot. |
+| `self:stand()` | Stands still for a second. |
+| `self:setCoords(place)` | Is there at once. |
+
+| Act | What the decoy does |
+| --- | --- |
+| `self:playAnim(dict, name, duration, flags, blendIn, blendOut, start)` | Plays an animation. The values after `name` can be left out, `flags` is then `1` (repeat). |
+| `self:playScenario(name, duration)` | Plays a `WORLD_HUMAN_` scenario with its props, such as `WORLD_HUMAN_SMOKING`. |
+| `self:handsUp(duration)`, `self:cower(duration)` | Surrenders or cowers. |
+| `self:aimAt(place, duration)` | Aims with the gun in its hand. |
+| `self:shootAt(place, duration)` | Shoots, one second if no duration is given. The shots hurt nobody. |
+| `self:reload()` | Reloads. |
+| `self:stop()` | Ends an animation or pose that has no duration. |
+
+| Look | What it changes |
+| --- | --- |
+| `self:setWeapon(weapon)` | The weapon in its hand, by name or hash. `WEAPON_UNARMED` takes it away. |
+| `self:setStealth(true)` | Sneaks, `false` ends it. |
+| `self:copyLook(player)` | Looks like this player. |
+| `self:setModel(model)` | Another ped model, by name or hash. Takes off all clothes set before. |
+| `self:setClothes(component, drawable, texture, collection)` | Like `SetPedCollectionComponentVariation`. Without `collection` it is the base game. |
+| `self:setProp(prop, drawable, texture, collection)` | Hats, glasses and so on. `-1` as drawable takes it off. |
+
+| Ask | What you get |
+| --- | --- |
+| `self:getCoords()` | Where the decoy is, or `nil` while it is not shown. |
 | `self.id`, `self.player` | Server ID of the decoy and of the tested player. |
 
-- Each action waits until it is almost done, so the next one follows without a pause. It returns `true`, or `false` when it was not possible: no room, it would come into view, or nobody has shown it yet.
+- A movement or an act with a duration waits until it is almost done, so the next one follows without a pause. It returns `true`, or `false` when it was not possible: no room, it would come into view, or not learned yet.
+- Without a duration an animation, scenario, aim or pose goes on until the next call, and the function continues at once.
+- An animation with flag `32`, such as `49` (upper body, repeat), runs beside the movement: start it, then let the decoy walk.
+- A wrong argument, such as an unknown weapon, stops the function with an error.
 - Walking, running and rolling must first be [learned](#how-it-moves) from real players. The console says what is missing.
-- While the decoy is not shown, an action waits. When the test ends, the next `self:` call ends the function. A loop without such a call goes on.
-- With `ai` the decoy moves by itself between the actions, and the first action can take 3 seconds to begin.
-- In JavaScript the actions are promises: `async decoy => { await decoy.walk(); }`. C# can start a decoy by hash, but not control it.
+- While the decoy is not shown, a call waits. When the test ends, the next `self:` call ends the function. A loop without such a call goes on.
+- With `ai` the decoy moves by itself between the calls, and the first one can take 3 seconds to begin.
+- In JavaScript the calls are promises: `async decoy => { await decoy.walkTo(1, 2, 3); }`. C# can start a decoy by hash, but not control it.
+- It cannot drive or sit in vehicles, fight by hand, climb, die or talk.
 
-**There is no ped on the server.** The decoy only exists in the game of the tested player, so server functions such as `TaskPlayAnim` or `GiveWeaponToPed` cannot be used on it. A client script of that player gets the real ped with `self.id`:
+**There is no ped on the server.** The decoy only exists in the game of the tested player, so server natives with a ped cannot be used on it. A client script of that player gets the real ped with `self.id`:
 
 ```lua
 TriggerClientEvent('my:decoy', self.player, self.id)
@@ -92,7 +123,7 @@ RegisterNetEvent('my:decoy', function(id)
 end)
 ```
 
-Call it after the first action, when the decoy is shown. The server keeps sending position, movement and tasks, so changes to those may not last. A cheat can read this event and learn who the decoy is.
+Call it after the first movement, when the decoy is shown. A cheat can read this event and learn who the decoy is.
 
 ## Test random players
 
@@ -116,7 +147,7 @@ Until it has learned some movement, the decoy only stands and turns. Until a pla
 - The decoy goes away at once when it could come into view, or when the server cannot be sure: the player comes within 5 m, enters a vehicle, dies, falls or moves fast, has no ground below, teleports, uses a free camera, changes the bucket, has a ping above 300 ms, or a map was loaded in the last 30 seconds. The round counts if it took at least 3 seconds.
 - **Looked:** the camera points at the hidden body for 0.4 seconds in total.
 - **Prefired:** the player shot towards the hidden decoy, or towards the corner while the decoy was about to come out there.
-- The decoy wears the look of another player on foot in the same bucket, or of the tested player if nobody else is there. It never shoots or aims, takes no damage and cannot die.
+- The decoy wears the look of another player on foot in the same bucket, or of the tested player if nobody else is there. It takes no damage and cannot die, and it only shoots or aims when a function tells it to.
 
 ## Read the result
 
@@ -160,7 +191,7 @@ end)
 - With Fog of War a cheat normally gets players only shortly before they come into view. A clever cheat can tell a decoy by that.
 - The server does not know where water is. Near a lake or the sea the decoy can walk on the ground below the water.
 - It is a hint, not proof. With many tests some honest players will be marked by chance, so watch the player before you act.
-- In a real client the decoy has only been seen once, standing still. The movement, control by a function, staying in plain sight, combat rolls, fake peeks, shot counting and random tests have not been tried there yet. The test is in [testing.md](../testing.md).
+- Tried in a real client on build 3889: everything under [Control the decoy](#control-the-decoy) except combat rolls, in plain sight. The fake peeks, the full test and random tests have not been tried there yet. The test is in [testing.md](../testing.md). Other game builds were not tried.
 - Shots are counted from the ammo in the clip. Weapons with an endless clip are not seen, and a cheat can hide shots or send false ones.
 - The camera direction comes from the player's game. A cheat can send a false one.
 - Client scripts of the tested player see the decoy like any other player. If name tags, blips or player lists show it, an honest player could look there. Turn such scripts off for the test or do not trust the result.

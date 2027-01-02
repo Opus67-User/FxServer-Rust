@@ -34,9 +34,10 @@ const USER_AGENT: &str = concat!("FxServer-Rust/", env!("CARGO_PKG_VERSION"));
 
 pub(crate) use client_resources::{ChangedStreams, CustomResources, Prepared};
 pub(crate) use onesync::{
-    ClientStateBagWrite, DECOY_NEEDS_ONESYNC, DecoyAction, DecoyBehavior, DecoyResult, DecoyShot,
-    ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection, PlayerWanted, ScriptEntity,
-    ScriptWorld, SpawnKind, WorldEvent, pack_fog_of_war,
+    ClientStateBagWrite, DECOY_NEEDS_ONESYNC, DecoyAction, DecoyAnim, DecoyBehavior, DecoyChange,
+    DecoyPose, DecoyResult, DecoyShot, DecoyWeapon, ObjectIdCounts, OrphanMode, PlayerModifiers,
+    PlayerProtection, PlayerWanted, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent, in_world,
+    pack_fog_of_war,
 };
 pub(crate) use script_events::{
     BLIP_HANDLE_BASE, BlipOperation, BlipRpc, ClientEvent, ConnectionNotice, ConnectionRequest,

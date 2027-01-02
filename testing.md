@@ -37,6 +37,16 @@ January 1, 2027, build 3889, after the speed work on top of Beta 54:
 | Server vehicle with plate and colours, driven by A, then by B | Both clients within 5 cm of each other |
 | `SetPedIntoVehicle` in the same moment in which the last driver leaves | Can fail, because the other client still sees the seat as taken: 11 of 20 with Beta 54, 3 of 20 now. Never after a wait of 1.5 s |
 
+January 2, 2027, build 3889, a decoy in plain sight of B, controlled by a function:
+
+| Check | Result |
+| --- | --- |
+| Animation with and without duration, twice in a row, and over the upper body while walking | `IsEntityPlayingAnim` on B |
+| Scenario with its prop, hands up, cower, jump, stealth, reload | Seen by the matching natives on B |
+| Weapons, aiming up and down, shooting | Weapon and gun direction right, `IsPedShooting` on B, B loses no health |
+| Model, clothes, hat, look of another player | Same values on B |
+| `walkTo`, `runTo`, `setCoords` | Arrives within 1.5 m, 3 m and exactly |
+
 ## Single-client checks
 
 - [ ] Connection metrics: `player-sync-positions`, temporary and assigned ID values.
@@ -62,7 +72,7 @@ January 1, 2027, build 3889, after the speed work on top of Beta 54:
   - New places: B goes to a part of the map where nobody has been since the learning file was made. `SetPlayerDecoy(B, 600000)` still shows decoys there, on ground a player can reach.
   - Combat rolls: A aims and rolls in several directions, about ten times. On B, `GetIsTaskActive(ped, 3)` becomes true for the decoy now and then, and the roll looks like a real one: no sliding, no frozen pose after it.
   - Movement: on B, a test script lists `GetActivePlayers()` and draws a marker at each position. The decoy exists in about half of the rounds, dressed, on the ground, walking, turning and stopping like a player, not sliding, falling or going through walls. It disappears after each round without a crash. A and the server's `GetPlayers()` never show it.
-  - Control: `SetPlayerDecoy(B, 60000, x, y, z, false, false, function(self) ... end)` with every [action](docs/decoy.md#control-the-decoy) at a place in plain sight. B sees the decoy the whole time, each action looks like a real player's and goes to the right side, and shots do not kill it.
+  - Control: `self:rollLeft()` and `self:rollRight()` go to the right side.
   - Fake peeks: it walks towards the edge of cover, stops before it and goes back, and never comes into view.
   - Looking and prefire: B aims at the marker in some rounds and shoots at it or at the corner it walks to in others. Both counts rise, and enough such rounds give a suspicious result. Without the script, normal play and shooting must not.
   - Random tests: with `sv_randomWhTest true`, A and B are tested without a command, a player with `bypassFOW` is not. The event runs with `random = true`, and the console stays quiet unless the result is suspicious or the decoy was hit.

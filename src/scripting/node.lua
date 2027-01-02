@@ -373,7 +373,9 @@ request = function(input)
         return encode({id, names})
     elseif op == "decoyControl" then
         local control = decoys[key]
-        local answer = control and control(value)
+        local ok, answer = true
+        if control then ok, answer = pcall(control, value, unpack(args, 4, 12)) end
+        if not ok then return "!" .. tostring(answer):gsub("\nstack traceback:.*", "") end
         if answer == nil then
             decoys[key] = nil
             return "null"

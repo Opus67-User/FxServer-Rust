@@ -3,15 +3,15 @@ local error, ipairs, pcall = error, ipairs, pcall
 
 return function(player, id, control, callback)
     local over = {}
-    local function ask(request)
-        local answer = control(request)
+    local function ask(request, ...)
+        local answer = control(request, ...)
         if answer == nil then error(over, 0) end
         return answer
     end
     local decoy = { player = player, id = id }
     for _, name in ipairs(names) do
-        decoy[name] = function()
-            while not ask(name) do wait(0) end
+        decoy[name] = function(self, ...)
+            while not ask(name, ...) do wait(0) end
             local result
             repeat
                 wait(0)

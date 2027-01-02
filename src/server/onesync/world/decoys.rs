@@ -27,7 +27,7 @@ pub(in crate::server::onesync) enum DecoySupport {
     Ready,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DecoyAction {
     Stand,
     TurnLeft,
@@ -39,9 +39,73 @@ pub(crate) enum DecoyAction {
     Roll,
     RollLeft,
     RollRight,
+    Jump,
+    Stop,
+    Face([f32; 3]),
+    Heading(f32),
+    WalkTo([f32; 3]),
+    RunTo([f32; 3]),
+    Move([f32; 3]),
+    Pose(DecoyPose, Option<u32>),
+    Change(DecoyChange),
 }
 
-const ACTIONS: [(&str, DecoyAction); 10] = [
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DecoyPose {
+    HandsUp,
+    Cower,
+    Reload,
+    Scenario(u8),
+    Anim(DecoyAnim),
+    Aim([f32; 3]),
+    Shoot([f32; 3]),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DecoyAnim {
+    pub(crate) dictionary: u32,
+    pub(crate) clip: u32,
+    pub(crate) flags: u32,
+    pub(crate) blend_in: f32,
+    pub(crate) blend_out: f32,
+    pub(crate) start: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DecoyChange {
+    Weapon(DecoyWeapon),
+    Stealth(bool),
+    Look(u16),
+    Model(u32),
+    Clothes {
+        slot: u8,
+        drawable: u8,
+        texture: u8,
+        collection: u32,
+    },
+    Prop {
+        slot: u8,
+        prop: Option<(u8, u8)>,
+        collection: u32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DecoyWeapon {
+    pub(in crate::server::onesync) hash: u32,
+    pub(in crate::server::onesync) held: bool,
+    pub(in crate::server::onesync) ammo: bool,
+    pub(in crate::server::onesync) components: Vec<u32>,
+}
+
+const UPPER_BODY: u32 = 1 << 4;
+const SECONDARY: u32 = 1 << 5;
+const WHOLE_BODY_BONES: u32 = 0x0540_bb62;
+const UPPER_BODY_BONES: u32 = 0xd899_21ae;
+const WEAPONS: &str = include_str!("decoy_weapons.txt");
+const SCENARIOS: &str = include_str!("decoy_scenarios.txt");
+
+const ACTIONS: [(&str, DecoyAction); 12] = [
     ("stand", DecoyAction::Stand),
     ("turnLeft", DecoyAction::TurnLeft),
     ("turnRight", DecoyAction::TurnRight),
@@ -52,6 +116,8 @@ const ACTIONS: [(&str, DecoyAction); 10] = [
     ("roll", DecoyAction::Roll),
     ("rollLeft", DecoyAction::RollLeft),
     ("rollRight", DecoyAction::RollRight),
+    ("jump", DecoyAction::Jump),
+    ("stop", DecoyAction::Stop),
 ];
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -95,7 +161,7 @@ pub(crate) struct DecoyShot {
     pub(in crate::server::onesync) random: bool,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 enum Request {
     #[default]
     None,
@@ -133,7 +199,7 @@ pub(in crate::server::onesync) struct DecoyOrder {
     pub(in crate::server::onesync) random: bool,
 }
 
-pub(in crate::server::onesync) fn in_world([x, y, z]: [f32; 3]) -> bool {
+pub(crate) fn in_world([x, y, z]: [f32; 3]) -> bool {
     [x, y].iter().all(|value| value.abs() < 27_000.0) && (-1_700.0..2_700.0).contains(&z)
 }
 
@@ -148,11 +214,60 @@ impl DecoyAction {
             .find_map(|(known, action)| (known == name).then_some(action))
     }
 
-    pub(in crate::server::onesync) fn name(self) -> &'static str {
-        ACTIONS
-            .into_iter()
-            .find_map(|(name, action)| (action == self).then_some(name))
-            .unwrap_or_default()
+    pub(in crate::server::onesync) fn name(&self) -> &'static str {
+        match self {
+            Self::WalkTo(_) => "walkTo",
+            Self::RunTo(_) => "runTo",
+            _ => ACTIONS
+                .into_iter()
+                .find_map(|(name, action)| (action == *self).then_some(name))
+                .unwrap_or("this"),
+        }
+    }
+}
+
+impl DecoyAnim {
+    pub(in crate::server::onesync) fn secondary(&self) -> bool {
+        self.flags & SECONDARY != 0
+    }
+
+    pub(in crate::server::onesync) fn bones(&self) -> u32 {
+        if self.flags & UPPER_BODY != 0 {
+            UPPER_BODY_BONES
+        } else {
+            WHOLE_BODY_BONES
+        }
+    }
+}
+
+impl DecoyWeapon {
+    pub(crate) fn known(hash: u32) -> Option<Self> {
+        WEAPONS.lines().find_map(|row| {
+            let mut words = row.split(' ');
+            let name = words.next()?;
+            (crate::hash::rage_hash(name.to_ascii_lowercase().bytes()) == hash).then(|| {
+                let kind = words.next();
+                Self {
+                    hash,
+                    held: kind.is_some(),
+                    ammo: kind == Some("ammo"),
+                    components: words
+                        .filter_map(|word| u32::from_str_radix(word, 16).ok())
+                        .collect(),
+                }
+            })
+        })
+    }
+}
+
+impl DecoyPose {
+    pub(crate) fn scenario(name: &str) -> Option<Self> {
+        SCENARIOS
+            .lines()
+            .filter_map(|row| row.split_once(' '))
+            .find(|(known, _)| known.eq_ignore_ascii_case(name))
+            .and_then(|(_, index)| index.parse().ok())
+            .map(Self::Scenario)
     }
 }
 
@@ -445,9 +560,10 @@ impl ScriptWorld {
         };
         if test.stopped {
             decoys.running.remove(&player);
-        } else if let Request::Asked(action) = test.request {
+        } else if let Request::Asked(action) = &test.request {
+            let done = !matches!(action, DecoyAction::RollLeft);
             test.shown = Some(place);
-            test.request = Request::Done(action == DecoyAction::TurnLeft);
+            test.request = Request::Done(done);
         }
     }
 
@@ -464,13 +580,13 @@ impl ScriptWorld {
         if let Some(answer) = answer {
             test.request = Request::Done(answer);
         }
-        let Request::Asked(action) = test.request else {
+        if !free || !matches!(test.request, Request::Asked(_)) {
             return None;
-        };
-        free.then(|| {
-            test.request = Request::Taken;
-            action
-        })
+        }
+        match std::mem::replace(&mut test.request, Request::Taken) {
+            Request::Asked(action) => Some(action),
+            _ => None,
+        }
     }
 
     pub(crate) fn stop_decoy(&self, player: u16) -> bool {

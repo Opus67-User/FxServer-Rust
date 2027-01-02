@@ -80,13 +80,14 @@ struct Memory<T, R> {
     rolls: Vec<R>,
 }
 
-pub(super) fn shows(action: DecoyAction, clip: &[Moment]) -> bool {
+pub(super) fn shows(action: &DecoyAction, clip: &[Moment]) -> bool {
     let speed = clip.iter().map(Moment::speed).sum::<f32>() / clip.len() as f32;
     match action {
-        DecoyAction::Walk | DecoyAction::WalkLeft | DecoyAction::WalkRight => {
-            (WALKING..RUNNING).contains(&speed)
-        }
-        DecoyAction::Run => speed >= RUNNING,
+        DecoyAction::Walk
+        | DecoyAction::WalkLeft
+        | DecoyAction::WalkRight
+        | DecoyAction::WalkTo(_) => (WALKING..RUNNING).contains(&speed),
+        DecoyAction::Run | DecoyAction::RunTo(_) => speed >= RUNNING,
         _ => speed < WALKING,
     }
 }

@@ -786,16 +786,16 @@ async function main() {
                     const [id, names] = call('decoy', player, duration, x, y, z, hide, ai);
                     if (!id) return 0;
                     const over = Symbol('decoy is over');
-                    const ask = request => {
-                        const answer = call('decoyControl', id, request);
+                    const ask = (request, ...args) => {
+                        const answer = call('decoyControl', id, request, ...args);
                         if (answer === null) throw over;
                         return answer;
                     };
                     const tick = () => new Promise(resolve => schedule(resolve, 0, false, []));
                     const decoy = { player: Number(player), id, getCoords: () => ask('coords') || null };
                     for (const name of names) {
-                        decoy[name] = async () => {
-                            while (!ask(name)) await tick();
+                        decoy[name] = async (...args) => {
+                            while (!ask(name, ...args)) await tick();
                             let result;
                             do {
                                 await tick();

@@ -51,7 +51,19 @@ CreateThread(function()
     local started = SetPlayerDecoy(2, 300000, PLACE, false, false, function(self)
         local hidden = self:getCoords() == nil
         local turned = self:turnLeft()
-        local learned = self.rollLeft()
+        local learned = self:rollLeft()
+        assert(self:playAnim('missminuteman_1ig_2', 'handsup_base', 1500, 49, 4.0))
+        assert(self:playScenario('WORLD_HUMAN_SMOKING') and self:handsUp(-1) and self:jump())
+        assert(self:walkTo(place) and self:aimAt(1, 2, 3, 500) and self:setWeapon(`WEAPON_PISTOL`))
+        assert(self:setClothes(11, 5) and self:setProp(0, -1) and self:copyLook(1) and self:copyLook('1'))
+        assert(self:setModel('mp_m_freemode_01') and self:setStealth(true) and self:setCoords(place))
+        for name, arguments in pairs({
+            playAnim = {'only'}, playScenario = {'NOPE'}, walkTo = {1, 2}, setWeapon = {'NOPE'}, aimAt = {0, 0, 90000},
+            setClothes = {12, 0}, setProp = {'hat'}, setHeading = {0 / 0}, handsUp = {1e9}, copyLook = {},
+        }) do
+            local ok, message = pcall(self[name], self, table.unpack(arguments))
+            assert(not ok and message:find('decoy ' .. name, 1, true), name)
+        end
         TriggerClientEvent('probe', 1, self.player, self.id > 2, hidden, turned, learned, #(self:getCoords() - place) < 0.1)
         SetPlayerDecoy(2, 0)
         self:stand()
@@ -67,6 +79,10 @@ setTimeout(() => {
         const hidden = decoy.getCoords() === null;
         const turned = await decoy.turnLeft();
         const learned = await decoy.rollLeft();
+        const all = [await decoy.playAnim('missminuteman_1ig_2', 'handsup_base', 1500, 49), await decoy.walkTo(4, 5, 6),
+            await decoy.setClothes(11, 5), await decoy.setWeapon('WEAPON_PISTOL')];
+        const wrong = await decoy.setWeapon('NOPE').catch(error => error.message);
+        if (all.includes(false) || !wrong.includes('decoy setWeapon')) throw Error(wrong);
         emitNet('probe', 1, decoy.player, decoy.id > 2, hidden, turned, learned, decoy.getCoords()[1] === 5);
         SetPlayerDecoy(2, 0);
         await decoy.stand();
@@ -129,7 +145,7 @@ async fn directed(manifest: &str, file: &str, source: &str) -> Result<()> {
     )?;
     let mut received = Vec::new();
     let exercise = async {
-        for _ in 0..200 {
+        for _ in 0..250 {
             world.direct_decoy_for_test(2, [4.0, 5.0, 6.0]);
             while let Ok(event) = sent.try_recv() {
                 if let crate::server::ServerEvent::Resource { name, payload, .. } = event

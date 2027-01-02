@@ -10,22 +10,29 @@ use super::{
     Entity, NodeData, PLAYER_TREE, PLAYER_TYPE, Recipient, Replication, STREAM_IN_DISTANCE,
     STREAM_OUT_DISTANCE, SyncTree, World,
     bits::BitOutput,
+    codec::id_width,
     collision::{CollisionMap, MapView},
     control::ObjectIds,
     frames::usable_slots,
+    ped_state,
     scope::eye_position,
     server_spawns::{node, offset, sector_axis},
 };
-use crate::server::onesync::world::{DecoyAction, DecoyBehavior, DecoySupport, in_world};
+use crate::server::onesync::world::{
+    DecoyAction, DecoyAnim, DecoyBehavior, DecoyChange, DecoyPose, DecoySupport, in_world,
+};
 
 mod brain;
 mod learning;
+mod looks;
 mod motion;
+mod poses;
 mod random_tests;
 mod rolls;
 
 use brain::{Brain, walkable};
 pub(super) use learning::Learner;
+use looks::Look;
 pub(super) use random_tests::RandomTests;
 
 const STEP_MILLIS: u64 = 100;
@@ -71,6 +78,9 @@ const CLEARANCE: f32 = 0.5;
 const BODY_HEIGHTS: [f32; 4] = [-0.95, -0.35, 0.25, 0.85];
 const KEPT_NODES: [usize; 12] = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const DYNAMIC_STATE: usize = 2;
+const GAME_STATE: usize = 4;
+const MOTION_GROUP: usize = 10;
+const APPEARANCE: usize = 12;
 const ORIENTATION: usize = 17;
 const MOVEMENT: usize = 18;
 const TASKS: usize = 19;
@@ -91,7 +101,10 @@ pub(super) struct Decoy {
     pub(super) ends: u64,
     home: Option<[f32; 3]>,
     behavior: DecoyBehavior,
-    warned: Vec<DecoyAction>,
+    warned: Vec<&'static str>,
+    changes: Vec<(DecoyChange, Option<NodeData>)>,
+    overlay: Option<(u64, DecoyAnim)>,
+    overlays: usize,
     answer: Option<bool>,
     room: Option<NodeData>,
     planned: Option<Planned>,
@@ -361,7 +374,7 @@ impl Step {
             nodes: vec![
                 (ORIENTATION, Some(node(&[heading, heading].concat()))),
                 (SECTOR, Some(node(&[(10, east), (10, north), (6, level)]))),
-                (SECTOR_OFFSET, Some(node(&[(1, 0), x, y, z]))),
+                (SECTOR_OFFSET, Some(node(&[(1, 0), x, y, z, (2, 0)]))),
             ],
             edge: None,
         }
@@ -387,9 +400,17 @@ impl Round {
         entity.timestamp = now as u32;
         entity.revision += 1;
         let revisions = entity.node_revisions.as_deref_mut().unwrap_or_default();
-        for (index, node) in &self.step(now).nodes {
+        let nodes = &self.step(now).nodes;
+        let restarted = nodes
+            .iter()
+            .any(|(index, node)| *index == TASKS && *node != entity.tree.nodes[TASKS]);
+        if restarted && let Some(revision) = revisions.get_mut(GAME_STATE) {
+            *revision = entity.revision;
+        }
+        for (index, node) in nodes {
+            let data = restarted && (TASK_DATA..SECTOR).contains(index);
             let known = &mut entity.tree.nodes[*index];
-            if node.is_some() && (*index == SECTOR_OFFSET || known != node) {
+            if node.is_some() && (*index == SECTOR_OFFSET || data || known != node) {
                 known.clone_from(node);
                 if let Some(revision) = revisions.get_mut(*index) {
                     *revision = entity.revision;
@@ -441,6 +462,11 @@ impl Decoy {
             tree.nodes[index] = node;
         }
         tree.nodes[TASKS] = Some(rolls::no_task());
+        for (change, look) in &self.changes {
+            if let Some(node) = changed(&tree, change, look.as_ref()) {
+                tree.nodes[change_index(change)] = Some(node);
+            }
+        }
         Entity {
             owner: self.id,
             owner_frame: None,
@@ -460,7 +486,136 @@ impl Decoy {
     }
 }
 
+fn changed(tree: &SyncTree, change: &DecoyChange, look: Option<&NodeData>) -> Option<NodeData> {
+    let wear = |dress: &dyn Fn(&mut Look)| {
+        let mut look = Look::read(tree.nodes[APPEARANCE].as_ref()?)?;
+        dress(&mut look);
+        Some(look.write())
+    };
+    match change {
+        DecoyChange::Weapon(weapon) => {
+            ped_state::with_weapon(tree.nodes[GAME_STATE].as_ref()?, weapon)
+        }
+        DecoyChange::Stealth(stealth) => ped_state::with_stealth(
+            tree.nodes[GAME_STATE].as_ref()?,
+            id_width(tree.extended_ids),
+            *stealth,
+        ),
+        DecoyChange::Look(_) => look.cloned(),
+        DecoyChange::Model(model) => Some(Look::of_model(*model).write()),
+        DecoyChange::Clothes {
+            slot,
+            drawable,
+            texture,
+            collection,
+        } => wear(&|look| look.wear(*slot, *drawable, *texture, *collection)),
+        DecoyChange::Prop {
+            slot,
+            prop,
+            collection,
+        } => wear(&|look| look.put_on(*slot, *prop, *collection)),
+    }
+}
+
+fn change_index(change: &DecoyChange) -> usize {
+    match change {
+        DecoyChange::Weapon(_) | DecoyChange::Stealth(_) => GAME_STATE,
+        _ => APPEARANCE,
+    }
+}
+
+fn replaces(new: &DecoyChange, old: &DecoyChange) -> bool {
+    match (new, old) {
+        (DecoyChange::Look(_) | DecoyChange::Model(_), old) => change_index(old) == APPEARANCE,
+        (DecoyChange::Weapon(_), DecoyChange::Weapon(_))
+        | (DecoyChange::Stealth(_), DecoyChange::Stealth(_)) => true,
+        (DecoyChange::Clothes { slot, .. }, DecoyChange::Clothes { slot: known, .. })
+        | (DecoyChange::Prop { slot, .. }, DecoyChange::Prop { slot: known, .. }) => slot == known,
+        _ => false,
+    }
+}
+
+fn replace_node(entity: &mut Entity, index: usize, node: NodeData) {
+    if entity.tree.nodes[index].as_ref() == Some(&node) {
+        return;
+    }
+    entity.tree.nodes[index] = Some(node);
+    entity.revision += 1;
+    let revision = entity.revision;
+    if let Some(known) = entity
+        .node_revisions
+        .as_deref_mut()
+        .and_then(|revisions| revisions.get_mut(index))
+    {
+        *known = revision;
+    }
+}
+
+impl Decoy {
+    fn show_overlay(&mut self) {
+        let Some(entity) = &mut self.entity else {
+            return;
+        };
+        let look = entity.tree.nodes[APPEARANCE].as_ref().and_then(Look::read);
+        if let Some(mut look) = look {
+            let anim = self.overlay.as_ref().map(|(_, anim)| anim);
+            look.play(anim.map(|anim| (anim, self.overlays)));
+            replace_node(entity, APPEARANCE, look.write());
+        }
+    }
+}
+
 impl Replication {
+    fn change_decoy(&self, test: &mut Decoy, action: DecoyAction, now: u64) -> Option<DecoyAction> {
+        match action {
+            DecoyAction::Change(change) => {
+                let look = match change {
+                    DecoyChange::Look(player) => self.look_of(player),
+                    _ => None,
+                };
+                let node = match &test.entity {
+                    Some(entity) => changed(&entity.tree, &change, look.as_ref()),
+                    None => look.clone(),
+                };
+                let possible = match change {
+                    DecoyChange::Look(_) => look.is_some(),
+                    _ => test.entity.is_none() || node.is_some(),
+                };
+                test.answer = Some(possible);
+                if possible {
+                    if let Some((entity, node)) = test.entity.as_mut().zip(node) {
+                        replace_node(entity, change_index(&change), node);
+                    }
+                    test.changes.retain(|(old, _)| !replaces(&change, old));
+                    test.changes.push((change, look));
+                    test.show_overlay();
+                }
+                None
+            }
+            DecoyAction::Pose(DecoyPose::Anim(anim), millis) if anim.secondary() => {
+                let ends = millis.map_or(u64::MAX, |millis| now + u64::from(millis));
+                test.overlay = Some((ends, anim));
+                test.overlays += 1;
+                test.show_overlay();
+                test.answer = Some(true);
+                None
+            }
+            DecoyAction::Stop => {
+                test.overlay = None;
+                test.show_overlay();
+                Some(DecoyAction::Stop)
+            }
+            action => Some(action),
+        }
+    }
+
+    fn look_of(&self, player: u16) -> Option<NodeData> {
+        let ped = self.entities.get(&self.player_entity_id(player)?)?;
+        let mut look = Look::read(ped.tree.nodes[APPEARANCE].as_ref()?)?;
+        look.play(None);
+        Some(look.write())
+    }
+
     pub(in crate::server::onesync) fn decoy_of(&self, suspect: u16) -> Option<u16> {
         self.decoys.get(&suspect).map(|test| test.id)
     }
@@ -518,6 +673,9 @@ impl Replication {
                         home: order.place,
                         behavior: order.behavior,
                         warned: Vec::new(),
+                        changes: Vec::new(),
+                        overlay: None,
+                        overlays: 0,
                         answer: None,
                         room: order.place.and_then(|place| self.room_at(place)),
                         planned: None,
@@ -550,11 +708,17 @@ impl Replication {
             let shown = test.entity.as_ref();
             let shown = shown.and_then(|entity| entity.tree.decoded_position(PLAYER_TYPE));
             let answer = test.answer.take();
-            let free = matches!(&test.phase, Phase::Round(round) if !round.brain.busy());
+            let free = answer.is_none()
+                && matches!(&test.phase, Phase::Round(round) if !round.brain.busy());
             if let Some(action) = world.exchange_decoy(suspect, shown, answer, free)
+                && let Some(action) = self.change_decoy(&mut test, action, now)
                 && let Phase::Round(round) = &mut test.phase
             {
                 round.brain.asked = Some(action);
+            }
+            if test.overlay.as_ref().is_some_and(|(ends, _)| now >= *ends) {
+                test.overlay = None;
+                test.show_overlay();
             }
             if let Some(distance) = test.prefire.take() {
                 world.tell_decoy_shot(suspect, distance, false);
@@ -715,9 +879,9 @@ impl Replication {
             round.steps.extend(steps);
         }
         if let Some(action) = round.brain.unknown.take()
-            && !test.warned.contains(&action)
+            && !test.warned.contains(&action.name())
         {
-            test.warned.push(action);
+            test.warned.push(action.name());
             crate::console::error!(
                 "The decoy cannot do {} yet, so it returned false. It learns it when players on foot do it. Put \"set sv_decoyLearning true\" in server.cfg, so it learns all the time and remembers it.",
                 action.name()
@@ -743,7 +907,9 @@ impl Replication {
         if holds && leads_out {
             round.stop(now, |brain| self.rest(brain));
         }
-        test.answer = round.brain.answer(now);
+        if test.answer.is_none() {
+            test.answer = round.brain.answer(now);
+        }
         let missing = round.real
             && now.saturating_sub(round.started) > DELIVERY_MILLIS
             && !self.players[&suspect].visible.contains_key(&test.object);
@@ -898,8 +1064,10 @@ impl Replication {
             return false;
         };
         brain.view = entity.tree.nodes[CAMERA].clone();
+        brain.motion = entity.tree.nodes[MOTION_GROUP].clone();
         if real {
             self.show_decoy(test, entity);
+            test.show_overlay();
         }
         test.phase = Phase::Round(Box::new(Round {
             place,

@@ -6,6 +6,7 @@ pub(super) mod colshapes;
 pub(super) mod console_output;
 pub(super) mod convar_listeners;
 pub(super) mod convars;
+mod decoy;
 mod deprecated_commerce;
 mod entities;
 mod entity_creation;

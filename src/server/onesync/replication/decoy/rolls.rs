@@ -92,7 +92,7 @@ impl Roll {
                 .all(|node| fits(node, MAX_DATA_BITS))
     }
 
-    pub(super) fn goes(&self, action: DecoyAction) -> bool {
+    pub(super) fn goes(&self, action: &DecoyAction) -> bool {
         let [mut x, mut y, mut heading] = [0.0_f32; 3];
         for moment in &self.moments {
             heading += moment.turn;

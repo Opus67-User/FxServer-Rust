@@ -1,9 +1,11 @@
 use super::{
     learning::{CLIP_STEPS, Clip, Moment, shows},
     motion::Habits,
+    poses::{Posture, aiming_view, strafing_motion},
     rolls::{Roll, no_task, turned},
     *,
 };
+use crate::server::onesync::world::DecoyPose;
 
 const TRIED_CLIPS: u64 = 48;
 const CHECKED_IDEAS: usize = 2;
@@ -19,6 +21,15 @@ const MISMATCH_COST: f32 = 1.5;
 const STANDING_COST: f32 = 2.0;
 const SHORTEST_WALK: f32 = 0.3;
 const ANSWER_MILLIS: u64 = 500;
+const JUMP_STEPS: usize = 13;
+const WALK_REACH: f32 = 1.5;
+const RUN_REACH: f32 = 3.0;
+const SPARE_LEGS: usize = 10;
+const AIM_HEIGHT: f32 = 0.6;
+const HOP_DEPTH: f32 = 20.0;
+const HOP_MILLIS: u64 = 300;
+const SHOOT_MILLIS: u32 = 1000;
+const RELOAD_MILLIS: u32 = 2000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Mode {
@@ -43,11 +54,21 @@ pub(super) struct Brain {
     trying: bool,
     failed: bool,
     ends: Option<u64>,
+    held: bool,
+    goal: Option<Goal>,
+    pub(super) motion: Option<NodeData>,
     room: Option<NodeData>,
     pub(super) view: Option<NodeData>,
     pub(super) planned: u64,
     ideas: Vec<Idea>,
-    rolls: usize,
+    sequence: usize,
+}
+
+struct Goal {
+    action: DecoyAction,
+    place: [f32; 3],
+    reach: f32,
+    legs: usize,
 }
 
 struct Idea {
@@ -170,11 +191,14 @@ impl Brain {
             trying: false,
             failed: false,
             ends: None,
+            held: false,
+            goal: None,
+            motion: None,
             room,
             view: None,
             planned: now + STEP_MILLIS,
             ideas: Vec::new(),
-            rolls: 0,
+            sequence: 0,
         }
     }
 
@@ -195,6 +219,9 @@ impl Brain {
     }
 
     pub(super) fn wants_to_think(&self, now: u64) -> bool {
+        if self.held {
+            return self.asked.is_some();
+        }
         let ahead = if self.behavior.scripted || self.directed {
             DIRECTED_MILLIS
         } else {
@@ -206,14 +233,76 @@ impl Brain {
     pub(super) fn answer(&mut self, now: u64) -> Option<bool> {
         if self.ends.is_some_and(|ends| ends <= now + ANSWER_MILLIS) {
             self.ends = None;
-            return Some(true);
+            let Some(mut goal) = self.goal.take() else {
+                return Some(true);
+            };
+            let [x, y, _] = self.position;
+            if (goal.place[0] - x).hypot(goal.place[1] - y) <= goal.reach {
+                return Some(true);
+            }
+            goal.legs -= 1;
+            if goal.legs == 0 {
+                return Some(false);
+            }
+            self.asked = Some(goal.action.clone());
+            self.goal = Some(goal);
+            return None;
         }
-        std::mem::take(&mut self.failed).then_some(false)
+        let failed = std::mem::take(&mut self.failed);
+        if failed {
+            self.goal = None;
+        }
+        failed.then_some(false)
+    }
+
+    fn yaw_to(&self, [x, y, _]: [f32; 3]) -> f32 {
+        (self.position[0] - x).atan2(y - self.position[1])
+    }
+
+    fn head_for(&mut self, action: &DecoyAction) {
+        let (place, reach) = match action {
+            DecoyAction::WalkTo(place) => (*place, WALK_REACH),
+            DecoyAction::RunTo(place) => (*place, RUN_REACH),
+            _ => {
+                self.goal = None;
+                return;
+            }
+        };
+        if self.goal.is_none() {
+            let [x, y, _] = self.position;
+            self.goal = Some(Goal {
+                action: action.clone(),
+                place,
+                reach,
+                legs: SPARE_LEGS + 2 * (place[0] - x).hypot(place[1] - y) as usize,
+            });
+        }
     }
 
     fn waited_edge(&self) -> Option<[f32; 3]> {
         self.edge
             .filter(|_| matches!(self.mode, Mode::Approach | Mode::Peek))
+    }
+
+    fn posed(&self, posture: Posture, step: u64, pitch: Option<f32>) -> Step {
+        let at = self.planned + step * STEP_MILLIS;
+        let motion = if posture.strafing {
+            Some(strafing_motion())
+        } else {
+            self.motion.clone()
+        };
+        let posed = Step::at(self.position, self.heading, at)
+            .with(TASKS, Some(posture.tasks))
+            .with(MOTION_GROUP, motion)
+            .with(CAMERA, pitch.map(|pitch| aiming_view(pitch, self.heading)))
+            .with(DYNAMIC_STATE, self.room.clone());
+        posture
+            .data
+            .into_iter()
+            .enumerate()
+            .fold(posed, |step, (slot, data)| {
+                step.with(TASK_DATA + slot, Some(data))
+            })
     }
 
     fn choose_mode(&mut self) {
@@ -281,9 +370,10 @@ impl Replication {
                 from[2] + (height - from[2]) * along
             }));
             from = [x, y, height];
-            let stays = brain
-                .home
-                .is_none_or(|home| distance(home, from) <= HOME_RANGE);
+            let stays = brain.goal.is_some()
+                || brain
+                    .home
+                    .is_none_or(|home| distance(home, from) <= HOME_RANGE);
             if !stays || !brain.behavior.stays_when_seen && !hidden(from, None) {
                 return None;
             }
@@ -329,7 +419,7 @@ impl Replication {
         ideas
     }
 
-    fn scripted_ideas(&self, brain: &Brain, action: DecoyAction) -> Vec<Idea> {
+    fn scripted_ideas(&self, brain: &Brain, action: &DecoyAction) -> Vec<Idea> {
         let mut ideas: Vec<_> = match action {
             DecoyAction::Roll | DecoyAction::RollLeft | DecoyAction::RollRight => self
                 .learner
@@ -351,6 +441,9 @@ impl Replication {
                 let wanted = match action {
                     DecoyAction::WalkLeft => FRAC_PI_2,
                     DecoyAction::WalkRight => -FRAC_PI_2,
+                    DecoyAction::WalkTo(place) | DecoyAction::RunTo(place) => {
+                        wrap_angle(brain.yaw_to(*place) - brain.heading)
+                    }
                     _ => 0.0,
                 };
                 (0..TRIED_CLIPS)
@@ -359,16 +452,24 @@ impl Replication {
                         let side = if index % 2 == 0 { PI } else { -PI };
                         let other = side * index as f32 / TRIED_CLIPS as f32;
                         let learned: f32 = clip.iter().map(|moment| moment.turn).sum();
-                        let around = other.abs() > FRAC_PI_4;
+                        let around = (wanted + other).abs() > FRAC_PI_4
+                            && (brain.goal.is_some() || other.abs() > FRAC_PI_4);
                         let bias = if around { 0.0 } else { wanted + other } - learned;
                         let clip = if around {
                             turned(&brain.last, wanted + other, &clip)
                         } else {
                             clip
                         };
+                        let walk = walk(brain, &clip, bias);
+                        let cost = match (&brain.goal, walk.points.last()) {
+                            (Some(goal), Some([x, y])) => {
+                                (goal.place[0] - x).hypot(goal.place[1] - y)
+                            }
+                            _ => other.abs(),
+                        };
                         Idea {
-                            cost: other.abs(),
-                            walk: walk(brain, &clip, bias),
+                            cost,
+                            walk,
                             clip,
                             roll: None,
                         }
@@ -391,18 +492,57 @@ impl Replication {
         if brain.ideas.is_empty() {
             if let Some(action) = brain.asked.take() {
                 brain.directed = true;
-                let turn = match action {
+                brain.held = false;
+                brain.head_for(&action);
+                if let DecoyAction::Pose(pose, millis) = &action {
+                    return self.pose(brain, pose, *millis);
+                }
+                let mut hops = Vec::new();
+                if let DecoyAction::Move(place) = action {
+                    let reach = Some(HOLD_REACH);
+                    if !brain.behavior.stays_when_seen
+                        && !self.stays_hidden(map, recipient, place, reach, now)
+                    {
+                        brain.failed = true;
+                        return Vec::new();
+                    }
+                    let hop = [place[0], place[1], place[2] - HOP_DEPTH];
+                    hops.push(Step::at(hop, brain.heading, brain.planned));
+                    brain.planned += HOP_MILLIS;
+                    brain.position = place;
+                    brain.home = brain.home.map(|_| place);
+                }
+                if action == DecoyAction::Jump {
+                    brain.sequence += 1;
+                    let posture = Posture::jump(brain.sequence);
+                    let steps = vec![brain.posed(posture, 0, None)];
+                    brain.planned += JUMP_STEPS as u64 * STEP_MILLIS;
+                    brain.ends = Some(brain.planned);
+                    return steps;
+                }
+                let turn = match &action {
                     DecoyAction::Stand => Some(0.0),
+                    DecoyAction::Face(place) => {
+                        Some(wrap_angle(brain.yaw_to(*place) - brain.heading))
+                    }
+                    DecoyAction::Heading(degrees) => {
+                        Some(wrap_angle(degrees.to_radians() - brain.heading))
+                    }
                     DecoyAction::TurnLeft => Some(FRAC_PI_2),
                     DecoyAction::TurnRight => Some(-FRAC_PI_2),
                     _ => None,
                 };
+                if matches!(action, DecoyAction::Stop | DecoyAction::Move(_)) {
+                    hops.extend(self.stand(brain, 0.0, 1));
+                    brain.ends = Some(now);
+                    return hops;
+                }
                 if let Some(turn) = turn {
                     let steps = self.stand(brain, turn, CLIP_STEPS);
                     brain.ends = Some(brain.planned);
                     return steps;
                 }
-                brain.ideas = self.scripted_ideas(brain, action);
+                brain.ideas = self.scripted_ideas(brain, &action);
                 if brain.ideas.is_empty() {
                     brain.unknown = Some(action);
                     brain.failed = true;
@@ -444,7 +584,7 @@ impl Replication {
             }
             return self.rest(brain);
         };
-        brain.rolls += usize::from(idea.roll.is_some());
+        brain.sequence += usize::from(idea.roll.is_some());
         let steps = idea
             .clip
             .iter()
@@ -458,7 +598,7 @@ impl Replication {
                     .as_ref()
                     .and_then(|template| view(template, moment.pitch, yaw));
                 let [task, data] = match &idea.roll {
-                    Some(roll) => roll.nodes(index, brain.rolls),
+                    Some(roll) => roll.nodes(index, brain.sequence),
                     None => [Some(no_task()), None],
                 };
                 Step::at(
@@ -467,6 +607,7 @@ impl Replication {
                     brain.planned + index as u64 * STEP_MILLIS,
                 )
                 .with(MOVEMENT, moment.movement.clone())
+                .with(MOTION_GROUP, brain.motion.clone())
                 .with(TASKS, task)
                 .with(TASK_DATA, data)
                 .with(CAMERA, look)
@@ -482,7 +623,43 @@ impl Replication {
         brain.last = idea.clip.swap_remove(last);
         if std::mem::take(&mut brain.trying) {
             brain.ends = Some(brain.planned);
+            if let Some(home) = brain.home
+                && distance(home, brain.position) > HOME_RANGE
+            {
+                brain.home = Some(brain.position);
+            }
         }
+        steps
+    }
+
+    fn pose(&self, brain: &mut Brain, pose: &DecoyPose, millis: Option<u32>) -> Vec<Step> {
+        let mut pitch = None;
+        if let DecoyPose::Aim(place) | DecoyPose::Shoot(place) = pose {
+            brain.heading = brain.yaw_to(*place);
+            let [x, y, z] = brain.position;
+            let flat = (place[0] - x).hypot(place[1] - y);
+            pitch = Some((place[2] - z - AIM_HEIGHT).atan2(flat));
+        }
+        brain.sequence += 1;
+        let count = match (pose, millis) {
+            (DecoyPose::Shoot(_), millis) => millis.unwrap_or(SHOOT_MILLIS) as usize / 100,
+            _ => 1,
+        };
+        let steps = (0..count.max(1) as u64)
+            .map(|step| {
+                let posture = Posture::at(pose, step, brain.sequence);
+                brain.posed(posture, step, pitch)
+            })
+            .collect();
+        let millis = match pose {
+            DecoyPose::Shoot(_) => Some(millis.unwrap_or(SHOOT_MILLIS)),
+            DecoyPose::Reload => Some(millis.unwrap_or(RELOAD_MILLIS)),
+            _ => millis,
+        };
+        brain.held = millis.is_none();
+        let start = brain.planned;
+        brain.planned += u64::from(millis.unwrap_or(0)).max(STEP_MILLIS);
+        brain.ends = Some(if brain.held { start } else { brain.planned });
         steps
     }
 
@@ -520,6 +697,7 @@ impl Replication {
                 Step::at(brain.position, wrap_angle(heading), at)
                     .with(TASKS, Some(no_task()))
                     .with(MOVEMENT, idle.clone())
+                    .with(MOTION_GROUP, brain.motion.clone())
                     .with(DYNAMIC_STATE, brain.room.clone())
                     .waiting_at(brain.waited_edge())
             })

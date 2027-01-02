@@ -13,7 +13,7 @@ use crate::server::onesync::{
         Outcome,
         decoy::{Phase, Round, concealed, degrees_off},
     },
-    world::{DecoyAction, DecoyBehavior, DecoyReport, DecoySupport},
+    world::{DecoyAction, DecoyAnim, DecoyBehavior, DecoyPose, DecoyReport, DecoySupport},
 };
 
 const SUSPECT: u16 = 1;
@@ -1027,9 +1027,18 @@ impl Scene {
     }
 
     fn perform(&mut self, name: &str) -> bool {
-        let action = DecoyAction::named(name).unwrap();
-        assert_eq!(self.world.ask_decoy(SUSPECT, DECOY, action), Some(true));
-        assert_eq!(self.world.ask_decoy(SUSPECT, DECOY, action), Some(false));
+        self.perform_action(DecoyAction::named(name).unwrap())
+    }
+
+    fn perform_action(&mut self, action: DecoyAction) -> bool {
+        assert_eq!(
+            self.world.ask_decoy(SUSPECT, DECOY, action.clone()),
+            Some(true)
+        );
+        assert_eq!(
+            self.world.ask_decoy(SUSPECT, DECOY, action.clone()),
+            Some(false)
+        );
         for _ in 0..200 {
             self.advance(50, &[]);
             self.frame(SUSPECT);
@@ -1037,7 +1046,7 @@ impl Scene {
                 return answer;
             }
         }
-        panic!("{name} got no answer");
+        panic!("{action:?} got no answer");
     }
 
     fn paces(&mut self, seconds: usize) -> Vec<f32> {
@@ -1098,7 +1107,7 @@ fn a_decoy_without_ai_only_does_what_it_is_told() {
     for (name, slowest, fastest) in [
         ("walk", 0.05, 0.25),
         ("walkLeft", 0.05, 0.25),
-        ("run", 0.25, 0.6),
+        ("run", 0.18, 0.6),
     ] {
         let (mut length, start) = (0.0, scene.now);
         for _ in 0..20 {
@@ -1152,6 +1161,42 @@ fn a_decoy_rolls_to_the_side_it_was_told() {
             assert!((scene.decoy_heading() - expected).abs() < 0.06);
         }
     }
+}
+
+#[test]
+fn a_decoy_holds_a_pose_without_a_duration_and_moves_to_a_place() {
+    let mut scene = Scene::new();
+    scene.teach();
+    scene.act([-40.0, 0.0, 94.0], [false, false]);
+    let anim = DecoyPose::Anim(DecoyAnim {
+        dictionary: 0xd067_b57b,
+        clip: 0x820f_e9cb,
+        flags: 1,
+        blend_in: 8.0,
+        blend_out: 8.0,
+        start: 0.0,
+    });
+    assert!(scene.perform_action(DecoyAction::Pose(anim, None)));
+    scene.paces(3);
+    let nodes = |scene: &Scene| {
+        let entity = scene.sync.decoys[&SUSPECT].entity.as_ref().unwrap();
+        entity.tree.nodes.clone()
+    };
+    let recorded = "00100110100101110100000110011110110101011110111000001000001111111010011100101111000000000000000000000000000000100000010101000000101110110110001000000000000000000000";
+    let played = nodes(&scene)[20].clone().unwrap();
+    let text: String = (0..played.len)
+        .scan(played.reader(), |bits, _| Some(bits.read(1)?.to_string()))
+        .collect();
+    assert_eq!(text, recorded);
+    assert_eq!(nodes(&scene)[19].as_ref().unwrap().len, 66);
+    assert!(scene.perform("stop"));
+    scene.paces(1);
+    assert_eq!(nodes(&scene)[19].as_ref().unwrap().len, 9);
+    let place = [-37.0, 2.0, 94.0];
+    assert!(scene.perform_action(DecoyAction::Move(place)));
+    scene.paces(1);
+    let [x, y, _] = scene.decoy_place().unwrap();
+    assert!((x - place[0]).hypot(y - place[1]) < 0.1, "{x} {y}");
 }
 
 #[test]

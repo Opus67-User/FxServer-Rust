@@ -13,8 +13,8 @@ use super::{
 use crate::{
     scripting::ScriptResources,
     server::{
-        DECOY_NEEDS_ONESYNC, DecoyAction, DecoyBehavior, PlayerModifiers, PlayerProtection,
-        PlayerSnapshot, PlayerWanted, ScriptWorld, Sessions,
+        DECOY_NEEDS_ONESYNC, DecoyBehavior, PlayerModifiers, PlayerProtection, PlayerSnapshot,
+        PlayerWanted, ScriptWorld, Sessions,
     },
 };
 
@@ -243,27 +243,6 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     globals.raw_set("GetPlayerFromStateBagName", player)
 }
 
-fn decoy_control(lua: &Lua, world: ScriptWorld, player: u16, decoy: u16) -> mlua::Result<Function> {
-    lua.create_function(move |lua, request: String| {
-        let answer = match request.as_str() {
-            "result" => world.decoy_answer(player, decoy).map(|answer| {
-                answer.map_or(Value::Boolean(false), |done| Value::Integer(done.into()))
-            }),
-            "coords" => world
-                .decoy_coords(player, decoy)
-                .map(|place| match place {
-                    Some(place) => lua.create_sequence_from(place).map(Value::Table),
-                    None => Ok(Value::Boolean(false)),
-                })
-                .transpose()?,
-            name => DecoyAction::named(name)
-                .and_then(|action| world.ask_decoy(player, decoy, action))
-                .map(Value::Boolean),
-        };
-        Ok(answer.unwrap_or(Value::Nil))
-    })
-}
-
 pub(super) fn register_decoy(
     lua: &Lua,
     globals: &Table,
@@ -277,7 +256,7 @@ pub(super) fn register_decoy(
     let director = move |lua: &Lua| -> mlua::Result<Function> {
         let citizen: Table = source.raw_get("Citizen")?;
         crate::scripting::builtin::load!(lua, "@SetPlayerDecoy", include_str!("decoy.lua"))?.call((
-            lua.create_sequence_from(DecoyAction::names())?,
+            lua.create_sequence_from(super::decoy::names())?,
             citizen.get::<Function>("CreateThreadNow")?,
             citizen.get::<Function>("Wait")?,
             source.get::<Function>("vector3")?,
@@ -345,7 +324,7 @@ pub(super) fn register_decoy(
                     }
                 };
                 if let Some(callback) = callback {
-                    let control = decoy_control(lua, world.clone(), player, decoy)?;
+                    let control = super::decoy::control(lua, world.clone(), player, decoy)?;
                     director(lua)?.call::<()>((player, decoy, control, callback))?;
                 }
                 Ok(1)
