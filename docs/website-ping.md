@@ -16,6 +16,7 @@ One HTTPS request a minute to `https://rust.fxserver.hu/admin/ping`, for example
 
 - `code` is the join code from `https://cfx.re/join/abc123`, which the public list shows too.
 - The website stores the code, the first and last time it was seen and the number of pings. It does not store IP addresses, player data or server settings. The IP address is only used to limit the number of requests.
+- The admin page of the website uses the code to read what the public FiveM list shows to everyone, such as the name, logo, description, Discord link and player count. Only the admins of the website see that page.
 - A server in Local mode, with `sv_master1 ""`, without a join code or built from source sends nothing.
 - The first ping comes a minute after the start. The console shows a message then.
 - A failed ping is skipped and does not affect the server.
