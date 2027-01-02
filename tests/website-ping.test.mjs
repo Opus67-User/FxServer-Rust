@@ -72,17 +72,40 @@ test("only an admin who logged in on the website gets the list", async (context)
     expired: [401, {}],
     limited: [429, {}],
   }
+  const listed = {
+    abc123: {
+      hostname: "Host",
+      clients: 3,
+      sv_maxclients: 64,
+      vars: {
+        sv_projectName: "^5My ^0Server",
+        sv_projectDesc: "Text",
+        icon_url: "https://cfx-server-metadata.cfx-services.net/images/1",
+      },
+    },
+    def456: { hostname: "^1Host", clients: 0, sv_maxclients: 8, vars: { icon_url: "https://example.com/1.png" } },
+  }
+  const cfx = "https://frontend.cfx-services.net/api/servers/single/"
   context.mock.method(globalThis, "fetch", async (url, { headers }) => {
+    if (url.startsWith(cfx)) {
+      const Data = listed[url.slice(cfx.length)]
+      return Data ? Response.json({ Data }) : Response.json({ error: "404" }, { status: 404 })
+    }
     assert.equal(url, "https://discord.com/api/v10/oauth2/@me")
     const [status, body] = logins[headers.Authorization.slice("Bearer ".length)]
     return Response.json(body, { status })
   })
   const { send, list } = setup()
-  await send('{"code":"abc123"}')
+  for (const code of ["abc123", "def456", "gone99"]) await send(JSON.stringify({ code }))
   const allowed = await list("admin")
   assert.equal(allowed.status, 200)
   assert.equal(allowed.headers.get("cache-control"), "no-store")
-  assert.deepEqual((await allowed.json()).map(({ code, pings }) => [code, pings]), [["abc123", 1]])
+  const servers = Object.fromEntries((await allowed.json()).map(({ code, details }) => [code, details]))
+  assert.deepEqual(servers, {
+    abc123: { name: "My Server", text: "Text", icon: listed.abc123.vars.icon_url, players: 3, slots: 64 },
+    def456: { name: "Host", text: "", icon: null, players: 0, slots: 8 },
+    gone99: null,
+  })
   for (const [token, status] of [[undefined, 401], ["expired", 401], ["visitor", 403], ["other-website", 403], ["no-identity", 403], ["limited", 502]]) {
     const refused = await list(token)
     assert.equal(refused.status, status, token)
