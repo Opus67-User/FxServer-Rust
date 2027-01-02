@@ -921,6 +921,45 @@ fn a_decoy_rolls_like_the_learned_players() {
 }
 
 #[test]
+fn a_random_decoy_stays_for_25_seconds_unless_the_player_would_see_it() {
+    let mut scene = Scene::new();
+    scene.teach();
+    assert!(
+        scene
+            .world
+            .start_random_decoy(SUSPECT, "Player 1", || DECOY)
+    );
+    let mut stays = Vec::new();
+    let mut shown = 0;
+    for _ in 0..16_000 {
+        scene.advance(50, &[]);
+        scene.frame(SUSPECT);
+        if scene.decoy_place().is_some() {
+            shown += 50;
+        } else if shown > 0 {
+            stays.push(std::mem::take(&mut shown));
+        }
+    }
+    let full = stays.iter().filter(|stay| **stay >= 24_900).count();
+    assert!(stays.iter().all(|stay| *stay <= 25_100), "{stays:?}");
+    assert!(
+        stays.len() >= 6 && full * 10 >= stays.len() * 9,
+        "{stays:?}"
+    );
+
+    while scene.decoy_place().is_none() {
+        scene.advance(50, &[]);
+        scene.frame(SUSPECT);
+    }
+    let [_, y, _] = scene.decoy_place().unwrap();
+    for _ in 0..40 {
+        scene.advance(50, &[(SUSPECT, [60.0, y, 94.0])]);
+        scene.frame(SUSPECT);
+    }
+    assert!(scene.decoy_place().is_none());
+}
+
+#[test]
 fn a_place_in_plain_sight_never_shows_the_decoy() {
     let own_position = [0.0, 0.0, 94.0];
     for place in [

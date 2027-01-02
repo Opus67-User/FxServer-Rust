@@ -41,7 +41,7 @@ Server only. It works in Lua and JavaScript, and by hash `0xD1A8989D`. Every ser
 
 ## Test random players
 
-With `set sv_randomWhTest true` the server tests random players on foot by itself, those tested least first, up to 3 at once for 10 minutes each. It skips players with `bypassFOW`. The console only shows suspicious results and hits on the decoy. The event below runs for every test, with `random = true`.
+With `set sv_randomWhTest true` the server tests random players on foot by itself, those tested least first, up to 3 at once for 15 minutes each. The decoy stays for 25 seconds, or until the player would see it. It skips players with `bypassFOW`. The console only shows suspicious results and hits on the decoy. The event below runs for every test, with `random = true`.
 
 The tests start when the server has learned 20 minutes of movement, and the console says when that is. A random test ends early if no round is possible for 2 minutes. A test you start yourself replaces a random one.
 
@@ -55,10 +55,10 @@ Until it has learned some movement, the decoy only stands and turns. Until a pla
 
 ## How a full test works
 
-- A round takes 12 to 20 seconds, with a pause of 3 to 10 seconds. In about half of the rounds the decoy is not sent. These control rounds show how often the player looks or shoots there by chance.
+- A round takes 12 to 20 seconds, or 25 in a random test, with a pause of 3 to 10 seconds. In about half of the rounds the decoy is not sent. These control rounds show how often the player looks or shoots there by chance.
 - The decoy starts 15 to 60 m away, at least 20 degrees beside the current view and with no real player within 5 m.
-- The decoy exists only behind solid walls of the map. Props and the interiors of the game do not count as cover. Every server tick checks this again from all places the camera could reach, also half a second and a second ahead.
-- The decoy goes away at once when it could come into view, or when the server cannot be sure: the player comes within 10 m, enters a vehicle, dies, falls or moves fast, has no ground below, teleports, uses a free camera, changes the bucket, has a ping above 300 ms, or a map was loaded in the last 30 seconds. The round counts if it took at least 3 seconds.
+- The decoy exists only behind solid walls of the map. Props and the interiors of the game do not count as cover. Every server tick checks this again from all places the camera could reach, also half a second and a second ahead. If only its own way would lead it into view, it stops and looks for another way.
+- The decoy goes away at once when it could come into view, or when the server cannot be sure: the player comes within 5 m, enters a vehicle, dies, falls or moves fast, has no ground below, teleports, uses a free camera, changes the bucket, has a ping above 300 ms, or a map was loaded in the last 30 seconds. The round counts if it took at least 3 seconds.
 - **Looked:** the camera points at the hidden body for 0.4 seconds in total.
 - **Prefired:** the player shot towards the hidden decoy, or towards the corner while the decoy was about to come out there.
 - The decoy wears the look of another player on foot in the same bucket, or of the tested player if nobody else is there. It never shoots or aims, takes no damage and cannot die.

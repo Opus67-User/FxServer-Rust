@@ -166,6 +166,13 @@ impl Brain {
         self.heading
     }
 
+    pub(super) fn stop_at(&mut self, step: &Step, now: u64) {
+        self.position = step.position;
+        self.heading = step.heading;
+        self.planned = now;
+        self.ideas.clear();
+    }
+
     fn waited_edge(&self) -> Option<[f32; 3]> {
         self.edge
             .filter(|_| matches!(self.mode, Mode::Approach | Mode::Peek))
@@ -224,9 +231,7 @@ impl Replication {
         recipient: &Recipient,
         now: u64,
     ) -> Option<Vec<f32>> {
-        let hidden = |place, reach| {
-            self.stays_hidden(map, recipient, place, reach, brain.home.is_some(), now)
-        };
+        let hidden = |place, reach| self.stays_hidden(map, recipient, place, reach, now);
         let mut from = brain.position;
         let mut heights = Vec::with_capacity(walk.points.len());
         let mut passed = Vec::with_capacity(walk.points.len().div_ceil(CHECKED_STEPS));
@@ -307,7 +312,7 @@ impl Replication {
                 Some((idea, heights))
             });
         let Some((mut idea, heights)) = chosen else {
-            if !ideas.is_empty() && brain.planned > now + AHEAD_MILLIS {
+            if !ideas.is_empty() && brain.planned > now + 2 * STEP_MILLIS {
                 brain.ideas = ideas;
                 return Vec::new();
             }
@@ -352,7 +357,7 @@ impl Replication {
         steps
     }
 
-    fn stand(&self, brain: &mut Brain) -> Vec<Step> {
+    pub(super) fn stand(&self, brain: &mut Brain) -> Vec<Step> {
         if random(3) == 0 {
             brain.heading = wrap_angle(brain.heading + (random_part() - 0.5) * FRAC_PI_2);
         }

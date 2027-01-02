@@ -11,7 +11,7 @@ use crate::server::onesync::replication::Outcome;
 
 const MAX_RUNNING: usize = 8;
 const SHOT_PAUSE: Duration = Duration::from_millis(200);
-const RANDOM_TEST_MILLIS: i32 = 600_000;
+const RANDOM_TEST_MILLIS: i32 = 900_000;
 const MAX_MILLIS: u32 = 3_600_000;
 const MIN_ROUNDS: u32 = 8;
 const MAX_CHANCE: f64 = 0.005;

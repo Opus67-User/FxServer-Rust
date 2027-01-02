@@ -51,11 +51,10 @@ const SCOUT_TURNS: usize = 4;
 const HALF_TURN: i32 = 63;
 const NEAREST: f32 = 15.0;
 const FARTHEST: f32 = 60.0;
-const TOO_NEAR: f32 = 10.0;
-const TOO_FAR: f32 = 90.0;
+const TOO_NEAR: f32 = 5.0;
+const TOO_FAR: f32 = 150.0;
+const RANDOM_ROUND_MILLIS: u64 = 25_000;
 const PLAYER_GAP: f32 = 5.0;
-const PLACED_NEAREST: f32 = 5.0;
-const PLACED_FARTHEST: f32 = 150.0;
 const PREFIRE_ANGLE: f32 = 6.0;
 const PREFIRE_EDGE_ANGLE: f32 = 4.0;
 const CAMERA_REACH: f32 = 8.0;
@@ -138,6 +137,7 @@ pub(in crate::server::onesync) struct Outcome {
 struct Step {
     at: u64,
     position: [f32; 3],
+    heading: f32,
     nodes: Vec<(usize, Option<NodeData>)>,
     edge: Option<[f32; 3]>,
 }
@@ -339,12 +339,12 @@ pub(super) fn concealed(
 }
 
 impl Step {
-    fn at(position @ [x, y, z]: [f32; 3], heading: f32, at: u64) -> Self {
+    fn at(position @ [x, y, z]: [f32; 3], turned: f32, at: u64) -> Self {
         let (east, x) = sector_axis(x, 512.0, 54.0);
         let (north, y) = sector_axis(y, 512.0, 54.0);
         let (level, z) = sector_axis(z + 1700.0, 0.0, 69.0);
         let [x, y, z] = [x, y, z].map(|ratio| (12, offset(ratio, 12)));
-        let turn = (wrap_angle(heading) / TAU * 127.0).round() as i32;
+        let turn = (wrap_angle(turned) / TAU * 127.0).round() as i32;
         let heading = [
             (1, usize::from(turn < 0)),
             (7, turn.abs().min(HALF_TURN) as usize),
@@ -352,6 +352,7 @@ impl Step {
         Self {
             at,
             position,
+            heading: turned,
             nodes: vec![
                 (ORIENTATION, Some(node(&[heading, heading].concat()))),
                 (SECTOR, Some(node(&[(10, east), (10, north), (6, level)]))),
@@ -401,6 +402,13 @@ impl Round {
         while self.steps.get(1).is_some_and(|step| step.at <= now) {
             self.steps.pop_front();
         }
+    }
+
+    fn stop(&mut self, now: u64, stand: impl Fn(&mut Brain) -> Vec<Step>) {
+        self.forget_past(now);
+        self.steps.truncate(1);
+        self.brain.stop_at(&self.steps[0], now);
+        self.steps.extend(stand(&mut self.brain));
     }
 
     fn outcome(&self) -> Outcome {
@@ -667,22 +675,20 @@ impl Replication {
         }
         round.forget_past(now);
         round.place = round.step(now).position;
-        let mut places = vec![round.place];
-        for ahead in [AHEAD_MILLIS / 2, AHEAD_MILLIS] {
-            let place = round.step(now + ahead).position;
-            if !places.contains(&place) {
-                places.push(place);
-            }
-        }
         let reach = (now.saturating_sub(test.checked) >= CHECK_MILLIS).then_some(HOLD_REACH);
         if reach.is_some() {
             test.checked = now;
         }
-        let holds = map.is_some_and(|map| {
-            places
-                .iter()
-                .all(|&place| self.stays_hidden(map, &recipient, place, reach, placed, now))
-        });
+        let hidden =
+            |place| map.is_some_and(|map| self.stays_hidden(map, &recipient, place, reach, now));
+        let holds = hidden(round.place);
+        let leads_out = [AHEAD_MILLIS / 2, AHEAD_MILLIS]
+            .map(|ahead| round.step(now + ahead).position)
+            .into_iter()
+            .any(|place| place != round.place && !hidden(place));
+        if holds && leads_out {
+            round.stop(now, |brain| self.stand(brain));
+        }
         let missing = round.real
             && now.saturating_sub(round.started) > DELIVERY_MILLIS
             && !self.players[&suspect].visible.contains_key(&test.object);
@@ -727,17 +733,11 @@ impl Replication {
         recipient: &Recipient,
         place: [f32; 3],
         reach: Option<f32>,
-        placed: bool,
         now: u64,
     ) -> bool {
-        let range = if placed {
-            PLACED_NEAREST..=PLACED_FARTHEST
-        } else {
-            TOO_NEAR..=TOO_FAR
-        };
         recipient
             .focus
-            .is_some_and(|focus| range.contains(&distance(focus, place)))
+            .is_some_and(|focus| (TOO_NEAR..=TOO_FAR).contains(&distance(focus, place)))
             && concealed(map, recipient, place, reach, self.settings.fog_padding, now)
     }
 
@@ -820,7 +820,7 @@ impl Replication {
             .testable(test, &recipient, world, now)
             .is_some_and(|map| {
                 let reach = Some(if placed { HOLD_REACH } else { CHOOSE_REACH });
-                self.stays_hidden(map, &recipient, planned.place, reach, placed, now)
+                self.stays_hidden(map, &recipient, planned.place, reach, now)
             });
         if !hidden {
             return false;
@@ -843,8 +843,10 @@ impl Replication {
             place,
             real,
             started: now,
-            ends: if test.home.is_some() {
+            ends: if placed {
                 test.ends
+            } else if test.random {
+                now + RANDOM_ROUND_MILLIS
             } else {
                 now + 12_000 + random(8000)
             },
@@ -867,7 +869,7 @@ impl Replication {
         let map = self.testable(test, recipient, world, now)?;
         if let Some(home) = test.home {
             return self
-                .stays_hidden(map, recipient, home, Some(HOLD_REACH), true, now)
+                .stays_hidden(map, recipient, home, Some(HOLD_REACH), now)
                 .then(|| (home, test.room.clone()));
         }
         let focus = recipient.focus?;
